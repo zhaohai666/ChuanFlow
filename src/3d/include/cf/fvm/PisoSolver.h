@@ -34,6 +34,28 @@ struct PisoControls
     /// density of a two-phase field. Null (the only value every existing case
     /// leaves it at) keeps the step byte-for-byte the unit-density projection.
     const Field<scalar>* cellInvRho = nullptr;
+
+    /// 5.401 (N1): second-order backward differencing in time. When the case
+    /// asks for `schemes { ddt backward; }` the momentum needs three time
+    /// levels, so the caller supplies the level BEFORE `U` at the start of the
+    /// step together with the step that separated them. Null / dtPrev <= 0
+    /// means there is no quadratic to fit -- the first step of a run -- and the
+    /// step is taken with first-order Euler, which is what every second-order
+    /// transient scheme does on its own start-up.
+    const Field<Vector>* uTimeOldOld = nullptr;
+    scalar dtPrev = 0.0;
+
+    /// 5.401 (N3): a pressure outlet lets the flow leave at a prescribed static
+    /// pressure with the velocity extrapolated out of the domain -- and when the
+    /// gradient reverses, something must say what the fluid carries back IN.
+    /// `backflowPatch` is that patch; every face of it the flux enters through
+    /// is given `backflowVelocity` instead of the extrapolated interior value
+    /// (the role of Fluent's "backflow: uniform" and of OpenFOAM's
+    /// pressureOutletVelocity). -1 leaves the outlet's velocity purely
+    /// extrapolated, which is the documented behaviour every existing case
+    /// relies on.
+    label backflowPatch = -1;
+    Vector backflowVelocity = Vector::zero();
 };
 
 struct PisoStepResult
@@ -43,6 +65,8 @@ struct PisoStepResult
     scalar continuityError = 0;          // after the last correction
     scalar pressureCorrectionMax = 0;
     bool converged = false;              // continuityTol reached
+    int backflowFaces = 0;               // 5.401 (N3): outlet faces the flow
+                                         // re-entered through this step
     /// max|div(phi)| recorded after each corrector, so callers can see the
     /// residual contract across the corrector loop
     std::vector<scalar> correctorResiduals;
@@ -59,13 +83,18 @@ struct PisoStepResult
 /// rAU = V/aDiag is the physical momentum response. Because fvm::ddt puts V/dt
 /// on the momentum diagonal, rAU <= dt bounds every correction, so no
 /// under-relaxation is needed (unlike steady SIMPLE, which is Jacobi-scaled and
-/// lag-limited - see SimpleSolver.h). Time accuracy is first order (Euler ddt).
+/// lag-limited - see SimpleSolver.h). Time accuracy is first order with the
+/// default Euler ddt and second order with `backward` (5.401, see below).
 /// rAUf is formed once per step; HbyA is rebuilt from the velocity the
 /// previous corrector corrected at the top of every later corrector. That is
 /// the standard PISO neighbour correction: a second corrector sees the
 /// neighbours' pressure corrections through the momentum off-diagonal and so
 /// reduces the time-splitting error, rather than re-solving the same fixed
-/// point. The closed flux is never carried into the next full-p equation (that
+/// point.
+/// Time accuracy is second order when `schemes.ddt == "backward"` and the
+/// caller carries `uTimeOldOld` + `dtPrev` (5.401); the momentum diagonal then
+/// carries 3V/(2 dt) instead of V/dt, so rAU = V/aDiag stays bounded -- by
+/// 2 dt/3 rather than dt -- and every stability argument below holds a fortiori. The closed flux is never carried into the next full-p equation (that
 /// would invert L(p) ~ 0 and collapse p). Non-orthogonal correction work stays
 /// inside the Poisson solve (`ctl.nonOrthCorrectors`).
 /// Solving for p rather than accumulating a correction p' is what keeps this

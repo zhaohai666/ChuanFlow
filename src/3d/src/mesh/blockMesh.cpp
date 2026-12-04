@@ -33,6 +33,19 @@ FaceKey makeKey(const std::vector<label>& v)
 
 } // namespace
 
+namespace
+{
+/// side index -> declared (name, type), order xmin xmax ymin ymax zmin zmax
+const std::pair<std::string, std::string>& sideOf(const BlockSides& s, int i)
+{
+    static const std::pair<std::string, std::string>* tab[6]
+        = {&s.xmin, &s.xmax, &s.ymin, &s.ymax, &s.zmin, &s.zmax};
+    return *tab[i];
+}
+std::string sideTypeOf(const BlockSides& s, int i) { return sideOf(s, i).second; }
+std::string sideNameOf(const BlockSides& s, int i) { return sideOf(s, i).first; }
+} // namespace
+
 polyMesh BlockMesh::create(const Vector& min, const Vector& max,
                            label nx, label ny, label nz,
                            const Sides& sides)
@@ -69,6 +82,46 @@ polyMesh BlockMesh::create(const Vector& min, const Vector& max,
             + static_cast<std::size_t>(nx) * (static_cast<std::size_t>(j)
             + static_cast<std::size_t>(ny) * static_cast<std::size_t>(k)));
     };
+
+    // 5.401 (N2): a side pair may be declared periodic. Both sides of the
+    // axis must say so (a lone periodic side would swallow its partner's faces
+    // and leave the box open), the axis needs at least two cells (one cell
+    // would connect a cell to itself), and the direction must not already be
+    // a degenerate single layer. The low side then contributes no boundary
+    // faces at all: the connection is carried entirely by the high side's
+    // faces, re-labelled as internal faces whose neighbour is the low-side
+    // cell reached through the box translation.
+    bool periodic[3] = {false, false, false};
+    Vector period[3] = {Vector::zero(), Vector::zero(), Vector::zero()};
+    for (int ax = 0; ax < 3; ++ax)
+    {
+        const std::string lo = sideTypeOf(sides, 2 * ax);
+        const std::string hi = sideTypeOf(sides, 2 * ax + 1);
+        if ((lo == "periodic") != (hi == "periodic"))
+        {
+            const std::string lone = lo == "periodic"
+                ? sideNameOf(sides, 2 * ax) : sideNameOf(sides, 2 * ax + 1);
+            cfFatal("blockMesh: side '" + lone + "' is periodic but its"
+                    " opposite side is not: a periodic direction needs both ends"
+                    " of the axis declared periodic");
+        }
+        if (hi != "periodic") continue;
+        const label n = ax == 0 ? nx : (ax == 1 ? ny : nz);
+        if (n < 2)
+        {
+            cfFatal("blockMesh: a periodic axis needs at least 2 cells"
+                    " (the wrap would connect a cell to itself)");
+        }
+        periodic[ax] = true;
+        const scalar span = ax == 0 ? max.x - min.x
+                          : (ax == 1 ? max.y - min.y : max.z - min.z);
+        if (!(span > 0))
+        {
+            cfFatal("blockMesh: a periodic axis needs a positive extent");
+        }
+        period[ax] = ax == 0 ? Vector{span, 0, 0}
+                 : (ax == 1 ? Vector{0, span, 0} : Vector{0, 0, span});
+    }
 
     std::map<FaceKey, std::size_t> faceIndex;
     std::vector<FaceRef> faceRefs;
@@ -148,6 +201,7 @@ polyMesh BlockMesh::create(const Vector& min, const Vector& max,
             else if (std::abs(cc.z - min.z) < eps) side = 4;
             else if (std::abs(cc.z - max.z) < eps) side = 5;
             else cfFatal("blockMesh: boundary face not on any side");
+            if (periodic[side / 2] && (side % 2) == 0) continue; // low side: gone
             sidesArr[side].faces.push_back(fr);
         }
     }
@@ -167,9 +221,38 @@ polyMesh BlockMesh::create(const Vector& min, const Vector& max,
         neighbour.push_back(fr.nbr);
     }
 
+    struct WrapFace { label face; Vector shift; };
+    std::vector<WrapFace> wraps;
+    for (int ax = 0; ax < 3; ++ax)
+    {
+        if (!periodic[ax]) continue;
+        const auto& list = sidesArr[2 * ax + 1].faces;
+        for (const auto& fr : list)
+        {
+            // the owner is the cell on the high side; its partner is the cell
+            // of the same column at index 0 of this axis
+            label o = fr.owner;
+            label i = o % nx, j = (o / nx) % ny, k = o / (nx * ny);
+            if (ax == 0) i = 0; else if (ax == 1) j = 0; else k = 0;
+            const label partner = static_cast<label>(
+                static_cast<std::size_t>(i)
+                + static_cast<std::size_t>(nx) * (static_cast<std::size_t>(j)
+                + static_cast<std::size_t>(ny) * static_cast<std::size_t>(k)));
+            if (partner == o)
+            {
+                cfFatal("blockMesh: periodic wrap connects a cell to itself");
+            }
+            wraps.push_back({static_cast<label>(faces.size()), period[ax]});
+            faces.push_back(fr.verts);
+            owner.push_back(o);
+            neighbour.push_back(partner);
+        }
+    }
+
     for (int s = 0; s < 6; ++s)
     {
         auto& list = sidesArr[s].faces;
+        if (periodic[s / 2]) { list.clear(); continue; } // carried by the wrap
         if (list.empty()) continue; // zero-thickness sides cannot happen; keep guard
         polyMesh::Patch p;
         p.name = sideNames[s]->first;
@@ -184,8 +267,12 @@ polyMesh BlockMesh::create(const Vector& min, const Vector& max,
         patches.push_back(std::move(p));
     }
 
+    std::vector<std::pair<label, Vector>> images;
+    images.reserve(wraps.size());
+    for (const WrapFace& w : wraps) images.push_back({w.face, w.shift});
+
     return polyMesh(std::move(points), std::move(faces), std::move(owner),
-                    std::move(neighbour), std::move(patches));
+                    std::move(neighbour), std::move(patches), std::move(images));
 }
 
 polyMesh BlockMesh::fromDict(const Dictionary& block)

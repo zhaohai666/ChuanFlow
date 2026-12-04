@@ -29,7 +29,7 @@ FieldView viewOf(volVectorField& f);
 /// Schemes configuration, mirrors the role of OpenFOAM's fvSchemes file.
 struct Schemes
 {
-    std::string ddt = "steady";       // steady | Euler
+    std::string ddt = "steady";       // steady | Euler | backward (5.401)
     std::string div = "upwind";       // upwind | linear | blend
     std::string laplacian = "corrected"; // none | corrected
     std::string grad = "corrected";   // linear | corrected | leastSquares
@@ -161,6 +161,27 @@ namespace fvm
 
 void ddt(fvMatrix& eqn, const Field<scalar>& oldField, scalar dt, int sign = 1);
 void ddt(fvMatrix& eqn, const Field<Vector>& oldField, scalar dt, int sign = 1);
+
+/// 5.401 (N1): second-order backward differencing (OpenFOAM's `backward`,
+/// Fluent's second-order implicit) for the unsteady term. Three levels are
+/// fitted to a quadratic and the slope at the new time is taken implicitly:
+///   dU/dt |^n = a U^n + b U^old + c U^oldOld
+/// with, for a step dt behind the new time and a step dtPrev behind that,
+///   a = 1/dt + (dt/dtPrev) (1/dt - 1/(dt+dtPrev))
+///   b = -(1/dt) (1 + dt/dtPrev)
+///   c = (dt/dtPrev) / (dt + dtPrev)
+/// which reduces to the uniform (3/2, -2, 1/2)/dt when dtPrev == dt, and whose
+/// three weights sum to zero (so a constant field has no unsteady term) and
+/// reproduce a quadratic in t exactly. `dtPrev <= 0` or a missing `oldOld`
+/// means this is the first step of the run: the quadratic cannot be fitted, so
+/// the caller's history is not consulted and the step is first-order Euler --
+/// the same start-up treatment every second-order transient scheme needs.
+void ddtBackward(fvMatrix& eqn, const Field<scalar>& oldField,
+                 const Field<scalar>& oldOldField, scalar dt, scalar dtPrev,
+                 int sign = 1);
+void ddtBackward(fvMatrix& eqn, const Field<Vector>& oldField,
+                 const Field<Vector>& oldOldField, scalar dt, scalar dtPrev,
+                 int sign = 1);
 
 /// scheme: upwind | linear | blend (uses eqn.schemes().blendCoeff)
 void div(fvMatrix& eqn, const Field<scalar>& phi, const std::string& scheme, int sign = 1);

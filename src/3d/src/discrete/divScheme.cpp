@@ -93,6 +93,77 @@ void ddt(fvMatrix& eqn, const Field<Vector>& oldField, scalar dt, int sign)
     }
 }
 
+namespace
+{
+
+/// The three BDF2 weights for a step `dt` behind the new time and `dtPrev`
+/// behind the old one: the slope at t=0 of the quadratic through
+/// (0,U), (-dt,Uold), (-dt-dtPrev,UoldOld). Derived by solving the two
+/// difference equations for the fit's coefficients; a+b+c == 0 identically.
+struct BdfWeights { scalar a, b, c; };
+
+BdfWeights bdfWeights(scalar dt, scalar dtPrev)
+{
+    if (!(dt > 0.0)) cfFatal("fvm::ddtBackward: non-positive time step");
+    if (!(dtPrev > 0.0))
+    {
+        // no history to fit: the caller should not have asked for backward
+        cfFatal("fvm::ddtBackward: dtPrev must be positive; the first step of a"
+                " run has no quadratic to fit and is taken with fvm::ddt");
+    }
+    const scalar r = dt / dtPrev;
+    BdfWeights w;
+    w.a = 1.0 / dt + r * (1.0 / dt - 1.0 / (dt + dtPrev));
+    w.b = -(1.0 / dt) * (1.0 + r);
+    w.c = r / (dt + dtPrev);
+    return w;
+}
+
+} // namespace
+
+void ddtBackward(fvMatrix& eqn, const Field<scalar>& oldField,
+                 const Field<scalar>& oldOldField, scalar dt, scalar dtPrev,
+                 int sign)
+{
+    const polyMesh& mesh = eqn.mesh();
+    if (eqn.unknown().nComp != 1)
+        cfFatal("fvm::ddtBackward: scalar old field on vector equation");
+    if (oldField.size() != mesh.nCells() || oldOldField.size() != mesh.nCells())
+        cfFatal("fvm::ddtBackward: history field size does not match the mesh");
+    const BdfWeights w = bdfWeights(dt, dtPrev);
+    const auto& vol = mesh.cellVolumes();
+    for (label c = 0; c < mesh.nCells(); ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        const scalar a = sign * vol[u] * w.a;
+        eqn.addDiag(c, 0, a);
+        eqn.addRhs(c, 0, -a * (w.b / w.a) * oldField[u]
+                           - a * (w.c / w.a) * oldOldField[u]);
+    }
+}
+
+void ddtBackward(fvMatrix& eqn, const Field<Vector>& oldField,
+                 const Field<Vector>& oldOldField, scalar dt, scalar dtPrev,
+                 int sign)
+{
+    const polyMesh& mesh = eqn.mesh();
+    if (oldField.size() != mesh.nCells() || oldOldField.size() != mesh.nCells())
+        cfFatal("fvm::ddtBackward: history field size does not match the mesh");
+    const BdfWeights w = bdfWeights(dt, dtPrev);
+    const auto& vol = mesh.cellVolumes();
+    for (label c = 0; c < mesh.nCells(); ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        const scalar a = sign * vol[u] * w.a;
+        for (int comp = 0; comp < eqn.unknown().nComp; ++comp)
+        {
+            eqn.addDiag(c, comp, a);
+            eqn.addRhs(c, comp, -a * (w.b / w.a) * oldField[u][comp]
+                               - a * (w.c / w.a) * oldOldField[u][comp]);
+        }
+    }
+}
+
 void sp(fvMatrix& eqn, const Field<scalar>& Sp, int sign)
 {
     const polyMesh& mesh = eqn.mesh();

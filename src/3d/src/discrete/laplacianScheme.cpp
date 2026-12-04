@@ -45,7 +45,12 @@ Field<scalar> harmonicFaceGamma(const polyMesh& mesh, const Field<scalar>& gamma
             const scalar gp = cellGammaAt(gammaCell, mesh.owner()[u]);
             const scalar gn = cellGammaAt(gammaCell, mesh.neighbour()[u]);
             const Vector& cP = mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
-            const Vector& cN = mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])];
+            // 5.401 (N2): the harmonic face diffusion weighs the two half
+            // distances; across a periodic connection the far centre must be
+            // taken at its image, or the neighbour side of the face looks a
+            // whole domain wide away and the face gamma collapses.
+            const Vector cN = mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]
+                            + mesh.periodicImage(f);
             const Vector& cf = mesh.faceCentres()[u];
             const scalar dP = mag(cf - cP), dN = mag(cN - cf);
             const scalar tot = dP + dN;

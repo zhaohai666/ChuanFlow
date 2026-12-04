@@ -1,0 +1,58 @@
+// 5.401 (N3): the backflow half of a pressure outlet -- an extractor. The left
+// face sucks fluid out of the domain at a fixed (-0.05 0 0), so continuity
+// forces the right-hand `pressureOutlet` to TAKE fluid IN: every one of its
+// faces is a reversed face, and what enters is the declared `backflow` velocity
+// rather than the extrapolated interior value.
+//
+// slip everywhere but the two ends, so a uniform plug is an exact solution of
+// the momentum equation (there is no velocity gradient to diffuse) and the
+// whole case has one answer: u = (-0.05, 0, 0) in every cell, p flat at the
+// level the outlet was handed, and the rate through the outlet equal to
+// backflow.x * patchArea = -0.05 * (0.1 * 0.1) = -5.0e-4.
+//
+// This is the arm that a "pressure outlet" implementation fails when it only
+// knows the word outlet: with the boundary flux left at zeroGradient the plug
+// has nowhere to come in from, the correctors fight the hole every step and the
+// continuity error of the closed field does not go to zero.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.1);
+    cells (4 4 1);
+
+    xmin  { name left;   type symmetry; }
+    xmax  { name right;  type pressureOutlet; }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    left  { U (-0.05 0 0); UType fixedValue; pType zeroGradient; }
+    right { p 0; backflow (-0.05 0 0); }
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.005;
+    endTime     0.1;
+    correctors  2;
+    reportEvery 5;
+    force       (0 0 0);
+}
+
+output
+{
+}

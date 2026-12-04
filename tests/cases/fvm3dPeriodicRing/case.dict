@@ -1,0 +1,52 @@
+// 5.401 (N2): a periodic ring -- the whole domain is one loop. x is closed by
+// a translational period, y and z are invariance planes, so there is no inlet,
+// no outlet and nowhere for mass to hide.
+//
+// That makes the case an exact test of what the wrap face is for. A uniform
+// body force in a loop with no wall and no pressure drop can only do one
+// thing: accelerate the whole fluid at the same rate, u_x(t) = force * t,
+// identically in every cell, with a pressure field that stays flat. Both
+// statements are graded: the rate needs the cell volume in the time derivative
+// to be the true box volume (a wrap face whose image is wrong gains or loses
+// volume on the two cells it joins), and the flat pressure needs the wrap flux
+// to close the continuity sum exactly -- a face treated as a boundary, or with
+// the opposite normal, leaves an unclosable divergence and p takes structure.
+//
+// Implicit Euler and implicit BDF2 are both EXACT for u' = const, so this case
+// also proves the three-level machinery did not disturb the first step.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.1);
+    cells (2 2 2);
+
+    xmin  { name left;   type periodic; }
+    xmax  { name right;  type periodic; }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 0.01;
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.002;
+    endTime     0.02;
+    correctors  2;
+    reportEvery 5;
+    force       (0.1 0 0);
+}
+
+output
+{
+}

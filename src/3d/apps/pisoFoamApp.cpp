@@ -42,7 +42,17 @@ int main(int argc, char** argv)
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
 
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
-        log::info("mesh: ", mesh.nCells(), " cells, ", mesh.nPatches(), " patches");
+        // The face split and the total volume are printed because a periodic
+        // direction changes both: its two side patches disappear, the wrap
+        // faces become internal, and the mesh must still hold exactly the box
+        // volume. 5.401 (N2).
+        {
+            scalar volSum = 0.0;
+            for (const scalar& cv : mesh.cellVolumes()) volSum += cv;
+            log::info("mesh: ", mesh.nCells(), " cells, ", mesh.nFaces(), " faces (",
+                      mesh.nInternalFaces(), " internal, ", mesh.nPeriodicFaces(),
+                      " periodic), ", mesh.nPatches(), " patches, volume ", num(volSum));
+        }
 
         const scalar nu = caseDict.getScalar("nu");
 
@@ -51,6 +61,14 @@ int main(int argc, char** argv)
         surfaceScalarField phi(mesh, "phi", 0.0);
 
         //   patches { inlet { U (1 0 0); p zeroGradient; } ... }
+        // 5.401 (N3): a side declared `type pressureOutlet` prescribes the
+        // static pressure and lets the velocity go: the flow the outlet passes
+        // is the flow the rest of the domain drives, which is the whole point of
+        // a pressure outlet (a body force or a fixed inlet rate decides the
+        // rate, the outlet decides only the level). `backflow` says what comes
+        // back in when that rate reverses.
+        label outletPatch = -1;
+        Vector backflow = Vector::zero();
         if (caseDict.has("patches"))
         {
             const Dictionary& ps = caseDict.getDict("patches");
@@ -58,6 +76,57 @@ int main(int argc, char** argv)
             {
                 const Dictionary& pd = ps.getDict(name);
                 const label patch = mesh.patchIdByName(name);
+                const bool isOutlet
+                    = mesh.patches()[static_cast<std::size_t>(patch)].type
+                      == "pressureOutlet";
+                if (isOutlet)
+                {
+                    if (!pd.has("p"))
+                    {
+                        log::error("piso-foam: patch '", name,
+                                   "' is a pressureOutlet but declares no p: an"
+                                   " outlet whose pressure is unknown is a"
+                                   " zeroGradient face, not a pressure outlet");
+                        std::exit(2);
+                    }
+                    if (pd.has("U"))
+                    {
+                        log::error("piso-foam: patch '", name,
+                                   "' declares both U and the pressureOutlet"
+                                     " type: an outlet prescribes the pressure"
+                                       " and extrapolates the velocity, so a"
+                                         " fixed U would over-determine it");
+                        std::exit(2);
+                    }
+                    if (outletPatch >= 0)
+                    {
+                        log::error("piso-foam: two pressureOutlet patches ('",
+                                   mesh.patches()[static_cast<std::size_t>(outletPatch)].name,
+                                   "' and '", name,
+                                   "'): this increment carries one backflow"
+                                     " velocity, not one per outlet");
+                        std::exit(2);
+                    }
+                    outletPatch = patch;
+                    U.setPatchValue(patch, "zeroGradient", Vector::zero());
+                    if (pd.has("backflow"))
+                    {
+                        const auto bl = pd.getScalarList("backflow");
+                        if (bl.size() != 3)
+                        {
+                            log::error("piso-foam: backflow needs 3 values");
+                            std::exit(2);
+                        }
+                        backflow = Vector{bl[0], bl[1], bl[2]};
+                    }
+                }
+                else if (pd.has("backflow"))
+                {
+                    log::error("piso-foam: patch '", name, "' declares backflow"
+                               " but is not a pressureOutlet: backflow is what"
+                                 " an outlet feeds back into the domain");
+                    std::exit(2);
+                }
                 if (pd.has("U"))
                 {
                     const auto ul = pd.getScalarList("U");
@@ -88,8 +157,20 @@ int main(int argc, char** argv)
             }
         }
 
+        // 5.401 (N1): the case's time scheme is honoured instead of being
+        // overwritten. Every existing case declares `ddt Euler`, so this is the
+        // same solve they always got; `backward` is the new second-order arm and
+        // anything else the transient step cannot represent is refused.
         Schemes schemes = loadSchemes(caseDict);
-        schemes.ddt = "Euler";
+        if (schemes.ddt.empty()) schemes.ddt = "Euler";
+        if (schemes.ddt != "Euler" && schemes.ddt != "backward")
+        {
+            log::error("piso-foam: schemes ddt '", schemes.ddt,
+                       "' is not a transient scheme: use Euler or backward");
+            std::exit(2);
+        }
+        log::info("time scheme: ", schemes.ddt == "backward"
+                                          ? "backward (2nd order)" : "Euler (1st order)");
 
         PisoControls ctl;
         scalar endTime = 1.0;
@@ -148,20 +229,42 @@ int main(int argc, char** argv)
             app::makeEnergy(caseDict, mesh, phi, nu, schemes, turb.get());
 
         scalar t = 0;
-        int step = 0, maxCorrectors = 0;
+        int step = 0, maxCorrectors = 0, maxBackflow = 0, bdfSteps = 0;
         scalar worstContinuity = 0;
         PisoStepResult res;
 
+        // 5.401 (N1): the third time level BDF2 needs. `levelOld` is U as the
+        // step being taken starts from (the solver reads it itself), so the
+        // history the controls carry is the level before that one, plus the step
+        // that separated the two. The first iteration has no such level, which is
+        // exactly the Euler start-up the scheme wants.
+        Field<Vector> levelBeforeOld;
+        scalar dtPrev = 0.0;
         while (t < endTime - 1e-12 * std::max(1.0, endTime))
         {
             const scalar dt = std::min(ctl.dt, endTime - t);
             PisoControls stepCtl = ctl;
             stepCtl.dt = dt;
+            const Field<Vector> levelOld = U.internalField();
+            if (!levelBeforeOld.empty())
+            {
+                stepCtl.uTimeOldOld = &levelBeforeOld;
+                stepCtl.dtPrev = dtPrev;
+                ++bdfSteps;
+            }
+            if (outletPatch >= 0)
+            {
+                stepCtl.backflowPatch = outletPatch;
+                stepCtl.backflowVelocity = backflow;
+            }
             res = solveTransientIncompressiblePiso(mesh, U, p, phi, nu, schemes, stepCtl,
                                                    turb.get(), energy.model.get());
+            levelBeforeOld = levelOld;
+            dtPrev = dt;
             t += dt;
             ++step;
             maxCorrectors = std::max(maxCorrectors, res.correctorsUsed);
+            maxBackflow = std::max(maxBackflow, res.backflowFaces);
             worstContinuity = std::max(worstContinuity, res.continuityError);
 
             if (step % reportEvery == 0 || t >= endTime - 1e-12 * endTime)
@@ -204,6 +307,28 @@ int main(int argc, char** argv)
         if (turb) app::logWallReport(*turb);
         if (energy.model) energy.logBalance();
 
+        // 5.401 (N1): how much of the run really ran on three time levels. A
+        // backward case that never carried the history would otherwise report
+        // its scheme without ever using it.
+        if (schemes.ddt == "backward")
+            log::info("time scheme backward: BDF2 steps ", bdfSteps,
+                      " of ", step, " (the first step is Euler by construction)");
+        if (outletPatch >= 0)
+        {
+            // the outlet's own statement: the level it was given, the rate that
+            // actually crossed it, and whether anything came back
+            const polyMesh::Patch& pa
+                = mesh.patches()[static_cast<std::size_t>(outletPatch)];
+            scalar outFlow = 0.0;
+            for (label f = pa.start; f < pa.start + pa.size; ++f)
+                outFlow += phi.values()[static_cast<std::size_t>(f)];
+            log::info("outlet ", pa.name, " p ",
+                      num(p.internalField()[static_cast<std::size_t>(
+                          mesh.owner()[static_cast<std::size_t>(pa.start)])]),
+                      " flow ", num(outFlow), " backflowFaces ", maxBackflow,
+                      " backflow (", num(backflow.x), " ", num(backflow.y), " ",
+                      num(backflow.z), ")");
+        }
         log::info("piso done: steps ", step, " endTime ", num(t),
                   " maxCorrectors ", maxCorrectors,
                   " worstContinuity ", num(worstContinuity));

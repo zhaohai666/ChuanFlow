@@ -13,7 +13,8 @@ polyMesh::polyMesh(Field<Vector> points,
                    std::vector<std::vector<label>> faces,
                    Field<label> owner,
                    Field<label> neighbour,
-                   std::vector<Patch> patches)
+                   std::vector<Patch> patches,
+                   std::vector<std::pair<label, Vector>> periodic)
     : points_(std::move(points)),
       faces_(std::move(faces)),
       owner_(std::move(owner)),
@@ -21,6 +22,7 @@ polyMesh::polyMesh(Field<Vector> points,
       patches_(std::move(patches))
 {
     for (const label o : owner_) nCells_ = std::max(nCells_, o + 1);
+    faceImage_.assign(static_cast<std::size_t>(nFaces()), Vector::zero());
 
     cells_.resize(static_cast<std::size_t>(nCells_));
     for (label f = 0; f < nFaces(); ++f)
@@ -58,6 +60,12 @@ polyMesh::polyMesh(Field<Vector> points,
         {
             cfFatal("polyMesh: boundary face " + std::to_string(f) + " is not in any patch");
         }
+    }
+
+    // images before geometry: see the constructor comment in the header
+    for (const std::pair<label, Vector>& w : periodic)
+    {
+        applyPeriodicImage(w.first, w.second);
     }
 
     calcGeometry();
@@ -168,7 +176,11 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            est[static_cast<std::size_t>(nb)] += faceCentres_[static_cast<std::size_t>(f)];
+            // 5.401 (N2): a periodic face is not at the neighbour's own
+            // boundary; the estimate that orients the normal must see the
+            // neighbour's IMAGE, i.e. the face pulled back by the translation.
+            est[static_cast<std::size_t>(nb)]
+                += faceCentres_[static_cast<std::size_t>(f)] - faceImage_[static_cast<std::size_t>(f)];
             ++cnt[static_cast<std::size_t>(nb)];
         }
     }
@@ -195,7 +207,8 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            d = est[static_cast<std::size_t>(nb)] - est[static_cast<std::size_t>(o)];
+            d = est[static_cast<std::size_t>(nb)] + faceImage_[static_cast<std::size_t>(f)]
+                - est[static_cast<std::size_t>(o)];
         }
         else
         {
@@ -222,22 +235,34 @@ void polyMesh::calcGeometry() const
     for (label f = 0; f < nF; ++f)
     {
         const auto& verts = faces_[static_cast<std::size_t>(f)];
-        const Vector& v0 = points_[static_cast<std::size_t>(verts[0])];
+        // The tetrahedra are taken about the coordinate origin, so a
+        // translation of the ring changes both the signed volume and the first
+        // moment -- which is exactly what a periodic neighbour needs: its share
+        // of this face is the ring carried back onto its own side of the box,
+        // not the ring the owner sees. 5.401 (N2).
+        const Vector shiftN = faceImage_[static_cast<std::size_t>(f)];
+        auto fanOf = [&](const Vector& shift, scalar& fv, Vector& fm, Vector& raw)
+        {
+            fv = 0;
+            fm = Vector::zero();
+            raw = Vector::zero();
+            const Vector w0 = points_[static_cast<std::size_t>(verts[0])] - shift;
+            for (std::size_t i = 1; i + 1 < verts.size(); ++i)
+            {
+                const Vector pi = points_[verts[i]] - shift;
+                const Vector pj = points_[verts[i + 1]] - shift;
+                const Vector a = pi - w0;
+                const Vector b = pj - w0;
+                const scalar tV = dot(w0, cross(a, b)) / 6.0;
+                fv += tV;
+                fm += tV * ((w0 + pi + pj) / 4.0);
+                raw += cross(a, b);
+            }
+        };
         scalar fv = 0;
         Vector fm = Vector::zero();
-        for (std::size_t i = 1; i + 1 < verts.size(); ++i)
-        {
-            const Vector a = points_[verts[i]] - v0;
-            const Vector b = points_[verts[i + 1]] - v0;
-            const scalar tV = dot(v0, cross(a, b)) / 6.0;
-            fv += tV;
-            fm += tV * ((v0 + points_[verts[i]] + points_[verts[i + 1]]) / 4.0);
-        }
         Vector raw = Vector::zero();
-        for (std::size_t i = 1; i + 1 < verts.size(); ++i)
-        {
-            raw += cross(points_[verts[i]] - v0, points_[verts[i + 1]] - v0);
-        }
+        fanOf(Vector::zero(), fv, fm, raw);
         // fan orientation may agree or disagree with the oriented normal;
         // match sign against dot(rawNormal, Sf)
         const scalar s = dot(raw, sf_[static_cast<std::size_t>(f)]) >= 0 ? 1.0 : -1.0;
@@ -247,8 +272,21 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            cellVolumes_[static_cast<std::size_t>(nb)] -= s * fv;
-            moment[static_cast<std::size_t>(nb)] -= fm * s;
+            if (shiftN.x != 0.0 || shiftN.y != 0.0 || shiftN.z != 0.0)
+            {
+                scalar fvN = 0;
+                Vector fmN = Vector::zero();
+                Vector rawN = Vector::zero();
+                fanOf(shiftN, fvN, fmN, rawN);
+                const scalar sN = dot(rawN, sf_[static_cast<std::size_t>(f)]) >= 0 ? 1.0 : -1.0;
+                cellVolumes_[static_cast<std::size_t>(nb)] -= sN * fvN;
+                moment[static_cast<std::size_t>(nb)] -= fmN * sN;
+            }
+            else
+            {
+                cellVolumes_[static_cast<std::size_t>(nb)] -= s * fv;
+                moment[static_cast<std::size_t>(nb)] -= fm * s;
+            }
         }
     }
     for (label c = 0; c < nCells_; ++c)
@@ -272,7 +310,9 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            distVec_[static_cast<std::size_t>(f)] = cellCentres_[static_cast<std::size_t>(nb)] - cellCentres_[static_cast<std::size_t>(o)];
+            distVec_[static_cast<std::size_t>(f)] = cellCentres_[static_cast<std::size_t>(nb)]
+                + faceImage_[static_cast<std::size_t>(f)]
+                - cellCentres_[static_cast<std::size_t>(o)];
         }
         else
         {
@@ -315,6 +355,44 @@ Vector polyMesh::maxX() const
         m.z = std::max(m.z, p.z);
     }
     return m;
+}
+
+void polyMesh::applyPeriodicImage(label face, const Vector& offset)
+{
+    if (face < 0 || face >= nFaces())
+    {
+        cfFatal("polyMesh: periodic image on face " + std::to_string(face)
+                + ", the mesh has " + std::to_string(nFaces()));
+    }
+    if (face >= nInternalFaces())
+    {
+        cfFatal("polyMesh: periodic image on boundary face " + std::to_string(face)
+                + ": a periodic connection is an internal face whose neighbour"
+                  " is reached through a translation");
+    }
+    std::size_t u = static_cast<std::size_t>(face);
+    if (offset.x == 0.0 && offset.y == 0.0 && offset.z == 0.0)
+    {
+        cfFatal("polyMesh: periodic image of zero length at face "
+                + std::to_string(face));
+    }
+    if (faceImage_[u].x != 0.0 || faceImage_[u].y != 0.0 || faceImage_[u].z != 0.0)
+    {
+        cfFatal("polyMesh: face " + std::to_string(face) + " is already periodic");
+    }
+    faceImage_[u] = offset;
+    ++nPeriodic_;
+    geomCalculated_ = false;
+}
+
+void polyMesh::setPeriodicImage(label face, const Vector& offset)
+{
+    applyPeriodicImage(face, offset);
+}
+
+const Vector& polyMesh::periodicImage(label face) const
+{
+    return faceImage_[static_cast<std::size_t>(face)];
 }
 
 void polyMesh::movePoints(const Field<Vector>& newPoints)

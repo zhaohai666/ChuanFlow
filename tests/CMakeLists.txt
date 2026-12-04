@@ -4280,3 +4280,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_tuffp.py
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyTuffp/case.dict)
+
+# batch-3dnumerics (5.401, N1/N2/N3): the 3D solver's missing numerical options
+# -- a second-order time scheme, a translational periodic direction and a
+# pressure outlet with a backflow condition. The checker counts the periodic
+# mesh's faces and patches from the block definition, demands the two z-layers
+# be bit-identical and the symmetry twin reproduce the field, runs a closed
+# periodic ring against u = force * t (exact, continuity zero), refines dt on one
+# mesh to grade BDF2 at order 2 and Euler at order 1 against their own refined
+# solution and the analytic start-up series, holds a pressure outlet to its
+# pressure while the channel decides its rate, makes the same outlet swallow an
+# imposed plug when the flow reverses, and refuses eight declarations it cannot
+# honour.
+add_test(
+    NAME verify.fvm3dNumerics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fvm3d_numerics.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPeriodicChannel/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPeriodicRing/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPressureOutlet/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPressureBackflow/case.dict)
+set_tests_properties(verify.fvm3dNumerics PROPERTIES TIMEOUT 300)

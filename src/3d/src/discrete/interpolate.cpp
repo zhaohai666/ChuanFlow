@@ -40,7 +40,10 @@ Field<Vector> makeFaceSkewVectors(const polyMesh& mesh, const Field<scalar>& own
     backend::parallelFor(mesh.nInternalFaces(), [&](label f) {
         const std::size_t u = static_cast<std::size_t>(f);
         const auto& co = mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
-        const auto& cn = mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])];
+        // 5.401 (N2): a periodic face measures skewness against the
+        // neighbour's IMAGE, the copy of it that sits across this face.
+        const Vector cn = mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]
+                        + mesh.periodicImage(f);
         const scalar neighbourWeight = 1.0 - ownerWeights[u];
         skew[u] = mesh.faceCentres()[u] - (co + neighbourWeight * (cn - co));
     });

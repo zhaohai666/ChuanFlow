@@ -10,6 +10,37 @@
 namespace cf
 {
 
+namespace
+{
+
+/// 5.401 (N3): impose the declared backflow velocity on the pressure-outlet
+/// faces the flux enters through, in the cell behind them, and rebuild those
+/// faces' flux from it. The extrapolated interior value is kept wherever the
+/// flow leaves: an outlet only dictates what it feeds back, not what it takes.
+/// Returns how many faces reversed.
+int applyOutletBackflow(const polyMesh& mesh, volVectorField& U,
+                        surfaceScalarField& phi, label patch,
+                        const Vector& backflow)
+{
+    if (patch < 0 || patch >= mesh.nPatches()) return 0;
+    const polyMesh::Patch& pa
+        = mesh.patches()[static_cast<std::size_t>(patch)];
+    const Field<Vector>& sf = mesh.faceSf();
+    int reversed = 0;
+    for (label f = pa.start; f < pa.start + pa.size; ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        if (!(phi.values()[u] < 0.0)) continue;   // leaving: extrapolated
+        const label o = mesh.owner()[u];
+        U.internalField()[static_cast<std::size_t>(o)] = backflow;
+        phi.values()[u] = dot(backflow, sf[u]);
+        ++reversed;
+    }
+    return reversed;
+}
+
+} // namespace
+
 PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                                                 volVectorField& U,
                                                 volScalarField& p,
@@ -46,7 +77,34 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     fvMatrix UEqn(mesh, viewOf(U), "UEqn");
     UEqn.schemes() = schemes;
     UEqn.schemes().relaxation = 1.0;
-    fvm::ddt(UEqn, UOld, ctl.dt);
+    // 5.401 (N1): the case's own time scheme. Anything other than the two the
+    // transient step can honour is refused rather than silently downgraded --
+    // a case that asked for `steady` and gets an unsteady solve is exactly the
+    // kind of lie this kernel does not keep.
+    if (schemes.ddt == "backward")
+    {
+        // A caller that has no third level yet -- the first step of the run --
+        // arrives with a null history, and that is the start-up every
+        // second-order scheme needs, not an error. The app reports how many
+        // steps actually ran on three levels, so a caller that never carries the
+        // history cannot pass for a second-order solve.
+        if (ctl.uTimeOldOld && !(ctl.dtPrev > 0.0))
+            cfFatal("piso: schemes ddt backward was given a third time level but"
+                    " no step that separates it (dtPrev)");
+        if (ctl.uTimeOldOld && ctl.dtPrev > 0.0)
+            fvm::ddtBackward(UEqn, UOld, *ctl.uTimeOldOld, ctl.dt, ctl.dtPrev);
+        else
+            fvm::ddt(UEqn, UOld, ctl.dt); // first step: no third level exists yet
+    }
+    else if (schemes.ddt == "Euler" || schemes.ddt.empty())
+    {
+        fvm::ddt(UEqn, UOld, ctl.dt);
+    }
+    else
+    {
+        cfFatal("piso: schemes ddt '" + schemes.ddt + "' is not a transient"
+                " scheme: the time step honours Euler and backward (BDF2)");
+    }
     fvm::div(UEqn, phi.values(), schemes.div);
     if (nuEffFace) fvm::laplacianFace(UEqn, *nuEffFace, schemes.laplacian, -1);
     else fvm::laplacian(UEqn, nu, schemes.laplacian, -1);
@@ -175,6 +233,10 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         // predicted flux: momentum response, pressure not yet included
         updatePhiInternal(mesh, HbyA, phi);
         phi.correctBoundaryFlux(HbyA);
+        res.backflowFaces = std::max(res.backflowFaces,
+                                     applyOutletBackflow(mesh, U, phi,
+                                                         ctl.backflowPatch,
+                                                         ctl.backflowVelocity));
         res.predictedContinuityError = continuityError(mesh, phi);
 
         const Field<scalar> divPhi = fvc::divPhi(mesh, phi.values());
@@ -211,6 +273,13 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
 
         // consistent flux: phi = HbyA & Sf - rAUf SnGrad(p)|Sf| (pEqn.flux())
         correctFluxes(mesh, p, gradP, rAUf, schemes, phi);
+        // the closed flux is what continuity is reported on, so the backflow
+        // has to survive into it: the pressure correction may have turned an
+        // outflowing face into an inflowing one.
+        res.backflowFaces = std::max(res.backflowFaces,
+                                     applyOutletBackflow(mesh, U, phi,
+                                                         ctl.backflowPatch,
+                                                         ctl.backflowVelocity));
 
         res.correctorsUsed = corr;
         res.continuityError = continuityError(mesh, phi);

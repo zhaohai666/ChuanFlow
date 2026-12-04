@@ -48,6 +48,18 @@ static int appRun(int argc, char** argv)
     app3dturb::applyPatches(caseDict, mesh, U, p);
 
     Schemes schemes = loadSchemes(caseDict);
+    // 5.401 (N1): the second-order time scheme lives in the PISO step, which
+    // carries the two previous levels. This solver steps from one level only, so
+    // a case that asks for `backward` here is refused instead of being run at
+    // first order under a name it did not choose.
+    if (!schemes.ddt.empty() && schemes.ddt != "Euler")
+    {
+        log::error("melting: schemes ddt '", schemes.ddt,
+                   "' is not available in this solver: its transient step keeps"
+                     " one previous level, so the time derivative is first order;"
+                     " declare Euler or drop ddt");
+        std::exit(2);
+    }
     schemes.ddt = "Euler";
 
     if (!caseDict.has("energy")) cfFatal("melting: case needs an energy{} block");

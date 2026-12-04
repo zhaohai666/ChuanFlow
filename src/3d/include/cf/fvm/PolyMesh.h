@@ -25,11 +25,18 @@ public:
         label size = 0;     // number of faces
     };
 
+    // `periodic` carries (face, translation) pairs for faces whose neighbour is
+    // the owner's image across a periodic direction. It has to arrive with the
+    // topology instead of through setPeriodicImage() afterwards: the
+    // constructor computes the geometry eagerly, and a wrap face whose image is
+    // still zero gets the opposite normal, which collapses the two cells it
+    // joins onto a single point. 5.401 (N2).
     polyMesh(Field<Vector> points,
              std::vector<std::vector<label>> faces,
              Field<label> owner,
              Field<label> neighbour,
-             std::vector<Patch> patches);
+             std::vector<Patch> patches,
+             std::vector<std::pair<label, Vector>> periodic = {});
 
     label nPoints() const { return static_cast<label>(points_.size()); }
     label nCells() const { return nCells_; }
@@ -80,7 +87,26 @@ public:
     /// this method owns only the geometry.
     void movePoints(const Field<Vector>& newPoints);
 
+    // ------------------------------------------------------------------
+    // Translational periodicity (5.401, N2). A face carrying a non-zero image
+    // offset is an ordinary internal face whose NEIGHBOUR cell is reached
+    // through a translation: the cell stored as `neighbour` lives on the other
+    // side of the periodic pair, and its IMAGE at `centre + offset` is the one
+    // adjacent to this face. Every geometric quantity that involves the
+    // neighbour is therefore evaluated at the image -- the owner->neighbour
+    // distance and its inverse, the neighbour's share of the divergence-theorem
+    // volume and first moment, the face-centre estimate that orients the
+    // normal, and the skewness correction the Laplacian and the interpolator
+    // build. A mesh with no flagged face runs through the same code with a
+    // zero vector added, so every existing case is bit-for-bit unchanged.
+    // ------------------------------------------------------------------
+    void setPeriodicImage(label face, const Vector& offset);
+    const Vector& periodicImage(label face) const;
+    label nPeriodicFaces() const { return nPeriodic_; }
+
 private:
+    // validation + bookkeeping shared by the constructor and the setter
+    void applyPeriodicImage(label face, const Vector& offset);
     void calcGeometry() const;
 
     Field<Vector> points_;
@@ -91,6 +117,8 @@ private:
     label nCells_ = 0;
     std::vector<std::vector<label>> cells_;
     Field<label> facePatchMap_;
+    Field<Vector> faceImage_;
+    label nPeriodic_ = 0;
 
     mutable bool geomCalculated_ = false;
     mutable Field<scalar> cellVolumes_;

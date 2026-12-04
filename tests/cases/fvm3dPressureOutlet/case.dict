@@ -1,0 +1,64 @@
+// 5.401 (N3): a pressure outlet on the end of a channel. The right face is
+// `type pressureOutlet` with `p 0`: it holds the pressure level and says
+// nothing about the velocity, which the interior solve extrapolates to it.
+//
+// Everything else is the start-up channel, coarse enough (8 cells across,
+// nu*dt/dy^2 = 0.32) that 600 steps reach the steady state, so the case has an
+// answer that is known in closed form rather than only to itself:
+//
+//   u(y) = force/(2 nu) * ( y (H - y) + (dy/2)^2 )      (cell-centred walls)
+//   uMax over cell centres = force*H^2/(8 nu) = 0.050000000  (the half-cell
+//     shift of the wall and the half-cell offset of the centre cancel exactly),
+//   flow = sum u dy dz = 6.875000000e-4
+//
+// The three numbers the run must print are the three properties a pressure
+// outlet is defined by: the level is the one it was given, the rate is the one
+// the body force and the walls produce -- NOT one the boundary chose -- and the
+// face never ingests fluid, so no backflow is applied and the closed flux
+// stays divergence-free to machine precision.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (10 8 1);
+
+    xmin  { name left;   type symmetry; }
+    xmax  { name right;  type pressureOutlet; }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    // no p reference anywhere else: the outlet level is the anchor
+    left  { UType zeroGradient; pType zeroGradient; }
+    right { p 0; }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.02;
+    endTime     12;      // three diffusion times: steady to 1e-9
+    correctors  2;
+    continuityTol 1e-8;
+    reportEvery 200;
+    force       (0.1 0 0);
+}
+
+output
+{
+}

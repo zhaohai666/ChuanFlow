@@ -259,22 +259,65 @@ test('10 依次加 9 类设备 → 字典各出现对应键（T2-07..15）', asy
   if (!await begin(t)) return;
   await selectTreeRow('pipe', 'P1');
   assert.match(await text('#propPanel h3'), /管段 P1/);
+  // addPumpBtn seeds the head from the network instead of stamping 25 m: a
+  // blind 25 m is a 2 bar machine on the 0.1 bar sample network, where no
+  // positive-pressure solution exists. Default A 30000 / B 20000 -> spread
+  // 10000 Pa -> round(0.5 * 10000 / (850 * 9.81), 2) = 0.6 m.
   const steps = [
     ['addValveBtn', /\bvalve 20;/],
-    ['addPumpBtn', /pumpHead 25;/],
-    ['addGasLiftBtn', /liftDomePressure 16000000;/],
+    ['addPumpBtn', /pumpHead 0\.6; pumpRate 0\.0003;/],
     ['addRodPumpBtn', /rodPlungerDiameter 0\.038;/],
     ['addJetPumpBtn', /jetPumps[\s\S]*nozzleArea/],
     ['addPcpBtn', /pcpPumps[\s\S]*cavityVolume/],
     ['addPlungerGasLiftBtn', /plungerGasLifts[\s\S]*gasVolumePerCycle/],
     ['addSeparatorBtn', /separators[\s\S]*feedRate/],
-    ['addCompressorBtn', /pressureRatio 2;/],
   ];
   for (const [btn, re] of steps) {
     await clickId(btn);
     const dict = await caseText();
     assert.match(dict, re, `${btn} 后字典应出现对应设备键`);
   }
+  // The separator row carries a blackoil flash fill, so from here on the
+  // network IS tabulated: the compressor's up-front gate no longer applies and
+  // the writer must run (10b grades the refusal on a clean constant-property
+  // network, and the same writer once a marched fluid exists).
+  await clickId('addCompressorBtn');
+  assert.match(await caseText(), /pressureRatio 2;/,
+    '声明黑油后压缩机应可写入');
+});
+
+test('10b 常物性网络的设备前置门：气举阀 / 压缩机先拒后可写（T2-09 / T2-15）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('pipe', 'P1');
+  const base = await caseText();
+  for (const [btn, msg, key] of [
+    ['addGasLiftBtn', /气举阀需要可输运气体的流体/, 'liftDomePressure'],
+    ['addCompressorBtn', /压缩机需要黑油\/PVT 物性与温度/, 'pressureRatio'],
+  ]) {
+    await clickId(btn);
+    assert.match(await text('#status'), msg, `${btn} 应给前置拒绝`);
+    assert.ok(!(await caseText()).includes(key),
+      `${btn} 被拒时不得往字典写 ${key}`);
+  }
+  // a tabulated fluid opens both gates
+  const bo = base.replace('fluid { rho 850; mu 0.1; }',
+    'fluid { blackoil { gasGravity 0.75; oilDensity 850; gor 180; ' +
+    'waterCut 0.05; temperature 340; } }');
+  assert.ok(bo !== base, '默认字典里找不到流体行');
+  await ev(`(() => {
+    const el = document.getElementById('caseText');
+    el.value = ${js(bo)};
+    document.getElementById('applyDictBtn').click();
+  })()`);
+  await waitFor(`/字典已应用到模型|校验失败/.test(document.getElementById('status').textContent)`);
+  assert.match(await text('#status'), /字典已应用到模型/);
+  await selectTreeRow('pipe', 'P1');
+  await clickId('addGasLiftBtn');
+  assert.match(await caseText(), /liftDomePressure 16000000;/,
+    '黑油网络下气举阀应可写入');
+  await clickId('addCompressorBtn');
+  assert.match(await caseText(), /pressureRatio 2;/,
+    '黑油网络下压缩机应可写入');
 });
 
 test('11 移除设备 → 设备键整块消失、几何键仍在（T2-16）', async (t) => {

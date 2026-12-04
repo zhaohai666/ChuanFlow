@@ -88,12 +88,33 @@ test('K1 稳态真内核：默认三节点跑通，节点/管结果与曲线是�
   // 真内核收敛行（iterations=2 residual~1e-15），mock 数据是 iterations=5。
   assert.match(status, /稳态完成：iterations=\d+ residual=\S+ \(converged\)/);
   assert.ok(!/iterations=5/.test(status), '不得是 A 级 mock 的假输出');
-  // 真值锚点：GUI 默认模型（P1/P2 带 yieldStress 3.0 的 Bingham 管）解出
-  // 自由节点 E p 33978.9…、iterations=19（A 级 mock 假值是 25000 / 迭代 5）。
+  // 真值锚点不写死数值：默认网络是两根牛顿层流管（app.js 的默认管 yieldStress
+  // 为 0，editor.js 只在 >0 时才落键），改一次内核闭合式就要重抄一遍数字。这里
+  // 锚的是**解必须满足的关系**——它们只有真跑过内核才成立，A 级 mock 一次性全灭：
+  //   ① 自由节点压力严格落在两端之间，且不等于 mock 常量 25000；
+  //   ② 两条压降与三个节点压构成闭合回路（pA − pE = dpP1、pE − pB = dpP2）；
+  //   ③ 节点 E 的质量平衡 Q_P2 − Q_P1 = 注入流量 1e-6（源在 E）；
+  //   ④ 残差 < 1e-10（mock 报的是 iterations=5 的假收敛行）。
   const log = await text('#logPanel');
-  assert.match(log, /node E p 33978/);
-  assert.match(log, /pipe P2 Q 1e-06/);
-  assert.match(status, /iterations=19/);
+  const num = (re) => {
+    const m = log.match(re);
+    if (!m) throw new Error('内核日志缺少 ' + re);
+    return Number(m[1]);
+  };
+  const pA = num(/node A p ([\d.eE+-]+)/);
+  const pB = num(/node B p ([\d.eE+-]+)/);
+  const pE = num(/node E p ([\d.eE+-]+)/);
+  const q1 = num(/pipe P1 Q ([\d.eE+-]+)/);
+  const q2 = num(/pipe P2 Q ([\d.eE+-]+)/);
+  const dp1 = num(/pipe P1 [^\[]*? dp ([\d.eE+-]+)/);
+  const dp2 = num(/pipe P2 [^\[]*? dp ([\d.eE+-]+)/);
+  assert.ok(pB < pE && pE < pA, `自由节点压力不在两端之间: ${pE}`);
+  assert.notEqual(pE, 25000, '等于 A 级 mock 的假节点压力');
+  assert.ok(Math.abs((pA - pE) - dp1) < 1e-6 * pA, `P1 压降与节点压不闭合: ${pA - pE} vs ${dp1}`);
+  assert.ok(Math.abs((pE - pB) - dp2) < 1e-6 * pA, `P2 压降与节点压不闭合: ${pE - pB} vs ${dp2}`);
+  assert.ok(Math.abs((q2 - q1) - 1e-6) < 1e-12, `节点 E 质量不守恒: ${q2} − ${q1} ≠ 1e-6`);
+  const res = Number((status.match(/residual=([\d.eE+-]+)/) || [])[1]);
+  assert.ok(Number.isFinite(res) && res < 1e-10, `残差不是真收敛量: ${status}`);
   // 结果进了模型：节点/管柱状图按真值重绘（3 节点 + 2 管的条形都在）。
   const bars = await ev(`({
     node: document.querySelectorAll('#nodeChart svg rect').length,

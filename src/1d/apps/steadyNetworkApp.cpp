@@ -1142,11 +1142,59 @@ int main(int argc, char** argv)
 
         log::info("network: ", net.nNodes(), " nodes, ", net.pipes.size(), " pipes");
 
-        const SteadyNetworkResult res = solveSteadyNetwork(net, ctl);
+        // 5.400 (G6f): with the coupling block the steady answer is a fixed
+        // point of the pressure and temperature fields; without it the solve is
+        // the one every existing case ran.
+        SteadyThermalCoupledReport coupleRep;
+        SteadyNetworkResult res;
+        if (net.thermalCoupling.on)
+        {
+            coupleRep = solveSteadyNetworkCoupledThermal(net, ctl);
+            res = coupleRep.hydraulic;
+        }
+        else
+        {
+            res = solveSteadyNetwork(net, ctl);
+        }
 
         for (std::size_t i = 0; i < net.nNodes(); ++i)
         {
             log::info("node ", net.nodeNames[i], " p ", num(res.nodePressure[i]));
+        }
+        if (net.thermalCoupling.on)
+        {
+            static const char* originName[] = {"datum", "mixed", "unfed"};
+            log::info("thermalCoupling sweeps ", coupleRep.sweeps,
+                      " maxMove ", num17(coupleRep.maxMoveK),
+                      " tolerance ", num17(net.thermalCoupling.tolerance),
+                      " relax ", num17(net.thermalCoupling.underRelaxation),
+                      " converged ", coupleRep.converged ? "yes" : "no",
+                      " dpMoved ", coupleRep.dpMoved ? "yes" : "no",
+                      " referenceCp ", num17(coupleRep.referenceHeatCapacity));
+            for (std::size_t i = 0; i < net.nNodes(); ++i)
+                log::info("thermalNode ", net.nodeNames[i], " T ",
+                          num17(coupleRep.nodeTemperature[i]), " origin ",
+                          originName[coupleRep.nodeOrigin[i] < 0 || coupleRep.nodeOrigin[i] > 2
+                                        ? 0 : coupleRep.nodeOrigin[i]]);
+            for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                log::info("thermalEnd ", net.pipes[k].name, " Tin ",
+                          num17(coupleRep.pipeInlet[k]), " Tout ",
+                          num17(coupleRep.pipeOutlet[k]), " mdot ",
+                          num17(coupleRep.pipeMassRate[k]), " cp ",
+                          num17(coupleRep.pipeHeatCapacity[k]));
+            // 5.400: the one-temperature twin the coupling is measured against,
+            // printed from the same run so the price of the coupling is a read
+            // number and not a second solve the checker has to trust. Printed
+            // through the same formatter as the `node`/`pipe` lines, so a checker
+            // can demand token equality with a run that has no thermalCoupling
+            // block at all -- the twin must be that solve, not an approximation
+            // of it.
+            for (std::size_t i = 0; i < net.nNodes(); ++i)
+                log::info("thermalPassive node ", net.nodeNames[i], " p ",
+                          num(coupleRep.passiveNodePressure[i]));
+            for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                log::info("thermalPassive pipe ", net.pipes[k].name, " Q ",
+                          num(coupleRep.passivePipeFlow[k]));
         }
         std::vector<std::string> slugRiskPipes; // pipes with a SLUG-START dip
         bool anySlugDeclared = false;

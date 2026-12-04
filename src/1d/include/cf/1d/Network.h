@@ -262,6 +262,15 @@ struct NetworkPipe
     // needed by the wall term through m c_p dT/ds = U (T_wall - T). All
     // zero is the undeclared isothermal march, bit for bit.
     double jouleThomson = 0;
+    // 5.400 (G6f): the two END temperatures the network-level thermal coupling
+    // hands this pipe. Zero on every uncoupled case, where the march keeps
+    // pricing its inlet state from the single declared stream temperature
+    // (`PvtFluid::temperature` / `BlackOilFluid::temperature`), bit for bit.
+    // When either end carries a temperature the march reads the temperature of
+    // the end the flow actually ENTERS, so a downstream pipe starts from what
+    // its upstream neighbours delivered instead of from the feed datum.
+    double thermalFromTemperature = 0;
+    double thermalToTemperature = 0;
     /// 5.189: `jouleThomson eos` / `jouleThomson eosSrk` - the coefficient is
     /// the fluid's own EOS value at each segment's state instead of the
     /// constant above. Needs a compositional fluid; the parser refuses it
@@ -1009,12 +1018,59 @@ struct NodeAnalyses
 /// core): unknowns are node pressures, each pipe carries a flow-rate/pressure
 /// drop relation with Darcy-Weisbach friction (Churchill all-regime friction
 /// factor) plus the gravity head. Solved by damped Newton.
+/// 5.400 (G6f): the steady pressure-temperature COUPLING control. Off by
+/// default, and off means the 5.144 passive march exactly as it was: one
+/// stream temperature, no node energy balance, every existing number bit for
+/// bit.
+///
+/// With `on`, the steady solve stops being hydraulic-then-thermal and becomes
+/// a fixed point of the two fields, which is what a steady network thermal
+/// model means (the PIPESIM-style pressure-temperature iteration):
+///
+///   1. solve the node-pressure Newton, pricing every pipe's fluid state at
+///      the temperature of the node its flow ENTERS (so rho/mu move with the
+///      temperature field, and dp moves with rho/mu);
+///   2. march each pipe's temperature along its own solved profile with the
+///      5.144/5.188/5.299 law it already carries (JT + wall relaxation +
+///      exchanger duty), from that end temperature;
+///   3. close an energy balance at every free node - the stream-weighted
+///      mixture of the temperatures arriving there;
+///   4. repeat until the biggest node-temperature move of a sweep is under
+///      `tolerance`, or `maxSweeps` sweeps have run.
+///
+/// The Newton itself is untouched, so the hydraulic Jacobian (and 5.231's
+/// fabricated-slope rule, and the 5.194 within-pipe feedback) keeps working
+/// inside each sweep; the coupling is one loop around it. `underRelaxation`
+/// blends the new temperature field into the old one (1 = pure Picard) for
+/// strongly-coupled cases where the raw sweep oscillates.
+struct SteadyThermalCoupling
+{
+    bool on = false;
+    int maxSweeps = 50;
+    double tolerance = 1e-8;     // K, max node-temperature move per sweep
+    double underRelaxation = 1.0;
+    // The node energy balance weights each arriving stream by mass rate x
+    // c_p. A pipe that declares no `thermal{ heatCapacity }` has no c_p of its
+    // own to book with; `referenceHeatCapacity` is the declared network value
+    // it then mixes at. Zero (the default) with such a pipe arriving at a node
+    // is a refusal, not a silent 1.
+    double referenceHeatCapacity = 0;
+};
+
 class OneDNetwork
 {
 public:
     std::vector<std::string> nodeNames;
     std::vector<double> nodePressureFixed; // NaN for unknown (free) nodes
     std::vector<double> nodeExternalRate;  // m3/s injected at the node
+    // 5.400 (G6f): the thermal side of the same two vectors. NaN = the node's
+    // temperature is an UNKNOWN the energy balance solves by mixing; a value =
+    // a DIRICHLET datum (a heater, a manifold held at temperature, the feed).
+    // Empty or all-NaN is the uncoupled case: nothing here is read unless
+    // `thermalCoupling.on`, so every existing number is bit for bit.
+    std::vector<double> nodeTemperatureFixed;
+    // 5.400 (G6f): the pressure-temperature coupling control. Off by default.
+    SteadyThermalCoupling thermalCoupling;
     NodeAnalyses analyses; // 5.284-5.289 opt-in; all off by default
     FluidProperties fluid;
     std::vector<NetworkPipe> pipes;
@@ -1061,6 +1117,13 @@ struct SteadyControls
     int maxIter = 100;
     double tol = 1e-9;   // relative to total injected rate
     double relax = 1.0;  // Newton damping
+    // 5.400 (G6f): a starting pressure field for the Newton, indexed by node
+    // (a NaN entry, or an empty vector, is the mean of the fixed-pressure
+    // nodes -- what every case has always started from). The coupled thermal
+    // sweep hands the previous sweep's answer in, because the second sweep of
+    // a thermal fixed point starts within a few pascal of where it will land
+    // and re-climbing from the datum would price a full Newton per sweep.
+    std::vector<double> pressureSeed;
 };
 
 /// The published laminar-turbulent transition locus of a yielded pipe. Wilson &
@@ -1353,6 +1416,13 @@ struct PipeFlowResult
     bool marchTemperatureFeedback = false;
     double marchEntryDensity = 0; // kg/m3 at (pUp, T_in)
     double marchMassRate = 0;     // kg/s, the march's conserved quantity
+    // 5.400 (G6f): the temperature the march actually ENTERED at. 0 on every
+    // uncoupled case (where it would duplicate the single stream datum); a
+    // coupled case sets it from the node field, and it is the number the
+    // entry density, the wall relaxation and the EOS coefficient were priced
+    // at -- so the node energy balance a checker closes reads the same state
+    // the pipe did.
+    double marchInletTemperature = 0;
 };
 
 struct SteadyNetworkResult
@@ -1363,6 +1433,22 @@ struct SteadyNetworkResult
     double residual = 0;      // max |node residual| in m3/s
     double relativeResidual = 0;
     bool converged = false;
+    // 5.400 (G6f): the coupled thermal state. Empty / zeros on every uncoupled
+    // case, so an existing caller cannot observe these fields.
+    std::vector<double> nodeTemperature; // K, one per node (fixed nodes echo
+                                        // their datum; a free node that
+                                        // received no flow keeps the seed)
+    int thermalSweeps = 0;    // pressure-temperature sweeps run
+    double thermalMove = 0;   // K, biggest node move in the LAST sweep
+    bool thermalConverged = false;
+    std::vector<double> pipeInletTemperature; // K, the end temperature a
+                                             // coupled sweep priced the march
+                                             // at, indexed like pipeFlows
+    // 5.400 (G6f): the pipe's marched outlet temperature, published on a
+    // coupled sweep (the same number `temperature` carries when the pipe
+    // carries thermal physics; on a bare pipe it is the inlet, so the node
+    // balance a checker closes has both ends of every stream in one place).
+    std::vector<double> pipeOutletTemperature;
 };
 
 /// Churchill (1977) explicit all-regime friction factor. Re must be > 0;
@@ -1406,6 +1492,49 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
 
 SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                                        const SteadyControls& ctl);
+
+/// 5.400 (G6f): the steady PRESSURE-TEMPERATURE solve. One call runs the
+/// sweeps documented on `SteadyThermalCoupling` around `solveSteadyNetwork`,
+/// handing each pipe the temperature of the node its flow enters and closing
+/// a stream-weighted energy balance at every free node. The returned result is
+/// the hydraulic state of the LAST sweep together with the node field that
+/// sweep implies, so a checker can close the same balance from the printed
+/// numbers without knowing how many sweeps it took.
+///
+/// A network whose fluid cannot price density or viscosity at temperature (a
+/// single-temperature table, the isothermal black-oil layer, constant
+/// properties) still gets the full node field -- the temperature PROPAGATES
+/// and MIXES, it simply cannot move dp. `dpMoved` says which of the two the
+/// case actually delivered, so the report never claims a coupling the fluid
+/// model could not express.
+struct SteadyThermalCoupledReport
+{
+    SteadyNetworkResult hydraulic;
+    int sweeps = 0;
+    double maxMoveK = 0;      // biggest node-temperature move of the last sweep
+    bool converged = false;
+    bool dpMoved = false;     // the last sweep's answer differs from the
+                              // single-datum march's answer
+    // 5.400: the twin the coupling was measured against -- the same network
+    // solved with one stream temperature and no node field. Printed so a
+    // checker can grade the size of the coupling from one run, and can prove
+    // this twin is exactly what a case without the block solves to.
+    std::vector<double> passiveNodePressure;
+    std::vector<double> passivePipeFlow;
+    std::vector<double> nodeTemperature;
+    std::vector<int> nodeOrigin; // 0 datum, 1 mixed, 2 seed (no flow arrived)
+    std::vector<double> pipeInlet;   // K, per pipe
+    std::vector<double> pipeOutlet;  // K, per pipe
+    std::vector<double> pipeMassRate;
+    std::vector<double> pipeHeatCapacity;  // the value the balance used: the
+                                           // pipe's own cp, or the block's
+                                           // reference when the pipe has none // kg/s, per pipe, signed from -> to
+    double referenceHeatCapacity = 0;
+    int refusals = 0;
+};
+SteadyThermalCoupledReport
+solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
+                                 const SteadyControls& ctl);
 
 /// Beggs-Brill pipe law Q(dpTotal) with absolute end pressures (the black-oil
 /// PVT needs the pressure level, not just the difference): flow runs from the

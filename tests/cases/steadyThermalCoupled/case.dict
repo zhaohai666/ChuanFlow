@@ -1,0 +1,92 @@
+// 5.400 (G6f): the steady network solved as a FIXED POINT of pressure and
+// temperature -- the Pipesim-shaped thermal-hydraulic iteration, rather than
+// the 5.144 march that priced every pipe from one declared stream temperature
+// and never let the result touch dp.
+//
+//   S1 (3.0 MPa, 370 K) --HOT--> M --LINE(1500 m)--> D (1.0 MPa)
+//   S2 (2.2 MPa, 290 K) --COLD-> M --BARE(400 m) --> E (1.0 MPa)
+//
+// M is the whole point. It is a free node in both fields: its pressure comes
+// from the rate balance, its temperature from the enthalpy the two arriving
+// streams carry, weighted by m c_p. LINE then ENTERS at that mixed temperature
+// -- not at the feed's 330 K -- and because the fluid is a live flash whose
+// density and viscosity read a temperature, the temperature it enters at moves
+// LINE's own dp, which moves the split between LINE and BARE, which moves the
+// mixing weights, which moves the temperature. The sweep loop closes that
+// circle instead of pretending it is one-way.
+//
+// BARE carries no thermal physics at all (no wall, no Joule-Thomson), so it
+// transports its inlet temperature unchanged: T(E) == T(M) exactly, a
+// closed-form anchor the checker can read off two printed numbers. It also
+// declares no c_p, so its stream mixes at the block's referenceHeatCapacity --
+// and the same case without that reference is a refusal, not a silent 1.
+
+fluid
+{
+    pvt
+    {
+        pressure ( 0.5e6 1.0e6 2.0e6 3.0e6 4.0e6 );
+        temperature 330.0;
+
+        compositional
+        {
+            composition { methane 0.95; ethane 0.05; }
+            temperature 330.0;
+            liveFlash true;
+        }
+    }
+}
+
+thermalCoupling
+{
+    maxSweeps 120;
+    tolerance 1e-7;
+    referenceHeatCapacity 2400;
+}
+
+nodes
+{
+    S1 { pressure 3.0e6; temperature 370.0; }
+    S2 { pressure 2.2e6; temperature 290.0; }
+    M  { }
+    D  { pressure 1.0e6; }
+    E  { pressure 1.0e6; }
+}
+
+pipes
+{
+    HOT
+    {
+        from S1; to M;
+        length 600; diameter 0.05; roughness 1.0e-5; elevation 0;
+        wallHeatTransfer 3; wallTemperature 270; heatCapacity 2400;
+        jouleThomson 5.0e-7;
+        temperatureFeedback true;
+    }
+
+    COLD
+    {
+        from S2; to M;
+        length 600; diameter 0.05; roughness 1.0e-5; elevation 0;
+        wallHeatTransfer 3; wallTemperature 270; heatCapacity 2400;
+        jouleThomson 5.0e-7;
+        temperatureFeedback true;
+    }
+
+    LINE
+    {
+        from M; to D;
+        length 1500; diameter 0.05; roughness 1.0e-5; elevation 0;
+        wallHeatTransfer 3; wallTemperature 270; heatCapacity 2400;
+        jouleThomson 5.0e-7;
+        temperatureFeedback true;
+    }
+
+    BARE
+    {
+        from M; to E;
+        length 400; diameter 0.05; roughness 1.0e-5; elevation 0;
+    }
+}
+
+solve { maxIter 100; tol 1e-11; }

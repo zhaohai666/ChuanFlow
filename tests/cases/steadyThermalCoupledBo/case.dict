@@ -1,0 +1,47 @@
+# 5.400 (G6f): the coupled steady thermal sweep on the black-oil layer.
+#
+# The same node-mixing rule as tests/cases/steadyThermalCoupled, priced on the
+# cheap isothermal black-oil closure. Two streams at different temperatures
+# meet at a free node MIX and the energy balance decides its temperature; the
+# black-oil layer cannot read a temperature back into its correlations, so the
+# report must say dpMoved no and the hydraulic answer must be the uncoupled
+# answer to the last digit. That pair - a non-trivial temperature field on a
+# bit-identical pressure field - is what the switch is not allowed to fake.
+fluid { blackoil {
+    gasGravity 0.75;
+    oilDensity 850.0;
+    gor 100.0;
+    waterCut 0.3;
+    waterDensity 1000.0;
+    temperature 320.0;
+} }
+nodes {
+    HOT  { pressure 6.0e5; temperature 380.0; }
+    COLD { pressure 5.0e5; temperature 300.0; }
+    MIX  {};
+    TANK { pressure 1.0e5; }
+}
+pipes {
+    H {
+        from HOT; to MIX; length 600.0; diameter 0.075; roughness 5.0e-5;
+        heatCapacity 2400; wallHeatTransfer 4; wallTemperature 270;
+        jouleThomson 2.0e-7;
+    }
+    C {
+        from COLD; to MIX; length 600.0; diameter 0.075; roughness 5.0e-5;
+        heatCapacity 2000; wallHeatTransfer 4; wallTemperature 270;
+        jouleThomson 2.0e-7;
+    }
+    # L carries no thermal physics of its own: the stream crossing it must
+    # arrive at TANK exactly as it left MIX, and its cp comes from the block.
+    L {
+        from MIX; to TANK; length 1200.0; diameter 0.075; roughness 5.0e-5;
+    }
+}
+thermalCoupling
+{
+    maxSweeps 120;
+    tolerance 1e-9;
+    referenceHeatCapacity 2400;
+}
+solve { maxIter 200; tol 1e-13; }

@@ -1185,6 +1185,9 @@ label OneDNetwork::addNode(const std::string& name)
     nodeNames.push_back(name);
     nodePressureFixed.push_back(std::numeric_limits<double>::quiet_NaN());
     nodeExternalRate.push_back(0.0);
+    // 5.400 (G6f): NaN = the node's temperature is solved by the energy
+    // balance; a value is a Dirichlet datum. Read only under thermalCoupling.
+    nodeTemperatureFixed.push_back(std::numeric_limits<double>::quiet_NaN());
     return static_cast<label>(nodeNames.size()) - 1;
 }
 
@@ -1883,10 +1886,20 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
     if (nFixed == 0 && nFree > 0)
         cfFatal("steadyNetwork: no fixed-pressure node (no reference)");
     const double pInit = nFixed ? pSum / static_cast<double>(nFixed) : 0.0;
+    // 5.400 (G6f): an offered starting field wins for the free nodes; `pInit`
+    // itself stays the mean of the fixed pressures, so the residual scaling and
+    // every published iteration count of an unseeded case are untouched.
+    const bool seeded = ctl.pressureSeed.size() == n;
     for (std::size_t i = 0; i < n; ++i)
     {
-        res.nodePressure[i] = std::isnan(net.nodePressureFixed[i])
-                                  ? pInit : net.nodePressureFixed[i];
+        if (!std::isnan(net.nodePressureFixed[i]))
+        {
+            res.nodePressure[i] = net.nodePressureFixed[i];
+            continue;
+        }
+        const double s = seeded ? ctl.pressureSeed[i]
+                                : std::numeric_limits<double>::quiet_NaN();
+        res.nodePressure[i] = (!std::isnan(s) && s > 0.0) ? s : pInit;
     }
 
     // total injected rate = residual normalisation scale. A flow-control
@@ -2637,6 +2650,197 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
     return res;
 }
 
+// 5.400 (G6f): the steady pressure-temperature solve, one loop around the
+// hydraulic Newton above. Nothing here is reachable unless the case turned
+// `thermalCoupling{}` on, so `solveSteadyNetwork` keeps answering every
+// existing case exactly as it did.
+//
+// One sweep:
+//   * each pipe is handed the temperature of BOTH its ends, and marches from
+//     the one its flow enters (see the pvt / black-oil march, where the pair
+//     replaces the single stream datum);
+//   * the hydraulic Newton then prices rho/mu at that entered state wherever
+//     the fluid can read a temperature at all -- the 5.194 switch on a live
+//     PVT fluid. A fluid that cannot (a one-temperature table, the isothermal
+//     black-oil layer, constant properties) still propagates and mixes its
+//     temperature field; it simply cannot move dp, and `dpMoved` says so
+//     instead of the report implying otherwise;
+//   * every free node closes a stream-weighted energy balance over the streams
+//     arriving there: T = sum(m_i cp_i T_i) / sum(m_i cp_i). Fixed-temperature
+//     nodes are Dirichlet (a heater, a manifold on temperature control).
+// Sweeps repeat until the biggest node move is under tolerance.
+SteadyThermalCoupledReport
+solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
+                                 const SteadyControls& ctl)
+{
+    const SteadyThermalCoupling& tc = net.thermalCoupling;
+    const std::size_t n = net.nNodes();
+    const std::size_t np = net.pipes.size();
+    SteadyThermalCoupledReport rep;
+    rep.nodeTemperature.assign(n, 0.0);
+    rep.nodeOrigin.assign(n, 2);
+    rep.pipeInlet.assign(np, 0.0);
+    rep.pipeOutlet.assign(np, 0.0);
+    rep.pipeMassRate.assign(np, 0.0);
+    rep.pipeHeatCapacity.assign(np, 0.0);
+    rep.referenceHeatCapacity = tc.referenceHeatCapacity;
+
+    if (!(tc.maxSweeps >= 1))
+        cfFatal("steadyNetwork: thermalCoupling maxSweeps must be at least 1");
+    if (!(tc.tolerance > 0.0))
+        cfFatal("steadyNetwork: thermalCoupling tolerance is a kelvin move: "
+                "give a positive number, not a ceiling of zero");
+    if (!(tc.underRelaxation > 0.0 && tc.underRelaxation <= 1.0))
+        cfFatal("steadyNetwork: thermalCoupling underRelaxation outside "
+                "(0, 1]: it is a blend factor, not a step size");
+    for (const NetworkPipe& pipe : net.pipes)
+    {
+        if (!pipe.separatorOn) continue;
+        cfFatal("steadyNetwork: thermalCoupling with separator row '" + pipe.name
+                + "': a separator splits the enthalpy between its outlets, "
+                  "which is not the node mixing rule this increment closes");
+    }
+
+    // The node field's datum: a declared node temperature wins; a network
+    // without one starts at the stream temperature the march already carried,
+    // so an all-uncoupled-looking case seeds where the passive march priced.
+    const double datum = net.hasBlackOil ? net.blackOil.temperature
+                        : net.hasPvtFluid ? net.pvtFluid.temperature : 0.0;
+    std::vector<char> nodeFixed(static_cast<std::size_t>(n), 0);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const bool has = i < net.nodeTemperatureFixed.size()
+            && !std::isnan(net.nodeTemperatureFixed[i]);
+        nodeFixed[i] = has ? 1 : 0;
+        rep.nodeTemperature[i] = has ? net.nodeTemperatureFixed[i] : datum;
+        rep.nodeOrigin[i] = has ? 0 : 2;
+    }
+    // The single-datum hydraulic answer, for the `dpMoved` statement: the same
+    // network solved with no end temperatures at all.
+    const SteadyNetworkResult passive = solveSteadyNetwork(net, ctl);
+    rep.passiveNodePressure = passive.nodePressure;
+    rep.passivePipeFlow.resize(np);
+    for (std::size_t k = 0; k < np; ++k)
+        rep.passivePipeFlow[k] = passive.pipeFlows[k].flowRate;
+
+    // 5.400: the sweep's Newton starts where the last sweep landed. The first
+    // sweep still climbs from the case's own datum, so an uncoupled case --
+    // which never reaches this function -- keeps its published iteration count.
+    SteadyControls seeded = ctl;
+    for (int sweep = 1; sweep <= tc.maxSweeps; ++sweep)
+    {
+        OneDNetwork work = net;
+        for (NetworkPipe& pipe : work.pipes)
+        {
+            pipe.thermalFromTemperature
+                = rep.nodeTemperature[static_cast<std::size_t>(pipe.from)];
+            pipe.thermalToTemperature
+                = rep.nodeTemperature[static_cast<std::size_t>(pipe.to)];
+        }
+        SteadyNetworkResult res = solveSteadyNetwork(work, seeded);
+        seeded.pressureSeed = res.nodePressure;
+
+        // Close the energy balance on the state this sweep produced.
+        std::vector<double> acc(static_cast<std::size_t>(n), 0.0);
+        std::vector<double> wgt(static_cast<std::size_t>(n), 0.0);
+        std::vector<char> cpMissing(static_cast<std::size_t>(n), 0);
+        for (std::size_t k = 0; k < np; ++k)
+        {
+            const NetworkPipe& pipe = net.pipes[k];
+            const PipeFlowResult& fr = res.pipeFlows[k];
+            const bool forward = fr.flowRate >= 0.0;
+            const label iUp = forward ? pipe.from : pipe.to;
+            const label iDn = forward ? pipe.to : pipe.from;
+            const double pDn = res.nodePressure[static_cast<std::size_t>(iDn)];
+            const double tIn = rep.nodeTemperature[static_cast<std::size_t>(iUp)];
+            // The march's own outlet temperature; 0 means the pipe carries no
+            // thermal physics, and a stream that pays no heat arrives as it
+            // left -- the identity, not a substitution.
+            const double tOut = fr.temperature > 0.0 ? fr.temperature : tIn;
+            // Mass rate the stream ARRIVES at the downstream node with, from the
+            // state it was priced at there: the black-oil march publishes its own
+            // mass rate, a live flash is re-priced at (pDown, Tout) because that is
+            // the parcel that actually enters the balance (pricing it at the line's
+            // inlet would credit a stream that cooled 60 K along the way with the
+            // density it had 60 K earlier, and the node mass sum would not close),
+            // a constant-property line is rho * Q by definition the same at both ends.
+            double mdot = 0.0;
+            const double q = std::abs(fr.flowRate);
+            if (net.hasBlackOil) mdot = std::abs(fr.massRate);
+            else if (net.hasPvtFluid)
+            {
+                double rho = 0.0, mu = 0.0, sg = 0.0;
+                net.pvtFluid.evaluateAt(pDn, rho, mu, sg, tOut);
+                mdot = rho * q;
+            }
+            else mdot = net.fluid.rho * q;
+            const double cp = pipe.heatCapacity > 0.0 ? pipe.heatCapacity
+                                                      : tc.referenceHeatCapacity;
+            rep.pipeHeatCapacity[k] = cp;
+            rep.pipeInlet[k] = tIn;
+            rep.pipeOutlet[k] = tOut;
+            rep.pipeMassRate[k] = forward ? mdot : -mdot;
+            if (!(mdot > 0.0)) continue; // a dead line carries no enthalpy
+            if (!(cp > 0.0))
+            {
+                cpMissing[static_cast<std::size_t>(iDn)] = 1;
+                continue;
+            }
+            acc[static_cast<std::size_t>(iDn)] += mdot * cp * tOut;
+            wgt[static_cast<std::size_t>(iDn)] += mdot * cp;
+        }
+        double move = 0.0;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (nodeFixed[i])
+            {
+                rep.nodeOrigin[i] = 0;
+                continue;
+            }
+            if (wgt[i] > 0.0)
+            {
+                const double tNew = acc[i] / wgt[i];
+                move = std::max(move, std::abs(tNew - rep.nodeTemperature[i]));
+                rep.nodeTemperature[i] += tc.underRelaxation
+                    * (tNew - rep.nodeTemperature[i]);
+                rep.nodeOrigin[i] = 1;
+                continue;
+            }
+            if (cpMissing[i])
+                cfFatal("steadyNetwork: thermalCoupling needs a heat capacity to"
+                        " mix the stream arriving at node '" + net.nodeNames[i]
+                        + "': the pipe carries none and the block declares no"
+                          " referenceHeatCapacity");
+            rep.nodeOrigin[i] = 2; // nothing arrived: the datum stands
+        }
+        rep.sweeps = sweep;
+        rep.maxMoveK = move;
+        rep.hydraulic = res;
+        rep.hydraulic.nodeTemperature = rep.nodeTemperature;
+        rep.hydraulic.thermalSweeps = sweep;
+        rep.hydraulic.thermalMove = move;
+        rep.hydraulic.pipeInletTemperature = rep.pipeInlet;
+        rep.hydraulic.pipeOutletTemperature = rep.pipeOutlet;
+        rep.dpMoved = false;
+        for (std::size_t i = 0; i < n && !rep.dpMoved; ++i)
+        {
+            if (std::abs(res.nodePressure[i] - passive.nodePressure[i]) > 0.0)
+                rep.dpMoved = true;
+        }
+        // A fluid that cannot read a temperature cannot move dp by construction;
+        // saying so is the report's job, not the caller's guess.
+        if (!net.hasPvtFluid || !net.pvtFluid.liveFlash) rep.dpMoved = false;
+        if (move <= tc.tolerance)
+        {
+            rep.converged = true;
+            rep.hydraulic.thermalConverged = true;
+            return rep;
+        }
+    }
+    rep.converged = false;
+    return rep;
+}
+
 namespace
 {
 
@@ -2827,7 +3031,15 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     std::vector<HeatExchangerSpec> hxSpecs;
     if (pipe.thermalOn())
     {
-        th.temperatureIn = fluid.temperature;
+        // 5.400 (G6f): the march enters at the temperature of the node its
+        // flow came FROM. Uncoupled, both ends are 0 and the datum stands.
+        th.temperatureIn = (forward ? pipe.thermalFromTemperature
+                                    : pipe.thermalToTemperature) > 0.0
+                               ? (forward ? pipe.thermalFromTemperature
+                                          : pipe.thermalToTemperature)
+                               : fluid.temperature;
+        if (pipe.thermalFromTemperature > 0.0 || pipe.thermalToTemperature > 0.0)
+            out.marchInletTemperature = th.temperatureIn;
         th.jouleThomson = pipe.jouleThomson;
         th.wallHeatTransfer = pipe.wallHeatTransfer;
         th.segmentU = pipe.wallHeatTransferSegments.empty()
@@ -3756,23 +3968,36 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     // before the rate solve instead of after it. Building it earlier cannot
     // move an answer by itself: T reaches dp only through the feedback switch,
     // and the unswitched march never reads `thermal` for a property.
-    SteadyThermal th;
-    const SteadyThermal* pth = nullptr;
+    // 5.400 (G6f): with a COUPLED node field the two candidate directions of
+    // 5.156 enter at two different nodes, so each direction is handed its own
+    // struct and its own inlet temperature. Absent a coupled field both ends
+    // are the stream datum and the pair is bit for bit the single struct the
+    // 5.156 pricing used -- the same numbers, carried in one more copy.
+    SteadyThermal thF, thB;
+    const SteadyThermal* pthF = nullptr;
+    const SteadyThermal* pthB = nullptr;
     std::function<double(double, double)> jtFn; // 5.189: outlives the march
     std::vector<HeatExchangerSpec> hxSpecs;
     if (pipe.thermalOn())
     {
-        th.temperatureIn = fluid.temperature;
-        th.jouleThomson = pipe.jouleThomson;
-        th.wallHeatTransfer = pipe.wallHeatTransfer;
-        th.segmentU = pipe.wallHeatTransferSegments.empty()
+        thF.temperatureIn = pipe.thermalFromTemperature > 0.0
+                                ? pipe.thermalFromTemperature
+                                : fluid.temperature;
+        thB.temperatureIn = pipe.thermalToTemperature > 0.0
+                                ? pipe.thermalToTemperature
+                                : fluid.temperature;
+        thF.jouleThomson = thB.jouleThomson = pipe.jouleThomson;
+        thF.wallHeatTransfer = thB.wallHeatTransfer = pipe.wallHeatTransfer;
+        thF.segmentU = thB.segmentU = pipe.wallHeatTransferSegments.empty()
                           ? nullptr
                           : &pipe.wallHeatTransferSegments;
-        th.wallModel = pipe.wallModel;
-        th.wallTemperature = pipe.wallTemperature;
-        th.surfaceTemperature = pipe.surfaceTemperature;
-        th.geothermalGradient = pipe.geothermalGradient;
-        th.heatCapacity = pipe.heatCapacity;
+        thF.wallModel = thB.wallModel = pipe.wallModel;
+        thF.wallTemperature = thB.wallTemperature = pipe.wallTemperature;
+        thF.surfaceTemperature = thB.surfaceTemperature
+                                = pipe.surfaceTemperature;
+        thF.geothermalGradient = thB.geothermalGradient
+                                = pipe.geothermalGradient;
+        thF.heatCapacity = thB.heatCapacity = pipe.heatCapacity;
         // 5.189: the EOS route. jtFn must outlive the march call, so it is
         // declared in this scope and only its address travels in the struct.
         if (pipe.jouleThomsonFromEos)
@@ -3781,11 +4006,12 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
             const double cp = pipe.heatCapacity;
             jtFn = [&fluid, cp, srk](double T, double p)
             { return fluid.eosJouleThomson(T, p, cp, srk); };
-            th.jtOfState = &jtFn;
+            thF.jtOfState = thB.jtOfState = &jtFn;
         }
         if (pipe.heatExchangerOn())
-            th.exchangers = &hxSpecs;
-        pth = &th;
+            thF.exchangers = thB.exchangers = &hxSpecs;
+        pthF = &thF;
+        pthB = &thB;
     }
     for (std::size_t i = 0; i < pipe.hxPosition.size(); ++i)
     {
@@ -3808,16 +4034,16 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
         forward = true;
         boostUp = pipe.compressorRatio > 0.0;
         q = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
-                           boostUp, pth);
+                           boostUp, pthF);
     }
     else
     {
         bool chokedF = false, chokedB = false;
         const bool boostF = pipe.compressorRatio > 0.0;
         const double qF = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd,
-                                         chokedF, boostF, pth);
+                                         chokedF, boostF, pthF);
         const double qB = pvtRateForDrop(pipe, fluid, pTo, pFrom, -sinFwd,
-                                         chokedB, false, pth);
+                                         chokedB, false, pthB);
         forward = qF > qB;
         if (forward)
         {
@@ -3831,6 +4057,9 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
             choked = chokedB;
         }
     }
+    // 5.400 (G6f): the direction the pipe actually landed on owns the march,
+    // so it owns the inlet temperature too.
+    const SteadyThermal* pth = forward ? pthF : pthB;
     const double pUp = forward ? pFrom : pTo;
     const double pLow = forward ? pTo : pFrom;
     const double sinFlow = forward ? sinFwd : -sinFwd;
@@ -3879,11 +4108,19 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     // which route priced it - the number a checker re-derives from the case.
     if (pipe.thermalOn())
     {
+        // 5.400 (G6f): the state the march ENTERED at, published only when a
+        // coupled node field supplied it (0 otherwise, where the number would
+        // duplicate the stream datum the report already prints).
+        if (pipe.thermalFromTemperature > 0.0 || pipe.thermalToTemperature > 0.0)
+            out.marchInletTemperature = pth ? pth->temperatureIn : 0.0;
         out.marchJtMode = pipe.jouleThomsonFromEos
                               ? (pipe.jouleThomsonEosIsSrk ? 2 : 1)
                               : 0;
+        // 5.400: the EOS coefficient is priced at the state the march entered,
+        // which on an uncoupled case IS the stream datum -- bit for bit.
         out.marchJouleThomson = pipe.jouleThomsonFromEos
-            ? fluid.eosJouleThomson(fluid.temperature, pUp,
+            ? fluid.eosJouleThomson(pth ? pth->temperatureIn
+                                        : fluid.temperature, pUp,
                                     pipe.heatCapacity,
                                     pipe.jouleThomsonEosIsSrk)
             : pipe.jouleThomson;
@@ -4520,7 +4757,84 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
             const label idx = net.addNode(name);
             const Dictionary& nd = nodes.getDict(name);
             if (nd.has("pressure")) net.nodePressureFixed[idx] = nd.getScalar("pressure");
+            // 5.400 (G6f): the node's temperature datum. Declared and unused is
+            // refused below with the coupling block, because a number nobody
+            // reads is how a case starts lying about its thermal model.
+            if (nd.has("temperature"))
+            {
+                const double t = nd.getScalar("temperature");
+                if (!(t > 0.0))
+                    cfFatal("steadyNetwork: node '" + name + "' temperature is"
+                            " kelvin: give the stream's absolute temperature");
+                net.nodeTemperatureFixed[idx] = t;
+            }
         }
+    }
+
+    // 5.400 (G6f): the pressure-temperature coupling block. Absent, every
+    // number in this file is the 5.144 passive march's.
+    if (caseDict.has("thermalCoupling"))
+    {
+        const Dictionary& tc = caseDict.getDict("thermalCoupling");
+        for (const std::string& k : tc.keys())
+        {
+            if (k != "enabled" && k != "maxSweeps" && k != "tolerance"
+                && k != "underRelaxation" && k != "referenceHeatCapacity")
+                cfFatal("steadyNetwork: thermalCoupling key '" + k
+                        + "' is not one of enabled / maxSweeps / tolerance /"
+                          " underRelaxation / referenceHeatCapacity");
+        }
+        const std::string en = tc.getWordOr("enabled", "true");
+        if (en == "true") net.thermalCoupling.on = true;
+        else if (en == "false") net.thermalCoupling.on = false;
+        else
+            cfFatal("steadyNetwork: thermalCoupling enabled wants true or "
+                    "false, got '" + en + "'");
+        if (tc.has("maxSweeps"))
+        {
+            net.thermalCoupling.maxSweeps
+                = static_cast<int>(tc.getScalar("maxSweeps"));
+            if (!(net.thermalCoupling.maxSweeps >= 1))
+                cfFatal("steadyNetwork: thermalCoupling maxSweeps is a number"
+                        " of sweeps: give at least 1");
+        }
+        if (tc.has("tolerance"))
+        {
+            net.thermalCoupling.tolerance = tc.getScalar("tolerance");
+            if (!(net.thermalCoupling.tolerance > 0.0))
+                cfFatal("steadyNetwork: thermalCoupling tolerance is a kelvin"
+                        " move per sweep: give a positive number");
+        }
+        if (tc.has("underRelaxation"))
+        {
+            net.thermalCoupling.underRelaxation = tc.getScalar("underRelaxation");
+            if (!(net.thermalCoupling.underRelaxation > 0.0
+                  && net.thermalCoupling.underRelaxation <= 1.0))
+                cfFatal("steadyNetwork: thermalCoupling underRelaxation is a"
+                        " blend factor in (0, 1]");
+        }
+        if (tc.has("referenceHeatCapacity"))
+        {
+            net.thermalCoupling.referenceHeatCapacity
+                = tc.getScalar("referenceHeatCapacity");
+            if (!(net.thermalCoupling.referenceHeatCapacity > 0.0))
+                cfFatal("steadyNetwork: thermalCoupling referenceHeatCapacity"
+                        " is J/(kg K): give a positive number");
+        }
+        if (!net.thermalCoupling.on && tc.has("maxSweeps"))
+            cfFatal("steadyNetwork: thermalCoupling declares maxSweeps with"
+                    " enabled false: the sweep budget is read by a coupling"
+                      " that is not running");
+    }
+    // A temperature datum with no coupling is a number nothing reads.
+    for (std::size_t i = 0; i < net.nodeTemperatureFixed.size(); ++i)
+    {
+        if (!std::isnan(net.nodeTemperatureFixed[i])
+            && !net.thermalCoupling.on)
+            cfFatal("steadyNetwork: node '" + net.nodeNames[i] + "' declares a"
+                    " temperature but the case has no thermalCoupling block:"
+                      " the passive march prices one stream temperature, so"
+                        " this datum would be read by nothing");
     }
 
     // 5.284-5.289 (H4): the opt-in node / network analysis blocks. Parsed and

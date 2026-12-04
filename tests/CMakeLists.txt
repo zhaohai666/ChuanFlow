@@ -2598,6 +2598,29 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkPvtFeedback/case.dict)
 
+# G6f (5.400): the steady network solves pressure AND temperature together.
+# A thermalCoupling{} block makes the solver iterate: each sweep hands every
+# pipe the temperature of the node its flow enters (a live flash prices both
+# ends, so the direction the flow finally takes picks which one), the hydraulic
+# Newton re-prices rho/mu on that state, and every free node closes a
+# stream-weighted energy balance. Graded against the run's own numbers: the
+# printed field must equal the mixing of the printed arrivals to twice maxMove,
+# a pipe with no thermal physics must transport identity, the single-temperature
+# twin printed inside the coupled run must be TOKEN-IDENTICAL to the same case
+# without the block, the live flash must move its free node by 2.88% (measured)
+# while a black-oil network moves nothing and says dpMoved no with a
+# bit-identical pressure field under a non-trivial temperature field,
+# under-relaxation must land on the same field on a longer path, a one-sweep
+# budget must report converged no, and 15 malformed declarations must refuse.
+add_test(
+    NAME verify.steadyThermalCoupled
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_thermal_coupled.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupled/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupledBo/case.dict)
+set_tests_properties(verify.steadyThermalCoupled PROPERTIES TIMEOUT 600)
+
 # E7c (5.183): linear along-the-line EOS acoustics - the depressurization
 # pressure-wave transient. The checker re-derives the wave speed
 # (a^2 = gasR T, the exact density derivative of the kernel's own gas law),

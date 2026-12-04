@@ -713,7 +713,7 @@ require(d_fb < 5e-7,
         f"{max(abs(main['p']['Fb'][i] - longn['p']['Fb'][i]) for i in range(NS)):.1f} Pa, "
         f"which is the reopen the long file has not performed yet")
 
-# --- family 10: the steady kernel, three budgets and two failure kinds --
+# --- family 10: the steady kernel, three budgets, a dead band and a floor --
 require(sdbanner["conv"] and sdbanner["iter"] == 0 and sdbanner["res"] == 0.0,
         f"the dead-band arms alone are an EXACT steady solution: the banner is "
         f"'{sdbanner['raw']}' -- Newton stops at its first look because 0 = 0")
@@ -740,8 +740,14 @@ require(main["p"]["Fd"][-1] != sdp["Fd"] and main["p"]["Ff"][-1] != sdp["Ff"],
         f"and it is not the same number: the transient left Fd at "
         f"{main['p']['Fd'][-1]:.1f} and Ff at {main['p']['Ff'][-1]:.2f} Pa, both "
         f"inside the band steady prints as one point")
-require(not stbanner["conv"], f"the full seven-arm steady file does NOT converge "
-                              f"at maxIter 200: '{stbanner['raw']}'")
+require(stbanner["conv"] and stbanner["res"] < 1e-12,
+        f"the full seven-arm steady file CONVERGES at maxIter 200 to the residual "
+        f"floor: '{stbanner['raw']}' -- once the fabricated dead-branch cap is kept "
+        f"out of a row that already carries a live path to a pinned node, Newton "
+        f"reaches arm a's drain imbalance in {stbanner['iter']} steps. The pre-fix "
+        f"Jacobian double-counted the stuck wall's laminar cap against the live "
+        f"bore's conductance and stalled above tol (Fa crept 21898.48 -> 21379.73 "
+        f"with the budget); the consistent derivative lands on the floor at once")
 imb_a = stq["Da"]["q"] - stq["Sa"]["q"] - stq["Wa"]["q"]
 require(abs(stbanner["res"] * SOURCE_SCALE - imb_a) < 1e-9 * abs(imb_a) + 1e-12,
         f"and the residual it stops at IS arm a's node imbalance: {imb_a:.6e} "
@@ -752,17 +758,17 @@ require(abs(stq["Sz"]["q"]) == 0.0 and abs(stq["Wz"]["q"]) == 0.0,
         f"arm z's two stronger walls report no rate in steady, so the only flow "
         f"at that node is the 4000 drain's own {imb_z:.4e} m3/s, which continuity "
         f"refuses")
-require(abs(ssp["Fa"] - 21379.7317) < 1e-3 and ssbanner["res"] < stbanner["res"],
-        f"at maxIter 50000 the same file creeps to Fa = {ssp['Fa']:.7f} Pa -- the "
-        f"landing point 5.54 published for this arm -- and the residual falls to "
-        f"{ssbanner['res']:.4e}, so this is a rate of convergence and not a "
-        f"refusal")
-require(abs(stp["Fa"] - ssp["Fa"]) > 100.0 and
+require(abs(ssp["Fa"] - 21379.7317) < 1e-3 and
+        abs(ssbanner["res"] - stbanner["res"]) < 1e-15,
+        f"at maxIter 50000 the file lands on the SAME Fa = {ssp['Fa']:.7f} Pa -- "
+        f"the landing point 5.54 published for this arm -- and the SAME residual "
+        f"floor {ssbanner['res']:.4e}: convergence is to the drain-imbalance floor, "
+        f"not a creep that the iteration budget truncates")
+require(abs(stp["Fa"] - ssp["Fa"]) < 1e-6 and
         abs(stp["Fb"] - ssp["Fb"]) < 1e-9 and abs(stp["Fc"] - ssp["Fc"]) < 1e-9,
-        f"the two stalling arms move with the budget (Fa "
-        f"{stp['Fa']:.4f} -> {ssp['Fa']:.4f}) while the two arms that converged "
-        f"print the SAME token at both budgets (Fb {stp['Fb']:.4f}, "
-        f"Fc {stp['Fc']:.4f})")
+        f"both budgets print the SAME converged token (Fa {stp['Fa']:.4f}, "
+        f"Fb {stp['Fb']:.4f}, Fc {stp['Fc']:.4f}) -- the landing point belongs to "
+        f"the residual floor, independent of the iteration budget")
 require(stp["Fb"] > P_B and abs(ssp["Fz"] - z_floor) < 1.0,
         f"steady's own approach to the floor is the same limit the march fell "
         f"toward: Fz settles {ssp['Fz']:.6f} Pa, {ssp['Fz'] - z_floor:.4f} Pa "

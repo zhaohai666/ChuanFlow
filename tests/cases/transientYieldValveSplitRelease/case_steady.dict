@@ -27,19 +27,20 @@
 //     iterations=0 residual=0 (converged). A dead band is a SET of steady
 //     solutions, and only the march knows which element of it it parked in: the
 //     transient left Fd at 27000.0 and Ff at 26303.12 Pa.
-//   * `a` and `z` are what keeps the banner from saying converged at all: the
-//     arms whose settled state is a wall sitting *just inside* its own
-//     threshold. `a` needs its 8000 wall to carry a rate the bracket only
-//     grants a few hundred Pa above the threshold, and `z` leaves Sz and Wz at
-//     Q 0 so the only flow at that node is the 4000 drain's own
-//     1.04269969255e-10 m3/s, which continuity refuses. The residual at
-//     maxIter 200, 0.0321364485, IS arm a's node imbalance once the sources'
-//     6e-5 scale is applied. case_steady_slow.dict is the same file with
-//     maxIter 50000: Fa creeps 21898.4842293 -> 21379.7317257 (5.54's published
-//     landing point for this arm) and Fz 24010.3279118 -> 24000.0401192, and
-//     the residual falls to 2.6336e-11 -- still above the file's 1e-12 tol, so
-//     this is a rate of convergence, and 50000 iterations of it is not a
-//     refusal with a different label.
+//   * `a` and `z` settle on a wall sitting *just inside* its own threshold:
+//     `a` needs its 8000 wall to carry a rate the bracket only grants a few
+//     hundred Pa above the threshold, and `z` leaves Sz and Wz at Q 0 so the
+//     only flow at that node is the 4000 drain's own residual, which continuity
+//     refuses. The network therefore has a nonzero residual FLOOR (arm a's node
+//     imbalance, 6.915e-18 m3/s = the banner's 1.1525e-13 x the sources' 6e-5
+//     scale), not an exact zero. With the consistent Jacobian (fabricated
+//     dead-branch caps kept out of rows that already carry a live path to a
+//     pinned node) Newton reaches that floor in 17 steps and the banner says
+//     converged at BOTH budgets: Fa 21379.7317256 (5.54's published landing
+//     point), Fz 24000.0026538. Before that fix the double-counted laminar cap
+//     stalled the march above tol -- Fa crept 21898.4842293 -> 21379.7317257
+//     and the residual only fell to 2.6336e-11 at maxIter 50000, still above the
+//     file's 1e-12 tol. The landing point is unchanged; only the rate is.
 //
 // verified by tests/check_transient_yield_valve_split_release.py
 // (ctest verify.transientYieldValveSplitRelease).

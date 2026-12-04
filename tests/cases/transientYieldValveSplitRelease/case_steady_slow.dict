@@ -3,18 +3,17 @@
 // same 19 pipes, the same 8 free nodes, the same frozen K 0, the same tolerance
 // 1e-12.
 //
-// case_steady.dict stops at 200 iterations and calls itself NOT converged. This
-// file says which of the two readings of that banner is true: an arm whose
-// settled state puts a wall a few hundred Pa inside its own threshold is not
-// unsolvable, it is solved *slowly* -- the bracket's slope near the rest point
-// is what makes the steps small. Measured, the two stalling nodes move with the
-// budget (Fa 21898.4842293 -> 21379.7317257, Fz 24010.3279118 -> 24000.0401192)
-// while the two decided ones print their token unchanged (Fb 20450.6031388, Fc
-// 20272.1671679) and the four undetermined ones still print 25000. The relative
-// residual falls 0.0321364485 -> 2.6336e-11, still 26x above the file's own
-// tol 1e-12 -- which is exactly what the banner compares
-// (src/1d/src/network.cpp:689) -- so it reads NOT converged again and the
-// honest claim is a RATE, not an arrival.
+// With the consistent Jacobian both budgets CONVERGE to the same residual floor
+// in 17 steps: an arm whose settled state puts a wall a few hundred Pa inside its
+// own threshold has a nonzero drain-imbalance floor, and Newton reaches it once
+// the fabricated dead-branch cap no longer double-counts against the live bore.
+// Both files print Fa 21379.7317256, Fz 24000.0026538, the decided nodes Fb
+// 20450.6031388 / Fc 20272.1671679 unchanged, and the four undetermined ones still
+// 25000; the relative residual is 1.1525e-13, below the file's tol 1e-12, so the
+// banner reads converged at BOTH budgets. Before the fix the double-counted cap
+// stalled the march: Fa crept 21898.4842293 -> 21379.7317257 with the budget and
+// the residual only fell 0.0321364485 -> 2.6336e-11 (still above tol), so the
+// honest claim then was a RATE; now it is an arrival at the same landing point.
 //
 // Fa 21379.7317257 is the steady landing point 5.54 published for this arm; the
 // marched run of this same topology ends at 21375.816193 Pa, 3.9 Pa away -- the

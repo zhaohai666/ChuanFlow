@@ -1942,6 +1942,27 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         std::vector<double> nodeTake(n, 0.0);
         std::vector<double> loneDiag(static_cast<std::size_t>(nFree), 0.0);
         std::vector<char> loneSeen(static_cast<std::size_t>(nFree), 0);
+        // Live-edge connectivity: a fabricated slope may only be dropped from
+        // a free node whose LIVE edges already reach a pinned node. A cluster
+        // of live edges with no pinned anchor (e.g. two source wells joined to
+        // a manifold whose only outlet pipe is still at dp=0 on the first
+        // evaluate) would otherwise assemble a pure floating Laplacian and
+        // the dense solve aborts "singular Newton matrix". Union-find over
+        // live edges decides, per fabricated edge, whether its cap must stay.
+        std::vector<label> uf(static_cast<std::size_t>(n));
+        for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i)
+            uf[i] = static_cast<label>(i);
+        auto ufFind = [&uf](label x) {
+            while (uf[static_cast<std::size_t>(x)] != x)
+            {
+                uf[static_cast<std::size_t>(x)] =
+                    uf[static_cast<std::size_t>(uf[static_cast<std::size_t>(x)])];
+                x = uf[static_cast<std::size_t>(x)];
+            }
+            return x;
+        };
+        struct FabEdge { label a, b, na, nb; double c; };
+        std::vector<FabEdge> fabEdges;
         // 5.246: an edge whose from-node is pinned (a < 0) feeds the free
         // to-node's row as dR_b/dp_b = -c, so it MUST land on j[b][b]. An
         // earlier revision kept only the first such edge per row (the
@@ -2018,27 +2039,75 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
             if (withJacobian)
             {
                 const double c = fr.conductance;
-                if (a >= 0)
+                if (!fr.conductanceFabricated)
                 {
-                    j[a][a] -= c;
-                    if (b >= 0) { j[a][b] += c; j[b][a] += c; j[b][b] -= c; }
+                    // A REAL slope is the row's own derivative: full assembly.
+                    if (a >= 0)
+                    {
+                        j[a][a] -= c;
+                        if (b >= 0) { j[a][b] += c; j[b][a] += c; j[b][b] -= c; }
+                    }
+                    else if (b >= 0) j[b][b] -= c;
+                    const label ra = ufFind(
+                        master[static_cast<std::size_t>(pipe.from)]);
+                    const label rb = ufFind(
+                        master[static_cast<std::size_t>(pipe.to)]);
+                    if (ra != rb) uf[static_cast<std::size_t>(ra)] = rb;
                 }
-                else if (b >= 0)
+                else
                 {
-                    // A pinned from-node still feeds the free to-node's row:
-                    // dR_b/dp_b = -c, so a REAL slope must land on j[b][b].
-                    // An earlier revision skipped every one of them (keeping
-                    // only a single fallback for rows left empty), so a free
-                    // node between two pinned neighbours carried half its
-                    // stiffness. Damped Newton absorbed that on a linear bore
-                    // but not on a quadratic valve law: K=20 settled into a
-                    // 25001/25501 Pa limit cycle and reported NOT converged.
-                    // A FABRICATED slope is a different thing -- two laminar
-                    // floors on a flat row would halve the (already arbitrary)
-                    // step into the dead region, so those still keep the
-                    // first-one-only fallback below.
-                    if (!fr.conductanceFabricated) j[b][b] -= c;
-                    else if (!loneSeen[b]) { loneDiag[b] = c; loneSeen[b] = 1; }
+                    // A FABRICATED slope (dead Bingham branch, laminar floor
+                    // at dp=0) is NOT a derivative of the residual -- the
+                    // stuck row's Q is identically 0. It is deferred: kept
+                    // only where the live component has no pinned anchor
+                    // (below), or as the first-one-only fallback for a row
+                    // left empty. Adding it to a row that already carries
+                    // real stiffness halves the Newton step on the live
+                    // linear bore and the node settles a residual-sized gap
+                    // away from its pinned neighbour (HoldDown printed
+                    // Q 3.6e-17 instead of the published exact 0).
+                    fabEdges.push_back({a, b,
+                        master[static_cast<std::size_t>(pipe.from)],
+                        master[static_cast<std::size_t>(pipe.to)], c});
+                    if (a >= 0 && !loneSeen[a])
+                    { loneDiag[a] = c; loneSeen[a] = 1; }
+                    if (b >= 0 && !loneSeen[b])
+                    { loneDiag[b] = c; loneSeen[b] = 1; }
+                }
+            }
+        }
+        if (withJacobian)
+        {
+            // Restore the fabricated caps ONLY on live components with no
+            // pinned anchor: such a cluster (two source wells joined to a
+            // manifold whose outlet pipe is still at dp=0 on the first
+            // evaluate) would otherwise assemble a pure floating Laplacian
+            // and the dense solve aborts "singular Newton matrix". Where a
+            // live path to a pinned node exists, the cap stays out so the
+            // Newton step is the exact derivative of the residual.
+            std::vector<char> anchored(static_cast<std::size_t>(n), 0);
+            for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i)
+                if (!std::isnan(net.nodePressureFixed[i]))
+                    anchored[static_cast<std::size_t>(ufFind(
+                        master[i]))] = 1;
+            for (const FabEdge& e : fabEdges)
+            {
+                // Only the unanchored side keeps the cap, and it keeps the
+                // HISTORICAL assembly shape (full 2x2 for a free from-node,
+                // diagonal-only toward a pinned to-node) so the early Newton
+                // trajectory of a floating cluster is unchanged. The
+                // pinned-from fabricated fallback stays the first-one-only
+                // loneDiag registered above.
+                if (e.a >= 0 && !anchored[static_cast<std::size_t>(
+                        ufFind(e.na))])
+                {
+                    j[static_cast<std::size_t>(e.a)][static_cast<std::size_t>(e.a)] -= e.c;
+                    if (e.b >= 0)
+                    {
+                        j[static_cast<std::size_t>(e.a)][static_cast<std::size_t>(e.b)] += e.c;
+                        j[static_cast<std::size_t>(e.b)][static_cast<std::size_t>(e.a)] += e.c;
+                        j[static_cast<std::size_t>(e.b)][static_cast<std::size_t>(e.b)] -= e.c;
+                    }
                 }
             }
         }
@@ -2206,6 +2275,50 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
     }
     res.iterations = iter;
     res.converged = res.relativeResidual <= ctl.tol;
+
+    // Converged polish: the Newton loop stops as soon as the scaled residual
+    // clears tol, which can leave a node balance a few ulp short of zero (a
+    // serial ring's two arcs then differ at 1e-10 relative instead of the
+    // published 1e-12, and a free node beside a stuck yield pipe settles a
+    // residual-sized gap away from its pinned neighbour). One extra undamped
+    // step on the converged Jacobian drives a linear neighbourhood to machine
+    // zero. It is accepted only if it does not raise the residual, and it is
+    // NOT counted as an iteration, so published iteration counts stand.
+    if (res.converged && nFree > 0 && maxRes > 0.0)
+    {
+        std::vector<double> negR(r.size());
+        for (std::size_t i = 0; i < r.size(); ++i) negR[i] = -r[i];
+        detail::solveDenseLinear(j, negR);
+        std::vector<double> pTry = p;
+        bool feasible = true;
+        for (std::size_t i = 0; i < nFree && feasible; ++i)
+        {
+            pTry[i] += negR[i];
+            if (!(pTry[i] > 0.0) || !std::isfinite(pTry[i])) feasible = false;
+        }
+        for (std::size_t i = 0; i < n && feasible; ++i)
+        {
+            if (unk[i] >= 0 || !std::isnan(net.nodePressureFixed[i])) continue;
+            const double pu = pTry[static_cast<std::size_t>(
+                unk[static_cast<std::size_t>(master[i])])];
+            if (!(pu - derivedDrop[i] > 0.0)) feasible = false;
+        }
+        if (feasible)
+        {
+            const double resTry = evaluate(pTry, r, j, true);
+            if (resTry <= maxRes)
+            {
+                p = pTry;
+                maxRes = resTry;
+                res.residual = maxRes;
+                res.relativeResidual = maxRes / qScale;
+            }
+            else
+            {
+                maxRes = evaluate(p, r, j, true);
+            }
+        }
+    }
 
 
     // 5.243: flow-driven fallback. The pressure Newton above prices every

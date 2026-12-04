@@ -1214,6 +1214,12 @@ struct PipeFlowResult
     double reynolds = 0;
     double frictionFactor = 0;
     double conductance = 0; // dQ/d(dpTotal), s
+    // True when that conductance is the laminar floor substituted for a
+    // degenerate quotient (a dead Bingham branch, a stalled element): it is a
+    // place-holder that keeps a row invertible, NOT a derivative. The network
+    // Jacobian counts a real slope from a pinned neighbour, and keeps only the
+    // first fabricated one per row so a flat row still gets a finite step.
+    bool conductanceFabricated = false;
     YieldedTransition transition; // the locus, for a Bingham pipe only
     RodPumpReadout card;          // the dynamometer card, for a rod pump only
     double holdup = 0;      // two-phase: outlet liquid volume fraction

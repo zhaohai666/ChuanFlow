@@ -59,5 +59,6 @@ sodFinal.vtu
 # Tauri 打包产物（.app / .dmg，27 MB）。注意与 gui/frontend/dist/ 区分：
 # 后者是手写前端源码，前者是它的打包结果。
 gui/dist/
+gui/dist-dev/
 build-olga2/
 build2/

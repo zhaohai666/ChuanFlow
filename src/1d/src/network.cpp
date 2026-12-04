@@ -1728,11 +1728,14 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
         const RawFlow rp = equipmentFlow(pipe, fluid, dpTotal + h, Hp);
         const RawFlow rm = equipmentFlow(pipe, fluid, dpTotal - h, Hm);
         const double g = (rp.velocity - rm.velocity) * pipeArea(pipe) / (2.0 * h);
-        out.conductance = (std::isfinite(g) && g > 0) ? std::min(g, lam) : lam;
+        const bool live = std::isfinite(g) && g > 0;
+        out.conductance = live ? std::min(g, lam) : lam;
+        out.conductanceFabricated = !live;
     }
     else
     {
         out.conductance = lam;
+        out.conductanceFabricated = true;
     }
 }
 
@@ -1937,14 +1940,16 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         // puts dP into the Jacobian. They also accumulate the net volume each
         // node hands to its lines, which is what the separator edges carry.
         std::vector<double> nodeTake(n, 0.0);
-        // 5.246: an edge whose from-node is pinned (a < 0) contributes its
-        // conductance to its to-node's off-diagonal only under the present
-        // assembly; when that node's row would otherwise be EMPTY - its
-        // only other edges are valves, which carry no derivative - the
-        // diagonal is restored from that edge alone. Rows that already
-        // have a diagonal are left bit-identical.
         std::vector<double> loneDiag(static_cast<std::size_t>(nFree), 0.0);
         std::vector<char> loneSeen(static_cast<std::size_t>(nFree), 0);
+        // 5.246: an edge whose from-node is pinned (a < 0) feeds the free
+        // to-node's row as dR_b/dp_b = -c, so it MUST land on j[b][b]. An
+        // earlier revision kept only the first such edge per row (the
+        // loneDiag guard) to leave rows "bit-identical"; a free node between
+        // two pinned neighbours then carried half its stiffness, which the
+        // damped Newton absorbed on linear bores but could not on a
+        // quadratic valve law (K=20 settled into a 25001/25501 Pa limit
+        // cycle and reported NOT converged at 100 iterations).
         for (std::size_t k = 0; k < net.pipes.size(); ++k)
         {
             const NetworkPipe& pipe = net.pipes[k];
@@ -2018,10 +2023,22 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                     j[a][a] -= c;
                     if (b >= 0) { j[a][b] += c; j[b][a] += c; j[b][b] -= c; }
                 }
-                else if (b >= 0 && !loneSeen[b])
+                else if (b >= 0)
                 {
-                    loneDiag[b] = c;
-                    loneSeen[b] = 1;
+                    // A pinned from-node still feeds the free to-node's row:
+                    // dR_b/dp_b = -c, so a REAL slope must land on j[b][b].
+                    // An earlier revision skipped every one of them (keeping
+                    // only a single fallback for rows left empty), so a free
+                    // node between two pinned neighbours carried half its
+                    // stiffness. Damped Newton absorbed that on a linear bore
+                    // but not on a quadratic valve law: K=20 settled into a
+                    // 25001/25501 Pa limit cycle and reported NOT converged.
+                    // A FABRICATED slope is a different thing -- two laminar
+                    // floors on a flat row would halve the (already arbitrary)
+                    // step into the dead region, so those still keep the
+                    // first-one-only fallback below.
+                    if (!fr.conductanceFabricated) j[b][b] -= c;
+                    else if (!loneSeen[b]) { loneDiag[b] = c; loneSeen[b] = 1; }
                 }
             }
         }

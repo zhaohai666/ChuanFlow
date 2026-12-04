@@ -1140,10 +1140,26 @@ pub fn spawn_job(
 ) -> Result<u64, String> {
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(exe_path)
-        .arg(case_path)
+    // Run the engine INSIDE the case file's directory. Several kernels write
+    // their output with a RELATIVE name (`initial_vof_droplet.vtu`,
+    // `out_poiseuille.vtu`, ...); a GUI launched from Finder/`open` inherits
+    // cwd "/" which is not writable, so the vof family died on
+    // "cannot open 'initial_vof_droplet.vtu' for writing". The case file is
+    // written to a private temp dir, so anchoring here keeps those relative
+    // outputs next to the run they belong to and always writable.
+    let work_dir = std::path::Path::new(case_path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .filter(|p| p.is_dir());
+
+    let mut cmd = Command::new(exe_path);
+    cmd.arg(case_path)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = work_dir {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn '{exe_path}': {e}"))?;
 

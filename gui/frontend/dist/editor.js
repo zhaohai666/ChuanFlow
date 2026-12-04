@@ -722,7 +722,9 @@ export const DEVICE_FAMILIES = [
       mpGvfGrid: '0 0.5 1', mpFnGrid: '4000 6000',
       mpFlow: '0.015 0.025 0.01 0.018 0.002 0.004',
       mpDp: '300000 500000 150000 300000 0 0',
-      mpPower: '4000 9000 2200 4500 900 1500',
+      // power is the shaft input: each corner must exceed q*dp (hydraulic),
+      // otherwise the bilinear map reports efficiency > 1 (old table gave 1.2)
+      mpPower: '5200 14400 1750 6200 80 120',
       mpOperatingGvf: 0.5, mpOperatingFn: 6000,
     },
   },

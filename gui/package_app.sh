@@ -19,7 +19,8 @@
 #   default build stays x86_64-only and the flag is opt-in. An Apple Silicon
 #   machine produces and verifies both slices natively.
 #
-# Bundle: steady + transient + coupled-1d3d + two-fluid engines in Resources/bin,
+# Bundle: steady + transient + point-elements + coupled-1d3d + two-fluid + pvt
+#         engines and the registered 3D family in Resources/bin,
 #         the coupled template case, the editor template dictionaries and the
 #         3D-family template dictionaries in Resources/cases (case_templates /
 #         default_engines find all of them relative to the running binary).
@@ -61,10 +62,22 @@ merge_universal() {
 merge_universal "$APP/Contents/MacOS/chflow-gui" \
     target/aarch64-apple-darwin/release/chflow-gui \
     target/release/chflow-gui
-for exe in chflow-1d-steady chflow-1d-transient chflow-1d-twofluid chflow-1d-nodal; do
+for exe in chflow-1d-steady chflow-1d-transient chflow-1d-twofluid chflow-1d-nodal \
+           chflow-1d-point-elements; do
     merge_universal "$APP/Contents/Resources/bin/$exe" \
         "$ROOT/build-arm64/src/1d/apps/$exe" \
         "$ROOT/build/src/1d/apps/$exe"
+done
+# §5.181 3D family: the GUI's ▶ 3D and every 3D template resolve their binary
+# from Resources/bin first and only then from the developer tree. Shipping
+# without them made 3D work on the build machine and fail on any user machine.
+for exe in chflow-piso-foam chflow-simple-foam chflow-vof \
+           chflow-3d-compressible chflow-scalar-transport chflow-3d-dpm \
+           chflow-3d-p1 chflow-3d-combustion chflow-3d-les chflow-3d-melting \
+           chflow-3d-cavitation; do
+    merge_universal "$APP/Contents/Resources/bin/$exe" \
+        "$ROOT/build-arm64/src/3d/apps/$exe" \
+        "$ROOT/build/src/3d/apps/$exe"
 done
 merge_universal "$APP/Contents/Resources/bin/chflow-pvt" \
     "$ROOT/build-arm64/src/pvt/apps/chflow-pvt" \

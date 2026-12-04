@@ -115,6 +115,11 @@ const DEFAULT_EXE = devExe('src/1d/apps', 'chflow-1d-steady');
 // same build directory as the steady binary; E9 persistence covers it.
 const DEFAULT_POINT_ELEMENTS_EXE = DEFAULT_EXE.replace('chflow-1d-steady', 'chflow-1d-point-elements');
 const POINT_ELEMENT_BLOCK_RE = /^\s*(jetPumps|pcpPumps|plungerGasLifts|separators|chokes|twoPhaseChokes|apiChokes|multiphasePumpMaps)\s*\{/m;
+// chflow-1d-point-elements consumes these blocks; the E4 two-phase/API choke
+// and multiphase-pump-map families are a different kernel path. Running the
+// point-element app on such a dict reported "0 ... 0" and still printed
+// "point elements solved" — a false success. Keep the two sets apart.
+const POINT_ELEMENT_ENGINE_RE = /^\s*(jetPumps|pcpPumps|plungerGasLifts|separators|compressors|beamPumps|espPumps|recipCompressors|chokes|apiChokes|twoPhaseChokes|multiphasePumpMaps|icds|perforations|flowMeters|gasLiftValves)\s*\{/m;
 const DEFAULT_TRANSIENT_EXE = devExe('src/1d/apps', 'chflow-1d-transient');
 const DEFAULT_COUPLED_EXE = devExe('src/coupling/apps', 'chflow-coupled-1d3d');
 const DEFAULT_TWOFLUID_EXE = devExe('src/1d/apps', 'chflow-1d-twofluid');
@@ -145,8 +150,8 @@ nodes
 
 pipes
 {
-    P1 { from A; to E; length 20; diameter 0.02; yieldStress 3.0; }
-    P2 { from E; to B; length 20; diameter 0.02; yieldStress 3.0; }
+    P1 { from A; to E; length 20; diameter 0.02; }
+    P2 { from E; to B; length 20; diameter 0.02; }
 }
 
 sources
@@ -542,7 +547,7 @@ function selectTreeItem(item) {
 // property panel
 // ---------------------------------------------------------------------------
 
-function numInput(label, value, family, onApply) {
+function numInput(label, value, family, onApply, emptyValue) {
   const wrap = document.createElement('label');
   wrap.className = 'pfield';
   const unit = family ? unitLabel(family, state.units) : '';
@@ -554,6 +559,13 @@ function numInput(label, value, family, onApply) {
     ? String(Number(toDisplay(value, family, state.units).toPrecision(8)))
     : String(value);
   input.addEventListener('change', () => {
+    // A field whose label promises "留空 = ..." must accept the empty string:
+    // the node boundary pressure is the one place where blank means FREE node
+    // rather than "invalid number".
+    if (emptyValue !== undefined && input.value.trim() === '') {
+      onApply(emptyValue);
+      return;
+    }
     const v = family ? parseInput(input.value, family, state.units) : Number(input.value);
     if (!Number.isFinite(v)) {
       setStatus(`无效数值：${label} = ${input.value}`, 'error');
@@ -874,7 +886,7 @@ function renderProps() {
     propsEl.appendChild(numInput('边界压力（留空 = 自由节点）', n.pressure ?? '', 'pressure', (v) => {
       state.model = setNodePressure(state.model, n.id, v);
       afterModelChange();
-    }));
+    }, null));
     // §5.329: transient solvability hint for free nodes (singular Newton
     // matrix without compliance). ▶瞬态 / 瞬态 what-if auto-seed defaults --
     // surfacing the rule here turns the engine's cryptic fatal into guidance.
@@ -1387,6 +1399,31 @@ $('colorMode').addEventListener('change', (e) => {
 // inline equipment (valve / pump) on the selected pipe
 // ---------------------------------------------------------------------------
 
+/** Does the case carry a fluid that can transport composition/temperature
+ * (fluid.blackoil or a pvt block)? The kernel refuses gas-lift valves and
+ * compressors on a constant-property network, so the add buttons must ask
+ * before they write a device the solver will reject. */
+function fluidMarched() {
+  const f = state.model.fluid || {};
+  if (f.blackoil) return true;
+  const txt = String(state.rawDictText || $('caseText')?.value || '');
+  return /\bblackoil\s*\{/.test(txt) || /\bpvt\s*\{/.test(txt);
+}
+
+/** Highest minus lowest declared node pressure (0 when fewer than two are pinned). */
+function networkPressureSpread() {
+  const ps = (state.model.nodes || [])
+    .map((n) => Number(n.pressure))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  if (ps.length < 2) return 0;
+  return Math.max(...ps) - Math.min(...ps);
+}
+
+function rejectDevice(message) {
+  appendLog(`[device] ${message}`);
+  setStatus(message, 'error');
+}
+
 function selectedPipe() {
   if (!state.sel || state.sel.kind !== 'pipe') return null;
   return state.model.pipes.find((x) => x.id === state.sel.ref) || null;
@@ -1420,16 +1457,34 @@ $('addValveBtn').addEventListener('click', () => {
 });
 $('addPumpBtn').addEventListener('click', () => {
   withSelectedPipe((p) => {
+    // A blind 25 m default is a 2 bar machine on the 0.1 bar sample network:
+    // no positive-pressure solution exists, and the Newton loop used to spin
+    // 100 iterations before reporting "not converged". Size the seeded head to
+    // half the available pressure spread instead, and keep the user's number
+    // once they set one.
+    const rho = Number(state.model.fluid && state.model.fluid.rho) || 850;
+    const spread = networkPressureSpread();
+    const seeded = spread > 0 ? Math.max(0.5, Math.round((0.5 * spread) / (rho * 9.81) * 100) / 100) : 25;
     const patch = {
-      pumpHead: p.pumpHead || 25,
+      pumpHead: p.pumpHead || seeded,
       pumpRate: p.pumpRate || 3.0e-4,
     };
     state.model = setPipeFields(state.model, p.id, patch);
+    const need = patch.pumpHead * rho * 9.81;
+    if (spread > 0 && need > spread) {
+      appendLog(`[device] 警告：pumpHead=${patch.pumpHead} m 折合 ${Math.round(need)} Pa，超过管网压差 ${Math.round(spread)} Pa；若管网没有其它压源，正压解不存在，稳态会报不收敛。`);
+    } else if (spread > 0) {
+      appendLog(`[device] pumpHead 默认按管网压差 ${Math.round(spread)} Pa 的一半取 ${patch.pumpHead} m（可改）。`);
+    }
     setStatus(`管段 ${p.name} 已加离心泵（pumpHead=${patch.pumpHead} m, pumpRate=${patch.pumpRate} m³/s）。`, 'ok');
   });
 });
 $('addGasLiftBtn').addEventListener('click', () => {
   withSelectedPipe((p) => {
+    if (!fluidMarched()) {
+      rejectDevice('气举阀需要可输运气体的流体：当前是定物性网络，内核会报 "gas-lift valve on a constant-property network"。请先在流体面板设置黑油 PVT（fluid.blackoil{}）再加气举阀。');
+      return;
+    }
     const patch = { liftDomePressure: p.liftDomePressure || 1.6e7 };
     state.model = setPipeFields(state.model, p.id, patch);
     setStatus(
@@ -1440,17 +1495,45 @@ $('addGasLiftBtn').addEventListener('click', () => {
 });
 $('addRodPumpBtn').addEventListener('click', () => {
   withSelectedPipe((p) => {
+    // The kernel wants a rod pump to own its pipe (length/diameter -> 0), so
+    // the geometry must be parked before it is wiped: 移除设备 restores it.
+    state.geomBackup = state.geomBackup || {};
+    if (!state.geomBackup[p.id] && (p.length || p.diameter)) {
+      state.geomBackup[p.id] = {
+        length: p.length, diameter: p.diameter,
+        elevation: p.elevation, roughness: p.roughness,
+      };
+    }
     const patch = {
-      rodPlungerDiameter: p.rodPlungerDiameter || 0.038,
-      rodStrokeLength: p.rodStrokeLength || 2.5,
-      rodStrokesPerMinute: p.rodStrokesPerMinute || 6,
       // point element: the kernel refuses a barrel bore on a marched pipe
       // (length) and reads no pipe bore ("the bore that matters is the
       // barrel's"), so both geometry fields go to zero
       length: 0,
       diameter: 0,
+      elevation: 0,
+      roughness: 0,
+      // kernel: "a rod pump that also declares a wall law ... nothing else
+      // prices it" — so the rheology, flow-pattern override and every
+      // sibling device must be cleared for the pump to be runnable
+      yieldStress: 0,
+      consistency: 0,
+      flowIndex: 0,
+      flowPattern: -1,
+      correlation: 0,
+      ...Object.fromEntries(ALL_DEVICE_FIELDS.map((k) => [k, 0])),
+      // the rod own numbers go last: they live in ALL_DEVICE_FIELDS too
+      rodPlungerDiameter: p.rodPlungerDiameter || 0.038,
+      rodStrokeLength: p.rodStrokeLength || 2.5,
+      rodStrokesPerMinute: p.rodStrokesPerMinute || 6,
+      // the string carries the load: its area divides the stretch and its
+      // weight the buoyed load, so the kernel refuses a rod without a rod
+      rodDiameter: p.rodDiameter || 0.022,
+      rodLength: p.rodLength || 1200,
+      rodYoungModulus: p.rodYoungModulus || 2.1e11,
+      rodDensity: p.rodDensity || 7850,
     };
     state.model = setPipeFields(state.model, p.id, patch);
+    appendLog(`[device] ${p.name} 加有杆泵：管长/内径/高程/粗糙度与流变、流型、其它设备已清零（内核要求有杆泵独占该管段）。`);
     setStatus(
       `管段 ${p.name} 已加有杆泵（bore=${patch.rodPlungerDiameter} m, spm=${patch.rodStrokesPerMinute}，§5.90 稳态点元件——管长已置 0）。`,
       'ok',
@@ -1465,6 +1548,14 @@ for (const fam of E4_DEVICE_FAMILIES) {
   if (!btn) continue;
   btn.addEventListener('click', () => {
     withSelectedPipe((p) => {
+      // The steady kernel needs a tabulated fill (blackoil/PVT + temperature)
+      // for a compressor; on a constant-property network it fatal-errors with
+      // "compressor on a network without a tabulated fill". Refuse up front
+      // instead of writing a device that cannot run.
+      if (fam.id === 'compressor' && !fluidMarched()) {
+        rejectDevice('压缩机需要黑油/PVT 物性与温度：当前是定物性网络，内核会报 "compressor on a network without a tabulated fill"。请先在流体面板设置 fluid.blackoil{}（含 temperature）再加压缩机。');
+        return;
+      }
       const patch = {};
       for (const key of fam.fields) patch[key] = p[key] || fam.defaults[key];
       state.model = setPipeFields(state.model, p.id, patch);
@@ -1478,8 +1569,36 @@ for (const fam of E4_DEVICE_FAMILIES) {
 $('removeDeviceBtn').addEventListener('click', () => {
   withSelectedPipe((p) => {
     const patch = Object.fromEntries(ALL_DEVICE_FIELDS.map((k) => [k, 0]));
+    // A rod pump zeroes the pipe it owns; removing it has to hand the segment
+    // its length/diameter back, otherwise the line is a zero-length point for
+    // every later run and the network silently changes shape.
+    const back = state.geomBackup && state.geomBackup[p.id];
+    let restored = false;
+    if (back) {
+      for (const k of ['length', 'diameter']) {
+        if (Number(back[k]) > 0 && !(Number(p[k]) > 0)) { patch[k] = back[k]; restored = true; }
+      }
+      if (restored) {
+        if (back.elevation !== undefined) patch.elevation = back.elevation;
+        if (back.roughness !== undefined) patch.roughness = back.roughness;
+        delete state.geomBackup[p.id];
+      }
+    }
+    patch.yieldStress = 0;
+    patch.consistency = 0;
+    patch.flowIndex = 0;
+    patch.flowPattern = -1;
+    patch.correlation = 0;
     state.model = setPipeFields(state.model, p.id, patch);
-    setStatus(`管段 ${p.name} 的内嵌设备已移除。`, 'ok');
+    if (restored) {
+      appendLog(`[device] ${p.name} 移除设备：已恢复原几何 length=${patch.length} m, diameter=${patch.diameter} m。`);
+    }
+    setStatus(
+      restored
+        ? `管段 ${p.name} 的内嵌设备已移除，几何已恢复（L=${patch.length} m, D=${patch.diameter} m）。`
+        : `管段 ${p.name} 的内嵌设备已移除。`,
+      'ok',
+    );
   });
 });
 
@@ -2453,23 +2572,38 @@ async function writeExport(csv, label) {
   try {
     await invoke('write_text_file', { path, content: csv });
     setStatus(`${label} -> ${path}`, 'ok');
+    // #status is on the case-dict page; a 3D-page export used to look silent.
+    appendLog(`[export] ${label} -> ${path}`);
   } catch (e) {
     setStatus(`导出失败: ${e}`, 'error');
+    appendLog(`[export] 导出失败: ${e}`);
   }
 }
 
 $('exportAllCsvBtn').addEventListener('click', () => {
   const vtu = state.vtu;
-  if (!vtu) { setStatus('尚无场数据，请先载入 VTU。', 'error'); return; }
+  if (!vtu) {
+    setStatus('尚无场数据，请先载入 VTU。', 'error');
+    appendLog('[export] 尚无场数据，请先载入 VTU。');
+    return;
+  }
   writeExport(fieldsToCsv(vtu.points, vtu.cells, vtu.cellU, vtu.cellP),
     `已导出全部 ${vtu.cells.length} 个单元`);
 });
 $('exportPlaneCsvBtn').addEventListener('click', () => {
   const vtu = state.vtu;
-  if (!vtu) { setStatus('尚无场数据，请先载入 VTU。', 'error'); return; }
+  if (!vtu) {
+    setStatus('尚无场数据，请先载入 VTU。', 'error');
+    appendLog('[export] 尚无场数据，请先载入 VTU。');
+    return;
+  }
   const csv = planeProfileCsv(vtu.points, vtu.cells, vtu.cellFaces, vtu.cellU, vtu.cellP,
     exportNormal(), Number($('exportPlaneFrac').value));
-  if (csv === null) { setStatus('该 VTU 无 faces 数组，剖面无法定位。', 'error'); return; }
+  if (csv === null) {
+    setStatus('该 VTU 无 faces 数组，剖面无法定位。', 'error');
+    appendLog('[export] 该 VTU 无 faces 数组，剖面无法定位。');
+    return;
+  }
   writeExport(csv, `已导出剖面 ${csv.trim().split('\n').length - 1} 个单元`);
 });
 
@@ -4808,13 +4942,21 @@ function renderParamSetEdit() {
     return;
   }
   const params = ps.engine === 'steady' ? STEADY_SCEN_PARAMS : TRANSIENT_WHAT_IF_PARAMS;
+  // Heal rows saved before the default-target fix: an empty target renders as
+  // the first option but binds as '' (the "源汇 不存在" failure).
+  (ps.overrides || []).forEach((o) => {
+    if (o.target === '' || o.target === undefined) {
+      const first = scenarioTargetOptions(ps.engine, o.param)[0];
+      if (first) o.target = first;
+    }
+  });
   const rows = (ps.overrides || []).map((o, i) => {
     const targets = scenarioTargetOptions(ps.engine, o.param);
     return `<tr><td><select data-i="${i}" data-f="param">` +
       params.map((p) => `<option value="${p.value}"${p.value === o.param ? ' selected' : ''}>${p.label}</option>`).join('') +
       `</select></td><td><select data-i="${i}" data-f="target">` +
       (targets.length
-        ? targets.map((t) => `<option${t === o.target ? ' selected' : ''}>${t}</option>`).join('')
+        ? targets.map((t) => `<option value="${t}"${t === o.target ? ' selected' : ''}>${t}</option>`).join('')
         : '<option value="">（全局）</option>') +
       `</select></td><td><input data-i="${i}" data-f="value" type="number" step="any" value="${o.value}"/></td>` +
       `<td><button class="mini" data-act="rm" data-i="${i}">✕</button></td></tr>`;
@@ -4971,7 +5113,12 @@ $('psEdit').addEventListener('change', (e) => {
     const o = ps.overrides[Number(el.dataset.i)];
     if (!o) return;
     if (el.dataset.f === 'value') o.value = Number(el.value);
-    else if (el.dataset.f === 'param') { o.param = el.value; o.target = ''; renderParamSetEdit(); return; }
+    else if (el.dataset.f === 'param') {
+      o.param = el.value;
+      o.target = scenarioTargetOptions(ps.engine, o.param)[0] || '';
+      renderParamSetEdit();
+      return;
+    }
     else if (el.dataset.f === 'target') o.target = el.value;
   }
   renderParamSets();
@@ -4981,7 +5128,15 @@ $('psEdit').addEventListener('click', (e) => {
   if (!ps) return;
   if (e.target.id === 'psAddOverride') {
     const params = ps.engine === 'steady' ? STEADY_SCEN_PARAMS : TRANSIENT_WHAT_IF_PARAMS;
-    ps.overrides.push({ param: params[0].value, target: '', value: 0 });
+    const param = params[0].value;
+    // The <select> silently shows its first option when no target is stored,
+    // so an empty target here used to run as "源汇 不存在" (P1: default row
+    // looked valid but carried no object). Seed it with the same first option.
+    ps.overrides.push({
+      param,
+      target: scenarioTargetOptions(ps.engine, param)[0] || '',
+      value: 0,
+    });
     renderParamSetEdit();
   } else if (e.target.dataset.act === 'rm') {
     ps.overrides.splice(Number(e.target.dataset.i), 1);
@@ -5085,8 +5240,8 @@ async function saveProject() {
   }
 }
 
-async function openProject() {
-  const path = $('projPath').value.trim() || ($('projPath').placeholder || '').trim();
+async function openProject(pathOverride) {
+  const path = (pathOverride || $('projPath').value || $('projPath').placeholder || '').trim();
   if (!path) {
     appendLog('[project] 请先填写工程文件路径。');
     setStatus('请先填写工程文件路径。', 'error');
@@ -5106,12 +5261,52 @@ async function openProject() {
     if (data.theme) applyTheme(data.theme);
     state.paramSets = Array.isArray(data.paramSets) ? data.paramSets : [];
     state.activeParamSet = data.activeParamSet ?? null;
+    $('projPath').value = path;
     afterModelChange();
     setStatus(`工程已载入：${path}`, 'ok');
     appendLog(`[project] 已载入 ${path}`);
   } catch (e) {
     setStatus(`打开工程失败: ${e}`, 'error');
+    appendLog(`[project] 打开失败: ${e}`);
   }
+}
+
+// "打开工程…" used to read the fixed project path with no way to pick another
+// file. Ask for the path in a small in-app dialog (no extra Tauri plugin).
+function openProjectDialog() {
+  const initial = $('projPath').value.trim() || $('projPath').placeholder || '/tmp/chflow_project.json';
+  const overlay = document.createElement('div');
+  overlay.id = 'projOpenDialog';
+  overlay.style.cssText = 'position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:9999';
+  overlay.innerHTML = '<div style="width:min(520px,92vw);background:var(--panel);border:1px solid var(--line);' +
+    'border-radius:8px;box-shadow:var(--shadow-md);padding:16px 18px;color:var(--text)">' +
+    '<div style="font-weight:600;margin-bottom:10px">打开工程</div>' +
+    '<label style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px">工程文件路径</label>' +
+    '<input id="projOpenPath" style="width:100%;box-sizing:border-box;background:var(--input);border:1px solid var(--line);' +
+    'border-radius:5px;padding:7px 9px;color:var(--text);font:inherit"/>' +
+    '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">' +
+    '<button id="projOpenCancel" class="mini">取消</button>' +
+    '<button id="projOpenOk" class="primary">打开</button></div></div>';
+  document.body.appendChild(overlay);
+  const input = $('projOpenPath');
+  input.value = initial;
+  input.focus();
+  input.select();
+  const close = () => overlay.remove();
+  $('projOpenCancel').onclick = close;
+  $('projOpenOk').onclick = () => {
+    const p = input.value.trim();
+    if (!p) return;
+    close();
+    openProject(p);
+  };
+  input.onkeydown = (ev) => {
+    if (ev.key === 'Enter') {
+      const p = input.value.trim();
+      if (p) { close(); openProject(p); }
+    } else if (ev.key === 'Escape') close();
+  };
+  overlay.onclick = (ev) => { if (ev.target === overlay) close(); };
 }
 
 function newProject() {
@@ -5125,7 +5320,7 @@ $('tbNew').addEventListener('click', newProject);
 $('tbSave').addEventListener('click', saveProject);
 $('menuNewProject').addEventListener('click', newProject);
 $('menuSaveProject').addEventListener('click', saveProject);
-$('menuOpenProject').addEventListener('click', openProject);
+$('menuOpenProject').addEventListener('click', openProjectDialog);
 $('menuExportDict').addEventListener('click', () => switchTab('dict'));
 $('menuRunSteady').addEventListener('click', () => $('tbRunSteady').click());
 $('menuRunTransient').addEventListener('click', () => $('tbRunTransient').click());
@@ -5201,12 +5396,17 @@ $('tbRunSteady').addEventListener('click', () => {
 // blocks consumed by chflow-1d-point-elements.
 $('tbRunPointElements')?.addEventListener('click', () => {
   const text = state.rawDictText || networkToCaseText(state.model);
-  if (!POINT_ELEMENT_BLOCK_RE.test(text)) {
+  if (!POINT_ELEMENT_ENGINE_RE.test(text)) {
     // §5.301g: the #status bar lives on the case-dict page — a guard message
     // set from the canvas view was invisible there (silent dead button). The
     // solver log panel is visible from the canvas, so mirror it there.
-    appendLog('[pointElements] 当前画布没有点元设备（射流泵/螺杆泵/柱塞气举/分离器/油嘴/API 油嘴/两相油嘴/多相泵图），无需运行点元引擎。');
-    setStatus('当前画布没有点元设备（射流泵/螺杆泵/柱塞气举/分离器/油嘴族/多相泵图），无需运行点元引擎。', 'error');
+    if (/\brodPlungerDiameter\b/.test(text)) {
+      appendLog('[pointElements] 当前字典只有有杆泵（管道字段 rodPlungerDiameter），它由 ▶稳态 消费；点元引擎读的是 beamPumps 顶层块，故不启动。请按 ▶稳态 运行。');
+      setStatus('有杆泵由 ▶稳态 求解，点元引擎不消费。', 'ok');
+      return;
+    }
+    appendLog('[pointElements] 当前字典没有点元设备块（jetPumps/pcpPumps/plungerGasLifts/separators/compressors/chokes/apiChokes/twoPhaseChokes/multiphasePumpMaps…），无需运行点元引擎。');
+    setStatus('当前字典没有点元设备，无需运行点元引擎。', 'error');
     return;
   }
   startJob('pointElements', text);
@@ -5237,8 +5437,21 @@ $('tbRunTransient').addEventListener('click', () => {
   startJob('transient', text);
 });
 $('tbRunCoupled').addEventListener('click', () => $('runCoupledBtn').click());
-$('tbRun3d').addEventListener('click', () => startJob('3d', $('caseText').value));
-$('menuRun3d').addEventListener('click', () => startJob('3d', $('caseText').value));
+// A 3D run consumes the dict currently in the case editor. A 1D network dict
+// used to be shipped straight to the 3D kernel, which answered with a raw
+// "no mesh; add a block{} or a mesh{} section" and no way forward. Check the
+// section up front and point at the template library instead.
+function run3DFromDict() {
+  const text = $('caseText').value;
+  if (!/^\s*(block|mesh)\s*\{/m.test(text)) {
+    appendLog('[3d] 当前字典缺少 block/mesh 段，不是 3D 算例。请先从「文件 → 算例模板库」载入 3D 模板（会自动切换到对应 3D 族引擎），或在 case 字典页粘贴 3D 算例后重试。');
+    setStatus('当前字典不是 3D 算例（缺 block/mesh 段），请先载入 3D 模板。', 'error');
+    return;
+  }
+  startJob('3d', text);
+}
+$('tbRun3d').addEventListener('click', run3DFromDict);
+$('menuRun3d').addEventListener('click', run3DFromDict);
 
 // ---------------------------------------------------------------------------
 // model change plumbing

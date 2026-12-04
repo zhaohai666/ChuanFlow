@@ -5478,11 +5478,16 @@ $('tbRunCoupled').addEventListener('click', () => $('runCoupledBtn').click());
 // used to be shipped straight to the 3D kernel, which answered with a raw
 // "no mesh; add a block{} or a mesh{} section" and no way forward. Check the
 // section up front and point at the template library instead.
+// §R7: the cavitation engine builds its own converging-diverging mesh from a
+// `venturi{}` block (cavitationApp.cpp), so a case with venturi and no
+// block/mesh is a valid 3D case — the guard used to refuse the shipped
+// cavitationVenturi template.
+const THREE_D_MESH_SECTION_RE = /^\s*(block|mesh|venturi)\s*\{/m;
 function run3DFromDict() {
   const text = $('caseText').value;
-  if (!/^\s*(block|mesh)\s*\{/m.test(text)) {
-    appendLog('[3d] 当前字典缺少 block/mesh 段，不是 3D 算例。请先从「文件 → 算例模板库」载入 3D 模板（会自动切换到对应 3D 族引擎），或在 case 字典页粘贴 3D 算例后重试。');
-    setStatus('当前字典不是 3D 算例（缺 block/mesh 段），请先载入 3D 模板。', 'error');
+  if (!THREE_D_MESH_SECTION_RE.test(text)) {
+    appendLog('[3d] 当前字典缺少 block/mesh/venturi 段，不是 3D 算例。请先从「文件 → 算例模板库」载入 3D 模板（会自动切换到对应 3D 族引擎），或在 case 字典页粘贴 3D 算例后重试。');
+    setStatus('当前字典不是 3D 算例（缺 block/mesh/venturi 段），请先载入 3D 模板。', 'error');
     return;
   }
   startJob('3d', text);

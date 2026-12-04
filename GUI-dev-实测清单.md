@@ -520,3 +520,43 @@
 - 其余 3D/耦合模板只抽了 1 个（标量输运），`startedChannel / dpmChannel / radiationP1Slab / combustionFixedOxidiser / lesSgs / meltingFront / cavitationVenturi / transientCoupled1d3d / coupled1d3dMulti / transientCoupledMulti1d3d` 尚未逐个"载入 + 运行"（其中 coupled1d3d 与 Sod、poiseuille 前几轮已跑过）。
 - 属性面板「热学键（wallHeatTransfer/wallTemperature）」「控制器」「泄漏」「示踪」的写入 + 求解仍未点。
 - 段塞帧滑条只用「暂停 + 自动播放 + AX 点滑条」验证，纯鼠标拖拽在自动化里不生效（与本项目所有 range 滑块一致，属工具侧限制，未判定为产品缺陷）。
+
+## 十五、第八轮：3D / 耦合模板全量 + 第 4 个缺陷
+
+### 15.1 3D 族模板（真实窗口：文件→模板库→▶ 3D→等作业回到"空闲"→读日志/3D 页）
+
+| 模板 | 内核输出 | 3D 页 |
+|---|---|---|
+| 3D 通道启动（PISO） | `chflow-piso-foam`，`mesh: 200 cells, 6 patches`；`t 7.8..9.2 uMax 0.0500000138 cont 1.36e-18 correctors 1` | 自动载入 |
+| 3D 标量输运 | `T solved: 0 iters, residual 8.92494e-11 (converged)`；`T min/max 0.0500035 / 0.999996` | 100 单元 / 404 顶点 |
+| 3D DPM 颗粒通道 | `chflow-3d-dpm`，`initial U = (0.1, 0, 0)`，SIMPLE 迭代收敛 | 1000 单元 / 2142 顶点 |
+| 3D P1 辐射 | `p1 balance: volumeSource 1319.92631003 boundaryFlux -1319.92631003 sum 1.02e-10`；`cells 40 Gmin 161956.42 Gmax 1127683.12` | 自动载入 |
+| 3D 燃烧（一步化学） | `combustion summary: cells 40 fuelIters 52 oxIters 0 solved 1`；`fuel balance -1.65e-13`；`T 960 k 0.19032636448` | 自动载入 |
+| 3D LES 亚格子 | `les model les-smagorinsky cells 32`，`vtk wrote` | 自动载入 |
+| 3D 熔化前沿 | `chflow-3d-melting`：`t 0 yF 0 H 0 Qin 0 uLiquid 0 uSolid 0 flMin 0.5 flMax 0.5`，`vtk wrote` | 自动载入 |
+| 3D Venturi 空化 | 修后：`chflow-3d-cavitation`，`cavitation pSat 0.2 cells 600`；`t 0.05 pMin -0.0526 pMax 18.0224 alphaMax 0.000413`；`throat u 2.0169467 p 7.8513711 a 7.5e-29`；`vtk wrote` | 600 单元 / 1342 顶点，可见收缩-扩张喉道几何 |
+
+### 15.2 耦合族模板（真实窗口：模板库→▶ 耦合）
+
+| 模板 | 结果 |
+|---|---|
+| 1D↔3D 稳态多边耦合 | 耦合结果 ✓；日志 `pressureProfile high edge X2 …`，`vtk: wrote out_multi_X2.vtu`；3D 页 1000 单元 / 2142 顶点 |
+| 1D↔3D 瞬态单边耦合 | 耦合结果 ✓；`transient step 60: t 1.2`、`transient block 0: cells 1000 sweeps 18 blockConverged 1 fluxIn 1.5755e-04`、`transient coupled seed 0: edge X steps 60 residual 2.443e-05`、`vtk: wrote /tmp/chflow_gui_coupled_block.vtu` |
+| 1D↔3D 瞬态多边耦合 | 耦合结果 ✓；`transient coupled start mix edge X1 / X2`、`transient coupled start mix: steps 12 worst residual 7.90e-05 @ t 0.6`、`vtk: wrote out_transient_multi_X2.vtu` |
+
+### 15.3 缺陷 #4：3D 前置守卫只认 block/mesh，把自带网格生成器的空化模板挡在门外
+
+- 现象：模板库载入「3D Venturi 空化」→ ▶ 3D 直接弹红字「当前字典不是 3D 算例（缺 block/mesh 段）」，一次求解都跑不起来。
+- 真因：`cavitationVenturi.dict` 没有 `block{}`/`mesh{}`，它的网格由内核里 `venturi{}`（`cavitationApp.cpp:183` `caseDict.has("venturi")`）在代码中生成收缩-扩张通道；而 `app.js` `run3DFromDict()` 的正则只匹配 `block|mesh`，把合法 3D 算例误判成 1D 字典。
+- 对照：同一份字典直接喂内核 `chflow-3d-cavitation` 退出码 0，跑到 `t 0.05 pMin -0.0526 pMax 18.02 alphaMax 4.13e-4` —— 说明是界面守卫错，不是算例错。
+- 修法：守卫改 `^(block|mesh|venturi)\{`，提示文案同步为「缺 block/mesh/venturi 段」。
+- 复测：修复后同一路径 ▶ 3D 跑通（600 单元、vtk 落盘、3D 页画出喉道）；反向用默认 1D 管网字典点 ▶ 3D 仍被拦（新文案），说明守卫没被放宽成"什么都放行"。
+
+### 15.4 属性面板的范围结论（更正 14.5 的措辞）
+
+`app.js` 里没有任何 热学键（`wallHeatTransfer`/`wallTemperature`）/ 控制器 / 泄漏 / 示踪 的属性面板块，属性面板对管段只提供三块：**关联式（持液率定律 / 流型 / HB 分支）、非牛顿流变、内嵌设备**。前三者本轮已实测；后者的 13 个设备按钮第二轮已实测。上面这些键在内核里属于 twofluid（`TwoFluid.h` 的 `wallHeatTransfer`/`wallTemperature`）等路径，界面上**没有输入口**，只能走 case 字典——而字典路径（仅校验 / 运行字典 / ▶ 各求解器）前几轮已反复验证。因此这一项不是"没测"，是"没有 UI 可测"。
+
+### 15.5 剩余
+
+- 3D 族里 `coupled1d3d`（稳态单边）与 `poiseuilleChannel`/`compressibleNsSod` 前几轮已跑；`startedChannel` 之外的 PISO 参数变体（改 correctors/dt）未做参数化抽查。
+- 空化模板的 `cavitation{}` 可选项（`Ce/Cc/Rb/alpha0/diffusivity`）未逐个改值验证。

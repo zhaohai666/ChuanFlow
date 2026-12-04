@@ -1,0 +1,23 @@
+# 5.289 (I6): gas-lift optimisation. Each well responds to injected gas
+#   q_i(g) = baseRate_i + gain_i (1 - exp(-g / knee_i)),
+# marginal m_i(g) = (gain_i / knee_i) exp(-g / knee_i). The budget is split
+# by marginal equalisation: find lambda with sum_i g_i = budget where
+#   g_i = knee_i ln(gain_i / (knee_i lambda)) clamped to >= 0.
+# The checker re-derives lambda by bisection in Python and verifies every
+# g_i, q_i, the equalised marginals, and the budget closure.
+fluid { rho 850; mu 0.001; }
+nodes {
+    X {};
+    TANK { pressure 1.0e6; }
+}
+pipes { P { from X; to TANK; length 100; diameter 0.1; roughness 0; } }
+sources { s1 { node X; rate 0.001; } }
+gasLiftOpt {
+    budget 0.02;
+    wells {
+        w1 { baseRate 0.001; gain 0.004; knee 0.005; };
+        w2 { baseRate 0.002; gain 0.006; knee 0.008; };
+        w3 { baseRate 0.0005; gain 0.003; knee 0.004; };
+    }
+}
+solve { maxIter 100; tol 1e-12; }

@@ -1,0 +1,17 @@
+# 5.291 (I1): Lee-Kesler corresponding-states Z. The kernel holds the
+# published 1975 simple/reference constants; the case just declares the
+# composition (the per-component Tc/Pc/omega come from the built-in table)
+# and the (T, p) states. The low-pressure arm (1e3 Pa) pins the Z -> 1
+# ideal limit; the omega = 0 arm (declared via a custom component) pins the
+# Z == Z0 bitwise identity.
+composition {
+    methane 0.5;
+    nitrogen 0.5;
+    lkZero { fraction 0.001; Tc 300.0; Pc 3.0e6; omega 0.0; molarMass 0.028; }
+}
+temperature 300.0;
+pressures (1.0e5);
+leeKesler {
+    temperature 300.0;
+    pressures (1.0e3 1.0e5 1.0e6 5.0e6);
+}

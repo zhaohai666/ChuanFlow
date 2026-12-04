@@ -1,0 +1,14 @@
+// 5.262 (D7): brine properties (McCain density/viscosity + Osif compressibility).
+// The S = 0 row is the pure-water twin: density = 62.368 lb/ft3, mu_w1 =
+// 109.574 T^-1.12166 cp, Cw = 1/(7.033 p - 537 T + 403300) 1/psi. The checker
+// re-derives every closed form at 1e-12 and pins the S = 0 twin bitwise.
+composition { methane 1.0; }
+temperature 300.0;
+pressures (4.0e6);
+
+brine
+{
+    temperatureF 150.0;
+    pressurePsia 2500.0;
+    salinitiesWtPct (0.0 3.5 10.0 15.0 20.0);
+}

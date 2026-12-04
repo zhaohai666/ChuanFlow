@@ -1,0 +1,10 @@
+// 5.268 (batch I3): Shippen / Salama / Eaton.
+fluid { blackoil { gasGravity 0.75; oilDensity 850; gor 80; waterCut 0; temperature 340; surfaceTension 0.025; } }
+nodes { W1 {}; W2 {}; M {}; Outlet { pressure 4.0e6; } }
+pipes {
+  P1 { from W1; to M; length 1200; diameter 0.08; roughness 4.6e-5; elevation 60; correlation shippen; }
+  P2 { from W2; to M; length 1500; diameter 0.08; roughness 4.6e-5; elevation 90; correlation salama; }
+  P3 { from M; to Outlet; length 800; diameter 0.1; roughness 4.6e-5; elevation 0; correlation eaton; }
+}
+sources { well1 { node W1; rate 0.004; } well2 { node W2; rate 0.002; } }
+solve { maxIter 100; tol 1e-10; }

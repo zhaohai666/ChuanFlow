@@ -1,0 +1,31 @@
+# 5.295 (I1) degeneracy twin: a single component carries no UNIFAC
+# contribution arm (gE_RT = ln 1 = 0 and ln(b/b_1) = 0 exactly), so the
+# PSRK rule collapses to plain SRK: aMix == aVdw bit-for-bit.
+composition {
+    ethanol { fraction 1.0; Tc 513.92; Pc 6.148e6; omega 0.644;
+              molarMass 0.046068; }
+}
+temperature 330.15;
+pressures (1.0e5);
+psrk {
+    temperature 330.15;
+    unifac {
+        model original;
+        temperature 330.15;
+        groups {
+            CH3 { R 0.9011; Q 0.848; main CH2; }
+            CH2 { R 0.6744; Q 0.540; main CH2; }
+            OH  { R 1.0000; Q 1.200; main OH; }
+        }
+        interactions {
+            CH2 { OH (986.5 0 0); }
+            OH  { CH2 (156.4 0 0); }
+        }
+        componentGroups {
+            ethanol { CH3 1; CH2 1; OH 1; }
+        }
+        points {
+            feed (1.0);
+        }
+    }
+}

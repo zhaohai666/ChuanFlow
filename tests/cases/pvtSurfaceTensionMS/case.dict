@@ -1,0 +1,19 @@
+// 5.257 (D7): Macleod-Sugden parachor surface tension in the classic cgs
+// system. surfaceTensionMS{ } echoes the per-component terms P_i
+// (x_i rhoL - y_i rhoV) (the LINEAR ADDITIVITY of sigma^(1/4)), the mixture
+// sigma in dyn/cm and N/m, and the pure-component limit (P_1 rhoL)^4.
+// Parachors are declared inputs, not a table.
+composition { methane 0.4; ethane 0.3; propane 0.3; }
+temperature 300.0;
+pressures (4.0e6);
+
+surfaceTensionMS
+{
+    // cgs parachors (Sugden values): CH4 99, C2H6 147, C3H8 197 cm3/mol
+    // (dyn/cm)^0.25 — declared inputs, not a table.
+    parachorsCgs (99.0 147.0 197.0);
+    rhoLcm3 0.0068;
+    rhoVcm3 0.00012;
+    xs (0.15 0.30 0.55);
+    ys (0.72 0.18 0.10);
+}

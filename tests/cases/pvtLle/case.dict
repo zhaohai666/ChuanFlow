@@ -1,0 +1,31 @@
+# Batch-9 (LLE): isoactivity two-liquid split on a strongly non-ideal NRTL
+# binary. tau12 = tau21 = 4.0 (dimensionless, a=4 b=0), alpha = 0.2 -- a
+# classic immiscible NRTL pair. The feed (0.5, 0.5) splits into a phase I rich
+# in component 1 and a phase II rich in component 2. The checker verifies the
+# converged split by the DEFINING EQUATIONS (equal activities x_i gamma_i in
+# both phases, feed material balance), not by re-running the iteration.
+composition {
+    water   { fraction 0.5; Tc 647.1; Pc 22.06e6; omega 0.344; molarMass 0.018015; }
+    oil     { fraction 0.5; Tc 600.0; Pc 2.0e6;  omega 0.5;  molarMass 0.100; }
+}
+temperature 300.0;
+pressures (1.0e6);
+
+activityModels {
+    temperature 300.0;
+    points { p (0.5 0.5); }
+    nrtl {
+        tau {
+            water { oil (4.0 0.0); }
+            oil   { water (4.0 0.0); }
+        }
+        alpha { water { oil 0.2; } }
+    }
+}
+
+lle {
+    temperature 300.0;
+    feed (0.5 0.5);
+    guessI (0.9 0.1);
+    guessII (0.1 0.9);
+}

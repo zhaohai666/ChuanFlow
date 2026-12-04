@@ -1,0 +1,32 @@
+// 5.274 (F-class): asphaltene AFT TITRATION DEPOSITION - the lab titration
+// curve on the clock. The cumulative titrant volume rides the kernel time
+// (V = titrantRate * t), and the deposited fraction follows the declared
+// two-knee curve: flat 0 below the onset volume, the LINEAR RAMP between the
+// knees, the plateau above. Both knees are closed forms: deposition starts
+// exactly at t = onsetVolume/titrantRate = 10 s and completes at
+// t = completionVolume/titrantRate = 30 s. Pure readout (the `titration V w`
+// line): the titration prices a lab curve and moves no field, so the
+// hydraulics are the undeclared path. dt 2 steps V by 0.04 per frame.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; }
+
+pipe { length 100; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 10; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.4; water 0.0; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+asphalteneTitration
+{
+    titrantRate 0.02;
+    onsetVolume 0.2;
+    completionVolume 0.6;
+    depositFraction 0.05;
+}
+
+time { dt 2.0; endTime 100; reportEvery 1; }

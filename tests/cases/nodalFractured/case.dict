@@ -1,0 +1,51 @@
+// Batch 16 (5.271 extension): Cinco-Ley & Samaniego (1981) vertical-fractor
+// IPR crossed with the same Beggs-Brill lift curve as the nodalVogel case.
+// The vendor's DWellHydFract model carries CONDUCTIVITY/XF.
+//   infinite conductivity (C_f = 0):
+//     q = 2 pi k h (p_res - p_wf) / (mu B [ln(R_e / r_wa) + s])
+//     r_wa = x_f / 4.1628 (Ramey effective radius)
+//   finite conductivity (C_f > 0):
+//     s_f = ln(1 + 1/F_CD), F_CD = C_f / (k x_f)
+//     q = 2 pi k h (p_res - p_wf) / (mu B [ln(R_e / r_wa) + s + s_f])
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.65;
+        oilDensity     850;
+        gor            90;    // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.03;  // N/m
+    }
+}
+
+ipr
+{
+    form                  fractured;
+    reservoirPressure     2.2e7;    // Pa
+    permeability          1.0e-12;  // m2 (~1 darcy)
+    thickness             30;       // m, pay thickness
+    viscosity             0.001;    // Pa.s
+    fractureHalfLength    150;      // x_f, m
+    drainageArea          1.0e6;    // m2 (1 km2)
+    fractureConductivity  0;        // infinite conductivity
+    skin                  0;
+    formationVolumeFactor 1.1;
+}
+
+well
+{
+    length    2400;    // m, measured depth
+    diameter  0.062;   // m
+    roughness 4.6e-5;  // m
+    elevation 2200;    // m, wellhead above the pay
+}
+
+wellheadPressure 2.5e6;  // Pa
+
+solve
+{
+    maxIter 100;
+    tol     1e-9;
+}

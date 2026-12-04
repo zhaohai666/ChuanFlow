@@ -1,0 +1,44 @@
+// Batch 6 (5.271): the Jones 1976 three-term IPR crossed with the same
+// Beggs-Brill lift curve as the nodalVogel case. q = C dP (1 + A sqrt(dP)
+// + B dP) is the Forchheimer-form inflow the vendor's DWellJones
+// model carries as the per-phase LIQA/LIQB coefficient pair. The laminar end C is
+// tuned to the nodalVogel PI at small drawdown, so the two cases bracket a
+// comparable operating point; the turbulent terms A, B only bend the curve
+// near the AOF. Physics checks live in tests/check_nodal_ipr_batch6.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.65;
+        oilDensity     850;
+        gor            90;    // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.03;  // N/m
+    }
+}
+
+ipr
+{
+    form              jones3;
+    reservoirPressure 2.2e7;    // Pa
+    deliverability    4.0e-10;  // C, sm3/(s Pa) - the laminar PI
+    jonesA            2.0e-8;   // A, s^0.5 m^-1.5 Pa^-0.5
+    jonesB            5.0e-10;  // B, s m^-3 Pa^-1
+}
+
+well
+{
+    length    2400;    // m, measured depth
+    diameter  0.062;   // m
+    roughness 4.6e-5;  // m
+    elevation 2200;    // m, wellhead above the pay
+}
+
+wellheadPressure 2.5e6;  // Pa, the separator holds the tubing head
+
+solve
+{
+    maxIter 100;
+    tol     1e-9;
+}

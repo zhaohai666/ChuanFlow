@@ -1,0 +1,36 @@
+// 5.273 (F-class): wax BULK-PRECIPITATION (BP) DEPOSITION PROFILE. The 5.96
+// wax{} step precipitates locally out of the dissolved store; this block
+// turns the same thermodynamic drive into a WALL layer whose equilibrium is
+// a profile along the line: the clamped temperature drive
+//   drive_i = clamp((Tf - T_i)/(Tf - Tref), 0, 1)
+// prices how much of the saturable thickness deltaMax each section claims,
+// and the layer relaxes to it by the wax/scale implicit-Euler idiom
+//   delta_n = (delta_{n-1} + dt growthRate deltaMax drive_n)/(1 + dt growthRate).
+// The line cools from the 310 K inlet toward the 290 K wall, so the drive is
+// monotonic along the flow and the deposition PROFILE is monotonic too. The
+// bore loses the layer on both walls: d_eff = D - 2 * delta.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; cL 2000; cG 2100; }
+
+pipe { length 500; diameter 0.1; roughness 1.0e-4; angleDeg 0; sections 25; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 0.0; temperature 310; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; temperature 310; }
+    outlet { type fixedPressure; p 5.0e6; temperature 310; }
+}
+
+thermal { wallHeatTransfer 20; wallModel constant; wallTemperature 290; }
+
+waxDeposit
+{
+    meltingTemperature 320;
+    referenceTemperature 290;
+    growthRate 1.0e-4;
+    deltaMax 0.004;
+}
+
+time { dt 2.0; endTime 1000; reportEvery 1; }

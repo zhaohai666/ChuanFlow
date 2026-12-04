@@ -1,0 +1,60 @@
+// Steady planar channel (Poiseuille) driven by inlet velocity, outlet p = 0.
+// Compared against the analytic parabolic profile downstream of the entry
+// length by tests/check_poiseuille.py
+block
+{
+    min   (0 0 0);
+    max   (4 0.2 0.1);
+    cells (100 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    inlet  { U (0.1 0 0); UType fixedValue;  pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;        pType fixedValue;   }
+    bottom { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+    top    { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    // the predictor flux carries an HbyA/pressure-flux imbalance that the
+    // pressure solve closes every sweep, so its divergence floors (~5e-3
+    // here) and continuityTol is unreachable; |dp| between sweeps is the
+    // honest outer stop signal
+    pcorrTol      1e-4;
+    // the velocity has to have stopped changing too
+    momentumTol   1e-4;
+    // small aP keeps the sweep-to-sweep loop in its linear regime (rate
+    // |1-2aP|); larger fixed aP limit-cycles through the inlet-corner mode
+    relaxU        0.9;
+    relaxP        0.03;
+    // startup floor: the first Poisson overshoots to ~70x the physical
+    // pressure (local rAU vs global wall response), so the pressure step is
+    // damped there and opens toward relaxP as the step shrinks
+    pRelaxStart   0.02;
+}
+
+output
+{
+    vtk out_poiseuille.vtu;
+}

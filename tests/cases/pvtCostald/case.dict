@@ -1,0 +1,16 @@
+# batch-olga-pvt: COSTALD (Hankinson-Thomson 1979) saturated-liquid volume
+# (Multiflash models::HankinsonThomsonRhoSatCorrelation anchor). Pure arm +
+# mixture arm with the published corresponding-states mixing rules (kij = 0).
+composition { methane 1.0; }
+temperature 300.0;
+pressure 1.0e6;
+costald {
+    temperature 300.0;
+    pure { Tc 305.32; omega 0.1532; Vstar 2.09e-4; }
+    mixture {
+        fractions (0.5 0.3 0.2);
+        Tc (305.32 369.89 507.6);
+        omega (0.1532 0.2776 0.3013);
+        Vstar (2.09e-4 2.59e-4 3.5e-4);
+    }
+}

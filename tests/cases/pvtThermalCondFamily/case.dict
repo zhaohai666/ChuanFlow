@@ -1,0 +1,31 @@
+// 5.256 (D7): thermal-conductivity family. thermalConductivityFamily{ }
+// echoes the Stiel-Thodos (1964) low-pressure gas k0 (pure Tr power law,
+// branch switch at Tr = 1.5) and the Eucken closure k = mu (cp + 5/4 R/M).
+// The checker re-derives both closed forms at 1e-12 and proves the monatomic
+// Eucken factor k M/(mu R) = 3.75 exactly.
+composition { methane 0.6; ethane 0.4; }
+temperature 300.0;
+pressures (4.0e6);
+
+thermalConductivityFamily
+{
+    // Stiel-Thodos low-pressure gas Tr power: c, m are DECLARED inputs
+    // (project "declare, never invent constants" policy). The published
+    // low-Tr branch (c = 0.04078, m = 0.754) is used here as a declared
+    // pair; the checker re-derives the closed form at 1e-12.
+    temperature 300.0;
+    Tc 190.56;
+    Pc 4.5992e6;
+    MW 16.043;
+    c 0.04078;
+    m 0.754;
+    // Eucken (mass-basis): k = mu (cp + 5/4 R/M), monatomic factor 3.75
+    mu 1.1e-5;
+    cp 2226.0;
+    molarMass 0.0040026;
+    // Modified Eucken (molar-basis): verified against chemicals Eucken_modified
+    // worked example (2-methylbutane at 373.15 K, 0.02359353760551249 W/mK)
+    muModEucken 8.77e-6;
+    cvm 135.9;
+    MWgPerMol 72.151;
+}

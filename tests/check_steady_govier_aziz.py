@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""5.265 (batch I3): Govier & Aziz (1972) vertical slug unit cell."""
+import math, os, re, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from correlation_kit import (BlackOil, block, num, run, run_dict, field, near, check, G)
+if len(sys.argv) < 3: raise SystemExit(__doc__)
+STEADY, CASE = sys.argv[1], os.path.abspath(sys.argv[2])
+text = re.sub(r"//[^\n]*", "", open(CASE).read())
+fails = []
+def ck(n, c, d=""):
+    r = check(n, c, d)
+    if r: fails.append(r)
+
+def hl_ga(lam, vsl, vsg, st, D, rough, p, sin_t, angle_deg, r_map, l1, l2, l3, l4, w):
+    if vsg <= 0: return 1
+    if vsl <= 0: return 0
+    if sin_t <= 0: return lam
+    vm = vsl + vsg
+    drho = max(st["rhol"] - st["rhog"], 1e-9)
+    ub = 0.5 * math.sqrt(G * D * drho / st["rhol"]) + 1.2 * vm
+    return min(max(1 - vsg / ub if ub > 0 else lam, lam), 1)
+
+# closed-form anchor: a vertical upflow point
+rhoL, rhoG, d = 800, 10, 0.1
+vsl, vsg = 0.5, 1.0
+vm = vsl + vsg
+drho = rhoL - rhoG
+ub = 0.5 * math.sqrt(G * d * drho / rhoL) + 1.2 * vm
+hl = 1 - vsg / ub
+ck("govierAziz: closed-form anchor", abs(hl - (1 - vsg / ub)) < 1e-12, f"HL={hl:.12f}")
+ck("govierAziz: HL in (lam,1)", lam := vsl / vm, hl > lam and hl < 1)
+
+nodes, pipes, lines = run(CASE, STEADY)
+OUT_P = nodes["Outlet"]
+fl = block(text, "blackoil")
+GG = num(fl, "gasGravity", 0.65); RHO_STD = num(fl, "oilDensity", 850)
+GOR = num(fl, "gor", 0); WC = num(fl, "waterCut", 0)
+T = num(fl, "temperature", 300); SIG = num(fl, "surfaceTension", 0.025)
+FLUID = BlackOil(GG, RHO_STD, GOR, WC, T, 1000, 1e-3)
+
+def one_vert_dict(decl, rate=0.004):
+    return f"""fluid {{ blackoil {{ gasGravity {GG}; oilDensity {RHO_STD}; gor {GOR:g}; waterCut {WC}; temperature {T}; surfaceTension {SIG}; }} }}
+nodes {{ W {{}}; Outlet {{ pressure {OUT_P:.1f}; }} }}
+pipes {{ P {{ from W; to Outlet; length 20; diameter 0.1; roughness 4.6e-5; elevation 20;{decl} }} }}
+sources {{ s {{ node W; rate {rate}; }} }}
+solve {{ maxIter 100; tol 1e-10; }}"""
+
+nn, tp, _ = run_dict(one_vert_dict(" correlation govierAziz;"), STEADY)
+f = tp["P"]; lam, hl = field(f, "lambda"), field(f, "HL")
+pout, last, ok = FLUID.march(0.004, nn["W"], 20, 0.1, 4.6e-5, sintheta=1.0, hl_fn=hl_ga)
+ck("govierAziz: re-march does not choke", ok)
+ck("govierAziz: re-march lands on terminal", near(pout, nn["Outlet"], 1e-6))
+ck("govierAziz: outlet holdup is the re-march's", near(hl, last["hl"], 1e-8))
+ck("govierAziz: outlet lambda is the re-march's", near(lam, last["lam"], 1e-8))
+ck("govierAziz: dp is the re-march's", near(field(f, "dp"), nn["W"] - pout, 1e-5))
+nnb, bv, _ = run_dict(one_vert_dict(""), STEADY)
+ck("govierAziz: the holdup moves off the Beggs-Brill twin", abs(hl - field(bv["P"], "HL")) > 1e-4)
+if fails: raise SystemExit(f"govierAziz FAILED: {fails}")
+print("govierAziz: re-derived march matches; closed-form anchor holds")

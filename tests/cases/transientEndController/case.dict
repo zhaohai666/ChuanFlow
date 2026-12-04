@@ -1,0 +1,50 @@
+// transientEndController (5.313): OLGA INTEGRATION's ENDCONTROLLER -- the
+// named pipe's controller opening is read after every committed step; when
+// it equals 0 the march stops at that clock. The final frame is the firing
+// frame. Absent (or empty), the march is 5.66's bit for bit.
+//
+// The network is 5.306's charge-and-drain tank: M charges through Fill from
+// A (2.0e5) and drains through Drain to B (1.0e5) while an injection of
+// 1e-4 m3/s liquid keeps the pressure climbing. Drain carries an ESD
+// controller (type esd, mode 1, setpoint 1.5e5, delay 0): when pM crosses
+// 1.5e5 the trip latch fires, the opening snaps to minSignal (0), and the
+// march stops.
+//
+// The checker (tests/check_transient_endcontroller.py, ctest
+// verify.transientEndController) proves: the keyless twin runs to endTime
+// with no announcement; with endController Drain the march stops at the
+// trip step, the Drain opening is 0 at that step and was 1 before, and the
+// state rows up to the stop are byte-identical to the twin's prefix; a pipe
+// with no controller and a nonexistent pipe are both refused; a controller
+// whose setpoint is unreachable runs to endTime with the announcement.
+
+fluid
+{
+    rho 850; mu 0.1;
+}
+
+nodes
+{
+    A { fixedPressure 2.0e5; }
+    M { volume 0.02; bulkModulus 1.0e8; pressure 1.0e5; liquidFraction 0.5; }
+    B { fixedPressure 1.0e5; }
+}
+
+sources
+{
+    inj { node M; rate 1.0e-4; fraction 1.0; }
+}
+
+pipes
+{
+    Fill  { from A; to M; length 5; diameter 0.01; }
+    Drain { from M; to B; length 5; diameter 0.01;
+            controllers { type esd; mode 1; setpoint 1.5e5; delay 0; } }
+}
+
+time
+{
+    dt 0.002;
+    endTime 0.5;
+    reportEvery 1;
+}

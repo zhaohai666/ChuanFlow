@@ -1,0 +1,10 @@
+target/
+gen/
+icons/chflow.iconset/
+
+# NOTE: frontend/dist/ is NOT ignored. It is the hand-written frontend SOURCE
+# (editor.js, workspace.js, monitor.js, quantity.js, olgaKeywords.js, ...), not
+# a build product -- the name is historical (Tauri's default output dir). The
+# 18 files tracked before this change are already committed; ignoring the
+# directory only hid every NEW module from `git add`, which is exactly how
+# quantity.js and olgaKeywords.js nearly shipped missing.

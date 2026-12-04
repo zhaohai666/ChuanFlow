@@ -1,0 +1,73 @@
+// transientStepAgain (5.305): OLGA TUNING's RUNTIMESTEPAGAIN as the second
+// stage of the adaptive march. 5.303 PREDICTS the next dt from the rates of
+// the state the last step committed -- a prediction the solved step can
+// violate (the first step is the case's own dt, and rates grow). OLGA's
+// integration loop then CHECKS the first-stage solution against the same
+// budgets and, if unsatisfactory, RECOMPUTES the step at a smaller dt:
+//
+//     solve(h); accept if |dp_i| <= pressure  and
+//                        h*|q_k|/(L_k A_k) <= cfl  and
+//                        |dV_L,i| <= massFactor * V_L,i
+//     else h = max(h * stepAgainShrink, dtMin), up to stepAgainMax times;
+//     the last attempt commits either way.
+//
+// The network is 5.303's charge-and-drain tank: a compliant node M between
+// two fixed ports, charged through Fill and drained through Drain, with the
+// pressure budget binding the march. The case's own dt (0.05) is deliberately
+// ABOVE the budget: the first step's implicit solve moves p_M by ~2.8e4 Pa
+// against a 4e3 limit -- unsatisfactory. The recompute chain 0.05 -> 0.025 ->
+// 0.0125 -> 0.00625 lands inside the budget (3 retries, under the cap of 4)
+// and the rest of the march is the 5.303 predictive rule, which the decaying
+// charge rate keeps inside the limit -- no further recomputes fire.
+//
+//     A  2.0e5 Pa fixed; M free (V 0.02, K 1e8, p0 1.0e5, half liquid);
+//     B  1.0e5 Pa fixed; Fill A->M and Drain M->B, L 5, d 0.01, both laminar
+//     (Re ~ 100 at the operating rate, so every state re-derives from the
+//      implicit-Euler rows in closed form);
+//     inj 1.0e-4 m3/s liquid into M.
+//
+// time{ dt 0.05; endTime 0.5; pressure 4e3; preFactor 0.8; dtMin 5e-4;
+// dtMax 2e-2; stepAgain 1; stepAgainShrink 0.5; stepAgainMax 4 }: the checker
+// (tests/check_transient_step_again.py, ctest verify.transientStepAgain)
+// re-derives the whole schedule -- each first-stage solve, each acceptance
+// test, each shrink -- across the variants, and checks the refusals. With
+// `stepAgain` absent the march is 5.303's bit for bit; with it armed on a
+// case whose dt already fits the budget, the printed states are bit for bit
+// the ones the unarmed case printed (the recompute never fires).
+
+fluid
+{
+    rho 850; mu 0.1;
+}
+
+nodes
+{
+    A { fixedPressure 2.0e5; }
+    M { volume 0.02; bulkModulus 1.0e8; pressure 1.0e5; liquidFraction 0.5; }
+    B { fixedPressure 1.0e5; }
+}
+
+sources
+{
+    inj { node M; rate 1.0e-4; fraction 1.0; }
+}
+
+pipes
+{
+    Fill  { from A; to M; length 5; diameter 0.01; }
+    Drain { from M; to B; length 5; diameter 0.01; }
+}
+
+time
+{
+    dt 0.05;
+    endTime 0.5;
+    reportEvery 1;
+    pressure 4.0e3;
+    preFactor 0.8;
+    dtMin 0.0005;
+    dtMax 0.02;
+    stepAgain 1;
+    stepAgainShrink 0.5;
+    stepAgainMax 4;
+}

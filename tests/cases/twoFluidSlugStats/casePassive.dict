@@ -1,0 +1,17 @@
+// 5.277 passive twin: the same line WITHOUT the slugStats{} block. No
+// `slugstat` line prints; the hydraulics are the untouched path.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; }
+
+pipe { length 1000; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 0.0; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+time { dt 0.5; endTime 300; reportEvery 1; }

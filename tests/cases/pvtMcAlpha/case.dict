@@ -1,0 +1,18 @@
+# batch-olga-pvt: the Mathias-Copeman alpha arm (Multiflash
+# cubiceos::MathiasCopemanpGenericExtrapolation). `base` carries no mcAlpha
+# and must stay bitwise the PR76 arm; `heavy` declares (c1 c2 c3) so the
+# EOS alpha, a(T) and dadT all switch to the published MC cubic; methane is
+# the PR76 arm at its table omega. The prAlpha echo reports mc 0/1 and a
+# companion prAlphaMc line carries the declared coefficients.
+composition {
+    methane { fraction 0.5; Tc 190.56; Pc 4.5992e6; omega 0.011;
+              molarMass 0.016043; }
+    base    { fraction 0.2; Tc 400.0;  Pc 2.0e6;    omega 0.4;
+              molarMass 0.100; }
+    heavy   { fraction 0.3; Tc 500.0;  Pc 1.0e6;    omega 0.5;
+              molarMass 0.142;
+              mcAlpha (0.40 0.10 0.02); }
+}
+temperature 350.0;
+pressures (2.0e6 5.0e6);
+prAlpha { temperature 350.0; }

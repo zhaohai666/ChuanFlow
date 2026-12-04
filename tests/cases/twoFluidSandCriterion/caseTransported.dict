@@ -1,0 +1,29 @@
+// 5.276 TRANSPORTED arm: the same criterion with a flowing line (mixture
+// velocity ~3 m/s, far above the ~0.16 m/s incipient-suspension threshold),
+// so the criterion says fully transported on every section: the suspended
+// fraction never settles, the bed stays exactly 0 and the run is the passive
+// twin once the gated columns are stripped.
+fluid { rhoL 1000; rhoG 1.2; muL 0.001; muG 1.2e-5; }
+
+pipe { length 100; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 10; }
+
+closure { model wallis; slipVelocity 0.0; }
+
+initial { alpha 0.5; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+sandTransport
+{
+    grainDiameter 2.0e-4;
+    particleDensity 2650;
+    dragCoefficient 0.44;
+    settlingRate 1.0e-3;
+    suspendedFraction 0.02;
+}
+
+time { dt 1.0; endTime 500; reportEvery 1; }

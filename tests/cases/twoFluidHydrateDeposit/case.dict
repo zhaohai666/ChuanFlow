@@ -1,0 +1,46 @@
+// 5.272 (F-class): hydrate KINETICS DEPOSITION - the subcooling-driven
+// counterpart of the 5.227 fraction-driven blockage layer. The hydrate{}
+// kinetics are switched off (growthRate 0, dissociationRate 0, initial 0),
+// so h stays exactly 0 and the line keeps flowing; the wall layer is grown
+// by the deposition kinetics on the subcooling the equilibrium line shows:
+//   d delta/dt = growthRate * max(T_eq(p) - T, 0) * (1 - delta/deltaMax)
+// advanced by its exact exponential solution. The case is isothermal (wall,
+// inlet and initial temperature all 280 K, no latent source), so the drive
+// is a constant and the layer obeys the closed form
+//   delta(t) = deltaMax * (1 - exp(-growthRate * dTsub * t / deltaMax)).
+// The bore loses the layer on both walls: d_eff = D - 2 * delta.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; cL 2000; cG 2100; gasR 470; }
+
+pipe { length 200; diameter 0.1; roughness 1.0e-4; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.2; water 0.1; temperature 280; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 3.0; vsg 5.0; waterFraction 0.1;
+             temperature 280; }
+    outlet { type fixedPressure; p 5.0e6; temperature 280; }
+}
+
+thermal { wallHeatTransfer 50; wallModel constant; wallTemperature 280; }
+
+hydrate
+{
+    curveA 33.0;
+    curveB -5684;
+    growthRate 0.0;
+    dissociationRate 0.0;
+    gasContent 122;
+    latentHeat 4.2e8;
+    initial 0.0;
+}
+
+hydrateDeposit
+{
+    growthRate 2.0e-7;
+    deltaMax 0.01;
+}
+
+time { dt 1.0; endTime 400; reportEvery 1; }

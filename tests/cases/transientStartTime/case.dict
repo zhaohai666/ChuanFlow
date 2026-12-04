@@ -1,0 +1,54 @@
+// transientStartTime (5.307): OLGA INTEGRATION's STARTTIME -- the march
+// clock starts on a declared time instead of zero. The span walked is
+// endTime - startTime; every schedule the step prices (valve K(t), source
+// rate(t), the 5.306 dt clamp tables, event stamps) reads this ABSOLUTE
+// clock, so a case whose tables are declared on wall-clock times starts
+// where it says. Elapsed-time readouts keep their own origin: the pig's
+// TSINCELAUNCH and UPIG_AVRG measure from startTime, not from zero.
+// Absent (or 0), the march is 5.66's bit for bit.
+//
+// The network is 5.303's charge-and-drain tank: a compliant node M between
+// two fixed ports, charged through Fill and drained through Drain.
+//
+//     A  2.0e5 Pa fixed; M free (V 0.02, K 1e8, p0 1.0e5, half liquid);
+//     B  1.0e5 Pa fixed; Fill A->M and Drain M->B, L 5, d 0.01, both laminar;
+//     inj 1.0e-4 m3/s liquid into M.
+//
+// time{ dt 0.002; endTime 0.5; } alone is the base. The checker
+// (tests/check_transient_starttime.py, ctest verify.transientStartTime)
+// shifts the time{} block, installs a valveSchedule step and a pig, and
+// proves: the offset twin (state rows byte-identical, t rows shifted), the
+// absolute-clock valve table (a step at 0.25 with startTime 0 IS a step at
+// 0.55 with startTime 0.3), the 5.306 clamp table read on the absolute
+// clock of an adaptive march, the pig's elapsed origin, and the refusals
+// (negative, at-or-past endTime).
+
+fluid
+{
+    rho 850; mu 0.1;
+}
+
+nodes
+{
+    A { fixedPressure 2.0e5; }
+    M { volume 0.02; bulkModulus 1.0e8; pressure 1.0e5; liquidFraction 0.5; }
+    B { fixedPressure 1.0e5; }
+}
+
+sources
+{
+    inj { node M; rate 1.0e-4; fraction 1.0; }
+}
+
+pipes
+{
+    Fill  { from A; to M; length 5; diameter 0.01; }
+    Drain { from M; to B; length 5; diameter 0.01; }
+}
+
+time
+{
+    dt 0.002;
+    endTime 0.5;
+    reportEvery 1;
+}

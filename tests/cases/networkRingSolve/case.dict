@@ -1,0 +1,29 @@
+# 5.285 (H4): the hard ring. Four nodes joined by four constant-conductance
+# edges in a closed cycle A-B-C-D-A; A and D are fixed-pressure terminals. The
+# node-pressure Newton closes the loop (the edge drops telescope to zero) and
+# the free-node mass balance is exact. The arc A-B-C-D is a series chain whose
+# node pressures the checker re-derives by the series-conductance divider.
+fluid { rho 850; mu 0.001; }
+nodes {
+    X {};
+    TANK { pressure 1.0e6; }
+}
+pipes { P { from X; to TANK; length 100; diameter 0.1; roughness 0; } }
+sources { s1 { node X; rate 0.001; } }
+ring {
+    nodes {
+        A { pressure 2.0e6; };
+        B {};
+        C {};
+        D { pressure 1.0e6; };
+    }
+    edges {
+        e1 { from A; to B; conductance 1.0e-8; };
+        e2 { from B; to C; conductance 2.0e-8; };
+        e3 { from C; to D; conductance 4.0e-8; };
+        e4 { from D; to A; conductance 1.5e-8; };
+    }
+    maxIter 100;
+    tol 1e-12;
+}
+solve { maxIter 100; tol 1e-12; }

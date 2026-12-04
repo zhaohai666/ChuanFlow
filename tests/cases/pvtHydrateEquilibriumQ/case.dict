@@ -1,0 +1,31 @@
+// 5.261 (D7): Palliser-type quadratic dissociation line + Hammerschmidt
+// inhibitor depression. The declared A/B/C fit the three published pure-CH4
+// equilibrium points (273.17 K, 2.52 MPa), (275.50 K, 3.23 MPa),
+// (277.26 K, 3.89 MPa) exactly; the checker re-derives the quadratic at 1e-12
+// and pins the line through those public anchors. hydrateInhibitor{ } echoes
+// the Hammerschmidt depression for methanol (KH 2335, M 32.04) and MEG
+// (KH 2222, M 62.07) at the declared weight percents; the checker proves the
+// depression is positive, strictly increasing and convex in w, and that
+// methanol depresses more per wt% than MEG at the same w.
+composition { methane 1.0; }
+temperature 280.0;
+pressures (3.0e6);
+
+hydrateEquilibriumQ
+{
+    A 24.68476182564625;
+    B -6519.859153717422;
+    C 416691.701837704;
+    Tguess 275.0;
+    temperatures (273.17 275.50 277.26 280.0 283.15);
+    pressures (2.52e6 3.23e6 3.89e6 5.0e6 8.0e6);
+}
+
+hydrateInhibitor
+{
+    weightPercents (0.0 5.0 10.0 20.0 30.0);
+    methanolK 2335.0;
+    methanolM 32.04;
+    megK 2222.0;
+    megM 62.07;
+}

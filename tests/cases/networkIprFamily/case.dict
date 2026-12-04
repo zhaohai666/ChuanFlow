@@ -1,0 +1,17 @@
+# 5.284 (H4): the IPR family as a node row. A producer node with an IPR
+# declaration feeds a line to a fixed sink; the app reports the closed-form
+# rate and PI at each test pressure, and the checker re-derives every point.
+fluid { rho 850; mu 0.001; }
+nodes {
+    W {};
+    TANK { pressure 1.0e6; }
+}
+pipes { P { from W; to TANK; length 1000; diameter 0.1; roughness 0; } }
+sources { s1 { node W; rate 0.001; } }
+ipr {
+    form vogel;
+    reservoirPressure 2.2e7;
+    maxRate 0.006;
+    testPressure ( 5.0e6 1.0e7 1.5e7 2.0e7 );
+}
+solve { maxIter 100; tol 1e-12; }

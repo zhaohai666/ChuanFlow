@@ -1,0 +1,4259 @@
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+# ---- C++ unit tests ----
+add_executable(kernel_tests unit/kernelTests.cpp)
+target_link_libraries(kernel_tests PRIVATE cf3d)
+add_test(NAME kernel.unit COMMAND kernel_tests)
+
+add_executable(network_tests unit/networkTests.cpp)
+target_link_libraries(network_tests PRIVATE cf1d)
+target_compile_definitions(network_tests PRIVATE
+    CF_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases")
+add_test(NAME network.unit COMMAND network_tests)
+
+add_executable(transient_tests unit/transientTests.cpp)
+target_link_libraries(transient_tests PRIVATE cf1d)
+target_compile_definitions(transient_tests PRIVATE
+    CF_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases")
+add_test(NAME transient.unit COMMAND transient_tests)
+
+add_executable(nodal_tests unit/nodalTests.cpp)
+target_link_libraries(nodal_tests PRIVATE cf1d)
+target_compile_definitions(nodal_tests PRIVATE
+    CF_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases")
+add_test(NAME nodal.unit COMMAND nodal_tests)
+
+# nodal analysis: a Vogel inflow curve crossed with the Beggs-Brill lift curve;
+# the living gas well, its dead-oil twin (gas lifts the well) and the dead well
+add_test(
+    NAME verify.nodalAnalysis
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_nodal.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalVogel/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalDeadOil/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalDeadWell/case.dict)
+
+# 5.157 (P5): lateral multi-branch bores. Two-, three- and heterogeneous-IPR
+# completions and a dead branch; the checker re-derives the main VLP, every
+# lateral IPR x VLP crossing at the junction pressure and the junction fixed
+# point in Python, asserts sum(q_i) == Q, the allocation response, the flow
+# pattern verdicts, the golden totals and eight loud refusals
+add_test(
+    NAME verify.nodalLateral
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_nodal_lateral.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalLateral/case2.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalLateral/case3.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalLateral/caseHetero.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalLateral/caseDead.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalVogel/case.dict)
+
+# 5.271 (batch 6): the Jones three-term and transient IPR forms. The checker
+# recomputes both closed forms in Python from the case dicts, asserts the AOF
+# identity (1e-11, the print's 12 digits), the operating-point identity
+# (1e-5), the goldens, the
+# A = B = 0 collapse onto the linear PI, the 1/ln(t_D) time response and
+# five loud refusals
+add_test(
+    NAME verify.nodalIprBatch6
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_nodal_ipr_batch6.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalJones3/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalTransient/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalVogel/case.dict)
+
+# 5.271 extension (batch 16): the Joshi horizontal and Cinco-Ley fractured IPR
+# forms, published as the Joshi-Babu horizontal and the Cinco-Ley fractured
+# variants in the vendor's nodal-analysis documentation. The checker recomputes both
+# closed forms in Python from the case dicts, asserts the AOF identity (1e-11),
+# the operating-point identity (2e-5), the goldens, the isotropic horizontal
+# collapse onto k_h, the finite-conductivity fracture resistance, and six loud
+# refusals
+add_test(
+    NAME verify.nodalIprBatch16
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_nodal_ipr_batch16.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalHorizontal/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalFractured/case.dict)
+
+# 5.281 extension (batch 17): the two-phase critical-flow choke family. The
+# vendor's choke model holds the published Gilbert-family table verbatim.
+# The checker recomputes every
+# rate in Python from the field-unit form q_L = p_up s^n / (C GLR^m), asserts
+# the SI->field conversions, the bore/GLR/pressure scaling (2^1.89, 2^0.546,
+# linear), five golden anchors, and four loud refusals
+add_test(
+    NAME verify.twoPhaseChokes
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_phase_choke_batch17.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoPhaseChokes/case.dict)
+
+# 5.281 extension (batch 17b): the API choke theories. The vendor's
+# default discharge coefficients are 0.90/0.85/0.67, and the API11V2
+# critical-ratio guard handles the k->1 limit.
+# The checker re-derives the 879 and 8074 field constants
+# from first principles, anchors Guo example 5.1 (12,743 Mscf/d, 0.5%),
+# asserts the api14b gas arm equals the 5.281 SI nozzle mass flow (1e-9),
+# the scaling and regime directions, and nine loud refusals
+add_test(
+    NAME verify.apiChokes
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_api_choke_batch17b.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/apiChokes/case.dict)
+
+# 5.281 family (batch 18): the Framo multiphase pump map. The vendor's
+# pump model maps duty (FQ/DP/POW) on a GVF x FN grid; the reproducible
+# mechanism is the bilinear table read with edge clamping and the gas-lock
+# boundary. The checker recomputes every duty point independently.
+add_test(
+    NAME verify.multiphasePumpMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_multiphase_pump_map_batch18.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/multiphasePumpMap/case.dict)
+
+add_executable(pvt_tests unit/pvtTests.cpp)
+target_link_libraries(pvt_tests PRIVATE cf_pvt)
+target_compile_definitions(pvt_tests PRIVATE
+    CF_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases")
+add_test(NAME pvt.unit COMMAND pvt_tests)
+
+# 5.189: the SRK cubic and the EOS-derived Joule-Thomson coefficient. The test
+# anchors the EOS's own Zc, the ideal-gas limit, and cross-checks the analytic
+# dZ/dT and mu = R T^2/(p c_p) dZ/dT against finite differences of the state
+# function itself (pure and mixture).
+add_executable(srk_tests unit/srkTests.cpp)
+target_link_libraries(srk_tests PRIVATE cf_pvt)
+add_test(NAME pvt.srkUnit COMMAND srk_tests)
+
+add_executable(piso_tests unit/pisoTests.cpp)
+target_link_libraries(piso_tests PRIVATE cf3d)
+add_test(NAME piso.unit COMMAND piso_tests)
+
+add_executable(gmsh_mesh_tests unit/gmshMeshTests.cpp)
+target_link_libraries(gmsh_mesh_tests PRIVATE cf3d)
+target_compile_definitions(gmsh_mesh_tests PRIVATE
+    CF_MESH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/meshes")
+add_test(NAME gmshMesh.unit COMMAND gmsh_mesh_tests)
+
+add_executable(turbulence_tests unit/turbulenceTests.cpp)
+target_link_libraries(turbulence_tests PRIVATE cf3d)
+add_test(NAME turbulence.unit COMMAND turbulence_tests)
+
+# Corrected Gauss face-value skew correction and the opt-in leastSquares
+# alternative: production interpolation on skewed tets, exact degeneration on hexes
+add_executable(gradient_tests unit/gradientTests.cpp)
+target_link_libraries(gradient_tests PRIVATE cf3d)
+target_compile_definitions(gradient_tests PRIVATE
+    CF_MESH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/meshes")
+add_test(NAME gradient.leastSquares COMMAND gradient_tests)
+
+add_executable(vof_tests unit/vofTests.cpp)
+target_link_libraries(vof_tests PRIVATE cf3d)
+add_test(NAME vof.unit COMMAND vof_tests)
+
+add_executable(plic_tests unit/plicTests.cpp)
+target_link_libraries(plic_tests PRIVATE cf3d)
+target_compile_definitions(plic_tests PRIVATE
+    CF_MESH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/meshes")
+add_test(NAME plic.unit COMMAND plic_tests)
+
+# the partitioned 1D<->3D interface loop against analytic partner models: the
+# linear case must need one coefficient refresh, the nonlinear one must land on
+# the exact root of dp(Q) = dp_network(Q), and every number a caller reads must
+# describe one state (rate the partner was asked for == rate reported)
+add_executable(coupling_tests unit/couplingTests.cpp)
+target_link_libraries(coupling_tests PRIVATE cfcoupling)
+add_test(NAME coupling.unit COMMAND coupling_tests)
+
+# ---- analytic verification cases ----
+add_test(
+    NAME verify.advectionDiffusion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_scalar_profile.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict
+        advection 5e-2)
+
+add_test(
+    NAME verify.pureDiffusion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_scalar_profile.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pureDiffusion/case.dict
+        linearZ 1e-8)
+
+add_test(
+    NAME verify.gmshDiffusion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_scalar_profile.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/gmshDiffusion/case.dict
+        linearZ 1e-10 out_gmsh_poisson.vtu)
+
+add_test(
+    NAME verify.poiseuille
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_poiseuille.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleChannel/case.dict)
+
+# D8 increment 2: one-way Lagrangian spheres in a solved duct. The checker
+# rebuilds Schiller-Naumann drag, the explicit-Euler update and the carrier
+# checksum from the case dict; no particle writes back to the flow.
+add_test(
+    NAME verify.dpmChannel
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_channel.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmChannel/case.dict)
+
+# D8 increment 3: the same particles now give their drag impulse back to the
+# steady carrier. The checker rebuilds the total impulse from the printed end
+# states and the per-cell acceleration from the case geometry, and requires an
+# explicit `twoWay no` twin to be byte-identical to the one-way case.
+add_test(
+    NAME verify.dpmTwoWay
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_two_way.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmTwoWay/case.dict)
+
+# D8 increment 4: steady P1 radiative transfer in a grey participating slab.
+# The checker rebuilds the double-exponential closed form, the black-wall
+# G=4sigmaT^4 condition, the exact discrete energy balance and the flux/source
+# laws from the case constants alone; four refusals must be loud.
+add_test(
+    NAME verify.radiationP1Slab
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_p1_slab.py
+        $<TARGET_FILE:chflow-3d-p1>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/radiationP1Slab/case.dict)
+
+# D8 increment 5: steady species transport with one-step Arrhenius chemistry.
+# Checker rebuilds k(T) with its own math.exp, the sinh closed form of the
+# pinned-oxidiser fuel equation, the rate law and the sharp fuel balance.
+add_test(
+    NAME verify.combustionFixedOxidiser
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_combustion.py
+        $<TARGET_FILE:chflow-3d-combustion>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionFixedOxidiser/case.dict)
+
+# D8 increment 6: two-node QMOM for constant-kernel coagulation. Checker
+# replays the Smoluchowski moment ODEs, checks the closed form, verifies the
+# two-node quadrature reproduces all four moments and mass is conserved.
+add_test(
+    NAME verify.qmomCoagulation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_qmom.py
+        $<TARGET_FILE:chflow-3d-qmom>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/qmomCoagulation/case.dict)
+
+# D8 increment 7: two-region conjugate heat transfer. Checker rebuilds the
+# 1D two-layer series-resistance closed form (interface T, flux, both linear
+# profiles) and requires flux continuity across the coupled interface.
+add_test(
+    NAME verify.chtTwoLayer
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_cht.py
+        $<TARGET_FILE:chflow-3d-cht>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/chtTwoLayer/case.dict)
+
+# D8 increment 8: moving-mesh geometry (polyMesh::movePoints) and the
+# Geometric Conservation Law. Checker verifies rigid-translation GCL at
+# roundoff, the expansion volume law, and first-order GCL error vs dt.
+add_test(
+    NAME verify.aleMovingMesh
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_ale.py
+        $<TARGET_FILE:chflow-3d-ale>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/aleTranslation/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/aleExpansion/case.dict)
+
+add_test(
+    NAME verify.startedChannel
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_piso.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/startedChannel/case.dict)
+
+add_test(
+    NAME verify.turbulentChannel
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_turbulent_channel.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/turbulentChannel/case.dict)
+
+# the same friction physics through the steady coupling; the case carries both a
+# simple{} and a piso{} block and each app reads its own
+add_test(
+    NAME verify.turbulentChannelSimple
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_turbulent_channel.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/turbulentChannel/case.dict)
+
+# the thermal wall function, on the same force-driven column with 310 K / 300 K
+# walls: the checker restates the discrete conduction problem (harmonic
+# diffusivity inside, the two-branch T+ law at the walls) in Python and compares
+# the field and the reported fluxes against it, for both turbulence models
+add_test(
+    NAME verify.thermalWallChannel
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_thermal_wall.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/thermalWallChannel/case.dict)
+
+add_test(
+    NAME verify.vofTranslation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofTranslation/case.dict)
+
+# the interface geometry the transport has to preserve: solid rotation is rigid,
+# so the droplet keeps its radius, its centre turns at omega, and its interface
+# keeps reading -1/R
+add_test(
+    NAME verify.vofRotation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofRotation/case.dict)
+
+add_test(
+    NAME verify.vofDroplet
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDroplet/case.dict)
+
+# the same droplet, cell-sharp, with the surface force reading its curvature from
+# the reconstructed planes: the jump the pressure solves to is still sigma/(rho R),
+# on a field whose own slope cannot say what the curvature is
+add_test(
+    NAME verify.vofDropletPlic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDropletPlic/case.dict)
+
+# README M6 / A11 (5.120): per-cell Weinaug-Katz surface tension. The case
+# declares a pressure field; the app computes WK sigma at each cell from the
+# real cf_pvt library and feeds a per-cell sigma field to the CSF force. The
+# checker independently recomputes sigma(p_cell), checks the cell-wise force,
+# the scalar twin (zero declaration) and the refusal gates.
+add_test(
+    NAME verify.vofSigmaField
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_sigma_field.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofSigmaField/case.dict)
+
+# the two-way loop: the solved flux carries alpha and the force is rebuilt from
+# the shape it leaves, so an ellipse oscillates about the circle; the crossing
+# clock decides the density-matched Lamb period against the free-drop one
+add_test(
+    NAME verify.vofOscillating
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofOscillating/case.dict)
+
+# 5.232: the 3D Euler-Euler (two-fluid) kernel. The checker derives the
+# uniform / drag / buoyancy-slip / Schiller-Naumann arms from the case in its
+# tmp directory and re-derives every one in closed form: the implicit drag
+# pair per step (tau_k = alpha_k rho_k / K) with the mixture-momentum
+# invariant, the terminal slip alphaG alphaL drho g / K with the hydrostatic
+# dp/dz, alpha bounded and phase masses conserved every frame, and the
+# loader refusals.
+add_test(
+    NAME verify.eulerEuler3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEuler/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEuler3d_tmp)
+
+# the same droplet cell-sharp, with the interface reconstructed as a plane in every
+# band cell: the band, the fraction each plane reads back, the area of a one-cell
+# band and the volume of the exact filling all have closed forms
+add_test(
+    NAME verify.vofPlic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofPlic/case.dict)
+
+# the same droplet carried by its own planes instead of by a flux of alpha: the
+# phase volume is conserved by construction, the front stays one cell thick over a
+# full turn, and the field is compared cell by cell with the analytic rotated disk
+add_test(
+    NAME verify.vofZalesak
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofZalesak/case.dict)
+
+# the same turn and the same planes, with each cell's plane found by the least-squares
+# fit of its neighbourhood: the direction converges with the mesh, and the turn leaves a
+# narrower band, a shorter interface and a shape nearer the disk than the cell-local one
+add_test(
+    NAME verify.vofFit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFit/case.dict)
+
+# density-based Euler, first increment: the Sod shock tube on the polyhedral
+# kernel. The checker re-runs the HLLC recursion cell by cell (1e-9), holds the
+# mass/energy totals and the wall-impulse momentum balance exact, and compares
+# the plateaus with the exact Riemann solution whose star state it solves itself
+add_test(
+    NAME verify.sodShockTube
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_euler.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
+
+# Compressible Navier-Stokes (5.129): opt-in Newtonian viscous stress (Stokes)
+# and Fourier heat flux on the HLLC kernel. The checker holds mass/momentum
+# conservation exact, re-derives T=p/(rho R) and c=sqrt(gamma p/rho) from the
+# VTU fields, proves dissipation grows with mu and kappa, confirms the gated
+# Euler twin has no new fields, and checks four loud refusals. The standing
+# check_euler.py bit-mirror guards the zero-declaration path.
+add_test(
+    NAME verify.compressibleNs
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_ns.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleNsSod/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
+
+# MUSCL limited reconstruction (5.130): the checker re-derives the analytical
+# profiles and the limiter functions independently (not copied from the C++),
+# checks every face value against the closed form, proves the linear field is
+# reproduced exactly and the sine case converges at second order, and uses an
+# unconstrained-extrapolation probe to show the step case stays TVD.
+add_test(
+    NAME verify.reconstructionLinear
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_reconstruction.py
+        $<TARGET_FILE:chflow-reconstruction>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/reconstructionLinear/case.dict)
+add_test(
+    NAME verify.reconstructionSine
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_reconstruction.py
+        $<TARGET_FILE:chflow-reconstruction>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/reconstructionSine/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/reconstructionSineFine/case.dict)
+add_test(
+    NAME verify.reconstructionStep
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_reconstruction.py
+        $<TARGET_FILE:chflow-reconstruction>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/reconstructionStep/case.dict)
+
+# 3D domain decomposition, first increment: the partition, the halo exchange and
+# the global reductions, verified with no MPI in sight. The checker re-derives
+# the coordinate-median ordering and every domain's halo/face classes from the
+# mesh geometry in the .vtu, holds the assembled gradient and net out-flux to the
+# serial operators exactly, and requires the written fields to be identical for
+# 1, 2, 3, 5, 7, 8 and 16 domains (hex) and 1, 3, 7 and 13 (tets).
+add_test(
+    NAME verify.parallelDecomposition
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_parallel.py
+        $<TARGET_FILE:chflow-3d-parallel>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/parallelDecomposition/case.dict)
+
+add_test(
+    NAME verify.parallelDecompositionTet
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_parallel.py
+        $<TARGET_FILE:chflow-3d-parallel>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/parallelDecomposition/caseTet.dict)
+
+# 3D energy equation. The three conduction cases have no flow at all, so they
+# isolate the diffusion operator, the temperature conditions (fixedValue,
+# heatFlux, adiabatic) and the heat-balance report; the decay case runs the same
+# physics through the transient coupling against a discrete eigenmode; the rest
+# case is the Boussinesq force a uniform temperature offset implies, and the
+# channel case is where convection, wall flux and the continuity flux have to
+# agree - its Nusselt number is the number the kernel is not given.
+add_test(
+    NAME verify.energyConductionFixed
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyConductionFixed/case.dict
+        fixed)
+
+add_test(
+    NAME verify.energyConductionFlux
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyConductionFlux/case.dict
+        flux)
+
+add_test(
+    NAME verify.energyConductionSource
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyConductionSource/case.dict
+        source)
+
+add_test(
+    NAME verify.energyDecay
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyDecay/case.dict
+        decay)
+
+add_test(
+    NAME verify.energyBuoyantRest
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyBuoyantRest/case.dict
+        rest)
+
+# closed box + uniform gravity: the patch-uniform p BCs cannot hold the linear
+# hydrostatic field (the same box without pRgh creeps to uMax 1.83 m/s and
+# grows); p_rgh absorbs the force exactly and the box stays at rest
+add_test(
+    NAME verify.pRghClosedBox
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_prgh.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/closedBoxGravity/case.dict)
+
+add_test(
+    NAME verify.energyChannelFlux
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyChannelFlux/case.dict
+        channel)
+
+add_test(
+    NAME verify.steadyNetwork
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetwork/case.dict)
+
+# inline equipment on laminar single-phase pipes: the pipe law reduces to an
+# explicit quadratic (valve loss K, quadratic pump curve), so the checker
+# never iterates; the network mode is also a pump-head sign test
+foreach(tcase steadyEquipmentValve steadyEquipmentPump steadyEquipmentNetwork)
+    string(REGEX REPLACE "^steadyEquipment" "" mode ${tcase})
+    string(TOLOWER ${mode} mode)
+    add_test(
+        NAME verify.${tcase}
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_equipment.py
+            $<TARGET_FILE:chflow-1d-steady>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/${tcase}/case.dict
+            ${mode})
+endforeach()
+
+# 5.81 / D1 increment 1: the multi-stage ESP and the affinity laws on the
+# existing pump hook. Rate-fed arms read the curve pointwise at a fixed flow
+# (stage ladder exactly 1:2:3, speed arms isolate the s^2 shutoff scaling),
+# closed loops put the operating point at the quadratic root, and the
+# constant-head arm gives N s^2 h0 exactly. stages 1 / speed 1 is the 5.33
+# pump law bit for bit -- the standing steadyEquipmentPump case is the witness.
+add_test(
+    NAME verify.steadyEquipmentEsp
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_esp.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyEquipmentEsp/case.dict)
+
+# D1 increment 2 (5.86): ESP gas interference -- the published Turpin (1986)
+# two-phase head-degradation multiplier exp(-a1 qG/qL), a1 = 346430/p_i^2 qG/qL
+# - 410/p_i (psia), read through the shared pumpHeadOf so it degrades the whole
+# 5.81 curve. Rate-fed laminar arms hold dpPump to the checker's own re-derived
+# multiplier; g absent/0 is bit-identical to the single-phase head, and the
+# multiplier is independent of stages.
+add_test(
+    NAME verify.steadyEquipmentEspGas
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_esp_gas.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyEquipmentEspGas/case.dict)
+
+# non-Newtonian pipe friction, one substitution deep: the Metzner-Reed
+# generalized Reynolds number goes where rho*u*d/mu used to go, and because the
+# fluid is then a power law the laminar branch of the same Churchill call stops
+# being a correlation and becomes the exact discharge
+# Q = (pi d^3/32) [n dp d/((3n+1) K L)]^(1/n). Nine pipes with both ends fixed
+# therefore assert against closed forms -- the dp exponent 1/n, the bore
+# exponent (3n+1)/n, an unmoved length exponent, the wall stress that no K
+# changes, the bit-identity of the declared-but-Newtonian pair, and the two
+# parse-time refusals (a flow index without a consistency, a rheology on a
+# coupled element)
+add_test(
+    NAME verify.steadyPowerLawRheology
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_power_law_rheology.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyPowerLawRheology/case.dict)
+
+# 5.46 Bingham yield stress in the steady network. The drop no longer vanishes
+# with the rate -- at q = 0 the wall holds dpStatic = 4 tau_0 L / d -- so this is
+# not another substitution into Re: the rate law needs an explicit dead branch
+# before the Illinois bracket, and the flow side is Buckingham's 1921 laminar
+# solution inverted for the wall stress by a monotone bracket. The checker
+# therefore asserts the closed form at a known dp (eight fixed-end pipes) and at
+# a known Q (case_driven, where the drop is the unknown), the exact static
+# threshold (Q, v, Re and f all print 0 and dp stays at the asked drop), the
+# identity f Re g(xi) = 64 that proves the reported factor is the solution rather
+# than a Churchill number, Q/Q_Hagen-Poiseuille == g(xi), the wall stress that no
+# tau_0 moves, the dead branch through the network Newton (a yielded series pair
+# lands the free node exactly on its symmetric pressure, a stuck one empties the
+# line), and the parse-time refusals -- of which the one that refused a yield
+# stress together with a flow index is lifted again by 5.47, and is now asserted
+# as a solved state rather than a refusal
+add_test(
+    NAME verify.steadyBinghamYield
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_bingham_yield.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyBinghamYield/case.dict)
+
+# 5.64 / B6: close the "every edge below its own threshold" cell of 5.49. Zero
+# kernel changes -- two checked-in dicts (5 pipes / 4 pipes) plus four arms
+# derived in a temp dir. Thresholds 4 tau0 L/d, offered drops, the free-node
+# initial guess (mean of fixed pressures) and Buckingham's Q are all re-derived
+# from the dict by the checker: iterations=0 residual=0 converged on the dead
+# network; p(A) shifted moves E 25000 -> 25500; dp == dpStatic still gives Q=0;
+# one released parallel pipe flows at Buckingham's exact Q while iterations is
+# STILL 0 (the zero is the free node's residual, not a dead-network shortcut);
+# a 1e-6 source at the free node forces Newton to run 19 steps and raises E to
+# p(B) + dp, where dp is Buckingham's inverse at that rate -- the HP cap on a
+# dead branch is what keeps the Jacobian invertible there.
+add_test(
+    NAME verify.steadyAllBelowThreshold
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_all_below_threshold.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyAllBelowThreshold/case.dict)
+
+# 5.47 Herschel-Bulkley in the same network -- tau = tau_0 + K gdot^n, the branch
+# 5.46 refused. One closed form is the laminar profile integral,
+# Q = pi R^3 tw^-3 K^(-1/n) n D^(1+1/n) [tau0^2/(n+1) + 2 tau0 D/(2n+1) +
+# D^2/(3n+1)] with D = tw - tau0, which is Buckingham at n = 1 and the exact
+# power law of 5.45 at tau0 = 0. That second limit is also what fixes 5.45's
+# laminar constant: it carried the turbulent-collapse K (3n+1)/(4n) where the
+# profile needs K ((3n+1)/(4n))^n, 25% of rate at n = 0.5 and exactly nothing at
+# n = 1, which is why its own PowN1-vs-Newt control never saw it. The checker
+# reads the closed form at two drops and on a series pair, re-derives it by
+# quadrature rather than term by term, checks both limits against the branches
+# that shipped them, keeps the threshold geometric (dp_static does not know n),
+# and accounts for the 1e-9 slack on the two softest landings as the solver's own
+# rate bracket rather than as a looser law
+add_test(
+    NAME verify.steadyHerschelBulkley
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_herschel_bulkley.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyHerschelBulkley/case.dict)
+
+# black-oil Beggs-Brill gathering network: balance, holdup/regime sanity and
+# a dry-oil GOR sensitivity twin
+add_test(
+    NAME verify.steadyNetworkMultiphase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_multiphase.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkMultiphase/case.dict)
+
+# tabulated-property single-phase law (fluid { pvt ... }): the checker
+# re-parses the case table and re-marches both pipes from the reported
+# pressures — compressibility closure + expansion + dp visibility
+add_test(
+    NAME verify.steadyPvtColumn
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_pvt.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyPvtColumn/case.dict)
+
+# 5.110 (compositional properties into 1D, increment A): opt-in generation of
+# the PVT table from a declared composition (PR76 stable-root density + LBC
+# residual viscosity) with the march untouched. Checker re-derives the table
+# from first principles, replays the march, gates against an explicit-table
+# twin and checks four loud refusals.
+add_test(
+    NAME verify.steadyPvtCompositional
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_pvt_compositional.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyPvtCompositional/case.dict)
+
+# 5.76 / A5 increment 2: the black-oil and PVT rows no longer refuse a wall
+# law. The LIQUID share of the BB no-slip mixture viscosity and the PVT
+# table's Newtonian baseline are repriced on the mixture wall rate
+# gdot = 8 vm / D with Rabinowitsch's K' and Papanastasiou's regularised
+# yield share; the published holdup, flow-pattern and inclination
+# correlations read no viscosity and stay exactly as they were. Zero
+# declaration is bit-identical, which the standing multiphase / PVT suites
+# witness. The PVT arm uses a FLAT table and two fixed nodes so tau_w =
+# dp d/(4L) is geometric and every one of five arms is an independent
+# closed-form inversion; the black-oil arm is dead oil and horizontal, so
+# lambda = HL = 1, exp(S) = 1, Ek = 0 and the checker re-marches the whole
+# 24-segment chain (the only drift left is Bo(p) in vm). Both checkers also
+# assert the declared-but-Newtonian identity, the K'-not-K rate, the four
+# parse-time refusals, and that a declaration moves no holdup or regime.
+add_test(
+    NAME verify.steadyPvtRheology
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_pvt_rheology.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyPvtRheology/case.dict)
+add_test(
+    NAME verify.steadyBlackOilRheology
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_blackoil_rheology.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyBlackOilRheology/case.dict)
+
+# 5.85 (D4 increment 1): the Beggs-Brill flow-pattern map as a dispatch surface.
+# Five horizontal pipes, one per regime; the checker re-derives the black-oil
+# PVT + 24-segment march and the published map independently and asserts the
+# reported outlet regime / lambda / Nfr / L1..L4 are exactly the standalone map
+# at that outlet state (plus a high-GOR lambda<0.01 twin).
+add_test(
+    NAME verify.steadyFlowPatternMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_flow_pattern_map.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyFlowPatternMap/case.dict)
+
+# 5.88 (D4 increment 2): the same surface, writable. Twelve pipes on the 5.85
+# fluid and terminal: four auto arms (which must reproduce 5.85), forced twins
+# on the same geometry, and uphill arms where the declared regime also switches
+# the published inclination coefficient set. The checker re-derives the law
+# actually used - including the >= lambda clamp, the transition blend and which
+# coefficient set prices which regime - and asserts an override that agrees with
+# the map is BYTE-IDENTICAL to its auto twin, that a disagreeing one carries
+# `mapRegime <map> FORCED` and only moves the holdup and the drop, and that
+# flowPattern 1 / out of range / fractional / single-phase / the transient,
+# two-fluid and nodal rows are all refused.
+add_test(
+    NAME verify.steadyFlowPatternForced
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_flow_pattern_forced.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyFlowPatternForced/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-twofluid>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# PIPESIM-style orthogonal composition (BBOTD = Beggs-Brill Original holdup
+# + Taitel-Dukler map). `flowPatternMap` is a third axis beside `correlation`
+# and the manual `flowPattern`; the checker drives all three through the real
+# steady kernel, asserts the default path emits no new token, that TD reprices
+# only regime-consuming families, and that unknown / out-of-scope maps are
+# refused loudly.
+add_test(
+    NAME verify.steadyOrthogonalFlowMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_orthogonal_flow_map.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyFlowPatternMap/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-twofluid>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# 5.143 (G4): the correlation family. The declared `correlation beggsBrill;`
+# twin of the standing multiphase case is byte-identical to it; on a
+# horizontal anchor each alternative holdup law (Hagedorn-Brown per Whitson
+# et al. 2017, Duns-Ros per the API Bulletin 34 skeleton) is re-derived
+# segment by segment against the kernel's own march, with the flow-pattern
+# map still evaluated and reported; unknown words, the single-phase scope
+# and the transient / nodal rows are refused. flowPattern no longer clashes:
+# it is a manual regime on the now-orthogonal map axis.
+add_test(
+    NAME verify.steadyCorrelations
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_correlations.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkMultiphase/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# 5.246 (P0): the control-valve family. fcv / blockValve / checkValve state
+# their duty as a RATE, so the edge is a constant demand on the node rows
+# and the drop is an output; each duty is pinned against a valve-free twin,
+# the loader's refusals are exercised, and a no-source valve network proves
+# the residual scale falls back to the lines themselves.
+add_test(
+    NAME verify.steadyValves
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_valves.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkMultiphase/case.dict)
+
+# Increment 5: the controller family (PID / ESD / PSV). The steady march
+# IGNORES the controllers{} block (a steady case with a controller is
+# bit-identical to the valve-free twin); the transient march reads it every
+# step and folds the actuator opening into the pipe's local loss. The checker
+# pins both behaviours and the loader refusals.
+add_test(
+    NAME verify.kernelControllers
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_controllers.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 6: the leak orifice. A hole to atmosphere whose rate is
+# Q = Cd * A * sqrt(2 rho dp); the steady march books it on the node mass
+# balance, the transient accumulates the discharged mass. The checker pins
+# the steady effect against a leak-free twin, the transient convergence, and
+# the loader refusals.
+add_test(
+    NAME verify.kernelLeak
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_leak.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 7: tracer transport. A case declares a tracer set at the top level
+# and a pipe injects per-species concentrations; the transient march advects
+# each species upwind, the steady solver reads none of it. The checker pins
+# the transient convergence, the steady pass-through, and the loader refusals.
+add_test(
+    NAME verify.kernelTracer
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_tracer.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# 5.155 (G4 family): the OLGAS-steady mechanistic skeleton. The undeclared
+# twin of the standing olgasSteady case is byte-identical to the shipped
+# multiphase anchor; each marched pipe's outlet state is re-derived segment
+# by segment against the kernel's own march, and single-pipe anchors put the
+# map's verdict in every regime so each branch of the law is exercised and
+# cross-checked in closed form; the flow-pattern map stays evaluated and
+# reported; unknown words, the single-phase scope and the transient / nodal
+# rows are refused. flowPattern + olgasSteady compose on the orthogonal map
+# axis and the forced regime is checked to reprice this consuming family.
+add_test(
+    NAME verify.steadyOlga
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_olgas.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyOlga/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# ---- 5.263..5.271 (batch I3): the nine new correlation families ----
+# 5.270: the two demo plug-in libraries. The demo exports cfUserHoldup
+# (clamp(1.05*lambda, lambda, 1)); the broken one does not, so the checker can
+# prove a wrong-signature library is refused at parse time, not silently
+# skipped. Both are MODULE (loadable) objects.
+add_library(cfUserCorrDemo MODULE usercorr/demoCorrelation.cpp)
+set_target_properties(cfUserCorrDemo PROPERTIES PREFIX "" SUFFIX ".so")
+add_library(cfUserCorrBroken MODULE usercorr/brokenCorrelation.cpp)
+set_target_properties(cfUserCorrBroken PROPERTIES PREFIX "" SUFFIX ".so")
+
+# 5.263: Zhang et al. (2003) unified model on the TD map.
+add_test(
+    NAME verify.steadyZhang
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_zhang.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyZhang/case.dict)
+
+# PIPESIM batch 3: XIAO mechanistic family (correlation
+# 22). The regime map, the stratified level (scan + secant), the slug unit
+# cell, the annular film and the drift bisection are re-derived in Python
+# from the published Xiao model description (sections 3 and 6);
+# the closed-form anchors pin 1e-12, the re-march lands on the solver's
+# outlet at 1e-8, stripping the word moves off the Beggs-Brill twin, and the
+# single-phase / variant / unknown-word refusals stay loud.
+add_test(
+    NAME verify.pipesimXiao
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pipesim_xiao.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pipesimXiao/case.dict)
+
+# PIPESIM batch 4: Dukler (AGA) DUKHL holdup (correlation 23). The 11 G
+# breakpoints, the 10 lambdaL->HL curves + the no-slip identity, the group
+# constant 1488, the 0.01 tolerance and the >= lambdaL clamp are re-derived in
+# Python from the published Dukler (AGA) holdup chart; the
+# kernel's S(y) friction / in-situ elevation / Ek assembly is re-derived bit for
+# bit from the holdup the fixed point prices. The closed-form anchors pin 1e-12,
+# the re-march lands on the solver's outlet at 1e-6, stripping the word moves
+# off the Beggs-Brill twin, and the single-phase / variant / unknown-word
+# refusals stay loud.
+add_test(
+    NAME verify.pipesimDukler
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pipesim_dukler.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pipesimDukler/case.dict)
+
+# 5.264: Taitel-Dukler (1976) map + stratified level.
+add_test(
+    NAME verify.steadyTaitelDukler
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_taitel_dukler.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyTaitelDukler/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# 5.265: Govier-Aziz (1972) vertical slug unit cell.
+add_test(
+    NAME verify.steadyGovierAziz
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_govier_aziz.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyGovierAziz/case.dict)
+
+# 5.266: Oliemans / Baxendell-Thompson LM-family friction.
+add_test(
+    NAME verify.steadyOliemans
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_oliemans.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyOliemans/case.dict)
+
+# 5.267: Dukler-Kagan annular film + Fan-Brill drift-flux.
+add_test(
+    NAME verify.steadyDuklerKagan
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_dukler_kagan.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyDuklerKagan/case.dict)
+
+# 5.268: Shippen / Salama / Eaton.
+add_test(
+    NAME verify.steadyShippen
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_shippen.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyShippen/case.dict)
+
+# 5.269: the noslip law + the three declared variants.
+add_test(
+    NAME verify.steadyNoslip
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_noslip.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNoslip/case.dict)
+
+# 5.270: the user correlation plug-in surface.
+add_test(
+    NAME verify.steadyUser
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_user.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyUser/case.dict
+        $<TARGET_FILE:cfUserCorrDemo>
+        $<TARGET_FILE:cfUserCorrBroken>)
+
+# 5.271: Griffith-Wallis (1961) bubble / slug / mist composite.
+add_test(
+    NAME verify.steadyGriffithWallis
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_griffith_wallis.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyGriffithWallis/case.dict)
+
+# 5.144 (G6): the passive steady thermal march. A Joule-Thomson or wall
+# declaration appends a ` T <K>` token and moves no other byte on the
+# standing case; the token is re-derived segment by segment on the
+# black-oil march (constant wall) and on the pvt-table march (geothermal
+# from the inlet datum); inert shapes (wrong list size, missing c_p, wall
+# keys on a pure JT march), the constant-property scope, the pvt fluid
+# without a temperature and the transient / nodal rows are refused.
+add_test(
+    NAME verify.steadyThermal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_thermal.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkMultiphase/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# 5.188 (G6b): the layered wall (insulation{} -> U by series conductance) and
+# the per-segment P/T profile printed off the march itself. The checker
+# re-derives U from the radii/k/film, replays the wall law on the printed
+# pressures and holds the outlet to the march's own exit point; the isothermal
+# twin is byte-identical once the thermal readout is stripped, and six inert
+# or impossible layer declarations are refused.
+add_test(
+    NAME verify.steadyThermalProfile
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_thermal_profile.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalProfile/case.dict)
+
+# 5.189: `jouleThomson eos` / `jouleThomson eosSrk` - the coefficient from the
+# fluid's own EOS. Anchors the march's drop as the integral of the printed mu,
+# re-derives every SRK station from the published constants, and pins the four
+# refusals (no composition, no c_p, unknown word, word on a plain table).
+add_test(
+    NAME verify.steadyJtEos
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_jt_eos.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyJtEos/case.dict)
+
+# 5.158 (P18) + 5.159 (P22): the slug-start forecast and the erosion /
+# hydrate / corrosion risk report. Both are pure readouts of the march's
+# per-segment profile: stripping the slugPrediction{}/riskReport{} blocks
+# from the declared case leaves every other byte exact; the dip pooling and
+# verdict, the API RP 14E limit, the Clausius-Clapeyron hydrate line and
+# the CO2/H2S bands are re-derived independently from the case text, and
+# the thermal variant moves the hydrate subcooling on the march temperature
+# alone. Seventeen inert or impossible declaration shapes are refused.
+add_test(
+    NAME verify.steadyRiskSlug
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_risk_slug.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRiskSlug/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRiskSlug/caseThermal.dict)
+
+# 5.330 (gap close-out): the steady SCALE_DEPOSIT profile (scaleReport{}).
+# The checker re-derives omega/delta/gm-per-m/lb-per-ft from the printed
+# segment pressure and the declared chemistry, pins the equilibrium twin
+# (IAP == Ksp, flat kp) to exactly zero, proves the undeclared twin
+# byte-identical and grades the refusals.
+add_test(
+    NAME verify.steadyScaleProfile
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_scale_profile.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyScaleProfile)
+
+# 5.160 (P21): the steady diameter optimization and the gas-lift budget
+# allocation. Both blocks are pure app-layer reports: the diameter search
+# re-runs the network solve per combination (the checker re-runs it too and
+# re-picks the ranking, the tie-by-enumeration-order and the cost), the
+# allocation samples the nodal gas/GOR fixed point per grid step and solves
+# the multiple-choice knapsack (the checker restates the whole nodal chain
+# and the DP in Python). Stripping either block leaves every base byte
+# exact. Twenty-nine inert or impossible declaration shapes are refused.
+add_test(
+    NAME verify.steadyOptimize
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_optimize.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyOptimize/diameter.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyOptimize/gasLift.dict)
+
+# partitioned steady 1D<->3D coupling: the same duct solved in 3D replaces the
+# analytic law of edge X, so the checker compares the interface against the
+# closed-form network (branch split, pressure chain), the block against planar
+# Poiseuille, and the fixed point against three independent starting coefficients
+add_test(
+    NAME verify.coupled1d3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_1d3d.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupled1d3d/case.dict)
+
+# a coupled edge declares the fluid of its 3D partner region. Five arms of one
+# case (undeclared / declared-Newtonian / shear-thinning / shear-thickening /
+# yielded) check the per-face apparent viscosity against K*gdot^(n-1)+tau0/gdot,
+# the plane-channel closed form of the same law, the interface residual, and a
+# bit-identical Newtonian limit; a sixth arm forwards it through the transient
+# app. The 1D row's Re and parallel drop must not move at all.
+add_test(
+    NAME verify.coupledRheology
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_rheology.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledRheology/case.dict
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupled1d3d/case.dict)
+
+# the partner block carries TWO fluids: a frozen alpha field along the flow
+# axis blends rho_m and mu_m cell by cell, so the FVM body force is
+# g*rho_m/rho_ref and, once the kinematic p is scaled back, the measured head
+# is -L_meas <rho_m> g_flow on top of Poiseuille. A single-path network pins q
+# for every derived arm; the checker prices the printed seed against a
+# dict-only closed form, the head against its analytic value, gravity's linear
+# scaling, the band-priced wall law, a bit-identical zero-declaration twin,
+# and seven loud refusals. viscosityMix may not share the per-face hook with a
+# non-Newtonian/RANS partner.
+add_test(
+    NAME verify.coupledMultiphase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_multiphase.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledMultiphase/case.dict)
+
+# the partner block goes COMPRESSIBLE: detail{ compressible{ pRef; RsT; mu; } }
+# marches an isothermal ideal gas along the mesh's own cross-sections, so
+# rho=p/(RsT), the mass rate is conserved and p_in^2-p_out^2 is linear in q_in.
+# lossAt(q) is unchanged; qMag is the INLET volume rate and the outlet rate is
+# a result. A single-path network pins q for every derived arm; the checker
+# prices the printed state and all five stations against a dict-only closed
+# form, proves dp/q is nonlinear, that RsT cancels out of dp, that a top-level
+# (non-detail) declaration is a bit-identical zero-declaration twin, and eight
+# loud refusals (including a choked duct and the phases/non-Newtonian/RANS/
+# unsteady exclusions).
+add_test(
+    NAME verify.coupledCompressible
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_compressible.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledCompressible/case.dict)
+
+# the same duct and the same network, put in motion: the interface is iterated
+# inside every time step, so the checker closes each step's momentum row against
+# the block's own drop, and regresses the ramp the two solvers produce together
+# against the discrete closed form built from the region's inertance
+add_test(
+    NAME verify.transientCoupled1d3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_1d3d.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupled1d3d/case.dict)
+
+# D8 increment 1: the same hydraulic region now closes an energy pass with the
+# 1D side. The checker rebuilds the 1D lumped implicit-Euler recurrence and the
+# 3D wall/enthalpy balance, and asserts the undeclared twin is byte-identical.
+add_test(
+    NAME verify.coupledThermal1d3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_thermal_1d3d.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledThermal1d3d/case.dict)
+
+# two detailed regions on one network: a parallel duct whose rate the split
+# decides and a series duct whose rate topology pins, so the checker reads the
+# interface per edge, the network laws off the 1D side alone, each block's field
+# against its own duct, and the whole thing against a series-parallel closed form
+add_test(
+    NAME verify.coupled1d3dMulti
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_1d3d_multi.py
+        $<TARGET_FILE:chflow-coupled-1d3d-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupled1d3dMulti/case.dict)
+
+# the same two regions again, but the interface now hands each inlet a SHAPE:
+# the checker integrates the profile it asked for, reads the momentum-flux factor
+# back off the boundary faces, follows it down the region to the plateau, and
+# prices the plug inlet against the Poiseuille one -- three shapes, two edges,
+# one run where they differ
+add_test(
+    NAME verify.coupled1d3dProfileMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_1d3d_profile_map.py
+        $<TARGET_FILE:chflow-coupled-1d3d-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupled1d3dProfileMap/case.dict)
+
+# the same interface against a partner that is not a duct law: two kOmegaSST
+# wall-function ducts, so the checker can watch the region develop to its OWN
+# momentum-flux factor rather than the continuum 6/5, read the sign of
+# (beta_in - beta_out) off the pressure stations, and price each shape against
+# the wall balance 2*rho*u_tau^2/H instead of against Poiseuille
+add_test(
+    NAME verify.coupled1d3dTurbulentProfile
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_1d3d_turbulent_profile.py
+        $<TARGET_FILE:chflow-coupled-1d3d-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupled1d3dTurbulentProfile/case.dict)
+
+# per-edge starting resistances (5.213): the steady coupled app now accepts a
+# starts{} table quoting one own coefficient per coupled edge, next to the
+# legacy scalar seeds() list that keeps broadcasting one number to every edge.
+# The checker pins the three things that make this more than a syntax addition:
+# the two arms really start from different coefficients (42x apart here), each
+# arm settles on the fixed point its OWN single-edge run reaches, the residual
+# band stays identical to the scalar-seed path, and a starts table that misses
+# or invents an edge is rejected with that edge named.
+add_test(
+    NAME verify.coupledPerEdgeStarts
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_start_peredge.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledPerEdgeStarts)
+
+# writer fidelity (5.214): the VTU a run leaves behind must carry exactly the
+# fields that solver really built -- no zero placeholders for a laminar nut --
+# and the values must be the ones the text report already printed. Also covers
+# the 1D steady network, which had no VTU writer at all before this increment:
+# one vertex per pipe centre, x/p/T/alpha/regimeIndex, emitted only when the
+# case declares output{vtk}.
+add_test(
+    NAME verify.vtuFields
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vtu_fields.py
+        $<TARGET_FILE:chflow-piso-foam>
+        $<TARGET_FILE:chflow-1d-steady>)
+
+# the last of the three axes put together: a SHAPE handed across the interface, a
+# wall-function partner that answers with its own beta, and a time level. The
+# steady sign law -- beta_in above beta_out means the entry region GIVES back
+# static pressure -- is now required at every accepted level, so the recovery is a
+# curve in time (pRisePa per level) and not only a station list; and the shape is
+# charged against the ramp itself, where a parabolic inlet doubles the inertial
+# time constant while the laminar partner of the previous case moved it by 3%
+add_test(
+    NAME verify.transientCoupledMultiTurbulentProfile
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_profile.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentProfile/case.dict)
+
+# the 2x2 the previous case leaves open: the same shaped inlet, but now the block
+# itself answers du/dt (schemes{ ddt Euler; } honoured inside the region). What is
+# settled here is which half of the interface a shape lives in -- the measured
+# inertia is the same to 0.4 pp for plug, parabola and 1/7 while the same three
+# shapes move the friction half by 15-51%, so the row's inertance claim is blind to
+# the shape and the chord it negotiates is not
+add_test(
+    NAME verify.transientCoupledMultiTurbulentProfileUnsteady
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_profile_unsteady.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentProfileUnsteady/case.dict)
+
+# the boundary the previous case's own per-arm table leaves open: `ddts` answers
+# for every coupled edge at once, so within one run both edges are asked to step
+# or to be quasi-steady together. A per-edge table crosses the formulation axis
+# against the edge - one time level holds two different interface readings, one
+# edge's resistance charged with a friction half and the other's with its whole
+# drop - and the two mirror arms say which edge the mix acts on. What is settled
+# here is separability: the edge left alone is the control's computation to
+# exactly 0.0 (flat and shaped alike) and the ramp follows its free edge, while
+# what the mix changes is only which half the interface stops on, where the
+# double count lives, and the price the negotiation ends on
+add_test(
+    NAME verify.transientCoupledMultiTurbulentEdgeDdt
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_edge_ddt.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentEdgeDdt/case.dict)
+
+# the same two regions with BOTH per-edge tables declared at once, on bores typed
+# short of their sections so the three inertance sources are three different
+# numbers: the row's error then splits into the chord gap the interface never
+# iterates plus the bill for whose inertance was installed, edge by edge, and the
+# crossing says which of the two the source can remove -- and the grade cannot see
+# the second bracket at all on a quasi edge, where it is paid anyway
+add_test(
+    NAME verify.transientCoupledMultiTurbulentEdgeDdtInertia
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_edge_ddt_inertia.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentEdgeDdtInertia/case.dict)
+
+# those two brackets again, now crossed with the inlet shape the interface writes
+# on the partner's faces: the bill is arithmetic in the installed M and in dq/dt,
+# so a shaped inlet reaches it only through the trajectory -- on the pinned edge,
+# where topology gives dq, shaping moves the bill 0.02% and the block's own half
+# 21%, while on the free edge the bill and the rate move together by 5% -- and the
+# one bracket shape does move is the chord, which stays tolerance-sized either way
+add_test(
+    NAME verify.transientCoupledMultiTurbulentProfileInertia
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_profile_inertia.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentProfileInertia/case.dict)
+
+# the same two regions, inside every time step: the parallel edge ramps on the
+# inertial split while the series edge is pinned by topology and only ever
+# negotiates its drop, so the checker closes each edge's momentum row with that
+# edge's own inertance, counts the block solves against passes times edges, and
+# reads the discrete ramp back out of the parallel branch
+add_test(
+    NAME verify.transientCoupledMulti1d3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMulti1d3d/case.dict)
+
+# the shape question again, now that it is asked inside a time level: five arms
+# hand the two edges the same rate in a different shape, and the checker counts
+# 60 levels x 2 edges of shape statements, separates what the inlet was given
+# from what the region's own planes read, and shows the destination the parallel
+# branch relaxes to -- and the tau it relaxes with -- both move with the shape
+add_test(
+    NAME verify.transientCoupledProfileMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_profile_map.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledProfileMap/case.dict)
+
+# the same network and the same two blocks, with only the source of the region's
+# inertia switched: one arm pays rho*L/A from the proxy bore, the other the
+# rho*V/Area^2 the block measures on its own mesh. The two edges are mis-stated
+# by different amounts, so the checker closes each edge's momentum row with that
+# arm's number, shows the interface coefficient is unchanged by the attribution,
+# and reads the different first-step split and tau back out of the parallel branch
+add_test(
+    NAME verify.transientCoupledMultiInertia
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_inertia.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiInertia/case.dict)
+
+# both edges handed to a nonlinear partner at once, on the schedule that stops on
+# the worst of them, one arm plain Gauss-Seidel and the next quasi-Newton. The
+# proxy bores are the regions' exact equivalent sections, so §5.26's attribution
+# degree of freedom cancels and the only thing left to measure is partner
+# nonlinearity: the checker closes each edge's momentum row with that edge's own
+# chord and inertance, shows the chord identity survives a RANS partner on both
+# edges, and reads the ramp's restoring term off the partners' SLOPES, not chords
+add_test(
+    NAME verify.transientCoupledMultiTurbulent1d3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulent1d3d/case.dict)
+
+# the same two RANS edges, with the attribution degree of freedom the case above
+# neutralised put back on the table: both proxy bores are mis-stated, by
+# different amounts, so the bore arm and the region arm install genuinely
+# different inertances under a partner whose resistance moves with the rate. The
+# checker keeps the two accounts apart - the interface stays a chord at either
+# inertance, the ramp's time constant is (M_X1+M_By) over the sum of SLOPES so M
+# moves tau without touching m, the resistive destination holds no M at all, and
+# the pinned series edge is bit-identical across arms while its first-step kick
+# is that arm's M*Q/dt
+add_test(
+    NAME verify.transientCoupledMultiTurbulentInertia
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_inertia.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentInertia/case.dict)
+
+# the same two RANS edges and the same two mis-stated bores, with the choice of
+# inertance source moved from the interface to the edge: `couple.inertiaFrom`
+# gives one arm X1 from its block's mesh and X2 from its drawing's bore inside a
+# single run. The checker requires that decision to be exactly separable - the
+# mixed arm's X1 states are bit-identical to the region arm's and its X2 pays the
+# bore arm's first-step kick - so a per-edge table is a sum of two whole-interface
+# runs, not a third reading of the interface
+add_test(
+    NAME verify.transientCoupledMultiMixedInertia
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_mixed_inertia.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiMixedInertia/case.dict)
+
+# the two accounts this chain has kept separate - where a region's inertia comes
+# from, and which operator negotiates the interface - crossed: a complete 2x2 of
+# arms on one topology, both partners RANS, both bores mis-stated. The checker
+# requires the axes to be independent in both directions: the operator never
+# enters the inertance table, the chord identity and the momentum rows survive
+# quasi-Newton unchanged, and within a source pair both operators land on one
+# rate, one asymptote and one time constant - so what acceleration buys is the
+# schedule, not the physics
+add_test(
+    NAME verify.transientCoupledMultiTurbulentInertiaNewton
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_inertia_newton.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentInertiaNewton/case.dict)
+
+# the second half of that account: the region's changing profile stops being a
+# number the block reports and becomes a term the 1D row solves for. The case
+# declares it per edge and per arm, so the same run holds the control (nothing
+# charged, which must reproduce 5.41's p_net state for state and pass for pass),
+# the relabeling control (charged on the pinned edge, where the rate cannot move
+# and only the split of one bill changes), and the real statement (charged on the
+# free edge, where the row now carries a term quadratic in the rate). The chord
+# gives up exactly what the row takes on, so the interface's own residual moves
+# with the declaration - the check that nothing is billed twice.
+add_test(
+    NAME verify.transientCoupledMultiTurbulentConvectiveRow
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_convective_row.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentConvectiveRow/case.dict)
+
+# both who-pays tables at once, on one edge: 5.43 moved the region's changing
+# profile out of the block's chord and into the row, and recorded that the row's
+# other debt - the inertial bill 5.40 decomposed out - was still unpaid because
+# the attribution table was held at the drawing everywhere. Here the two tables
+# cross on the pinned edge, three rungs by two placements, with the free edge held
+# at the drawing and reporting in every arm. Two of the six cells are 5.43's own
+# arms, so the factorial is anchored to shipped numbers, and the question is
+# whether the two levers have different addresses: the charge must not bend the
+# attribution staircase, the rung must not bend the shape account, and the row's
+# error must fall by both halves at once only when both are declared.
+add_test(
+    NAME verify.transientCoupledMultiTurbulentShapeAndInertiaSplit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_shape_and_inertia_split.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentShapeAndInertiaSplit/case.dict)
+
+# A10 / 5.72: the double charge becomes a criterion. Same case as the split
+# factorial above, zero kernel changes -- what is new is the policy read off
+# the rowError identity: the bill is (M_row - M_dyn)*dq/dt with M_dyn a
+# property of the block (all three rungs read the same 2.1435e6 kg/m4), the
+# level-1 ladder is a per-rung bound (0.6635 / 0.5602 / 0.0046, strictly
+# ordered), the rung is bit-invisible where dq = 0 (levels 2..7 spread 0.0),
+# the collapse schedule is ONE settling level above the floor (level 2 =
+# 1.07e-2, the block's own dpInertia) and then the tolerance floor itself
+# (max 8.07e-4 < 1e-3 from level 3 on), and the free edge closes its identity
+# to 2.3e-13 Pa with a positive, capped bill.
+add_test(
+    NAME verify.transientRowErrorCriterion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_row_error_criterion.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentShapeAndInertiaSplit/case.dict)
+
+# the three degrees of freedom this chain kept separate, all three present at once:
+# where each edge's region inertia comes from (per arm AND per edge) crossed with
+# which operator negotiates the interface - four tables x two maps, eight arms on
+# one topology, and the separation measured rather than inferred
+add_test(
+    NAME verify.transientCoupledMultiThreeAxis
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_three_axis.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiThreeAxis/case.dict)
+
+# the topology every earlier coupled run (architecture.md 5.25 through 5.31)
+# could not put two negotiating rates into: both coupled edges sit between the
+# same node pair, so the interface has no passenger.
+# The worst-residual index hands over between them, one node drop has to close
+# against two momentum rows carrying two different inertances, and the four
+# attribution tables now set the ramp itself - a strictly ordered ladder of four
+# time constants whose ratios are the sums M_X1 + M_X2
+add_test(
+    NAME verify.transientCoupledMultiBothParallel
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_both_parallel.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiBothParallel/case.dict)
+
+# 5.71 / A9 the opposite corner of 5.32's topology: BOTH coupled edges in the
+# SERIES position (A -> X1 -> J1 -> X2 -> Snk, one free node, no third
+# branch). The network carries ONE rate -- q_X1 == q_X2 bit for bit in all six
+# arms x 12 levels -- the rows ADD into a weight-free numerator (rowDrop ==
+# R*q + M*dq/dt bit for bit, the free node closes both rows, the merged row is
+# the plain sum), the constant inertial total splits EXACTLY as M1/(M1+M2) and
+# moves the middle node without touching the rate, the four tables give four
+# slopes inversely proportional to their M sums (the linear part of the
+# relaxation, tau ~ 0.52 s against dt 5e-5), quasi-Newton keeps the rung, and
+# both edges lead the residual schedule.
+add_test(
+    NAME verify.transientCoupledMultiBothSeries
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_both_series.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiBothSeries/case.dict)
+
+# the one axis every coupled run in architecture.md 5.25 through 5.32 left in the
+# 1D row: here the partner solves du/dt on its own mesh inside the time level, so
+# the drop it reports is no longer a function of the rate alone. The interface
+# still iterates on the friction part of it - refreshing on the whole drop is the
+# a - c/R map that loses its crossing when dt < M/R - and grades the
+# acceleration against the inertance the row installed, which is the first
+# measurable error an attribution choice can carry
+add_test(
+    NAME verify.transientCoupledUnsteadyPartner
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_unsteady_partner.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledUnsteadyPartner/case.dict)
+
+# the same partitioned interface with a nonlinear partner: edge X is a RANS
+# channel, so its drop-per-rate is a function of the rate the interface is
+# hunting for. One seed runs under both operators, which is what lets the
+# checker read the saving as passes rather than as luck
+add_test(
+    NAME verify.coupledTurbulent
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_turbulent.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledTurbulent/case.dict)
+
+# one region, two sources for its inertia: the same case runs once with the
+# coupled pipe's own rho*L/A and once with the rho*V/A^2 the block measures on
+# the region's mesh, so the checker closes every momentum row against the
+# inertance that arm installed and reads the bore's shape error back out of the
+# ramp the two arms produce
+add_test(
+    NAME verify.transientCoupledInertia
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_inertia.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledInertia/case.dict)
+
+# the RANS partner inside a time-stepping network: every time level agrees the
+# interface again, and the checker reads the ramp back out of the series - the
+# restoring term is the two partners' slopes, so the chord formula that closes
+# the laminar case misreads this one by the exponents it never had to carry
+add_test(
+    NAME verify.transientCoupledTurbulent
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_turbulent.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledTurbulent/case.dict)
+
+foreach(tmode "blowdown;BLOWDOWN" "rlc;RLC" "slug;Slug" "valve;Valve")
+    list(GET tmode 0 mode)
+    list(GET tmode 1 Mode)
+    add_test(
+        NAME verify.transient${Mode}
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_transient.py
+            $<TARGET_FILE:chflow-1d-transient>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/transient${Mode}/case.dict
+            ${mode})
+endforeach()
+
+# 5.48 the wall law of 5.45 - 5.47 in the transient momentum row. The row used to
+# build `rho u d / mu` itself, so a declared `flowIndex` in a transient case was
+# not refused but ignored: it ran Newtonian friction and printed a Newtonian
+# rate. Both ends fixed-pressure makes each pipe one row,
+# rho L/A dQ/dt = dp - dp_wall(Q), so the checker solves that recursion itself
+# with the law written out from the case file and walks all 2001 reported states:
+# the terminal rate must be the profile integral 5.47 corrected 5.45 with (one
+# law, two kernels), the printed slope of the approach must be the law's own
+# n dp/Q rather than the chord dp/Q or the Newtonian floor, n = 1 with K = mu
+# must change no string, the odd continuation must show up as exactly one turn
+# around from a negative start. Its ninth family used to end in a threshold
+# refusal; 5.49 below turns that refusal into a solved case, so the refusal
+# file is now `case_yieldNowSolves.dict` and the checker measures the yielded
+# terminal rates instead
+add_test(
+    NAME verify.transientPowerLawRheology
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_power_law.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientPowerLawRheology/case.dict)
+
+# 5.49 the static branch: a yielded wall in the transient momentum row. The odd
+# continuation 5.48 leans on has no root where |drive| <= dp_static = 4 tau_0 L/d,
+# so a marching row there would chatter around zero with amplitude
+# (dp_static - drive) dt / (rho L/A) instead of standing still. The row now
+# latches at step entry (the committed rate is zero and the wall can hold the
+# drive), clamps the crossing inside the solve, and reads an excess secant rather
+# than a chord, because the yielded law's slope at rest is infinite. Verified by
+# walking all 2001 states of 10 pipes against that recursion including `Q = 0`,
+# by the four exactly-zero pipes each zero for a different reason (threshold,
+# HB above its own threshold, gravity in the drive, a drive under the wall), by
+# the stop happening *through* zero at a step the recursion also predicts, by the
+# node storage balance closing to the solver's own exit residual when the pipe
+# feeding it is held, and by the released pair ending on the rate the *steady*
+# kernel of 5.46 computes for the same topology
+add_test(
+    NAME verify.transientYieldStaticHold
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_static_hold.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldStaticHold/case.dict)
+
+# 5.50 the yield wall and the local loss on the same row: the cell 5.46 and 5.49
+# each put in their own boundary list. The wall still asks for 4 tau_0 L/d at zero
+# rate while the valve asks for nothing there, so the latch's drive contains no K
+# (three Stuck pipes five decades apart in K print one shared trace, and the
+# steady kernel reports no dpValve field for a pipe at rest), while every pipe the
+# wall is *not* holding lands on the root of both losses together -- asserted
+# against the checker's own bisection in both kernels, monotone in K across one
+# threshold, and met between the kernels at t = 4. The stop is the row's
+# arithmetic rather than the latch's: the same 2000 Pa margin under a K of 5e3
+# stops at the same step as no valve (where the valve is worth 4.7e-02 Pa) and at
+# step 5 under a K of 1e8 (worth 1.7e10 Pa at the starting rate), and the
+# recursion with both terms reproduces all three traces and all three steps
+add_test(
+    NAME verify.transientYieldValve
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_valve.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldValve/case.dict)
+
+# 5.65 / C2 (gap_analysis): the missing cell of the (valve, schedule, index)
+# table -- the HB wall (5.47's flowIndex + consistency + yieldStress) and the
+# BARE valve K (no schedule, 5.50's other half) on one row. Zero kernel changes:
+# the parser has taken all four keys on one pipe since 5.50; nothing was refused,
+# it was only never asked. What the index adds is that the valve's share of the
+# asked drop is set by the wall law: the checker re-derives all 2001 states of
+# all 16 pipes from the HB profile integral + K rho|Q|Q/2A^2 (worst 4.3e-10),
+# asserts five decades of K on a held wall print one trace, one tau_0 prints one
+# threshold at n = 0.5 and n = 1.5, the four-K family lands on its own roots
+# monotone in K, the same K = 500 takes 2.33 Pa of the n = 0.5 pipe's drop but
+# 308.76 Pa of the n = 1.5 pipe's (133x), the three stop paths are reproduced
+# step for step, and the steady kernel meets the marched row on the same
+# two-term root with the printed split read back through the inversion
+add_test(
+    NAME verify.transientYieldIndexValveK
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_index_valve_k.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldIndexValveK/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldIndexValveK/case_steady.dict)
+
+# 5.66 endTime and reportEvery are decoupled: the loop takes
+# ceil(endTime/dt - 1e-9) steps whose last one is clamped to the remainder and
+# always reports the final state, so a case whose endTime is NOT a multiple of
+# dt (0.1 with dt 0.03 -> 0.03/0.03/0.03/0.01) lands on endTime exactly, a
+# near-multiple endTime (0.12/0.03 = 4.000000000000001) is not miscounted, and
+# a multiple-of-dt case prints the same sample set the old fixed-step loop did.
+# Every reported state is re-derived from the implicit-Euler row with the
+# per-step h -- closed form for the Newtonian pipes, bisection in wall-stress
+# space for the yielded one.
+add_test(
+    NAME verify.transientTimeDecoupled
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_time_decoupled.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientTimeDecoupled/case.dict)
+
+# B5 the full coupling grammar in ONE case: ddtFrom + inertiaFrom +
+# convectiveToRow and the per-edge profile have never met in a single file
+# before (5.40/5.41 carried two tables + profile, 5.43/5.44 the other two).
+# Five arms on 5.41's topology, meshes, dt and seeds; the new cell is
+# mix_charge -- quasi AND slab AND charged on one edge at once -- whose row
+# pays M*dq/dt with the slab's number and hands back dpConv exactly where the
+# charge table says. The base arm reproduces 5.41's published p_net states and
+# pass sequence field for field, the row closes with zero slack in all 80
+# states, the charge moves exactly one term of one row (the neighbour is
+# bit-identical), and the chord stays inside the interface tolerance.
+add_test(
+    NAME verify.transientCoupledMultiTurbulentTripleTable
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_coupled_multi_turbulent_triple_table.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient-multi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledMultiTurbulentTripleTable/case.dict)
+
+# 5.68 / D5 CFL-adaptive time stepping: `cfl` in time{} switches the loop to
+# dt_next = clamp(cfl * min_k(L_k A_k / |q_k|), dtMin, dtMax) read off the
+# flows the step just committed -- first step is the case's dt, a resting
+# network takes dtMax, t accumulates, the last step is clamped to the
+# remainder and t snaps to endTime. The case's schedule visits every regime
+# (initial / ceiling / rule / floor / remainder) and stays laminar so every
+# state re-derives in closed form. The checker re-derives the whole schedule
+# from the states -- the schedule is a property of the physics, not a
+# remembered list -- plus the fixed march (cfl absent) untouched and three
+# refusals.
+add_test(
+    NAME verify.transientAdaptiveCfl
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_adaptive_cfl.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientAdaptiveCfl/case.dict)
+
+# 5.303 the OLGA TUNING/DTCONTROL rate criteria as time-step budgets on the
+# lumped network: the next dt is clamp(min(active budgets), dtMin, dtMax)
+# where a budget is the Courant rule (5.68), the node pressure-change budget
+# preFactor * dpMax / max|dp/dt| (OLGA PRESSURE/GRADPRESSURE + PREFACTOR) and
+# the relative liquid-inventory budget massFactor * min(V_L/|dV_L/dt|) (OLGA
+# MASS + MASSFACTOR), the rates commitStep recorded from the step just
+# committed. Five variants (no criterion / cfl only / pressure only / mass
+# only / all three) each re-derived end to end from the implicit-Euler rows,
+# plus four refusals; a cfl-only case takes exactly what 5.68's cflStep took.
+add_test(
+    NAME verify.transientAdaptiveRates
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_adaptive_rates.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientAdaptiveRates/case.dict)
+
+# 5.305 OLGA TUNING's RUNTIMESTEPAGAIN as the second stage of the adaptive
+# march: 5.303 predicts the next dt from the last step's rates; this batch
+# CHECKS the first-stage solution against the same budgets (|dp| <= pressure,
+# h*|q|/(L A) <= cfl, |dV_L| <= massFactor*V_L) and, if unsatisfactory,
+# RECOMPUTES the step at dt*stepAgainShrink (floored at dtMin) up to
+# stepAgainMax times, committing the last attempt either way. The acceptance
+# test reads the pending solve, so a satisfied step commits bit for bit what
+# the unarmed march did. Variants: pressure (the case, dt above the budget),
+# cfl (the ceiling overshoots the Courant fit every step), mass (a thin slug);
+# plus the no-key baseline, the fits-armed bit-identity and four refusals.
+add_test(
+    NAME verify.transientStepAgain
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_step_again.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientStepAgain/case.dict)
+
+# 5.306 OLGA INTEGRATION's MAXDT+MAXTIME / MINDT+MINTIME: the adaptive clamp
+# as a time table. time{} gains dtMaxSchedule{}/dtMinSchedule{} (house event
+# tables, read at the START clock of the step they govern); the next dt is
+# clamp(min(budgets), lo(t), hi(t)) with the ceiling never below the floor,
+# and stepAgain shrinks against the table floor. Absent, the march is 5.303's
+# bit for bit. Variants: ceiling table (the case -- the dt sequence IS the
+# table), floor table moving past the budget, crossing tables (floor wins),
+# the keyless twin, stepAgain floored by the table; plus seven refusals.
+add_test(
+    NAME verify.transientDtSchedule
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_dt_schedule.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientDtSchedule/case.dict)
+
+# 5.307: OLGA INTEGRATION's STARTTIME -- the march clock starts on a declared
+# time; the span is endTime - startTime, every schedule reads the absolute
+# clock, the pig's elapsed readouts measure from startTime. The offset twin,
+# the absolute-clock valve table, the 5.306 clamp table on the shifted clock,
+# the pig origin; plus three refusals.
+add_test(
+    NAME verify.transientStartTime
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_starttime.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientStartTime/case.dict)
+
+# 5.313: OLGA INTEGRATION's ENDCONTROLLER -- the named pipe's controller
+# opening is read after every committed step; when it equals 0 the march
+# stops at that clock. The keyless twin, the ESD trip with the firing
+# frame's opening 0, the unreachable-setpoint twin, and two refusals.
+add_test(
+    NAME verify.transientEndController
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_endcontroller.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientEndController/case.dict)
+
+# 5.69 / A7 the solver exit-gate policy as a published contract: the five
+# named constants in SolverGates.h equal the documented values, the
+# architecture document states each gate by name AND value, the call sites
+# reference the constants (no second source), and the gates' measured
+# footprints hold -- steadyBinghamYield within 1e-11 of Buckingham's exact
+# solution (bracket gate far below its nominal 1e-9 width), tol 1e-16
+# bit-identical to the default (inner gates are floors), maxIter 0 fails
+# loudly, and the transient march reproduces the exact implicit row with a
+# real nonzero drift under 1e-9 (the Newton exits ON its gate, not on a
+# fixed point).
+add_test(
+    NAME verify.solverGates
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_solver_gates.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyBinghamYield/case.dict)
+
+# 5.73 / A6 the annulus cross-section: FB 1958 laminar anchor (f.Re = C(kappa)
+# closed to 1e-9, Q to 1e-9), a monotone kappa ladder falling to the circular
+# 64, the power-law FB profile (lambda by wall matching) with its own C_pl
+# ladder toward 64((3n+1)/4n)^n, Dh-consistent reports at 1e-9 on every tier,
+# and loud rejections outside the declaration scope. The circular branch is
+# bit-still: the whole pre-existing suite is the witness.
+add_test(
+    NAME verify.steadyAnnulus
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_annulus.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyAnnulus/case.dict)
+
+# 5.80 / C3 the rectangular duct: the self-derived Fourier-series laminar
+# anchor (f.Re = C_rect to 1e-9, Q to 1e-9), a monotone aspect ladder from the
+# parallel-plate 96 to the square 56.91, a series-free 2D FD Poisson
+# cross-check (Richardson to 1e-5), a symmetric rotated twin, Dh-consistent
+# reports at 1e-9 on every tier, and loud rejections outside the declaration
+# scope. The circular branch is bit-still: the whole pre-existing suite is the
+# witness.
+add_test(
+    NAME verify.steadyRectDuct
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_rect_duct.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRectDuct/case.dict)
+
+# 5.87 / C3 increment 2 the eccentric annulus: the bipolar-coordinate section
+# solve as the laminar anchor (f.Re = 2 Dh^2 A/K_geom against an independent
+# spectral re-solve to 5e-6, Q = dp K_geom/(mu L) to 5e-6, and the two read back
+# as ONE K_geom at 1e-9), Fredrickson-Bird as its strict e -> 0 member, a
+# domain-monotonicity bracket from two concentric closed forms around every arm,
+# an invariant area and Dh on every tier, the turbulent Churchill member
+# recorded as shape-blind, and loud rejections outside the declaration scope --
+# including the transient and two-fluid rows refusing the same key. The
+# concentric and circular branches are bit-still: the whole pre-existing suite
+# is the witness.
+add_test(
+    NAME verify.steadyEccentricAnnulus
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_eccentric_annulus.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyEccentricAnnulus/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-twofluid>)
+
+# 5.89 / D1 increment 3 the IPO gas-lift valve: the bellows force balance
+# re-derived from the case's own dome, area ratio and spring at each arm's
+# solved tubing pressure (Pvo, Pvc, spread, PPE and the test-rack opening to
+# 1e-9), the isentropic nozzle re-integrated off the table's own density with
+# its throat ratio located by searching the flux maximum rather than quoting it
+# (1e-9 on every passing rate), and the identity that makes the exponent a
+# tested number: 1/(k-1) instead of k/(k-1) still gives a smooth, still-flat
+# flux, and moves the mis-priced choked arms by 1.6%. Ten arms give all three
+# dispositions and both throat states; the choked trio is bit-identical across a
+# megapascal of back pressure; R moves the thresholds and cancels out of the
+# throughput; one spring knob walks open -> in-spread -> shut with Pvc rising by
+# exactly St(1-R); a shut arm holds its tubing at the shoe; and the marching
+# arms and the manifold close on the printed rows. Untouched paths are bit-still
+# -- the standing suite is the witness.
+add_test(
+    NAME verify.steadyGasLiftValve
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_gas_lift_valve.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyGasLiftValve/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-twofluid>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# 5.90 / D1 increment 4 the subsurface rod pump: the four statements -- the
+# string's buoyed weight, Fo = A_p dp on the differential the network itself
+# solved, Hooke's df = Fo L/(A_r E) and Seff = S - df -- re-derived from the
+# case's own geometry, densities and port pressures on ten arms (all 17 printed
+# fields to 3.7e-11 relative), the card drawn as the parallelogram its four
+# printed numbers fix and its shoelace area closed on the printed work, the
+# downhole card squared into the 0..Fo rectangle, the counterbalance at its
+# mid-height and the whole load re-summed term by term from the annulus level,
+# both static heads and both column frictions. The three dispositions are all
+# there (8 full / 1 stalled / 1 no-load); one compliance L/E walks two string
+# gauges; a rod-density change moves only the datum; an imposed feed finds its
+# own differential; and every marched column re-integrates to its printed dp.
+# A pump row is a point element and refuses geometry, a wall law, every other
+# element's keys and all three other solvers. Untouched paths are bit-still --
+# the standing suite is the witness.
+add_test(
+    NAME verify.steadyRodPumpCard
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_rod_pump_card.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRodPumpCard/case.dict
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-twofluid>
+        $<TARGET_FILE:chflow-1d-nodal>)
+
+# 5.140 / G9 the three new point elements on their own closed forms: the jet
+# pump's constant-area mixing momentum balance (the perfect square plus the
+# friction line) recomputed to 1e-9 in both solve modes, the PCP's kinematic
+# displacement minus its declared slip line with power = q dp, and the
+# plunger gas lift's batch schedule -- integral equals the declared volume,
+# window equals (t mod T) < w, thresholds and nozzle cap are the 5.89 laws
+# at depth. Negative areas, rpm 0, negative slip, oversized windows and
+# out-of-envelope rates are refused loudly.
+add_test(
+    NAME verify.g9PointElements
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_g9_point_elements.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/g9PointElements/case.dict)
+
+# 5.331 (gap close-out): the pump design-diagnostic layer. The rod-pump
+# ratings (pumpDesign{} in the steady network) and the ESP motor rating
+# (motorPower in the point-element esp{}) are pure arithmetic on the cards /
+# BEP solutions the base solve already reports; the checker re-derives every
+# ratio and flag from the same run, ties the RP_FLOOD stress to the declared
+# rodDiameter and grades the refusals and the byte identity.
+add_test(
+    NAME verify.pumpDesign
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pump_design.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRodPumpCard/case.dict)
+
+# 5.156 / P10 the separator and the compressor as steady equipment: the
+# separator's flash allocation is re-derived from the shipped Standing/VB/
+# DAK restatement with the per-component mass balance and entrainment, the
+# compressor's two catalog modes are checked against the closed anchor
+# W = m Z R_spec T1 (k/(k-1)) (PR^((k-1)/k) - 1) with the eta=1 vs eta=0.9
+# direction, and the network pipe key's boost rides inside the same 24-segment
+# Churchill march the checker re-runs itself. Every out-of-envelope
+# declaration on both grammars is refused loudly.
+add_test(
+    NAME verify.steadyEquipment2
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_equipment2.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyEquipment2/point.dict
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyEquipment2/network.dict)
+
+# 5.278 the beam pump: swept displacement Q_th = A_p S N with three
+# independent efficiency arms -- Hooke's rod stretch, the polytropic gas
+# interference factor, the Stokes slip line -- re-derived to 1e-9 on six
+# arms including NO-LOAD and STALLED dispositions; out-of-envelope
+# declarations refused.
+add_test(
+    NAME verify.steadyBeamPump
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_beam_pump.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyBeamPump/case.dict)
+
+# 5.279 the ESP: the BEP-anchored quadratic curve mapped by the affinity
+# laws (q' = r q, H' = r^2 H, P' = r^3 P) with the homogeneous mixture
+# density pricing the head; the triple and the shutoff anchor are locked
+# directionally; out-of-envelope declarations refused.
+add_test(
+    NAME verify.steadyEspPump
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_esp_pump.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyEspPump/case.dict)
+
+# 5.280 the reciprocating compressor: swept volume as kinematics, the
+# clearance volumetric efficiency eta_v = 1 - C (PR^(1/n) - 1), the
+# isothermal n = 1 limit, the NO-DELIVERY disposition and the enthalpy
+# integral power -- all closed forms, refused out of envelope.
+add_test(
+    NAME verify.steadyRecipCompressor
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_recip_compressor.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRecipCompressor/case.dict)
+
+# 5.281 the choke family: the isentropic nozzle pinned at its own bracket
+# maximum r* = (2/(k+1))^(k/(k-1)) and the flashing liquid pinned at
+# p* = p_vap -- both transition points closed forms; the choked arms are
+# identical across a megapascal of back pressure; refusals loud.
+add_test(
+    NAME verify.steadyChokes
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_chokes.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyChokes/case.dict)
+
+# 5.282 the ICD/AICD and the perforation set: dp = a q + b q^2 superposed
+# and inverted in closed form (the positive quadratic root) with the
+# round trip printed and closed; the AICD gas arm moves one coefficient;
+# the perforation is Bernoulli over the open-hole area; refusals loud.
+add_test(
+    NAME verify.steadyIcdPerforation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_icd_perforation.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyIcdPerforation/case.dict)
+
+# 5.283 the DP flow meter and the gas-lift valve: Bernoulli through the
+# bore with the velocity-of-approach factor and the ISO 5167-2
+# expansibility, beta outside (0,1) refused loudly; the IPO bellows
+# balance and the isentropic port re-derived on the same driver.
+add_test(
+    NAME verify.steadyFlowMeter
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_flow_meter.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyFlowMeter/case.dict)
+
+# 5.74 / A2 gel strength and sub-threshold creep in the transient row: the
+# gel arm opens exactly on the latch recursion's predicted layer (22 layers
+# after the plain twin -- the restart pressure as calendar), the creep arms
+# answer pi d^4 drive / (128 mu_eff L) at every step of the 600-step march
+# and stay linear at 1.25x, the never-opening wall stays 5.49's Q = 0, the
+# opened walls park on 5.46's Buckingham law, and the five declaration
+# scope violations are refused loudly. A zero declaration is the old row
+# bit for bit -- the standing suite is the witness.
+add_test(
+    NAME verify.transientGelCreep
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_gel_creep.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientGelCreep/case.dict)
+
+# 5.70 / A3 the momentum-flux factors betaIn/betaOut, declarable on a
+# non-coupled transient pipe: the row charges rho*(betaOut - betaIn)/A^2 *
+# q|q| -- the same account a coupled interface installs (5.43), now owned by
+# the case. Three geometrically identical pipes separate by the declaration
+# alone (billed slower, refunded faster, every state on the implicit row's
+# quadratic in closed form), the term flips sign with q|q| (driven backwards
+# bit-identical in |q|), yield + beta share one row (bisection in wall
+# stress), a held pipe reports NO account (Q = 0 kills it, 5.50's statement),
+# and a factor below 1 or a coupled pipe declaring beta is refused. No
+# declaration means the old row bit for bit.
+add_test(
+    NAME verify.transientBetaMomentum
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_beta_momentum.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientBetaMomentum/case.dict)
+
+
+# 5.51 the published laminar-turbulent locus of a yielded pipe, read off the
+# pipe's own wall law. The turbulent-yield FRICTION closure could not be
+# transcribed with its constants intact, so nothing is re-priced here: what
+# lands is He, Re_B, the three published bands of Re_B,t(He), and the one number
+# that is the pipe's own physics -- the drop dp_t its 5.46/5.47 law asks for at
+# the locus rate. Asserted as geometry + fluid rather than state (twins at
+# different drops bit-identical), against the bands' own fits, through the
+# identity Trel = Re_B,t / He^0.5 (which forces Trel = 25 across the He^0.5
+# band and 80 He^-0.10 in the mid band), and inert on the answer (every rate
+# still the exact root of the asked drop, f Re_B g = 64 past the locus, the
+# tau_0 -> 0 pipe on its Newtonian twin times the bracket's own factor). The two
+# band joins are measured, not smoothed: 1e5 steps down 1.17%, 1700 steps down
+# 25.3% because the paper's bridging Eq (17) is unread
+add_test(
+    NAME verify.steadyYieldTransition
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_yield_transition.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyYieldTransition/case.dict)
+
+# 5.52 the valve *timetable* on the same row as the yield wall's static branch --
+# which is the cell 5.50 put in its own boundary 3 and 4. The two switches on
+# that row are read from different places: the latch compares the drive (which
+# carries no K) with 4 tau_0 L/d, while the schedule only prices the term the
+# moving row pays. So a closing valve can move the stop step (54 / 72 / 184 for a
+# ramp ending at 0.15 / 0.6 / never, and monotone in it) but cannot cause it, a
+# ramp that arrives after the wall already stopped the pipe is invisible in all
+# 2001 printed tokens and in all 2001 latch flags, no schedule wakes what the
+# wall holds while its Newtonian twin returns to its own rate, and a pipe already
+# held at rest prints the schedule-free trace string for string. Above the
+# threshold the valve is a discount and not a refusal: K = 1e6 is worth 9.8x the
+# whole drive there and still holds nothing. Sampling convention is settled the
+# cheap way -- the app stops on the t + dt step, the t variant is still moving one
+# step later, and for a ramp that never overlaps motion the two are one trace
+# (0.000e+00 apart). All 12 x 2001 states reproduce this file's own recursion of
+# both laws to 2.14e-09 relative on the moving states and 2.67e-15 m3/s in
+# absolute units, and the settled row meets the steady kernel with every valve
+# frozen at its end-of-schedule K (2e-9), with no dpValve field on a pipe
+# reporting Q 0
+add_test(
+    NAME verify.transientYieldValveSchedule
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_valve_schedule.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldValveSchedule/case.dict)
+
+# E3: multi-segment valve/source event tables. The checker reverse-solves the
+# implicit momentum row for K(t+dt) and the node continuity row for rate(t+dt)
+# across the marched trace, verifies the equal-time STEP, the closed-window
+# choke, the trailing holds, and thirteen loud rejections. Zero-declaration
+# invariance is witnessed by the transient family regressions above.
+add_test(
+    NAME verify.transientMultiSchedule
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_multi_schedule.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientMultiSchedule/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientMultiSchedule)
+
+# E7a (§5.177): transient wellbore equipment -- SSSV seal / choke orifice /
+# ESP affinity+lag, opt-in and reverse-solved from the marched trace by the
+# checker (the printed element lines are re-derived from the case text, never
+# trusted). Zero-declaration twin + 11 loud rejections.
+add_test(
+    NAME verify.transientWellboreEquipment
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_wellbore_equipment.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientWellboreEquipment/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientWellboreEquipment)
+
+# 5.53 the free node between them: the yield wall's static branch, a valve
+# timetable and a node pressure the solve has to find -- the cell 5.50 put in its
+# boundary 4 and 5.52 in its own boundary 2, which needed no kernel change, only
+# a case file that stops pinning both ends. Nine pairs, each a held yielded pipe
+# into a floating node and a Newtonian bleed out of it. The drive the latch
+# compares against is now whatever the network says, so a *neighbour's* schedule
+# owns the release: the step goes 253 / 299 / 1830 for K = 0 / 5e3 / 1e6 on the
+# bleed and a 1e8 valve pushes it past the end of the run, a ramp that lands
+# before the drain gets there cancels it and one that lands after is invisible
+# until the sampled t + dt steps inside it, and a neighbour that seals and then
+# reopens wakes the wall at step 1290 -- 0.578 s after the schedule first moved
+# anything, because the network, not the valve, is what reaches the node. On the
+# held pipe's own row the same two prescriptions release on K0's step with an
+# identical node history and cost rate only from the first moving state. The wall
+# answers one number: all 7 releases happen at 21990.9 - 21999.2 Pa against
+# pA - 4 tau_0 L/d = 22000 Pa across three decades of K and two schedules, and
+# none re-latches -- the three pairs whose neighbour seals after the release peak
+# at 21980.9 - 21983.0 Pa and the steady kernel settles those same nodes at
+# 20450.6 - 21634.2 Pa, all below it. All 9 x 2001
+# states of the 4 s run and both pairs of a 30 s run (15000 marched steps)
+# reproduce this file's own copy of the two rows, the node row and the sampled K
+# (worst 1.51e-09 relative, 1.10e-16 absolute), and every floating node closes to
+# the solver's own 1e-11 exit criterion -- a held pipe enters continuity as the
+# forced zero it prints. Against the steady kernel the nine settled rates are this
+# file's bisection to 2.0e-8 with dp_h + dp_b = 1e4 Pa to 4e-9, dpValve = K rho
+# Q^2/(2 A^2) to 2.4e-12, the three all-open placements on one rate and the four
+# placements of one 1e8 on another within 1.1e-8 -- while the node the valve sits
+# opposite splits by exactly that valve's 1603.08 Pa drop. Held for 4 s is the
+# calendar: the same pairs trickle at 6.1015e-08 m3/s with no latch in the way,
+# the 30 s march hands R1 back at t = 24.25 s (entry drive 7999.48 over 8000) and
+# K8 is still 304.35 Pa short at 30 s with its node falling monotonically at
+# 102.55 Pa/s, which is that drain's own rate over the node's compliance
+add_test(
+    NAME verify.transientYieldValveNodeRelease
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_valve_node_release.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldValveNodeRelease/case.dict)
+
+# 5.54 the branching node under the latch: two yielded walls on ONE free node, a
+# scheduled drain, and the two cells 5.53 had to declare unreachable -- its
+# boundary 2 (a node with more than one pair) and its boundary 6 (a latch that
+# closes again after it opened). Seven arms, 13 yielded walls, 8 Newtonian pipes,
+# 9 nodes, and no kernel change: the node row was already degree-generic, the
+# entry latch was already a test on Q_prev == 0, and the in-step clamp was
+# already there. The second wall gives the node something the first never had, a
+# ceiling: while the weaker wall flows the limit is *that* wall's release
+# pressure, so every stronger wall crosses it from below and can be put back to
+# sleep. The latch reads one number in both directions -- 14 release events on 11
+# walls caught 1.00 - 16.54 Pa over 4 tau_0 L/d and 3 re-latches 3.10 - 3.55 Pa
+# under the same number, 17 flips in the file, so there is no hysteresis to fit.
+# Who re-latches is an ordering, not a
+# calendar: Sa 8000 under Wa 6000, Wt/Ws 6000 under Ts/Tt 4000, and arm `i`'s two
+# identical 8000 walls re-latch neither, as arm `u`'s single wall re-latches
+# nothing. The inequality predicts two walls the file refuses, each for its own
+# reason: arm `t`'s 8000 wall is never asked (its node bottoms at 22593.53 Pa,
+# 593.53 Pa high) and arm `e`'s never comes back under (the largest node after
+# its release is 21979.46 Pa, 20.54 Pa short of 22000, and its steady destination
+# 620.27 Pa short). The ceiling is a wall pressure only when the weakest inflow is
+# a wall: arm `p`'s Newtonian neighbour makes it pA, and its wall gets no closer
+# to the drive it needs than 5101.52 Pa of 8000. The held row is silent in the
+# strongest sense the print allows -- arm `t` is arm `s` plus a wall that never
+# wakes, and the two agree to 0.0 Pa on the node and token for token on every
+# flowing pipe, in the transient and in the steady kernel (Ft = Fs = 22657.9280).
+# 23000 states of the 4 s and 18 s runs reproduce this file's own three rows, node
+# row and sampled K (1.36e-09 relative on rates, 7.83e-12 on pressures, no latch
+# flag differs), all 19658 held states print the single token 0, and the node
+# balance closes to 4.951e-14 m3/s on the printed tokens alone. The calendar buys
+# 7001 steps of seal: arm `a`'s weak wall is 1048.65 Pa under its release pressure
+# after 2 s and still 394.36 Pa under it after 14 s, the per-thousand-step shrink
+# fallen to 0.99392, while the same window hands the strong wall 7295 steps of
+# sleep -- `not yet` and `not ever` are the same asymptote read at two times
+add_test(
+    NAME verify.transientYieldValveBranchRelease
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_valve_branch_release.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldValveBranchRelease/case.dict)
+
+# the same latch seen from the OTHER side of the node: 7 arms, 14 yielded walls
+# and 19 pipes marched 2001 + 9001 states, where a drain wall's drive is
+# `pF - pB` and the free node is the upstream end. 8 flips (5 wakes, 3
+# re-latches) and the re-latching law is measured, not assumed -- Sa by Wa
+# (8000 by 6000, inflow side), Wz by Tz and Wb by the NEWTONIAN drain Db (both
+# outflow side): a wall is re-latched iff a row on the same side of its node has
+# a strictly smaller threshold, and the 11 walls with no such carrier never
+# re-latch. The floors are approached and never reached: Ff 303.12 Pa above
+# pB + 6000 at 4 s and still 82.54 Pa at 18 s, Fz 292.22 -> 60.44 Pa, arm z's
+# per-thousand-step shrink 0.43708 -> 0.73507. The dead band is a fixed point of
+# the WHOLE solve -- Fd prints 27000.0 in all 2001 states -- and steady says the
+# same arm has an EXACT solution (iterations=0 residual=0, converged) at four
+# nodes that are the solver's own guess 25000; the seven rows and four nodes are
+# token-identical in the 7-arm and 3-arm files, so what keeps Newton from
+# converging there (iterations=200, residual 0.0321364485 = arm a's node
+# imbalance at the sources' 6e-5 scale) is the two arms that flow, and at
+# maxIter 50000 Fa creeps to 21379.7317 Pa with residual 2.6336e-11 -- a rate,
+# not a refusal. Every node row closes on the printed tokens alone to
+# 4.961e-14 m3/s, under one unit of the last printed pressure digit
+add_test(
+    NAME verify.transientYieldValveSplitRelease
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_valve_split_release.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldValveSplitRelease/case.dict)
+
+# the dead band itself, swept from the inside: 12 arms, 24 yielded walls, the
+# free node's OWN initial pressure walked across [pA - 4 tau_0 L/d, pB + 4 tau_0
+# L/d] = [22000, 28000] with the kernel untouched.  6 arms parked (both edges
+# included -- `<=`, not `<`: Fd prints 22000.0 in all 2001 states and Fh 28000.0)
+# and 6 sliding (3 below, 3 above, mirrored token-for-token: Fa + Fk = 50000 Pa
+# at every one of 2001 states, max 0 Pa off, identical rates).  Boundary bracketed
+# to 1 Pa on each side: Fc 21999 -> 21999.00196 moves, Fd 22000 (drive 8000 =
+# threshold 8000) holds; Fi 28001 moves, Fh holds.  Nothing overshoots -- 20001
+# states put the closest slider 0.9807 Pa above its floor.  The approach is a 1/t
+# tail whose coefficient comes out of the documented Bingham near-threshold
+# quadratic (both the constant and linear terms of 1 - 4t/3 + t^4/3 cancel at
+# t=1), k_Q = 4.9087e-13 m3/(s Pa2) so 1/gap gains 4.9087e-4 Pa-1 per second:
+# measured slopes land within 1.45%, the integrated 40 s arrival within 3.62%,
+# d ln Q / d ln gap = 1.9647 - 1.9974, and the per-2 s shrink climbs 0.22988 ->
+# 0.89994 toward 1 without ever reaching it.  A wall that woke never re-arms
+# (smallest printed waking rate 4.78156e-13 m3/s), the calendar cannot park a
+# slider (arm m == arm f token-for-token while K hits 1e8), and the band is local:
+# a 3-arm file reproduces the parked arm's tokens exactly and the sliders to one
+# printed quantum.  Steady pays zero on all 22 rows and leaves every swept node at
+# the solver's own guess 25000 Pa -- which is the band centre by arithmetic,
+# (pA - thr + pB + thr)/2 = (pA + pB)/2, so the blind default is always parked
+add_test(
+    NAME verify.transientYieldParkingBand
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_parking_band.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldParkingBand/case.dict)
+
+
+# 5.57: does the dead band know the flow index?  Herschel-Bulkley walls
+# (yieldStress 2 Pa with flowIndex / consistency set per pipe) parked at the
+# same 8000 Pa threshold for n = 0.5, 1, 2: yieldThresholdPa is 4 tau0 L/d and
+# reads no rheology, so the desk -- 25000 / 22000 / 28000, one token each over
+# 2001 and 20001 states, and arms b/c HELD at i=1 with drive exactly 8000 -- is
+# index-blind while everything downstream of the latch is not.  The HB section
+# integral reproduces the tokens from the FIRST decided step on every sliding
+# arm (1312 sampled rates per index, worst relative error 4.698e-07 / 3.612e-07 /
+# 2.874e-07) and at n=1 the general bracket is 5.56's Bingham bracket to 6.3e-16.
+# The first row is the ramp: inertia takes 539.5 / 1635.8 / 1821.0 Pa of the
+# 8000 Pa drive (6.7 / 20.4 / 22.8%), monotone in n, so the wall starts at
+# 2.365 / 2.091 / 2.045 instead of the rest-state 2.500.  The decay is a
+# geography, not a number: the bracket's own d ln Q / d ln gap reads 3.000 /
+# 2.000 / 1.500 one nanoPa above yield -- exactly (n+1)/n -- and 2.000 / 1.000 /
+# 0.500 five thousand yield stresses above it -- exactly 1/n -- while the real
+# trajectories only ever cross between, with 18/26/34 chords strictly inside
+# (1/n, m) and each one within 0.027% / 3.922% / 2.023% of the bracket's own
+# chord over the same two gaps.  The near-edge arms read m off their own kernel:
+# 1.99976-1.99983 at n=1, 1.49985-1.49995 at n=2 (0.012% / 0.010% of m), and at
+# n=0.5 they contribute NO chord at all because a 1 Pa start moves less than one
+# printed quantum in 40 s.  The straight line moves from 1/gap to gap^(-1/n):
+# measured slopes 1.66666e-08 / 4.90772e-04 / 1.46335e-02 per Pa per second
+# (1.859% / 0.021% / 0.011% off the leading term A_n/n, and at n=1 that is 5.56's
+# 4.9087e-04) -- the (n, K) pair moves that rate by 2.9e4 from n=0.5 to n=1 and
+# by another 30 to n=2 while the band does not move at all.  Same 1 Pa start, 40
+# s later: gap 1.000 / 0.981 / 0.398 Pa.  Mirror arms d/f and e/g are
+# token-for-token identical (pressures sum to 50000 within 0.0e+00), the latch
+# never re-arms (smallest waking rate 8.18e-18 / 4.72e-13 / 7.35e-12 m3/s), all
+# 14 static-hold flags at t=0 read 0 (the scan must start at i=1), and the
+# steady kernel is as index-blind as the transient one: six rows print Q 0, three
+# nodes print 25000, iterations=0
+add_test(
+    NAME verify.transientYieldIndexParkingBand
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_index_parking_band.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldIndexParkingBand/case_5.dict)
+
+
+# 5.58: once the band is index-blind, what can a calendar touch?  Ten HB arms per
+# index (n = 0.5 / 1 / 2) share one 4 s clock carrying valveClose(0.5 -> 1.0,
+# closedK 1e8) + valveOpen(2.0 -> 2.5) on some of their rows.  The desk and the
+# latch never see the calendar: 25000 / 25000 / 22000 / 28000 each hold ONE token
+# over 2001 states at every index, arm h (schedule on BOTH rows) is arm a
+# token-for-token in 2001 node + 2001+2001 rate tokens because a held row becomes
+# Q = 0 before kv is read, and arm b is still HELD at i = 1 with drive exactly
+# 8000 while K(t) sweeps to 1e8 behind it.  The armed row's own arithmetic closes
+# only with the valve term: the HB section integral reproduces its printed rate
+# from the FIRST decided step to 3.757e-10 / 1.001e-09 / 8.235e-10 with
+# K(t)rho|Q|Q/2A^2 moved off the drive and to 6.4e-01 / 1.4e+01 / 1.9e+01 without
+# it.  One calendar, three latencies: armed and unarmed rows agree through steps
+# 0-250 (K = 0 there, `valve 0`), the far slider leaves its twin at step 251 --
+# the first sample past closeStart, K = 4.000e+05 -- at every index, while the
+# 1 Pa armed arm leaves it at step None / 757 / 268 (n = 0.5 / 1 / 2).  What the
+# closed valve costs, per index: the rate at t = 1.5 s is throttled 1.59x / 7.22x
+# / 8.20x and the approach loses 24.1797 / 279.2209 / 253.1707 Pa of 167.8146 /
+# 1540.2417 / 1822.4064 Pa (14.4% / 18.1% / 13.9% -- the fraction is the
+# calendar's, the distance is the index's), and the money is real: the valve term
+# peaks at 323.0 / 2483.1 / 3701.8 Pa, i.e. 4.0% / 31.0% / 46.3% of the 8000 Pa
+# threshold the latch reads, monotone in n, while the wall stress the armed row
+# implies stays within 3.1822% / 10.2906% / 11.1758% of its unarmed twin's.  With
+# K back to exactly 0 the debt is repaid, strictly and monotonically, at an
+# index-dependent rate -- 8.3% / 59.6% / 70.2% by t = 4 s -- and in every one of
+# the 750 post-open states the armed arm flows FASTER than its twin (1.03..1.04 /
+# 1.59..3.57 / 1.93..5.31x) because the same law is handed more drive.  The band
+# itself does not move at any index: no arm reaches 22000 or 28000 (nearest
+# 0.89252 Pa at n = 2, a full 1.00000 Pa at n = 0.5) and no throttled row ever
+# re-arms -- smallest rate 8.1797e-18 / 4.8957e-13 / 2.6280e-11 m3/s.  Mirror e/f
+# is token-for-token exact (nodes sum to 50000 within 0.0e+00, 2001/2001 rates
+# identical) because |Q|Q is odd, all 20 t = 0 flags read 0, and every node row
+# closes on the printed tokens alone to 4.9163e-14 / 4.9640e-14 / 4.9382e-14 m3/s.
+add_test(
+    NAME verify.transientYieldIndexValveBand
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_index_valve_band.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldIndexValveBand/case_5.dict)
+
+
+# 5.59: the re-latch moved onto an HB wall -- 5.54's two-way latch rewritten with
+# (n, K) = (0.5, 1.0) / (1.0, 0.1) / (2.0, 0.02), 4 arms x 10 pipes x 6 nodes,
+# 2001 states, and NO kernel change (threshold :28-:31, holdsStatic :40-:43,
+# in-step clamp :353-:355, degree-generic node row :395-:416).  The desk is as
+# index-blind as 5.57 said: Wa's flag changes at 1 and 180, arm u's lone wall at
+# 1 and 318, arm p's at 1 only -- the same three integers in all three tiers --
+# and Fa / Fu print ONE token for their first 180 / 318 states in all three files.
+# The arrival is not: arm a's 8000 Pa wall wakes at step 318 / 333 / 343
+# (0.636 / 0.666 / 0.686 s, a 25-step spread) on entry drives 8001.7883 /
+# 8006.1182 / 8000.6927 Pa, each the first above the threshold and each within
+# 80 Pa of a number no tier can see the inside of.  A sleep needs BOTH halves of
+# :340-:360, and the coast between them is the law's: at n = 1 the drive falls
+# under 8000 at step 507 and the flag flips there (lag 0); at n = 2 the drive is
+# already under at 465 while the row still prints 7.28766e-09 m3/s and the flip
+# only comes 7 steps (1.4e-02 s) later.  At n = 0.5 the desk is never asked -- the
+# smallest entry drive after the wake is 8001.7883, and the sealed window's best
+# node is 21400.49321 Pa against the 22000 Pa release pressure, 599.507 Pa short,
+# while n = 1 / n = 2 overshoot by 1192.446 / 1544.178 Pa.  The race is supply
+# vs leak at the first sealed state: 1.30083e-07 / 1.83744e-06 / 2.0945e-06 m3/s
+# against 5.43469e-08 / 6.73837e-08 / 7.0236e-08, ratio 2.394 / 27.268 / 29.821,
+# and the node climbs 108.2611 / 1210.4094 / 1391.8863 Pa before the reopened
+# drain takes over.  Every unheld step with a root closes on the HB section
+# integral (worst 1.957e-08 / 4.561e-07 / 4.429e-08 relative on Sa) and in the
+# whole run EXACTLY ONE unheld step implies a sub-yield stress -- step 506 / 471,
+# one before the clamp -- so holding is a lost root, not a residual.  n = 1 with
+# K = mu is 5.54's wall written twice: identical flags, ladders [1, 333, 507, 1530]
+# and [1, 318] in both files, nodes within 1.0e-07 Pa, and bit-identical tokens on
+# the arm whose wall never wakes.  87 judgments, three case files, 0 kernel lines
+add_test(
+    NAME verify.transientYieldIndexValveRelatch
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_index_valve_relatch.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldIndexValveRelatch/case_5.dict)
+
+# 5.60: the tau_0 x flowIndex cross 5.57 and 5.59 both left empty -- 4 arms x 3
+# tiers = 12 cells, strong wall tau_0 = 1.75 / 2.0 / 2.25 / 2.5 against a 1.5
+# neighbour, 12 pipes / 6 nodes / 2001 states per file, NO kernel change
+# (threshold :28-:31, desk :40-:43, clamp :353-:355, node row :395-:416).
+# The desk is blind to BOTH axes: all twelve weak walls release at step 180 in
+# all three tiers, and the four arms of a tier are the same strings until the
+# earliest strong wake (239 / 240 / 241).  The re-latch is a WINDOW in tau_0, not
+# a half-line: the census is 4 SLEPT (n = 1 / 2 at tau_0 1.75 and 2.0), 2 AWAKE
+# never asked (n = 0.5 at 1.75 / 2.0, smallest entry drive 7005.6287 / 8001.7883),
+# 1 LATE (n = 0.5 at 2.25 wakes at 1479, 129 steps AFTER the seal broke) and
+# 5 NEVER (tau_0 2.25 / 2.5 at n = 1 / 2, 2.5 at n = 0.5).  The two axes buy
+# different things: tau_0 moves the release pressure 3000 Pa and the sealed
+# window's best node only 51.36260 / 45.20672 / 44.18058 Pa, while n moves the
+# best node 2138.60589 / 2143.68512 / 2145.78792 / 2145.78792 Pa at fixed release
+# -- a ratio of 41.6, and the four n-spreads agree within 7.18202 Pa.  A positive
+# margin is NOT a sleep: n = 0.5 arm c tops out 397.040 Pa ABOVE its release
+# pressure and still never sleeps, because it was held for all 851 sealed states.
+# The coast is the law's AND the threshold's: lag 0 / 0 at n = 1, 5 / 7 at n = 2.
+# Every unheld step with a root is the HB section integral (worst 1.876e-06
+# relative, n = 1 arm a at 961) and the only sub-yield unheld step in a sleeping
+# cell is the one before the clamp (962 / 506 / 708 / 471).  Arm b is 5.59's arm a
+# in a new file: identical flags and ladders, nodes within 1.0e-07 Pa, rates worst
+# 1.780e-08 relative; all 12 node rows close on printed tokens alone to
+# 4.9661e-14 m3/s, all 24 t = 0 flags read 0, smallest decision gap 129 steps.
+# 146 judgments, three case files, 0 kernel lines
+add_test(
+    NAME verify.transientYieldTauIndexRelatch
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_tau_index_relatch.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientYieldTauIndexRelatch/case_5.dict)
+
+# 5.61 -- source schedule x HB yield wall x drain valve. New kernel hook:
+# `sources{ <name> { node N; schedule { openRate; close { start; end; }
+# open { start; end; } } } }`, mirror of valveClose / valveOpen on a pipe,
+# evaluated at the same implicit new time level t + dt (transient.cpp:125-:145
+# shared ramp helper, sourceRateAt; :329-:337 per-step reset+sum into
+# nd.source; :400 node balance; :480 liquid inventory with the per-entry
+# fraction sum nd.sourceLiquid = sum q_i * f_i).
+# Parser rejects `sources` entries with neither `rate` nor `schedule`. The
+# desk (transient.cpp:40-:43) and clamp (:353-:355) are schedule-blind, so
+# the release step (318) is identical in case_off and case_on; the schedule
+# only moves the re-latch and re-release steps.
+# case_off transitions: [1, 318] (events(), 2 entries).
+# case_on  transitions: [1, 318, 531, 1466] (events(), 4 entries).
+# Release drive 8006.59 Pa > threshold 8000, one step earlier 7999.38 Pa.
+# HB section integral worst 1.4e-8 rel, node closure worst 1.2e-7 Pa/step,
+# 600-state prefix bit-for-bit identical across the two files.
+# 6423 judgments, two case files, 0 kernel lines (counted at the next hook).
+add_test(
+    NAME verify.transientSourceYieldWake
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_source_yield_wake.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientSourceYieldWake/case_off.dict)
+
+# 5.62 -- band edge: pB lowered from 20000 to 19500 so arm d (n=0.5, tau_0=2.5)
+# wakes for the first time. Zero kernel change -- the same holdsStatic, in-step
+# clamp, and degree-generic node row as 5.49/5.54/5.60. The only move is the
+# sink pressure, which lets the node drop below the release floor pA - 4 tau_0
+# L/d = 20000 Pa that was asymptotically unreachable at pB = 20000.
+# pB scan at n=0.5: 19800->NEVER, 19780->4 states, 19760->61, 19740->103,
+# 19720->136, 19700->163, 19500->313 flowing states out of 2000.
+# Arm c in n=0.5 now has re-latch cycle: release 388, re-latch 929, re-release
+# 1390 (was release 1479, no re-latch in 5.60).
+# Node Fd at step 2000: 19752.84 Pa (below 20000 threshold floor, only possible
+# because pB = 19500 < 20000).
+# Weak walls release at same step [1,1,1,1] across all tiers -- the desk is
+# blind to the far-end boundary.
+# 84 judgments, three case files, 0 kernel lines
+add_test(
+    NAME verify.transientYieldTauIndexBandEdge
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_yield_tau_index_band_edge.py
+        $<TARGET_FILE:chflow-1d-transient>)
+
+
+# drift-flux holdup (Wallis and Zuber closures), sealed-pipe gravity
+# segregation, laminar pressure-driven start-up, dynamic-slip segregation
+# and holdup (transported slip state + interfacial drag), liquid wall
+# rheology (5.75) and the distributed static-wall latch (5.77)
+foreach(tcase twoFluidFront twoFluidSteadyHoldupWallis
+              twoFluidSteadyHoldupZuber twoFluidSettling
+              twoFluidPressureLaminar twoFluidDynamicSlipSettling
+              twoFluidDynamicSlipHoldup twoFluidCompressibleHoldup
+              twoFluidWellChain twoFluidHydrateSealed twoFluidHydrateFlow
+              twoFluidJunction twoFluidNetworkSpan
+              twoFluidEntrained twoFluidFullMomentum
+              twoFluidSlugPulse twoFluidPressureFull
+              twoFluidRheology twoFluidPressureYield twoFluidTerrain
+              twoFluidTerrainSlug)
+    string(REGEX REPLACE "^twoFluid" "" mode ${tcase})
+    string(TOLOWER ${mode} mode)
+    add_test(
+        NAME verify.${tcase}
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid.py
+            $<TARGET_FILE:chflow-1d-twofluid>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/${tcase}/case.dict
+            ${mode})
+endforeach()
+
+# G8 emulsion mixing viscosity + G5 thermodynamic hydrate inhibition
+# (benchmark_alignment gap list): the mixing law on the transported water
+# cut, the Hammerschmidt-offset equilibrium line, the dry-line identity and
+# the loud rejections.
+add_test(
+    NAME verify.twoFluidEmulsionInhibitor
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_emulsion_inhibitor.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsion/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidInhibitor/case.dict)
+
+# G10 sand / cuttings transport: the suspended fraction riding the liquid
+# upwind, the settling/erosion bed exchange, the thin-layer feedback bore
+# and the loud rejections.
+add_test(
+    NAME verify.twoFluidSandTransport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sand_transport.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSandTransport/case.dict)
+
+# 5.195 (G10 fix): the sand bookkeeping when a cell drains. The transport step
+# used to write sand/aCap with a 0 fallback for a holdup below kTol, dropping
+# every grain the cell still held; the fix deposits it into the bed and prints
+# `sandclamp vol`. The case drains the bore (no liquid inflow, gas only, so the
+# sand cannot leave through the outlet) until the holdup crosses kTol = 1e-9;
+# the checker pins the dry step (deposit appears where there was none), the
+# bounded deposit, the frozen inventory of the drained cell, and the readout
+# equalling the sum of the beds.
+add_test(
+    NAME verify.twoFluidSandClamp
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sand_clamp.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSandClamp/case.dict)
+
+# G2 gas-cap feedback on the terrain slug travel velocity: the algebraic
+# ejection law re-derived from the reported p profile every frame, the
+# clamp, the terrain-dependent travel, the exact kinematic twin and the
+# loud rejections.
+add_test(
+    NAME verify.twoFluidTerrainDynamicUs
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_terrain_dynamic_us.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTerrainDynamicUs/case.dict)
+
+# O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
+# re-derives the whole advance/retire/merge/generate cycle in Python from the
+# reported holdup field, reconciles every GEN against the slug{} scan, checks
+# the merge inventory, the outflow accounting and the event journal, proves
+# the undeclared and disabled twins byte-identical and the loud rejections.
+add_test(
+    NAME verify.transientSlugTracking
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_slugtracking.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientSlugTracking)
+
+# E7b (5.182): slug mechanics - the Bendiksen (1984) front closure
+# (frontClosure bendiksen) plus the SLUG/FILM cell partition (zoning).
+# The checker re-derives every front velocity from the reported mixture
+# velocity and the case geometry (the drift term on the inclined
+# variant), replays the whole advance/retire/merge/generate cycle, and
+# re-derives the zone partition from both the replayed spans and the
+# reported slugtrack lines; proves the no-block and disabled twins
+# byte-identical, the legacy constant law intact and the 8 loud
+# rejections (mutual exclusions, coefficient ranges, word values).
+add_test(
+    NAME verify.transientSlugMechanics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_slug_mechanics.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientSlugMechanics)
+
+# O3 (5.162): distributed riser purge (blowdown) wave. The checker
+# re-derives the trigger inequality, the implicit-Euler gas-cap relaxation,
+# the front integration in both constant and closed modes, the drained
+# holdup footprint, the self-sustaining cycle period against an independent
+# wallis fill-shock model and the out accounting, proves the undeclared and
+# disabled twins byte-identical and the loud rejections.
+add_test(
+    NAME verify.transientPurgeWave
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_purgewave.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientPurgeWave)
+
+# E6 (5.176): reduced 1D pigging (scraper) tracking. The checker re-derives
+# the pig position/velocity/piled-front inventory independently from the
+# reported holdup field, checks the ARRIVE release conservation, proves the
+# undeclared and disabled twins byte-identical, exercises the blockage-0
+# one-knob arm and the loud rejections.
+add_test(
+    NAME verify.transientPigging
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_pigging.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientPigging)
+
+# E6b (5.190): the reduced pig on the 1D NETWORK transient row. The case runs
+# dt == reportEvery, so every frame is one step and the checker re-derives
+# x / v / front / out frame by frame; the strong invariant is that the
+# undeclared twin prints byte-identical output once the pig lines are stripped.
+add_test(
+    NAME verify.transientNetworkPigging
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_network_pigging.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientNetworkPigging/case.dict)
+
+# E6c (5.235): the DYNAMIC pig (mass > 0). The checker re-derives the implicit
+# Euler momentum ODE m dv/dt = driveFraction (p_from-p_to) A - f0 - f1 v - kSlug H A
+# frame by frame from the node pressures the frame itself reports, with the front
+# slug growing by the pig's swept distance and feeding back as resistance; it
+# checks arrival/freeze, the no-write-back twin, a stalled-pig arm and refusals.
+add_test(
+    NAME verify.transientNetworkPigDynamic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_network_pig_dynamic.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientNetworkPigDynamic/case.dict)
+
+# G7 (5.191): the positive-displacement machine as a steady NETWORK row. The
+# checker re-derives q* = nV/(1 + R C) against the laminar wall, asserts
+# dpPcp == -(nV - q)/C, the exact linearity in n, the rho(p)-fill arm where
+# density cancels out of the head, the machine-less twin (no token, no rate)
+# and the seven parse-time refusals.
+add_test(
+    NAME verify.steadyNetworkPcp
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_pcp.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkPcp/case.dict)
+
+# G8 (5.192): the jet pump as a steady NETWORK row -- the two-stream slot.
+# The checker re-solves R q = H(q) by bisection from the case text, asserts
+# the printed q/r/qs/qn/m/vn/supply against it, cross-checks the rise against
+# jetPumpSolve's own card (`cardRise` + `resid` printed by the app), walks the
+# wall L 10 -> 5 -> 0.01 for monotonicity inside the free-jet ceiling, reads
+# the NO-SUCTION clamp (r = 0, negative qs) and the nine refusals.
+add_test(
+    NAME verify.steadyNetworkJetPump
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_jet_pump.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkJetPump/case.dict)
+
+# G9 (5.193): the well-trajectory SURVEY -- inclination against measured depth
+# instead of one slope per pipe. The checker integrates the declared arc in
+# closed form (dz = sum (cos th_i - cos th_{i+1})/(th_{i+1}-th_i) ds), re-derives
+# sin(theta) at every march segment midpoint and every printed surveypt, restates
+# the whole 24-segment pvt march from the case's own rho/mu table + Churchill
+# friction and bisects the rate onto the fixed low-side pressure (printed Q to
+# 1e-9), then asserts the two twin pairs (single-slope survey == declared
+# elevation, to 1e-12, on both the pvt and the black-oil march), the reversed-arc
+# asymmetry (same dz to 1e-15, rates differ ~2.4%), the downhill mirror (dz
+# exactly negated, fastest arc) and ten named refusals.
+add_test(
+    NAME verify.steadyNetworkSurvey
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_survey.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkSurvey/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkSurvey/caseBlackOil.dict)
+
+# G6d (5.194): the temperature that the march has already reached reprices
+# rho and mu inside the march, so the mass flux is booked at the entry state
+# and the rate itself moves. The checker re-derives every printed station
+# rho (PR gas root) and mu (LBC) at that station's own (p, T) from the case's
+# own component table, restates the whole 24-segment march from those printed
+# (p, T) pairs plus Churchill friction (floor and early return included) and
+# bisects the rate onto the fixed low-side pressure (printed Q to 1e-9, both
+# the coupled line and the snapshot twin), asserts m = rhoIn Q, the outlet
+# closure rho v A = m, the outlet Reynolds self-consistency, the frozen twin
+# pair (temperatureFeedback false == the block absent, every token to 1e-15)
+# and the four loud rejections (non-boolean word, no live flash, no heat at
+# all, black oil).
+add_test(
+    NAME verify.steadyNetworkPvtFeedback
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_pvt_feedback.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkPvtFeedback/case.dict)
+
+# E7c (5.183): linear along-the-line EOS acoustics - the depressurization
+# pressure-wave transient. The checker re-derives the wave speed
+# (a^2 = gasR T, the exact density derivative of the kernel's own gas law),
+# the stability bound a dt/dx <= cfl, the wave-front positions, the
+# reflection period (hard-wall gauge transitions spaced 2L/a) and the
+# acoustic energy budget from the report alone; exercises the declared
+# soundSpeed override arm; proves the undeclared and disabled twins
+# byte-identical (stripped pA/aunode columns) and the 8 loud rejections
+# (cfl window, enable word, non-positive declarations, missing EOS, and a
+# dt violating the stability bound at runtime).
+add_test(
+    NAME verify.transientEosAcoustics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_eos_acoustics.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientEosAcoustics)
+
+# O4 (5.163): rigorous inhibitor phase equilibrium. The checker replicates
+# the activity-root recursion (aW = 1/(1 + activityK w) on the declared
+# curve) cell by cell on the sealed geothermal line - including the spatial
+# dTsub sign flip, the implicit latent thermal step and the stoichiometric
+# gas sink - re-derives the reported Teq/dTsub columns from the reported
+# p/inh/T, replicates the full coupled transport + kinetics + enthalpy step
+# on the inhibitor-front flow case, proves the disabled and pure twins,
+# the K monotonicity, the basis-water clamp sibling and the loud
+# rejections.
+add_test(
+    NAME verify.transientInhibitorEq
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_inhibitoreq.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientInhibitorEq/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientInhibitorEq/caseBase.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientInhibitorEq/caseDisabled.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientInhibitorEq/casePure.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientInhibitorEq/caseFlow.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientInhibitorEq/caseReject.dict)
+
+# G1 (5.143): transient composition transport + per-cell PR flash
+# diagnostics. The checker replicates the upwind z recursion from the
+# reported vm, applies the Wilson-K single-phase clamps independently,
+# witnesses beta monotone in p across the compression/flash front, proves
+# the dry twin bit-identical and the loud feed rejections.
+add_test(
+    NAME verify.twoFluidComposition
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_composition.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidComposition/case.dict)
+
+# D2 increment 1 (5.96): wax precipitation / dissolution. Separate checker
+# (check_two_fluid_wax.py) because the van't Hoff recoil is re-derived from a
+# per-frame temperature recursion rather than a single steady state.
+add_test(
+    NAME verify.twoFluidWaxPrecipitation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_wax.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaxPrecipitation/case.dict)
+
+# D2 increment 2 (5.97): deposited-wax transport. The same checker runs in
+# transport mode: it re-derives the linear upwind flux + implicit reaction
+# recursion frame by frame, checks the one-cell-per-step causal front against a
+# sealed pure-reaction twin, and verifies the inlet cell's closed-form
+# advection/reaction steady state.
+add_test(
+    NAME verify.twoFluidWaxTransport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_wax.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaxTransport/case.dict
+        transport)
+
+# D2 increment 3 (5.98): thin-layer deposit feedback on wall shear. The
+# checker re-derives d_eff = D sqrt(1-w) and the laminar closed-form pressure
+# loss of both the feedback case and its no-feedback twin, and checks that
+# deposit roughness is observable in the turbulent branch.
+add_test(
+    NAME verify.twoFluidDepositFeedback
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_deposit_feedback.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDepositFeedback/case.dict)
+
+# D2 increment 4 (5.99): asphaltene onset (declared AOP against the hydraulic
+# pressure profile) and CaCO3 scale (declared Omega = IAP/Ksp). One checker,
+# two modes, both re-deriving the implicit-Euler relaxation and the declared
+# equilibrium from case constants only.
+add_test(
+    NAME verify.twoFluidAsphalteneOnset
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_deposition.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidAsphalteneOnset/case.dict
+        asphaltene)
+add_test(
+    NAME verify.twoFluidScaleSaturation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_deposition.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidScaleSaturation/case.dict
+        scale)
+
+# temperature equation: lumped-capacity relaxation onto the discrete closed
+# form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
+# and a shut-in well relaxing onto the geothermal line
+foreach(tcase twoFluidThermalRelax twoFluidThermalExchanger
+              twoFluidThermalGeothermal)
+    string(REGEX REPLACE "^twoFluidThermal" "" mode ${tcase})
+    string(TOLOWER ${mode} mode)
+    add_test(
+        NAME verify.${tcase}
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_thermal.py
+            $<TARGET_FILE:chflow-1d-twofluid>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/${tcase}/case.dict
+            ${mode})
+endforeach()
+
+# E2E shut-in defect fix (closure gravitySlip): the minimal horizontal
+# shut-in whose spurious algebraic-drift countercurrent used to pile liquid
+# at the closed end (unbounded EOS pressure) and break the thermal max
+# principle (383 K against a 277 K wall). The checker holds every fixed-run
+# temperature inside the physical bound, the post-shutdown velocities at
+# exactly zero, the liquid inventory frozen and the pressure relaxing; a
+# witness run without the key reproduces the bug, and the key beside a
+# dynamic/full closure is a loud refusal.
+add_test(
+    NAME verify.twoFluidShutInGravitySlip
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_shutin.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidShutInGravitySlip/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidShutIn_tmp)
+
+# D3 increment 1: a radial formation conduction grid coupled to the two-fluid
+# temperature equation. The checker asserts the steady series-resistance
+# exchanger recurrence, the exact logarithmic rock profile (linear in the
+# geometric node index), and the per-frame formation energy balance.
+add_test(
+    NAME verify.twoFluidFormationRadial
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_formation.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFormationRadial/case.dict)
+
+# The PVT case sweeps a pressure envelope through the flash; the checker
+# asserts thermodynamic identities (material balance, fugacity equality,
+# envelope collapse, table vs direct EOS) rather than stored numbers.
+add_test(
+    NAME verify.pvtFlash
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtFlash/case.dict)
+
+# D7 increment 1 (5.93): LBC compositional viscosity. The checker validates the
+# formula against the published Whitson-Brule example and re-derives each phase
+# viscosity from the reported PR state, independent of the C++ kernel.
+add_test(
+    NAME verify.pvtLbc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_lbc.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbc/case.dict)
+
+# LBC critical volumes: a declared TABULATED list must replace the historical
+# PR-Zc back-calculation; the PR-Zc twin and malformed declarations guard both
+# paths. Independent checker, not a mirror of the C++ kernel.
+add_test(
+    NAME verify.pvtLbcCriticalVolumes
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_lbc_vc.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbcVc/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbc/case.dict)
+
+# Classic Hagedorn-Brown Griffith bubble / mist holdup branches (2026-11-25).
+# The checker re-derives the bubble slip relation from the printed v/lambda
+# and verifies the mist no-slip floor, twin byte-identity and loud refusals.
+add_test(
+    NAME verify.steadyHbGriffith
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_hb_griffith.py
+        $<TARGET_FILE:chflow-1d-steady>)
+
+# D7 increment 2 (5.94): Weinaug-Katz compositional surface tension. The checker
+# validates the equation against the published chemicals worked examples and
+# re-derives sigma from the declared parachors and the reported PR phase state,
+# independent of the C++ kernel.
+add_test(
+    NAME verify.pvtSurfaceTension
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_surface_tension.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtSurfaceTension/case.dict)
+
+# D7 increment 3 (5.95): declared PR binary interaction kij + water component.
+# The checker re-derives the whole PR phase state (a_ij = sqrt(a_i a_j)(1-kij),
+# cubic roots, ln phi) independently in Python from the reported composition and
+# the kij parsed from the case; a kij=0 twin must match and the declared kij must
+# differ from it.
+add_test(
+    NAME verify.pvtBinaryInteraction
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_binary_interaction.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBinaryInteraction/case.dict)
+
+# D9 increment 2 (5.104): analytic-gradient steady-network calibration. The
+# checker ties the implicit-function-theorem gradient to an independent
+# Hagen-Poiseuille closed form, central finite differences and the real C++
+# kernel, then confirms one analytic gradient costs one forward solve.
+add_test(
+    NAME verify.gradientMatch
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_gradient_match.py
+        $<TARGET_FILE:chflow-1d-steady>)
+set_tests_properties(verify.gradientMatch PROPERTIES
+    ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python")
+
+# D9 increment 3 (5.117): discrete stepwise adjoint of the transient tank-and-
+# pipe march with checkpointing. The checker ties the diameter gradient to a
+# forward tangent-linear sensitivity, central finite differences and the real
+# C++ transient kernel, and proves checkpointed sweeps reproduce store-all.
+add_test(
+    NAME verify.transientAdjoint
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_adjoint.py
+        $<TARGET_FILE:chflow-1d-transient>)
+set_tests_properties(verify.transientAdjoint PROPERTIES
+    ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python")
+
+# D9 increment 4 (5.118): discrete stepwise adjoint of the two-fluid sealed
+# dynamic-slip settling march (coupled alpha + slip) with checkpointing. The
+# checker ties the interfacial-drag gradient to the active-branch Godunov
+# Riemann Jacobian, a forward tangent-linear sensitivity, central finite
+# differences and the real C++ two-fluid kernel, and proves checkpointed sweeps
+# reproduce store-all.
+add_test(
+    NAME verify.twoFluidAdjoint
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_adjoint.py
+        $<TARGET_FILE:chflow-1d-twofluid>)
+set_tests_properties(verify.twoFluidAdjoint PROPERTIES
+    ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python")
+
+# README M6 / A11: selectable sparse linear solver backends. The native
+# BiCGStab path is always verified against the analytic solution; when
+# CHFLOW_WITH_EIGEN=ON the checker additionally cross-checks Eigen's ILU-
+# preconditioned BiCGSTAB against the native result.
+add_test(
+    NAME verify.solverBackend
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_solver_backend.py
+        $<TARGET_FILE:chflow-solver-backend>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/solverBackend/case.dict)
+
+# README D10/D7 (5.121): per-station live PR flash + Weinaug-Katz sigma fed
+# into the steady 1D march. Checker re-derives rho/mu/sigma independently and
+# checks the zero-declaration gate against the precomputed-table path.
+add_test(
+    NAME verify.steadyPvtFlash
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_pvt_flash.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyPvtFlash/case.dict)
+
+# 5.314 (TABLETOLERANCE): the OLGA OPTIONS guard on the PVT table's own
+# pressure limits. absent/on = clamp (bit-identical); off = a converged
+# pipe-end pressure outside the table is refused. 7 criteria.
+add_test(
+    NAME verify.steadyPvtTolerance
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_pvt_tolerance.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyPvtTolerance/case.dict)
+
+# README M3 / A11 (5.122): real MPI distributed linear solve, one domain per
+# rank. The checker runs ranks 1/2/4 and requires the distributed CSR CG
+# solution to match both the analytic solution and the serial solveCG on the
+# same global CSR. Registered only when an MPI compiler/launcher was found.
+find_package(MPI QUIET COMPONENTS CXX)
+if(MPI_CXX_FOUND AND TARGET chflow-mpi-linear-solver)
+    add_test(
+        NAME verify.mpiLinearSolver
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_linear_solver.py
+            ${MPIEXEC_EXECUTABLE}
+            $<TARGET_FILE:chflow-mpi-linear-solver>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiLinearSolver/case.dict)
+else()
+    if(NOT MPI_CXX_FOUND)
+        message(STATUS "tests: verify.mpiLinearSolver skipped: no MPI CXX "
+                       "toolchain found (install OpenMPI/MPICH or set MPI_PREFIX); "
+                       "the distributed CSR CG test is registered only in MPI-enabled builds")
+    else()
+        message(STATUS "tests: verify.mpiLinearSolver skipped: the "
+                       "chflow-mpi-linear-solver target was not built")
+    endif()
+endif()
+
+# 5.233 / G7: the full SIMPLE pressure-velocity coupling distributed over
+# coordinate-median domains. The checker runs the same channel case at
+# np = 1/2/4, compares the gathered p/U fields cell by cell (1e-8 relative,
+# the documented reduction/sweep-order tolerance), re-derives div(phi) from
+# the per-rank flux dumps, requires the per-rank halo dumps and checksums to
+# be exact, and grades two loud refusals (np != declared domains, domains >
+# mesh segments). Registered only when an MPI compiler/launcher was found.
+if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-flow)
+    add_test(
+        NAME verify.mpiFlowSolver
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_flow_solver.py
+            $<TARGET_FILE:chflow-3d-mpi-flow>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiFlowSolver/case.dict
+            ${MPIEXEC_EXECUTABLE})
+    set_tests_properties(verify.mpiFlowSolver PROPERTIES TIMEOUT 900)
+endif()
+
+# A11 / §5.133 cross-check: PETSc's own MPI machinery (MatCreateAIJ + KSPCG,
+# PETSc's contiguous-block partition) against the homegrown distributed CSR CG
+# (coordinate-median partition) on the same 16384-cell graph-Laplacian system.
+# The checker runs BOTH apps at ranks 1/2/4, re-derives the analytic solution
+# from the case polynomial and the per-cell dump centres, and additionally
+# requires the two distributed solutions to agree cell by cell. Registered
+# only when both MPI targets exist (i.e. a real PETSc was found and built).
+if(MPI_CXX_FOUND
+        AND TARGET chflow-3d-petsc-distributed
+        AND TARGET chflow-mpi-linear-solver)
+    add_test(
+        NAME verify.petscDistributed
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_petsc_distributed.py
+            ${MPIEXEC_EXECUTABLE}
+            $<TARGET_FILE:chflow-3d-petsc-distributed>
+            $<TARGET_FILE:chflow-mpi-linear-solver>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/petscDistributed/case.dict)
+else()
+    set(_petsc_skip_reasons "")
+    if(NOT MPI_CXX_FOUND)
+        set(_petsc_skip_reasons "${_petsc_skip_reasons}no MPI CXX toolchain found; ")
+    endif()
+    if(NOT TARGET chflow-3d-petsc-distributed)
+        set(_petsc_skip_reasons "${_petsc_skip_reasons}PETSc distributed target not built (needs CHFLOW_WITH_PETSC=ON and a real PETSc installation); ")
+    endif()
+    if(NOT TARGET chflow-mpi-linear-solver)
+        set(_petsc_skip_reasons "${_petsc_skip_reasons}MPI linear-solver target not built; ")
+    endif()
+    message(STATUS "tests: verify.petscDistributed skipped: ${_petsc_skip_reasons}"
+                   "the PETSc cross-check is registered only in MPI+PETSc enabled builds")
+endif()
+
+if(CHFLOW_PYTHON_BINDINGS)
+    add_test(
+        NAME python.bindings
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings.py)
+    # path separator is ':' on POSIX, ';' on Windows. ENVIRONMENT is itself a
+    # CMake list, so a raw ';' (even from $<SEMICOLON>) splits it into two
+    # entries and drops the second path. '\;' is an escaped semicolon: it stays
+    # inside one list element and reaches the process as a literal ';'.
+    if(WIN32)
+        set(cf_path_sep "\;")
+    else()
+        set(cf_path_sep ":")
+    endif()
+    set_tests_properties(python.bindings PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    add_test(
+        NAME python.history_match
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_history_match.py)
+    set_tests_properties(python.history_match PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Coupling family: 1D<->3D steady interface solve, structured per-edge result.
+    add_test(
+        NAME python.coupling
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_coupling.py)
+    set_tests_properties(python.coupling PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Transient coupling family: per-step 1D<->3D interface series, single and
+    # multi edge, structured per-step result.
+    add_test(
+        NAME python.coupling_transient
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_coupling_transient.py)
+    set_tests_properties(python.coupling_transient PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Scalar transport family: advection-diffusion / pure diffusion closed-form
+    # reconciliation against the checker's own analytic profiles.
+    add_test(
+        NAME python.scalar_transport
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_scalar.py)
+    set_tests_properties(python.scalar_transport PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Melting / phase-change family: enthalpy inversion latent-step closed
+    # forms, front balance, Darcy separation and loud refusals.
+    add_test(
+        NAME python.melting
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_melting.py)
+    set_tests_properties(python.melting PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Combustion family: Arrhenius rate, sinh closed-form fuel profile, rate
+    # law, pinned oxidiser, discrete fuel balance and loud refusals.
+    add_test(
+        NAME python.combustion
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_combustion.py)
+    set_tests_properties(python.combustion PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # VOF family: plane-translation conservation/boundedness, PLIC band/planes/
+    # area/curvature read-out against the cell-sharp disk closed form.
+    add_test(
+        NAME python.vof
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_vof.py)
+    set_tests_properties(python.vof PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # DPM family: one-way frozen-carrier trajectory (SN drag / explicit Euler)
+    # and two-way Picard feedback; per-cell drag impulse reconciled to the
+    # particle drag integral.
+    add_test(
+        NAME python.dpm
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_dpm.py)
+    set_tests_properties(python.dpm PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Mixture PBM family: monodisperse moment balance + drift-flux slip, Euler
+    # replay, closed forms, no-growth twin and loud refusals.
+    add_test(
+        NAME python.pbm
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_pbm.py)
+    set_tests_properties(python.pbm PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # QMOM family: two-node Gaussian quadrature, constant-kernel Smoluchowski
+    # moment replay, closed forms, quadrature identity and loud refusals.
+    add_test(
+        NAME python.qmom
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_qmom.py)
+    set_tests_properties(python.qmom PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # LES family: algebraic Smagorinsky/WALE SGS viscosity on the seeded shear,
+    # analytic filter width, strain and kinetic-energy anchors, refusals.
+    add_test(
+        NAME python.les
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_les.py)
+    set_tests_properties(python.les PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # RSM family: six Reynolds-stress components, epsilon/k/nut/production,
+    # isotropic-start and realizability invariants, validation refusals.
+    add_test(
+        NAME python.rsm
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_rsm.py)
+    set_tests_properties(python.rsm PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Radiation DO/S2S/P1 family: analytic exponential slab, closed-form wall
+    # fluxes and discrete balance, S2S view-factor limit, P1 trend, refusals.
+    add_test(
+        NAME python.radiation_do
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_radiation_do.py)
+    set_tests_properties(python.radiation_do PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # ALE family: rigid translation / expansion vertex motion, GCL residual and
+    # mesh-volume/length laws, first-order-in-dt GCL convergence, refusals.
+    add_test(
+        NAME python.ale
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_ale.py)
+    set_tests_properties(python.ale PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Dynamic-mesh 6DoF: GCL-corrected relative-flux scalar transport, closed-form
+    # translation/rotation body ODEs, static twin, validation refusals.
+    add_test(
+        NAME python.dynmesh
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_dynmesh.py)
+    set_tests_properties(python.dynmesh PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # Incompressible NS: laminar transient PISO start-up series and steady SIMPLE
+    # Poiseuille profile/flux conservation, BC defaults, missing-block refusals.
+    add_test(
+        NAME python.ns
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_ns.py)
+    set_tests_properties(python.ns PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # 3D family: mesh -> field -> built-in P1 solve -> NumPy arrays.
+    add_test(
+        NAME python.solver3d
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_3d.py)
+    set_tests_properties(python.solver3d PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+endif()
+
+# ---- CLI (Rust) ----
+find_program(CARGO_EXECUTABLE cargo)
+if(CARGO_EXECUTABLE)
+    add_test(NAME cli.unit
+        COMMAND ${CARGO_EXECUTABLE} test --offline --quiet
+            --manifest-path ${PROJECT_SOURCE_DIR}/cli/Cargo.toml
+            --target-dir ${CMAKE_BINARY_DIR}/cli)
+    add_test(NAME cli.runSteady
+        COMMAND ${CARGO_EXECUTABLE} run --offline --quiet
+            --manifest-path ${PROJECT_SOURCE_DIR}/cli/Cargo.toml
+            --target-dir ${CMAKE_BINARY_DIR}/cli
+            -- run steady ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetwork/case.dict)
+    set_tests_properties(cli.runSteady PROPERTIES
+        ENVIRONMENT "CHUANFLOW_BIN_DIR=$<TARGET_FILE_DIR:chflow-1d-steady>")
+    add_test(NAME cli.runTransient
+        COMMAND ${CARGO_EXECUTABLE} run --offline --quiet
+            --manifest-path ${PROJECT_SOURCE_DIR}/cli/Cargo.toml
+            --target-dir ${CMAKE_BINARY_DIR}/cli
+            -- run transient ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientBlowdown/case.dict)
+    set_tests_properties(cli.runTransient PROPERTIES
+        ENVIRONMENT "CHUANFLOW_BIN_DIR=$<TARGET_FILE_DIR:chflow-1d-transient>")
+    add_test(NAME cli.runPvt
+        COMMAND ${CARGO_EXECUTABLE} run --offline --quiet
+            --manifest-path ${PROJECT_SOURCE_DIR}/cli/Cargo.toml
+            --target-dir ${CMAKE_BINARY_DIR}/cli
+            -- run pvt ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtFlash/case.dict)
+    set_tests_properties(cli.runPvt PROPERTIES
+        ENVIRONMENT "CHUANFLOW_BIN_DIR=$<TARGET_FILE_DIR:chflow-pvt>")
+    # All four share --target-dir ${CMAKE_BINARY_DIR}/cli. Under `ctest -j`,
+    # `cargo run` could exec the just-built binary while a sibling `cargo test`
+    # relinked it (delete+recreate), yielding a spurious
+    # "could not execute process ... No such file or directory". Serialise them
+    # on the target directory so the gate is deterministic; assertions unchanged.
+    set_tests_properties(cli.unit cli.runSteady cli.runTransient cli.runPvt
+        PROPERTIES RESOURCE_LOCK cli_cargo_target)
+endif()
+
+# 5.110 increment D: opt-in built-in Weinaug-Katz (1943) parachor table. The
+# checker transcribes the published values independently, re-derives sigma
+# from the reported PR phase state, and holds an explicit-declaration twin
+# byte-identical; `fromTable` with a table-absent component fails loudly.
+add_test(
+    NAME verify.pvtBuiltinTables
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_builtin_tables.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBuiltinTables/case.dict)
+
+# README IO: OpenFOAM ASCII polyMesh import. The checker re-parses the same
+# polyMesh files in Python, re-derives volumes by the divergence theorem and
+# holds gated twins / refusals.
+add_test(
+    NAME verify.openfoamMesh
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_openfoam_mesh.py
+        $<TARGET_FILE:chflow-openfoam-mesh>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/openfoamBox/case.dict)
+
+# README M6: cf::backend CPU parallel-for abstraction. The checker restates
+# both closed-form checksums and requires active/serial/analytic to agree bit
+# for bit.
+add_test(
+    NAME verify.backendCpu
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_backend.py
+        $<TARGET_FILE:chflow-3d-backend>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/backendCpu/case.dict)
+
+# README M6: black-oil separator cascade (Standing / Vazquez-Beggs / DAK
+# re-derived independently; per-stage mass closure; gated twin refused).
+add_test(
+    NAME verify.pvtSeparator
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_separator.py
+        $<TARGET_FILE:chflow-separator>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtSeparator/case.dict)
+
+# D13 increment 4: Prandtl thermal conductivity + hydrate Clausius–Clapeyron
+# (declared-input pvt closures; checker restates both closed forms in Python,
+# six loud rejections, and a zero-declaration byte-identical twin).
+add_test(
+    NAME verify.pvtThermalHydrate
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_thermal_hydrate.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtThermalHydrate/case.dict)
+
+# E8: simplified van der Waals - Platteeuw hydrate equilibrium (declared-input
+# Langmuir constants + linearised Delta_mu_w). Checker re-derives PR flash and
+# the vW-P occupancy/bisection independently in Python (125 checks), with CC
+# slope bound, single-guest closed form, Langmuir->0 twin and nine rejections.
+add_test(
+    NAME verify.pvtHydratePWHc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_hydrate_pwhc.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtHydratePWHc/case.dict)
+
+# D13 increment 5: non-isothermal (PH) flash with declared cp(T) + PR da/dT
+# departure enthalpy. Checker independently transcribes PR76 and re-derives
+# H(T) at each sample, verifies phFlash solves back, five rejections, twin.
+add_test(
+    NAME verify.pvtNonIsothermal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_non_isothermal.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtNonIsothermal/case.dict)
+
+# Gas-flux consistency (gvol = vM - flux): the checker re-derives the
+# model's defining identity F + G = vM from the reported per-face flux
+# rows alone, asserts the EOS gas-pressure front invariance p == rhoG
+# gasR T on the rate-driven and fixedPressure front translations (every
+# criterion (a)/(b)/(c)), closes the gas volume balance injected -
+# discharged == inventory change per step, verifies the Wood
+# homogeneous-mixture sound-speed option rides the re-derived a_wood and
+# the undeclared twin rides the EOS speed, and proves the zero-declaration
+# uniform twin clean plus 7 loud rejections (wood without a declared
+# liquid sound speed, mutual exclusions, unknown words, non-positive aL,
+# EOS off, contradictory disabled declarations).
+add_test(
+    NAME verify.transientGasFluxConsistency
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_gas_flux_consistency.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientGasFluxConsistency)
+
+# 5.185 (W-class): the well-control reservoir inflow of the 1D transient
+# kernel. A gas kick taken underbalanced is shut in (exact first-order pressure
+# build and influx decay), a continuous underbalanced arm holds the PI law and
+# the steady balance q == Q_pipe, and an overbalanced arm must charge exactly
+# nothing and reproduce the undeclared twin byte for byte; seven loud refusals.
+add_test(
+    NAME verify.transientWellControl
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_well_control.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientWellControl/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/transientWellControl_tmp)
+
+# 5.226 (W-class): distributed well control. A gas kick migrates up a marched
+# segmented annulus (graded drift-flux slip, pV=const expansion, distributed
+# Darcy-Weisbach friction) under a BOP ram that closes on a declared Kv
+# schedule; the friction arm re-derives the closed-form segment sum, the
+# passive twin proves the column is byte-inert, and eight refusals are loud.
+add_test(
+    NAME verify.transientWellControlDistributed
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_well_control_distributed.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientWellControlDistributed/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/transientWellControlDistributed_tmp)
+
+# 5.186 (F-class): hydrate as a NON-BLOCKING flow-assurance field. In the
+# growing arm h moves while d_eff stays D sqrt(1 - wax) and the liquid
+# viscosity stays muL (1 + 2.5 water cut) on every section of every frame; the
+# passive twins (frozen h at 0.1 against 0.5) must print identical hydraulic
+# lines, i.e. h is read by no equation that carries flow.
+add_test(
+    NAME verify.twoFluidHydrateNonBlocking
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_hydrate_nonblocking.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHydrateNonBlocking/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/hydrateNonBlocking_tmp)
+
+# 5.187 (F-class): the transient flow-assurance risk report -- API RP 14E
+# erosion at the worst section, the non-blocking hydrate subcooling bands and
+# the CO2/H2S partials, every frame, byte-inert against the undeclared twin.
+add_test(
+    NAME verify.twoFluidRiskReport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_risk_report.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRiskReport/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidRisk_tmp)
+
+# 5.227 (F-class): hydrate blockage - the opt-in counterpart of the 5.186
+# non-blocking reading. The deposition arm re-derives the implicit layer
+# balance and dEff == D - 2*delta on every section of every frame; the
+# bridging arm holds vm == 0 exactly on every frame whose h reaches the
+# packing limit; the passive twin (blockage undeclared) prints no column and
+# the inert declaration is byte-identical to it; loud refusals.
+add_test(
+    NAME verify.twoFluidHydrateBlockage
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_hydrate_blockage.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHydrateBlockage/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidBlockage_tmp)
+
+# 5.228 (F-class): erosion / corrosion hydraulic feedback - the opt-in
+# counterpart of the 5.187 read-only risk report. The erosion arm grows the
+# bore by exactly erosionRate*dt on every frame above the section's own API
+# RP 14E limit; the corrosion arm grows it by corrosionRate*dt while the
+# 0.5 psia sour line holds; the passive twin prints no dEff column; loud
+# refusals.
+add_test(
+    NAME verify.twoFluidErosionCorrosionFeedback
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_erosion_corrosion_feedback.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidErosionCorrosionFeedback/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidFeedback_tmp)
+
+# 5.230 (F-class): time-varying ambient temperature. The schedule arm's
+# reported wallT column matches the piecewise-linear interpolation of the
+# declared (times, ambientT) closed form, and the temperature field marches
+# the implicit-Euler relaxation onto the moving wall; the passive twin (no
+# ambientSchedule) keeps the 5.144 constant-wall answer byte-identical; a
+# constant schedule reproduces it exactly; loud refusals.
+add_test(
+    NAME verify.twoFluidAmbientSchedule
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_ambient_schedule.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidAmbientSchedule/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSchedule_tmp)
+
+# 5.229 (H1b): six-equation distributed phase momentum. The checker re-derives
+# the exact 2x2 per-phase implicit-Euler recursion (Churchill wall friction
+# per phase, dynamic-closure drag K = C|uG-uL| semi-implicit through the
+# origin secant, EOS pressure gradient face-centred) frame by frame from the
+# reported alpha/p/uG/uL columns; the uniform arm witnesses the dp/dx = 0
+# slip relaxation onto its lagged terminal value; the write-back arm adds the
+# acoustic face-velocity superposition from the reported aunode lines; the
+# passive twin and the enable-false variant stay byte-identical to the
+# undeclared path; loud refusals.
+add_test(
+    NAME verify.twoFluidSixEquation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_six_equation.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEquation/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSixEquation_tmp)
+
+# README M5: Tauri GUI (command-layer Rust unit tests, offline build, and the
+# DOM-free frontend pure-function tests). Only registered when cargo / node
+# exist, so a bare environment keeps every CTest green.
+find_program(CHFLOW_GUI_CARGO cargo)
+find_program(CHFLOW_GUI_NODE node)
+# CI workers start with an empty Cargo registry; a hard-coded --offline makes
+# gui.unit/gui.build fail there with "failed to select a version ... (locked to
+# ...)" even though Cargo.lock is complete. Networked --locked is the default
+# (cache is still reused); pass -DCHFLOW_GUI_CARGO_OFFLINE=ON on an air-gapped
+# machine to restore the old behaviour.
+option(CHFLOW_GUI_CARGO_OFFLINE "Run the GUI cargo tests with --offline" OFF)
+if(CHFLOW_GUI_CARGO_OFFLINE)
+    set(_chflow_gui_cargo_offline --offline)
+else()
+    set(_chflow_gui_cargo_offline)
+endif()
+if(CHFLOW_GUI_CARGO AND CHFLOW_GUI_NODE)
+    add_test(NAME gui.unit
+        COMMAND ${CHFLOW_GUI_CARGO} test --locked ${_chflow_gui_cargo_offline} --quiet
+            --manifest-path ${PROJECT_SOURCE_DIR}/gui/Cargo.toml
+            --target-dir ${CMAKE_BINARY_DIR}/gui)
+    add_test(NAME gui.build
+        COMMAND ${CHFLOW_GUI_CARGO} build --locked ${_chflow_gui_cargo_offline} --quiet
+            --manifest-path ${PROJECT_SOURCE_DIR}/gui/Cargo.toml
+            --target-dir ${CMAKE_BINARY_DIR}/gui)
+    add_test(NAME gui.frontend
+        COMMAND ${CHFLOW_GUI_NODE} --test
+            ${PROJECT_SOURCE_DIR}/gui/tests/frontend.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/dictBlocks.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/olgaSearch.test.mjs)
+    # first offline resolution walks the full cached dependency tree
+    set_tests_properties(gui.unit gui.build PROPERTIES TIMEOUT 900)
+
+    # 零依赖浏览器 DOM 冒烟层：node --test 驱动系统 Chrome（CDP），托管
+    # gui/frontend/dist 并注入 __TAURI_INTERNALS__.invoke mock，跑
+    # GUI 测试清单的 25 条 A 级冒烟用例。不需要 npm 包，
+    # 也不需要内核二进制。机器上没有 Chrome 时测试自身全部 skip 并 exit 0，
+    # 不会让 CI 变红（可用 CHFLOW_CHROME 指定可执行文件）。
+    add_test(NAME gui.dom
+        COMMAND ${CHFLOW_GUI_NODE} --test
+            ${PROJECT_SOURCE_DIR}/gui/tests/dom/domSmoke.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/dom/domDevices.test.mjs)
+    set_tests_properties(gui.dom PROPERTIES TIMEOUT 300)
+
+    # B 级真内核回归层：同一 DOM 层经 CDP Runtime.addBinding 把 invoke 转发
+    # 到 Node，child_process 真跑 build2 下的 chflow-1d-steady /
+    # chflow-1d-point-elements（可用 CHFLOW_KERNEL_DIR 指定）。机器上没有
+    # Chrome 或没有内核二进制时，测试自身全部 skip 并 exit 0，不让 CI 变红。
+    add_test(NAME gui.domKernel
+        COMMAND ${CHFLOW_GUI_NODE} --test
+            ${PROJECT_SOURCE_DIR}/gui/tests/dom/domKernel.test.mjs)
+    set_tests_properties(gui.domKernel PROPERTIES TIMEOUT 300)
+endif()
+
+# 5.231 (H3): the separator AS a network row. The row clamps both outlet node
+# pressures to the inlet minus dP (derived unknowns, exact), the lines take
+# their demand there, and the arriving feed is flashed by the Separator.h
+# allocation function. Checker re-derives the mass closure (1e-10), the edge
+# volume sum, the dP statement from the node pressures, and the twin case
+# against the independent chflow-separator app on rs/bo/bg/gasLiberated
+# (1e-9); efficiency out of [0,1], negative dP, a non-positive declared
+# feedRate, an unknown gasNode and a converged row with no feed are refused.
+add_test(
+    NAME verify.networkSeparatorRow
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_separator_row.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkSeparatorRow/case.dict
+        $<TARGET_FILE:chflow-separator>)
+
+# 5.234 (H3): the 5.107 two-point QMOM as a pipe block on the steady network.
+# Each of the march's 24 segments advances M0..M3 by its residence time
+# against the constant-kernel Smoluchowski source, and past dThreshold the
+# segment pays Brinkman mu (1 + 2.5 phi). Checker replays the whole moment
+# and friction march in Python from the case text and the solved rate
+# (M1 conserved to 1e-10, M0 monotonically down), checks the no-flow arm
+# freezes the population, the threshold gate and the phi slope on muEff, an
+# undeclared twin with no qmom line, and the five loader rejections.
+add_test(
+    NAME verify.networkQmom
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_qmom.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkQmom/case.dict)
+
+# 5.284 (I6): IPR family (Vogel/Jones/Fetkovich/composite). Checker re-derives
+# each form's closed-form q(p) in Python, verifies rateMax at p=0, and
+# monotonicity across the test-pressure sweep.
+add_test(
+    NAME verify.networkIprFamily
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_ipr_family.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkIprFamily/case.dict)
+
+# 5.285 (I6): hard-ring network solve. Checker replays the Laplacian + source
+# RHS in Python, verifies mass conservation at every free node, and checks
+# the fixed-pressure boundary arm.
+add_test(
+    NAME verify.networkRingSolve
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_ring_solve.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkRingSolve/case.dict)
+
+# 5.286 (I6): Reconcile meter balancing (weighted least squares). Checker
+# re-derives the projection onto the conservation subspace and verifies the
+# residual is orthogonal to the constraint rows.
+add_test(
+    NAME verify.networkReconcile
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_reconcile.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkReconcile/case.dict)
+
+# 5.332 (gap close-out): the reconcile -> re-solve loop. The checker re-derives
+# the same WLS projection in pure Python, ties the applied meter values and
+# the re-solved pipe rates to it (the network carries x1, x2 and x1+x2 == x3),
+# proves the 5.286 report and the loop print the SAME x bitwise, proves the
+# undeclared twin byte-identical and grades the refusals.
+add_test(
+    NAME verify.networkReconcileLoop
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_reconcile_loop.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkReconcileLoop)
+
+# 5.287 (I6): MBAL material-balance tank. Checker verifies produced volume
+# equals the underground withdrawal (1e-12) and the pressure-volume
+# trajectory is monotonic.
+add_test(
+    NAME verify.networkMbal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_mbal.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkMbal/case.dict)
+
+# 5.288 (I6): water-injection network. Checker verifies injection allocation
+# matches the conductance-analogy closed form.
+add_test(
+    NAME verify.networkWaterInjection
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_water_injection.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkWaterInjection/case.dict)
+
+# 5.289 (I6): gas-lift optimization. Checker verifies total liquid production
+# is monotone and bounded in the gas-injection sweep.
+add_test(
+    NAME verify.networkGasLiftOpt
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_gas_lift_opt.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkGasLiftOpt/case.dict)
+
+# 5.238 (H3): the PR1978 alpha branch. kappa switches at omega = 0.491 from
+# the PR76 quadratic to the PR78 cubic, in ONE prKappa function shared by
+# a(T) and prDaDT. Checker re-derives both closed forms in Python: the
+# omega = 0.4 arm bitwise (the pre-5.238 kernel, operation order included),
+# the omega = 0.5 arm at 1e-14, dadT on the same branch, and the
+# flash/enthalpy twin continuity across the switch; custom components with a
+# non-positive Tc or fraction are refused.
+add_test(
+    NAME verify.pvtPr78
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_pr78.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtPr78/case.dict)
+
+# I1 (5.290): UNIFAC / modified-Dortmund activity coefficients. The checker
+# re-derives the published combinatorial and residual arms in Python from the
+# case-declared group tables at 1e-12, pins pure-component gamma == 1
+# bitwise, proves the b = c = 0 Dortmund residual arm is bitwise the original
+# UNIFAC residual (temperature-correction twin) while the combinatorial arm
+# differs, and grades the negative-temperature / undeclared-subgroup /
+# negative-count refusals plus the zero-declaration byte-identity.
+add_test(
+    NAME verify.pvtUnifac
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_unifac.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtUnifac/case.dict)
+
+# batch-olga-pvt (Multiflash correlation coverage):
+# Mathias-Copeman alpha arm -- single source prAlphaDerivative shared by
+# a(T), prDaDT and the echo; undeclared components stay bitwise PR76/PR78,
+# the supercritical MC arm is alpha == 1 / dadT == 0 exactly, bad
+# declarations are refused.
+add_test(
+    NAME verify.pvtMcAlpha
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_mc_alpha.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtMcAlpha/case.dict)
+
+# Sutton (1985) pseudo-criticals + Wichert-Aziz (1972) sour correction +
+# Lee-Gonzalez-Eakin (1966) gas viscosity; sweet twin is the identity,
+# zero-gravity and A+B>1 refusals.
+add_test(
+    NAME verify.pvtGasPvt
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_gas_pvt.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtGasPvt/case.dict)
+
+# COSTALD (Hankinson-Thomson 1979) saturated volume, pure + published
+# corresponding-states mixture rules; the one-component limit must equal
+# the pure arm, out-of-band Tr refused.
+add_test(
+    NAME verify.pvtCostald
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_costald.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtCostald/case.dict)
+
+# Antoine (NIST mmHg/degC) + Wagner 2.5-5 (IAPWS-92 water set) vapour
+# pressures with external anchors (100 degC ~ 1 atm; 373.1243 K = 101325 Pa)
+# and the above-Tc zero arm.
+add_test(
+    NAME verify.pvtPsatCorr
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_psat_corr.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtPsatCorr/case.dict)
+
+# I1 (5.291): Lee-Kesler / mBWR corresponding states. The checker solves both
+# reduced-BWR equations independently (published 1975 constants, damped
+# Newton), ties Z0/Z1/Z and the reduced volumes at 1e-10, requires the echoed
+# residuals below 1e-12, proves omega = 0 collapses Z to Z0 bitwise and the
+# low-pressure limit Z -> 1, and grades the negative-Tr / zero-Pr refusals.
+add_test(
+    NAME verify.pvtLeeKesler
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_leekesler.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLeeKesler/case.dict)
+
+# I1 (5.292): GERG-2008 subset (Helmholtz engine). The checker re-derives the
+# pure p(T, rho) closed form from the declared (n d t l) residual terms at
+# 1e-10, re-solves the mixture density Newton from the echoed state, checks
+# the ideal-gas limit Z -> 1 and the declared deviation direction of the
+# mixture p against the PR one-fluid pressure, and grades the non-positive
+# temperature/density refusals.
+add_test(
+    NAME verify.pvtGerg
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_gerg.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtGerg/case.dict)
+
+# I1 (5.293): CPA (SRK + Wertheim 1A association). The checker re-derives the
+# monomer fraction X from the mass-action closed form at 1e-12, reproduces
+# the full CPA pressure from the echoed v, pins the SRK-degeneracy twin
+# (a1 = 0: X == 1 bitwise and v equals the SRK cubic root at 1e-10), and
+# grades the negative-association-strength refusal.
+add_test(
+    NAME verify.pvtCpa
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_cpa.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtCpa/case.dict)
+
+# I1 (5.294): truncated virial EOS. The checker re-derives the Tsonopoulos
+# B0/B1/B closed form at 1e-12, B' = B/(RT), the pressure-series Z at 1e-12,
+# the Z -> 1 low-pressure limit and the v -> infinity (B/V) behaviour, and
+# grades the negative-temperature refusal.
+add_test(
+    NAME verify.pvtVirial
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_virial.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtVirial/case.dict)
+
+# I1 (5.295): PSRK (SRK + UNIFAC g^E, Michelsen simplified HV, lambda =
+# -0.91). The checker re-derives aVdw/bMix/gE_RT (full UNIFAC in Python) and
+# the bracket at 1e-12, pins the single-component SRK degeneracy (aMix ==
+# aVdw bitwise) and the zero-declaration byte-identity, and grades the
+# missing-unifac-arm refusal.
+add_test(
+    NAME verify.pvtPsrk
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_psrk.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtPsrk/case.dict)
+
+# I1 (5.296): LCVM (linear combination of the HV and MHV1 arms). The checker
+# re-derives both arms and the combination at 1e-12, pins the endpoint
+# twins (weight 0 == PSRK/MHV1 arm bitwise, weight 1 == HV arm bitwise), and
+# grades the out-of-range weight refusal.
+add_test(
+    NAME verify.pvtLcvm
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_lcvm.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLcvm/case.dict)
+
+# I1 (5.297): Peneloux volume translation on the PR state + IAPWS-95
+# Helmholtz engine. The translation checker reproduces lnPhi - c p/(RT)
+# bitwise, proves the liquid/vapour lnPhi difference (the K exponent) is
+# unchanged to 1e-12 (VLE invariance) and the shifted density closed form;
+# the IAPWS-95 checker re-derives p = rho R T (1 + delta alpha_delta) from
+# the declared coefficients at 1e-10, pins the delta -> 0 ideal limit at
+# 1e-8 and the Newton residual, and grades the negative-temperature and
+# mismatched-declaration refusals.
+add_test(
+    NAME verify.pvtVolumeShift
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_volume_shift.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtVolumeShift/case.dict)
+add_test(
+    NAME verify.pvtIapws95
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_iapws95.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtIapws95/case.dict)
+
+# Batch-5 (I1): Zudkevitch-Joffe volume translation. The checker re-derives
+# c_i = (Omega_c - Zc_exp_i) R Tc_i / Pc_i bitwise from the declared
+# criticalCompressibility (PR 0.3074 / SRK 1/3 arms), pins the method arm
+# against the same explicit-c run line-for-line, and grades the five loud
+# rejections plus the byte-identical opt-in gate.
+add_test(
+    NAME verify.pvtZudkevitchJoffe
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_zj.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtZudkevitchJoffe/case.dict)
+
+# Batch-7 (methanol dosage): inverse Hammerschmidt w = 100 M dT / (KH + M dT)
+# + aqueous mass rate, pinned bitwise against the public closed forms, with
+# round-trip / monotonicity / rejection arms and the legacy-gate witness.
+add_test(
+    NAME verify.pvtMethanolDosage
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_methanol_batch7.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtMethanolDosage/case.dict)
+
+# Batch-8: SENSITIVITY / MULTICASE workflow scheduling. The checker re-derives
+# every sweep point / case against the solver itself (override edited into the
+# network block, workflow block stripped, base solve re-run), pins the response
+# summaries and deltas, proves the byte-identity gate and grades the grammar
+# refusals.
+add_test(
+    NAME verify.steadyWorkflow
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_workflow.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadySensitivity/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyMultiCase/case.dict)
+
+# Batch-9 (LLE): the isoactivity two-liquid split. The checker verifies the
+# converged state by the defining equations (equal x_i gamma_i across phases,
+# feed balance, closure) and pins the NRTL gamma with an independent Python
+# re-derivation, plus the four grammar refusals and the byte-identity gate.
+add_test(
+    NAME verify.pvtLle
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_lle.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLle/case.dict)
+
+# Batch-10 (low priority): de Waard & Milliams (1975) CO2 corrosion rate. The
+# checker re-derives the published closed form (7.28 / 1720 K / 0.62) at 1e-12,
+# pins the declared velocity-correction arm, checks monotonicity in pCO2 and
+# velocity, and grades the four refusals + the byte-identity gate.
+add_test(
+    NAME verify.pvtCorrosionDeWaard
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_corrosion_batch10.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtCorrosionDeWaard/case.dict)
+
+# Per-batch verification hooks (parallel development); missing hooks are no-ops.
+include(${CMAKE_CURRENT_SOURCE_DIR}/verify_1dsteady.cmake OPTIONAL)
+include(${CMAKE_CURRENT_SOURCE_DIR}/verify_1dtransient.cmake OPTIONAL)
+include(${CMAKE_CURRENT_SOURCE_DIR}/verify_3dturb.cmake OPTIONAL)
+include(${CMAKE_CURRENT_SOURCE_DIR}/verify_3dphys.cmake OPTIONAL)
+include(${CMAKE_CURRENT_SOURCE_DIR}/verify_3dmesh.cmake OPTIONAL)
+
+# 5.236 (H6): 3D 6DOF 流体应力积分。checker 独立推导封闭面上的柯西合力:
+# 静水压力闭包给出精确浮力 Fp = -rho g V (0,0,98.1)、零粘性力(无梯度声明)、
+# 力矩 M = r_c(t) x Fp 随网格平移、散度定理体积 == 0.01;应力载荷替换
+# bodyForce/drag 后 x=v=0 而转动 DOF 保持阻尼振荡闭式;GCL 质量平衡与均匀标量
+# 不回归;剥掉 fluidStress 块后与 F11 基线 stdout 逐字节相同;耦合臂
+# (gravity 沿 x、固体闭包清零)验证 x=F/(2m)t^2 与 theta=Mz/(2I)t^2;剪切臂
+# (常梯度)合力合力矩为零;开放面 / 负密度 / 未知 patch 名响亮拒收。
+add_test(
+    NAME verify.3dDynamicMesh6DofStress
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_dynamicMesh6DofStress.py
+        $<TARGET_FILE:chflow-3d-dynamic-mesh>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dDynamicMesh6DofStress/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dynamicMesh6Dof/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dDynamicMesh6DofStress/caseReject.dict)
+
+# 5.237 (H6): AMR 粗化 + 场量迁移 + remeshing 循环。checker 用 Python 完整镜像
+# 循环(显式保守扩散 -> 逐轴 slab 指示子 -> 箱交集体积加权迁移 -> 均匀守恒
+# 平移),逐 cycle 对比 AMR_CELL 集合、AMR_CYCLE 计数与 AMR_DONE 质量;判据:
+# cycle1 细化 bins3,4,5 至 88 cell 且子格体积和==父格(1e-14)、同父两子 phi
+# 相等=父种子 phi(shift<1e-12);cycle2 扩散抹平后粗化回 64 cell 且父 phi==
+# 两子体积加权平均(1e-10);cycle3 惰性;mass 恒等于精确积分 0.045、
+# massError<=1e-10;剥掉 amr 块的 caseTwin 逐字节不变;coarsen>=refine、
+# 负 refineThreshold、cycles/every<1 响亮拒收。
+add_test(
+    NAME verify.3dAmrRemesh
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_amrRemesh.py
+        $<TARGET_FILE:chflow-3d-adaptive-refine>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dAmrRemesh/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dAmrRemesh/caseRefine.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dAmrRemesh/caseCoarsen.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dAmrRemesh/caseTwin.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dAmrRemesh/caseReject.dict)
+
+# 5.255 (D7): LBC viscosity liquid/gas density power law (src/pvt/src/lbcViscosity.cpp)
+# 声明输入闭包:residual=(poly^4-1e-4)/xi 逐 rr 重推(1e-12)、稀释极限=组分
+# Stiel-Thodos+Herning-Zipperer 闭式(1e-12)、rr 单调增;剥掉 lbcViscosity/
+# lbcDiluteGas 块的 caseTwin 逐字节不变;负 rr、xi<=0、mu0<=0 响亮拒收。
+add_test(
+    NAME verify.pvtLbcVisc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_lbc_visc.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbcVisc/case.dict)
+
+# 5.256 (D7): thermal-conductivity family (src/pvt/src/thermalConductivity.cpp)
+# 声明系数 Stiel-Thodos 低压气体 Tr 幂律 k0=c Tr^m/Xi、Eucken k=mu(cp+5/4 R/M)、
+# 修正 Eucken(对照 chemicals Eucken_modified 范例 1e-11)三成员逐式重推(1e-12)、
+# Tr 标度翻倍、单原子因子 3.75;剥掉 thermalConductivityFamily 块的 caseTwin
+# 逐字节不变;Tc<=0、c<=0、molarMass<=0 响亮拒收。
+add_test(
+    NAME verify.pvtThermalCondFamily
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_thermal_cond_family.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtThermalCondFamily/case.dict)
+
+# 5.257 (D7): Macleod-Sugden parachor surface tension (src/pvt/src/surfaceTension.cpp)
+# cgs 制 sigma=(sum P_i(x_i rhoL-y_i rhoV))^4 逐式重推(1e-12)、sigma^(1/4)
+# 线性可加、纯组分极限 (P rho)^4、SI Weinaug-Katz 转写交叉锚(1e-11);剥掉
+# surfaceTensionMS 块的 caseTwin 逐字节不变;汽相更重、数组不等长、parachor<=0
+# 响亮拒收。
+add_test(
+    NAME verify.pvtSurfaceTensionMS
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_surface_tension_ms.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtSurfaceTensionMS/case.dict)
+
+# 5.258 (D7): black-oil table generation 1 (src/pvt/src/blackOilGen1.cpp)
+# Beal(1946) 死油黏度、Glaso(1980) Rs/泡点、Vazquez-Beggs Rs/Bo、Beggs-Robinson
+# 死/活油黏度全表逐格独立重推(1e-12);Rs(p) 单调不减、活油低于死油;剥掉
+# blackOilGen1 块的 caseTwin 逐字节不变;非正压力/API 响亮拒收。
+add_test(
+    NAME verify.pvtBlackOilGen1
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen1.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen1/case.dict)
+
+# 5.259 (D7): black-oil table generation 2 (src/pvt/src/blackOilGen2.cpp)
+# Chew-Connally(1959) 饱和油黏度、Petrosky-Farshad(1993) Rs/泡点、Al-Marhoun
+# (1988) Rs/泡点全表逐格独立重推(1e-12);PF 互反往返 1e-5、Rs(p) 单调不减、
+# 活油低于死油;剥掉 blackOilGen2 块的 caseTwin 逐字节不变;rsBubble<=0、
+# TR<=0 响亮拒收。
+add_test(
+    NAME verify.pvtBlackOilGen2
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen2.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen2/case.dict)
+
+# 5.315 (D7): black-oil table generation 3 (src/pvt/src/blackOilGen3.cpp)
+# ElSharkawy(1994/2001 族) Rs/泡点/Bob/死油/饱和黏度、Hossain 死油/饱和/三项
+# 活油黏度、Bergman 活油黏度、Kartoatmodjo 死油黏度、Egbogah 死油黏度、
+# Labedi 泡点/死油黏度全表逐格独立重推(1e-12);Rs<->pb 精确互反往返 1e-9、
+# Rs(p) 单调不减、饱和黏度低于死油、活油黏度不低于饱和值;剥掉
+# blackOilGen3 块的 caseTwin 逐字节不变;非正压力、rsBubble<=0、API<=1
+# 响亮拒收。
+add_test(
+    NAME verify.pvtBlackOilGen3
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen3.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen3/case.dict)
+
+# 5.316 (批2): NRTL/UNIQUAC/WILSON 活度系数族 (src/pvt/src/activityModels.cpp)
+# 三模型逐点 lnGammaC/lnGammaR/lnGamma/gamma 按公开定义式独立重推(1e-12)、
+# gE_RT=sum(x lnGamma);纯组分极限 ln g_i(e_i)==0 精确、二元路径 Gibbs-Duhem
+# 中点残差 <2e-3(h=0.1 离散误差)、NRTL/Wilson 组合项恒为零;剥掉 activityModels 块的 caseTwin
+# 逐字节不变;非正温度、点数不符、未声明组分、非法 tau 列表、非正摩尔体积/
+# r 响亮拒收。
+add_test(
+    NAME verify.pvtActivityModels
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_activity_models.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtActivityModels/case.dict)
+
+# 5.260 (D7): Whitson C7+ gamma-distribution characterisation (src/pvt/src/whitsonC7plus.cpp)
+# 正则化不完全 gamma(checker 独立级数+连分式重推)、等摩尔切割边界、伪组分
+# 数均 MW=eta+beta N(P(a+1,x_i)-P(a+1,x_{i-1})) 逐格 1e-12;分布归一=1、
+# 切割和=声明 C7+ 总量;剥掉 whitsonC7plus 块的 caseTwin 逐字节不变;
+# alpha<=0、components=0、fraction>1 响亮拒收。
+add_test(
+    NAME verify.pvtWhitsonC7plus
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_whitson_c7plus.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtWhitsonC7plus/case.dict)
+
+# 5.261 (D7): hydrate equilibrium quadratic line + inhibitor depression (src/pvt/src/hydrateEquilibrium.cpp)
+# Palliser 型 log10 p=A+B/T+C/T^2 声明系数线穿过三个公开纯 CH4 平衡点
+# (273.17 K/2.52 MPa、275.50 K/3.23 MPa、277.26 K/3.89 MPa,1e-9)、正逆往返
+# 1e-12、dp/dT>0;Hammerschmidt dT=KH w/(M(100-w)) 甲醇/MEG 逐点重推 1e-12、
+# 方向(正、增、凸)与幅值(甲醇更强);剥掉两块的 caseTwin 逐字节不变;
+# w>=100、线最低点以下压力响亮拒收。
+add_test(
+    NAME verify.pvtHydrateEquilibriumQ
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_hydrate_eq_q.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtHydrateEquilibriumQ/case.dict)
+
+# 5.262 (D7): brine properties (src/pvt/src/brine.cpp)
+# McCain(1991) 密度/黏度 + Osif(1988) 压缩系数逐盐度重推(1e-12);S=0 行
+# 精确退化为纯水孪生(62.368 lb/ft3、109.574 T^-1.12166 cp、1/(7.033p-537T+
+# 403300) 1/psi);密度/黏度随盐度单调增;剥掉 brine 块的 caseTwin 逐字节
+# 不变;S>20 wt%(Osif 域)、T<=0、负盐度响亮拒收。
+add_test(
+    NAME verify.pvtBrine
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_brine.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBrine/case.dict)
+# 5.272 (F-class): hydrate KINETICS DEPOSITION - the subcooling-driven
+# counterpart of the 5.227 fraction-driven blockage layer. The deposition arm
+# re-derives the exact exponential saturating growth frame by frame from the
+# reported subcooling column and ties the bore to dEff == D - 2*delta; the
+# closed form deltaMax(1 - exp(-sum k dt/deltaMax)) is witnessed at 1e-12;
+# the passive twin prints no dEff/hdep/kdtsub column and the inert
+# declaration (growthRate 0) is byte-identical to it; loud refusals.
+add_test(
+    NAME verify.twoFluidHydrateDeposit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_hydrate_deposit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHydrateDeposit/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidHydrateDeposit_tmp)
+
+# 5.273 (F-class): wax BULK-PRECIPITATION (BP) DEPOSITION PROFILE. The
+# deposition arm re-derives the implicit-Euler relaxation frame by frame from
+# the reported drive column and ties the bore to dEff == D - 2*delta; the
+# profile is monotonic along the cooling line; the passive twin prints no
+# dEff/wdep/wdrv/wT column and the no-wax-source arm (Tf below every section
+# temperature, drive exactly 0) is byte-identical to it; loud refusals.
+add_test(
+    NAME verify.twoFluidWaxDeposit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_wax_deposit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaxDeposit/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidWaxDeposit_tmp)
+
+# 5.274 (F-class): asphaltene AFT TITRATION DEPOSITION. The kernel integrates
+# the declared titrant rate on its own clock and prices the deposited fraction
+# on the declared two-knee curve; both knees are closed forms. The checker
+# re-derives V by replicating the kernel's accumulation (same IEEE 754
+# sequence, bit-exact) and ties w to the closed-form ramp at 1e-12; the knee
+# positions are witnessed at the exact step indices; the passive twin prints
+# no `titration` line and the inert declaration (rate 0) keeps V and w at
+# zero; loud refusals.
+add_test(
+    NAME verify.twoFluidAsphalteneTitration
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_asphaltene_titration.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidAsphalteneTitration/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidAsphalteneTitration_tmp)
+
+# 5.275 (F-class): scale DEPOSITION PROFILE - the spatial counterpart of the
+# uniform 5.99 scale{} relaxation. The checker re-derives the implicit-Euler
+# relaxation frame by frame from the reported ratio and section pressure
+# columns, ties the bore to dEff == D - 2*delta, and witnesses the
+# EQUILIBRIUM arm (IAP == Ksp with a flat coefficient, every Omega exactly 1,
+# zero net deposition) as byte-identical to the passive twin; loud refusals.
+add_test(
+    NAME verify.twoFluidScaleDeposit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_scale_deposit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidScaleDeposit/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidScaleDeposit_tmp)
+
+# 5.276 (F-class): sand TRANSPORT CRITERION. The checker ties vcrit to the
+# closed-form incipient-suspension velocity at 1e-12, the suspension decay to
+# the closed form at 1e-12, and conservation S + B to machine precision; the
+# TRANSPORTED arm (flow above the threshold, exchange silent) is byte-
+# identical to the passive twin; loud refusals.
+add_test(
+    NAME verify.twoFluidSandCriterion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sand_criterion.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSandCriterion/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSandCriterion_tmp)
+
+# 5.277 (F-class): slug STATISTICS on a SYNTHETIC PERIODIC train. The checker
+# replicates the kernel's detection on its own accumulated clock (same IEEE
+# 754 sequence, bit-exact) and ties every reported statistic to its analytical
+# value at 1e-12; the declared hydraulics are byte-identical to the passive
+# twin once the `slugstat` line is stripped; loud refusals.
+add_test(
+    NAME verify.twoFluidSlugStats
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_slug_stats.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSlugStats/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSlugStats_tmp)
+
+# 5.278 (F-class): sand PRODUCTION RATE - the 1D productivity face. The
+# checker re-derives the declared drawdown law frame by frame from the
+# reported 17-digit section pressures (the rate sum, the argmax section,
+# the explicit-Euler cumulative mass) at 1e-12, witnesses the undeclared
+# twin byte-identical (pure readout), the coexistence with sand{}, and
+# the loud refusals.
+add_test(
+    NAME verify.twoFluidSandProduction
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sand_production.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSandProduction/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSandProduction_tmp)
+
+# GUI 序列化器 × 内核的跨语言接缝：热学键（§5.144 / §5.188）。
+# 前端 node --test 只能证明「我写的东西我自己读得回来」——两侧是同一个解析器，
+# 它证明不了字典语法对。第一版把列表写成 `{ 0.03 0.02 }`，前端全绿而内核把
+# `{}` 当空 block（列表是圆括号），这条测试就是为那次翻车写的。
+# 判据：层叠绝缘的 U 与解析值一致且 rout = 内半径 + 层厚之和；地温 + 24 段
+# 分段 U 接受且收敛；纯焦汤与定壁温单值 U 接受；四类注入被内核明确拒绝。
+add_test(
+    NAME verify.guiThermal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_gui_thermal_case.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_SOURCE_DIR}/gui)
+
+# GUI 序列化器 × 内核的跨语言接缝：controller / leak / tracer（OLGA 增量 5/6/7）。
+# 内核只认嵌套块 `controllers{}` / `leak{}` / `tracerInjection{}` + case 级
+# `tracers{}`；平铺键会被解析但无人读取——前端测试全绿也发现不了。这条测试
+# 用 node 真跑序列化器，把产物喂给稳态与瞬态内核，钉住：泄漏改稳态平衡、
+# 稳态忽略控制器、ESD 瞬态关断、tracer 被接受、无直径 leak 被拒。
+add_test(
+    NAME verify.guiDevices
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_gui_devices.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_SOURCE_DIR}/gui
+        ${CHFLOW_GUI_NODE})
+
+# Coutinho activity-coefficient wax solubility (regular solution /
+# Scatchard-Hildebrand) on the transient wax{} block: the checker re-derives
+# x_sat = exp[-(dHf/R)(1/T - 1/Tf)] / gamma with ln gamma = vW (dw - do)^2 /
+# (R T) from the reported T, witnesses gamma > 1 (x_sat below the ideal
+# line), collapses the delta-equal twin bit-for-bit onto the old ideal path
+# and proves the no-activity twin keeps the old report verbatim.
+add_test(
+    NAME verify.pvtCoutinhoWax
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_coutinho.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtCoutinhoWax/case.dict)
+
+# Increment 5b: the remaining five controllers (cascade / selector / scaler /
+# switch / algebraic). The steady march keeps ignoring the block (the five are
+# bit-identical to the controller-free twin); the transient march runs the
+# laws: the cascade setpoint terminal (one per PID, the OLGA anchor), the
+# selector branch switching, the exact scaler linear map, the comparator and
+# the algebraic operator list. The checker pins all five and the loader
+# refusals.
+add_test(
+    NAME verify.kernelCtrl5
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_ctrl5.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c (G6e): the HEAT EXCHANGER, a passive point duty on the steady
+# thermal march. A controlled card books capacity / (m c_p); a setpoint card
+# drives toward the target (C -> K) capped by the signed capacity; the duty
+# re-derives exactly on both the wall and the mid-pipe profile, and the march
+# stays passive (only a T token is appended). The checker pins the arithmetic
+# and the loader refusals (no c_p, zero-capacity controlled, setpoint with no
+# temperature, a time series on a time-less march, an out-of-pipe position, the
+# transient row).
+add_test(
+    NAME verify.kernelHx
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_hx.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c: PMCAS, the trailing moving average of the controller's primary
+# variable (the OLGA PMCAS terminal). The cascade controller is the open-loop
+# probe (it sends a setpoint, it does not actuate its own pipe, so on a
+# fixed-pressure network its rate is controller-independent). Window 1 is the
+# identity, window N reproduces the trailing mean of the identity signal, and a
+# degenerate window is refused.
+add_test(
+    NAME verify.kernelPmcas
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_pmcas.py
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c: the last six controllers (override / asc / manual / table /
+# std / linearcombination). The steady march keeps ignoring the block (the six
+# are bit-identical to the controller-free twin); the transient march runs the
+# laws: the pure extremum arbitration (no latched branch), the AMP1/AMP2
+# dual-slope proportional, the RANGECHECK clamp exemption, the (x,y) table
+# interpolation with end clamping, the standard-condition flow conversion
+# (rho/rhoSurface x output unit) and the weighted sum. The checker pins all six
+# and the loader refusals.
+add_test(
+    NAME verify.kernelCtrl6
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_ctrl6.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-2 (ctrlout): the controller output surface -- the OLGA
+# Controller group's eleven readout variables (ACTIVATED / CONTR / ERRVAR /
+# INTGVAR / MEASVAR / MODE / PMCAS / RATELIMITED / SATURATED / SETPOINT /
+# SETPVAR). The march latches the eight new witnesses at step entry and
+# commitStep advances them; the app prints one `ctrlOut <name> ...` line per
+# modern controller per sample -- a distinct first word, so every pre-existing
+# ctrl line and every existing parser stays byte-identical. The checker pins
+# the PID error/integral/saturation/stroke identities, the ESD/PSV activation
+# conditions, the cascade setpoint, the manual-mode silence, the PMCAS window
+# average, the signal-family bits and the no-controller regression.
+add_test(
+    NAME verify.kernelCtrlOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_ctrlout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-3 (pigout): the OLGA Pig group's honest single-phase subset --
+# ZPIG / ZZPIG / UPIG / UPIG_AVRG / REMDIST / REMTIME_AVRG / TSINCELAUNCH /
+# PIGSTA / PIGM / DPPIG, derived at report time from the live pig state. The
+# app prints one `pigOut <name> ...` line per declared pig per sample -- a
+# distinct first word, so the pre-existing `pig` state line and the `pigEvent`
+# journal stay byte-identical. The checker pins the launch frame, the
+# zpig/zzpig/remdist/upigavrg/remtime identities, the status ladder 1->2->3,
+# the monotone travel, the kinematic dp 0 dyn 0 boundary, the dynamic
+# dp = pFrom - pTo witness and the no-pig / steady regression.
+add_test(
+    NAME verify.kernelPigOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_pigout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-4 (tracerout): the OLGA Tracer age group's honest single-phase
+# subset -- AGETRACER / CONCTRACER / MTRACER / GTTRACER, read from the state
+# the march already carries. The app prints one `tracerOut <pipe> <slot>
+# <name> ...` line per species per sample -- a distinct first word, so the
+# pre-existing `tracerAge` line stays byte-identical. The checker pins the
+# launch frame, the age mirror, the mass/rate identities against the frame's
+# own Q line, the passive range and the no-tracer / steady regression.
+add_test(
+    NAME verify.kernelTracerOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_tracerout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-5 (valveout): the OLGA Valve group's honest single-phase subset
+# -- the effective K(t) the committed row used, GVALVE / VALVDP / UVALVE /
+# PVALVE / ARCH, read from the state the march already carries (the implicit
+# new time level is exactly the report time, so no new latch). The app prints
+# one `valveOut <pipe> kv ... ...` line per valved pipe per sample -- a
+# distinct first word, so every pre-existing line stays byte-identical. The
+# checker pins the launch frame, the K(t) ramp schedule, the event-table step
+# (after value at the instant), the gvalve/uvalve/valvdp/pvalve identities
+# against the frame's own Q and node lines, the closed-window choke and the
+# no-valve / steady regression.
+add_test(
+    NAME verify.kernelValveOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_valveout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-6 (leakout): the OLGA Leak group's honest single-phase subset
+# -- LMLEAK / GTLEAK / QTLKEX / PTLEAK / WLLEAK, the increment-6 orifice law
+# re-read on the committed state (no new latch). The app prints one
+# `leakOut <pipe> lmlkg ... ...` line per leaking pipe per sample -- a
+# distinct first word, so every pre-existing line stays byte-identical. The
+# checker pins the orifice identities against the frame's own node line, the
+# exact GTLEAK*dt accumulation on a fixed downstream, the monotone total on a
+# floating node, the sub-atmospheric zero and the no-leak / steady regression.
+add_test(
+    NAME verify.kernelLeakOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_leakout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-7 (pumpout): the OLGA Pump group's honest single-phase subset
+# -- PUMPSPEED / PUMPHEAD / PUMPDP / PUMPQT / PUMPGT / PUMPHP, read off the
+# ESP state the march already latched (no new latch). The app prints one
+# `pumpOut <pipe> pumpspeed ... pumphp` line per ESP pipe per sample -- a
+# distinct first word, so every pre-existing line stays byte-identical. The
+# checker pins the rho*g*H / rho*Q / DP*Q identities against the frame's own
+# Q line, the affinity curve re-derived from the printed speed and rate, the
+# closed-form first-order speed law under a lagged command, the zero-floor of
+# the curve at a flooded rate and the no-esp / steady regression.
+add_test(
+    NAME verify.kernelPumpOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_pumpout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-8 (wellout): the OLGA Well group's honest single-phase subset
+# -- PTRES / GTWELL / CGGWELL / GLWELL, the 5.185 one-sided PI law re-read on
+# the committed node pressure (no new latch; the gas split is the declared
+# sandface fraction). The app prints one `wellOut <res> node <n> ptres ...
+# glwell` line per reservoir per sample -- a distinct first word, so every
+# pre-existing line stays byte-identical. The checker pins the PI law against
+# the frame's own node line, the identity against the same frame's reservoir
+# q line, the declared-fraction split, the overbalanced zero and the
+# no-reservoir / steady regression.
+add_test(
+    NAME verify.kernelWellOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_wellout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-9 (nodeout): the OLGA Node group's honest single-phase subset
+# -- PTBOU / GTBOU / GGBOU / GLTHLBOU on the committed reservoir influx (the
+# same numbers the `reservoir`/`wellOut` lines print) plus the PI law's own
+# derivative family DGGDPB / DGLTHLDPB and their exact reciprocals DPBDGG /
+# DPBDGLTHL (no new latch; the slope is closed-form from J and the declared
+# gas fraction). The app prints one `nodeOut <res> node <n> ptbou ...
+# dpbdglthl` line per reservoir per sample -- a distinct first word, so every
+# pre-existing line stays byte-identical. The checker pins PTBOU against the
+# frame's own node line, the flow quad against the law, the derivative
+# products to 1, the overbalanced zero, the gasFraction-0 no-inverse case and
+# the no-reservoir / steady regression.
+add_test(
+    NAME verify.kernelNodeOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_nodeout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-10 (branchout): the OLGA Branch group's honest single-phase
+# subset -- DPBR / DPFBR / DPGBR / DPABR, the committed momentum row's own
+# terms re-read at the report clock (wall law on the committed rate, static
+# head, the pipe's valve + convective charges), plus MEANPTBRCT / TOTRHO /
+# TOTMASS (no new latch). The app prints one `branchOut <pipe> dpbr ...
+# totmass` line per pipe per sample -- a distinct first word, so every
+# pre-existing line stays byte-identical. The checker pins each term against
+# the frame's own node/pipe lines and an outside Churchill formula, closes
+# the row identity per frame with the inertance re-derived from consecutive
+# frames' rates, and checks the ramp schedule re-read and the near-shutoff
+# anchor.
+add_test(
+    NAME verify.kernelBranchOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_branchout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-11 (volumeout): the OLGA Volume group's honest single-phase
+# subset -- VOLUME / HOL / BEHYD / AL, the committed per-node inventory the
+# march already books (no new latch). The app prints one `volumeOut <node>
+# volume ... al ...` line per node per sample -- a distinct first word, so
+# every pre-existing line stays byte-identical. The checker pins HOL against
+# the frame's own node-line alpha, closes HOL+BEHYD+AL=1, re-derives the
+# inventory change from the same frames' pipe Q / node alpha / reservoir q
+# lines plus the declared source (the volume-conservation identity), and
+# checks the isolated node's exact exp(-k t) kinetics decay.
+add_test(
+    NAME verify.kernelVolumeOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_volumeout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# Increment 5c-12 (sourceout): the OLGA Source group's honest single-phase
+# subset -- the committed schedule re-read at the report clock (no new latch):
+# q / GTSOUR / GLSOUR / CGGSOUR / PTSOUR. The app prints one `sourceOut <name>
+# node <n> q ... ptsour ...` line per declared source per sample -- a distinct
+# first word, and no line at all when the case declares no sources, so every
+# pre-existing trace stays byte-identical. The checker closes the mass
+# identity GTSOUR = GLSOUR + CGGSOUR, re-derives q(t) from external mirrors
+# of both schedule kinds (ramp and event table, step included), pins PTSOUR
+# against the frame's own node-line p, and closes the node inventory change
+# against the printed glsour values plus the same frames' upwind pipe Q.
+add_test(
+    NAME verify.kernelSourceOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_sourceout.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# 5.302 (source-fraction): the liquid share of a node's sources is booked
+# PER ENTRY (sum q_i * f_i), not the summed rate through one node-level
+# fraction (the last declaration used to win). Pins per-entry GLSOUR, the
+# inventory closure against external schedule mirrors, a positive control
+# that the old formula no longer closes, and the equal-fraction identity
+# (pair == merged source) that keeps every pre-existing case byte-identical.
+add_test(
+    NAME verify.transientSourceFraction
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_source_fraction.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>)
+
+# batch-olga-driftflux (P3 port): the TUFFP-steady drift-flux family on the
+# 5.143 correlation dispatch surface (correlation 21). The checker re-derives
+# the whole discrete march in Python -- black-oil PVT, the Tait-Duckler
+# classification loci, the Nicklin closure HL = 1 - lambda/(C0 + Vgj/vm)
+# clamped to [1-lambda, 1] -- pins every anchor pipe and three band probes
+# against it, proves the family-swap moves the physics while the Beggs-Brill
+# map verdict survives, and refuses the out-of-scope declarations.
+add_test(
+    NAME verify.steadyTuffp
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_tuffp.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyTuffp/case.dict)

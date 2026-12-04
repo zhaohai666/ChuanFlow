@@ -1,0 +1,50 @@
+// 5.280: the reciprocating compressor -- the volume machine of the
+// compressor family (the centrifugal ratio-vs-rate curve is 5.156's,
+// re-anchored here against the same closed form). The swept volume is
+// geometry: V_sw = (pi/4) B^2 S per cylinder; the clearance fraction
+// charges it eta_v = 1 - C (PR^(1/n) - 1) of fresh gas per stroke.
+// RC_BARE (C = 0) delivers the whole sweep, RC_CLEAR pays the
+// re-expansion, RC_NODEL has a clearance that eats the entire sweep,
+// RC_ISO runs the n = 1 isothermal limit (eta_v = 1 - C (PR - 1),
+// w = R T ln PR, discharge at suction temperature), RC_UNIT asks for
+// nothing (PR = 1: full sweep, zero work).
+// verified by tests/check_steady_recip_compressor.py
+// (ctest verify.steadyRecipCompressor).
+recipCompressors
+{
+    RC_BARE
+    {
+        bore 0.2; stroke 0.3; speedPerMinute 300; cylinders 2;
+        clearanceFraction 0.0; exponent 1.3; specificGasConstant 287.0;
+        suctionPressure 5.0e5; suctionTemperature 300.0;
+        dischargePressure 2.0e6;
+    }
+    RC_CLEAR
+    {
+        bore 0.2; stroke 0.3; speedPerMinute 300; cylinders 2;
+        clearanceFraction 0.1; exponent 1.3; specificGasConstant 287.0;
+        suctionPressure 5.0e5; suctionTemperature 300.0;
+        dischargePressure 2.0e6;
+    }
+    RC_NODEL
+    {
+        bore 0.2; stroke 0.3; speedPerMinute 300; cylinders 2;
+        clearanceFraction 0.6; exponent 1.3; specificGasConstant 287.0;
+        suctionPressure 5.0e5; suctionTemperature 300.0;
+        dischargePressure 2.0e6;
+    }
+    RC_ISO
+    {
+        bore 0.2; stroke 0.3; speedPerMinute 300; cylinders 2;
+        clearanceFraction 0.1; exponent 1.0; specificGasConstant 287.0;
+        suctionPressure 5.0e5; suctionTemperature 300.0;
+        dischargePressure 2.0e6;
+    }
+    RC_UNIT
+    {
+        bore 0.2; stroke 0.3; speedPerMinute 300; cylinders 2;
+        clearanceFraction 0.1; exponent 1.3; specificGasConstant 287.0;
+        suctionPressure 5.0e5; suctionTemperature 300.0;
+        dischargePressure 5.0e5;
+    }
+}

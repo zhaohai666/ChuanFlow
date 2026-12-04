@@ -1,0 +1,38 @@
+# 5.295 (I1): PSRK -- SRK with Michelsen's (1990) simplified Huron-Vidal
+# g^E mixing rule (lambda = -0.91) driven by the declared UNIFAC arm. The
+# checker re-derives aVdw/bMix/gE_RT and the bracket in Python, and runs the
+# single-component twin (caseSingle.dict) where the g^E contribution arm is
+# exactly zero: aMix == aVdw == a_1 bit-for-bit (the SRK degeneracy).
+composition {
+    ethanol { fraction 0.4; Tc 513.92;  Pc 6.148e6;  omega 0.644;
+              molarMass 0.046068; }
+    water   { fraction 0.6; Tc 647.096; Pc 22.064e6; omega 0.3443;
+              molarMass 0.018015; }
+}
+temperature 330.15;
+pressures (1.0e5);
+psrk {
+    temperature 330.15;
+    unifac {
+        model original;
+        temperature 330.15;
+        groups {
+            CH3 { R 0.9011; Q 0.848; main CH2; }
+            CH2 { R 0.6744; Q 0.540; main CH2; }
+            OH  { R 1.0000; Q 1.200; main OH; }
+            H2O { R 0.9200; Q 1.400; main H2O; }
+        }
+        interactions {
+            CH2 { OH (986.5 0 0); H2O (1318.0 0 0); }
+            OH  { CH2 (156.4 0 0); H2O (353.5 0 0); }
+            H2O { CH2 (300.0 0 0); OH (-229.1 0 0); }
+        }
+        componentGroups {
+            ethanol { CH3 1; CH2 1; OH 1; }
+            water   { H2O 1; }
+        }
+        points {
+            feed (0.4 0.6);
+        }
+    }
+}

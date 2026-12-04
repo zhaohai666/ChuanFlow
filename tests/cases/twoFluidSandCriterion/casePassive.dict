@@ -1,0 +1,17 @@
+// 5.276 passive twin: the sealed line WITHOUT the sandTransport{} block. No
+// vcrit/susp/sandbed columns print; the hydraulics are the untouched path.
+fluid { rhoL 1000; rhoG 1.2; muL 0.001; muG 1.2e-5; }
+
+pipe { length 100; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 10; }
+
+closure { model wallis; slipVelocity 0.0; }
+
+initial { alpha 0.5; }
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+time { dt 1.0; endTime 500; reportEvery 1; }

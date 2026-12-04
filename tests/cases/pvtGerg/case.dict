@@ -1,0 +1,41 @@
+# 5.292 (I1): GERG-2008 subset -- the published Helmholtz functional form as
+# an engine. The kernel holds no coefficient table: the CH4/N2/CO2 critical
+# constants (GERG-2008 Table 2: 190.564 K / 10139.12 mol/m3, 126.192 K /
+# 11183.69 mol/m3, 304.1282 K / 10624.86 mol/m3) and the declared residual
+# (n d t l) arms price p = rho R T (1 + delta alpha_delta). The declared
+# residual is positive at these states, so the mixture pressure sits ABOVE
+# the PR one-fluid pressure at the same (T, rho) -- the deviation-direction
+# witness against the existing cubic.
+composition {
+    methane 0.5;
+    nitrogen 0.3;
+    carbonDioxide 0.2;
+}
+temperature 300.0;
+pressures (5.0e6);
+gerg {
+    temperatures (200.0 300.0);
+    pressures (5.0e6);
+    densities (10.0 4000.0);
+    fluids {
+        methane {
+            Tc 190.564; rhoc 10139.12;
+            idealN (0 0); idealJ (0 1);
+            residual (0.01 1 0 0  -0.005 2 0 0  0.002 3 1 1);
+        }
+        nitrogen {
+            Tc 126.192; rhoc 11183.69;
+            idealN (0 0); idealJ (0 1);
+            residual (0.008 1 0 0  -0.003 2 0 0  0.0015 3 1 1);
+        }
+        carbonDioxide {
+            Tc 304.1282; rhoc 10624.86;
+            idealN (0 0); idealJ (0 1);
+            residual (0.012 1 0 0  -0.006 2 0 0  0.0025 3 1 1);
+        }
+    }
+    excess {
+        Tc 250.0; rhoc 10000.0;
+        terms (0.004 1 0 0  0.001 2 1 1);
+    }
+}

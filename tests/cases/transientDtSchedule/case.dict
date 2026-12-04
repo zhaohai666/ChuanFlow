@@ -1,0 +1,71 @@
+// transientDtSchedule (5.306): OLGA INTEGRATION's MAXDT+MAXTIME and
+// MINDT+MINTIME -- the adaptive clamp as a time table. 5.303/5.305 clamp the
+// next dt between the SCALARS dtMin/dtMax; OLGA lets those scalars move on a
+// timetable (MAXTIME/MINTIME lists), so the march can tighten its ceiling
+// where the physics gets fast and loosen it where it settles. The tables are
+// the house event-table convention (piecewise linear between ascending
+// points, equal-t points are a step, before the first the first value holds,
+// after the last the last value holds) and are read at the START clock of the
+// step they govern. A declared table needs an adaptive criterion; absent, the
+// march is 5.303's bit for bit.
+//
+// The network is 5.303's charge-and-drain tank: a compliant node M between
+// two fixed ports, charged through Fill and drained through Drain. With cfl
+// 0.8 the Courant budget is ~0.6 s -- far above the ceiling -- so the
+// ceiling binds every step after the first and the dt sequence is exactly
+// hi(t): 0.05 until the step at t 0.25 (equal-t pair = a step), 0.004 after.
+//
+//     A  2.0e5 Pa fixed; M free (V 0.02, K 1e8, p0 1.0e5, half liquid);
+//     B  1.0e5 Pa fixed; Fill A->M and Drain M->B, L 5, d 0.01, both laminar;
+//     inj 1.0e-4 m3/s liquid into M.
+//
+// time{ dt 0.002; endTime 0.5; cfl 0.8; dtMin 5e-4; dtMax 0.05;
+// dtMaxSchedule{events{e1{t 0;value 0.05} e2{t 0.25;value 0.05}
+// e3{t 0.25;value 0.004}}} }: the checker (tests/check_transient_dt_schedule.py,
+// ctest verify.transientDtSchedule) re-derives the whole schedule -- each
+// budget, each clamp read off the table at the step's start clock -- across
+// the variants (ceiling table, floor table moving past the budget, crossing
+// tables where the floor wins, the recompute floor following the table, the
+// keyless twin), and checks the refusals.
+
+fluid
+{
+    rho 850; mu 0.1;
+}
+
+nodes
+{
+    A { fixedPressure 2.0e5; }
+    M { volume 0.02; bulkModulus 1.0e8; pressure 1.0e5; liquidFraction 0.5; }
+    B { fixedPressure 1.0e5; }
+}
+
+sources
+{
+    inj { node M; rate 1.0e-4; fraction 1.0; }
+}
+
+pipes
+{
+    Fill  { from A; to M; length 5; diameter 0.01; }
+    Drain { from M; to B; length 5; diameter 0.01; }
+}
+
+time
+{
+    dt 0.002;
+    endTime 0.5;
+    reportEvery 1;
+    cfl 0.8;
+    dtMin 0.0005;
+    dtMax 0.05;
+    dtMaxSchedule
+    {
+        events
+        {
+            e1 { t 0; value 0.05; }
+            e2 { t 0.25; value 0.05; }
+            e3 { t 0.25; value 0.004; }
+        }
+    };
+}

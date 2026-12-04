@@ -1,0 +1,2652 @@
+#pragma once
+
+#include <cmath>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "cf/common/Dictionary.h"
+
+namespace cf
+{
+
+/// M2 second increment: distributed 1D drift-flux two-fluid pipe model (the
+/// OLGA-style three-equation core in its incompressible-phase limit). The
+/// state along the pipe is the per-section liquid volume fraction alpha
+/// (gas holds 1 - alpha) plus a passive water cut transported with the
+/// liquid:
+///   d(alpha)/dt + d(alpha vL)/dx = 0                 [liquid mass]
+///   alpha_g = 1 - alpha (volume conservation)        [gas mass]
+///   rho_m L du/dt = dp - sum(friction) - sum(rho_m g sin(theta) dx)
+///                                                    [mixture momentum]
+/// with a slip closure turning alpha into phase velocities. The algebraic
+/// closures are the drift-flux form vG = C0 vM + vD (Zuber-Findlay) and the
+/// constant-slip form vG = vM + alpha us (Wallis). The dynamic closure
+/// carries a per-section slip state s = vG - vL derived from the two phase
+/// momenta with the shared dp/dx eliminated (the reduced single-pressure
+/// form of the two-momentum model):
+///   K_s ds/dt = (1/rhoG - 1/rhoL)(rho_m du/dt + loss/dx) - D sigma,
+/// K_s = 1 + alpha alpha_g (rhoG - rhoL)^2/(rhoL rhoG) the slip-inertia
+/// factor, D = 1/(rhoL alpha) + 1/(rhoG alpha_g), sigma = C s |s| the
+/// interfacial drag per unit volume (C = interfacialDrag, kg/m4) and loss
+/// the per-cell friction + gravity pressure loss. The drag is treated
+/// semi-implicitly (secant at the old slip), which is unconditionally
+/// stable and relaxes s towards the terminal slip s* =
+/// sign(drive) sqrt(|drive|/(C D)) with the geometric ratio
+/// 1/(1 + dt C |s*| D / K_s). The mixture momentum feels the slip inertia
+/// alpha alpha_g (rhoG - rhoL) ds/dt lagged one step; it vanishes at steady
+/// state, so the steady holdups of the algebraic closures are reproduced.
+/// The full closure (model full) solves the gas momentum per section
+/// instead - the distributed pressure momentum form: the gas share of the
+/// mixture row alpha_g dp (with the proportional wall split alpha_g fr
+/// cancelling against the gas friction share) minus gas gravity minus the
+/// interfacial drag drives the gas material acceleration
+/// dvG/dt = du/dt + alpha ds/dt + vG dvG/dx, which with vG = vM + alpha s
+/// reduces to
+///   ds/dt = [(rho_m - rhoG)(g sinT + du/dt) - rhoG vG dvG/dx
+///            - sigma/alpha_g]/(alpha rhoG),
+/// terminal slip s* = sign(R) sqrt(alpha_g |R| / C) with
+/// R = (rho_m - rhoG)(g sinT + du/dt): buoyancy, mixture acceleration and
+/// the gas convection drive the slip, wall friction rides the pressure
+/// field. At a uniform steady state the convective term vanishes identically
+/// (steady fluxes are uniform, so rhoG and vG are).
+/// Phases are incompressible and the area is constant, so the mixture
+/// velocity is uniform along the pipe. With the gas EOS on (fluid gasR > 0)
+/// the gas density becomes a per-section state evolved by gas mass
+/// continuity on the fixed gas volume (1 - alpha, the sections stay full):
+///   d(rhoG (1 - alpha))/dt + d(rhoG alpha_g vG)/dx = 0   [gas mass]
+///   p_i = rhoG_i gasR T_i                                [ideal-gas EOS]
+/// The gas volume flux alpha_g vG is a quadratic in alpha for all three
+/// closures, so the same Godunov machinery transports gas mass; the
+/// thermodynamic pressure p_i follows from the transported density and
+/// feeds back (lagged one step) into every mixture density: the momentum
+/// inertia/gravity/friction weights, the slip drive and the heat capacity.
+/// The mixture momentum itself stays lumped (one velocity per pipe) - the
+/// thermodynamic p_i is not a local momentum driver, so acoustic dynamics
+/// and the friction pressure profile inside the pipe are beyond this
+/// reduced form (the model-full slip ODE carries the mixture-row pressure
+/// gradient as its drive; a per-section mixture momentum is the follow-up).
+/// Holdup transport advances with the exact Godunov flux of the
+/// quadratic liquid-flux function F(alpha) = alpha vL(alpha), so shocks
+/// propagate at the Rankine-Hugoniot speed and the CFL-limited scheme is
+/// monotone (alpha stays in [0, 1]).
+/// Wall friction is the homogeneous Churchill law on mixture properties;
+/// gravity uses the local mixture density.
+/// With a thermal{} block the sections also carry a mixture temperature (the
+/// phases stay in thermal equilibrium): implicit Euler on
+///   C_i dT_i/dt = H_in,i - H_out,i + k' dx (T_wall,i - T_i),
+/// C_i the section's phase-weighted rho*c capacity and the enthalpy flux
+/// riding the phase volume fluxes of the step's transport, each phase
+/// upwinded on its own flux direction (with slip the liquid no longer moves
+/// at the mixture velocity; the slip-0 limit reproduces the homogeneous
+/// mixture-weighted form). Implicit in T, so no CFL on top
+/// of the transport one.
+/// A case may chain several pipe segments (pipes{} block of named
+/// sub-blocks in flow order - e.g. a vertical riser followed by a horizontal
+/// flowline, a well trajectory). Each segment carries its own
+/// length/diameter/roughness/angle/sections; the cells are concatenated and
+/// every junction face is an ordinary interior face of the same Godunov
+/// transport (the junction slip averages the two neighbouring states). The
+/// chain needs a uniform bore: the mixture momentum is lumped on ONE
+/// velocity, which requires a constant area. Per-section dx/slope/relative
+/// roughness drive the friction, gravity head, thermal capacity and CFL per
+/// cell; the fills' from/to coordinates measure the arc position from the
+/// chain inlet.
+/// With a hydrate{} block the sections also carry a hydrate volume fraction
+/// h of the liquid+hydrate slurry (riding the liquid like the water cut).
+/// Growth is driven by the subcooling dT = T_eq(p) - T with the equilibrium
+/// curve ln(p[Pa]) = curveA + curveB / T_eq (curveB < 0), first order in
+/// the free-water fraction and implicit in h:
+///   dh/dt =  growthRate * dT * (water + h)   (dT > 0, growth)
+///   dh/dt = -dissociationRate * |dT| * h     (dT < 0, dissociation)
+/// (the implicit growth law converges to the full conversion h = water + h,
+/// no separate nucleation threshold in this form). Formation consumes
+/// gasContent kg of gas per m3 of hydrate - a real gas mass sink on the EOS
+/// inventory, capped by the available gas - and moves the free-water volume
+/// into hydrate 1:1 (the volume-preserving convention of the transient
+/// network kernel). Formation releases latentHeat J/m3 (dissociation
+/// absorbs it) as a source in the temperature equation. Requires the gas
+/// EOS (fluid gasR > 0) and a thermal{} block: both p_i and T_i drive the
+/// kinetics.
+/// With an emulsion{} block the Newtonian liquid share of the wall law is
+/// priced with an EMULSION viscosity built from the transported water cut
+/// phi = water[i] (the liquid is oil carrying dispersed water):
+///   brinkman:   mu_e = mu_oil (1 + 2.5 phi)      (Brinkman 1952, dilute)
+///   richardson: mu_e = mu_oil^(1-phi) mu_water^phi (log-linear product rule)
+/// mu_oil is the declared fluid muL, mu_water the declared emulsion muWater.
+/// Both laws are exactly muL at phi = 0, so a dry line reproduces the
+/// standing suite bit for bit; the declaration-off path never reads them.
+/// The law prices the NEWTONIAN liquid share only: a declared power-law or
+/// yield liquid carries its own wall law (5.75/5.77) and an emulsion
+/// declaration alongside flowIndex > 0 is refused, not silently ignored.
+/// With an inhibitor{} block the hydrate kinetics see a depressed
+/// equilibrium line: the transported inhibitor mass fraction c of the
+/// liquid (riding the liquid with the water-cut upwind rule, inlet
+/// composition inhibitorFraction) lowers T_eq by the Hammerschmidt-style
+/// linear term kDepression * c, so the subcooling drive becomes
+///   dT = T_eq(p) - kDepression c - T.
+/// The equilibrium curve itself stays the declared Clausius form; the
+/// inhibitor is a pure offset of its evaluation point (thermodynamic
+/// inhibition only - no kinetic rate modification, no partitioning).
+/// With an inhibitorEquilibrium{} block (on top of inhibitor{} + hydrate{})
+/// the depression is no longer the linear offset: the kinetics root the
+/// declared curve at the water activity of the transported inhibitor,
+///   aW = 1 / (1 + activityK w),  ln(p aW) = curveA + curveB / T_eq,
+/// with w the inhibitor fraction on the declared basis (of the liquid for
+/// basis liquid, of the free water for basis water, clamped to 1). The
+/// rigorous root REPLACES the kDepression offset on this path (kDepression
+/// stays a required inhibitor{} declaration); at w = 0 the activity is 1
+/// and the declared curve is reproduced bit for bit.
+/// With an entrainment{} block the sections also carry a droplet fraction d
+/// of the liquid (the film-droplet split of annular flow; transport level
+/// only in this increment - the closure, momentum and properties stay
+/// mixture-based). The droplet content qd = alpha d rides the gas at its
+/// velocity: the face flux qd vG upwinds on the gas direction, the film
+/// flux F - qd vG completes the liquid flux F, so the volume balance
+/// survives the split. d relaxes towards the equilibrium entrained
+/// fraction E_eq = clamp((vG - vCrit)/vRef, 0, 1) with implicit Euler at
+/// the exchange time relaxTime (vG from the closure's gas velocity). Inflow
+/// boundaries carry entrainedFraction of the inflow liquid (rate faces
+/// impose that share of the liquid rate; pressure ghosts inject
+/// qd_ghost vG_ghost); junction mixing weights the droplet fraction with
+/// the liquid volume flow like the water cut.
+/// G1 (transient composition tracking / volatile oil): with a composition{}
+/// block the liquid carries a multi-component mole-fraction vector z that
+/// rides the liquid flux with the water-cut/sand upwind rule (N - 1
+/// independent fractions per cell, the last closed by 1 - sum), inlet
+/// composition zInlet forced at phaseRates faces and injected on backflow
+/// at fixedPressure faces, junction mixing liquid-volume-flow weighted.
+/// Every step each cell flashes its own (T_i, p_i, z_i) feed with the PR
+/// tpFlash of the pvt layer (the same true flash the steady liveFlash uses,
+/// 5.121) and the result - vapour fraction beta and the two PR phase mass
+/// densities - is stored as a per-section DIAGNOSTIC field: it is reported
+/// (comp/z columns) but NEVER rewrites the momentum, holdup or density
+/// fields. That is the minimum verifiable slice of the benchmark's
+/// "per-cell phase update": the composition evolves in time (fronts advect,
+/// cells flash at their local state) while the standing suite stays
+/// bit-identical on the undeclared path. Flash pressure: the cell's EOS
+/// pressure p_i = rhoG_i gasR T_i when the gas EOS is on and the cell has
+/// gas volume; where that is unavailable (gasR = 0, or a liquid-full cell)
+/// the declared fixedPressure boundary pressure (outlet first, then inlet)
+/// serves as the flash reference - a case with neither is refused at load.
+/// The feed temperature is sectionTemperature(i) (the thermal{} field, or
+/// the declared initial temperature when thermal is off).
+/// E7c (5.183): with an acoustics{} block the EOS mode also carries a
+/// linearized along-the-line pressure-wave state - the acoustic dynamics
+/// the lumped mixture momentum cannot resolve (one velocity per pipe, the
+/// thermodynamic p_i is not a local momentum driver, see above). The
+/// subsystem is the standard linear acoustics of a quiescent duct (the
+/// linearized Euler equations with the mean flow dropped - the textbook
+/// pair dp'/dt + rho a^2 du'/dx = 0, du'/dt + (1/rho) dp'/dx = 0, e.g.
+/// LeVeque, "Finite Volume Methods for Hyperbolic Problems", ch. 9): a
+/// cell-centred acoustic pressure p'_i and a face-staggered acoustic
+/// velocity u'_j advanced by the explicit staggered scheme (the u rows
+/// first, then the p rows on the NEW face velocities - the symplectic /
+/// leapfrog pairing that is neutrally stable, unlike forward Euler on
+/// both rows). The default wave speed is Wood's homogeneous-mixture
+/// speed: the gas compliance is the EOS-self-consistent derivative of
+/// the kernel's own gas law p = rhoG gasR T (aG^2 = (dp/drho)_T =
+/// gasR T, so rhoG aG^2 is the cell's EOS pressure), and the liquid
+/// compliance uses a declared liquidSoundSpeed or, absent one, an
+/// incompressible liquid (zero compliance - the kernel carries no liquid
+/// EOS and invents none); a pure-gas cell degenerates to sqrt(gasR T)
+/// exactly. The legacy pure-gas path remains selectable as aModel eos,
+/// the full mixture law with a required aL as aModel wood, and a declared
+/// soundSpeed replaces any model wholesale (the kernel carries no cV, so
+/// it cannot derive gamma itself - that boundary is stated, not papered
+/// over). The inertia is the local mixture density (mixtureRhoCell). One end
+/// (declared openEnd) vents to a pressure-release boundary p' = 0 - the
+/// depressurization valve of the scenario - the other end is a hard
+/// wall u' = 0 (a rate boundary imposes its velocity, so it is
+/// acoustically a wall; the mean core may still be sealed, in which
+/// case the acoustic field is the whole story). The field starts at a
+/// uniform declared initialGauge overpressure and vents from t = 0:
+/// the release wave crosses the line in L/a, reflects off the hard
+/// wall, returns in another L/a and the whole signal repeats with the
+/// 4L/a quarter-wave period (events at a fixed cell spaced 2L/a).
+/// APPLICABILITY, stated honestly: this is a LINEAR perturbation layer
+/// superposed on the (unchanged) lumped mean state - it is reported
+/// (pA cell key + aunode face lines) but never feeds back into the
+/// momentum, holdup or EOS density fields (the distributed momentum
+/// coupling is the follow-up the header note above already names), and
+/// it models the wave content only, not the mean blowdown. Stability is
+/// explicit and loud: the declared cfl bound (default 0.5, hard-capped
+/// at 0.5 because the pressure-release end updates its face on a HALF
+/// control volume) is checked against a_max dt / dx_min every step and
+/// a violation is a cfFatal, not a silent wobble. The undeclared path
+/// (no acoustics{} block, or enable false) never touches the new state
+/// and stays byte-identical.
+
+struct TwoFluidFluid
+{
+    double rhoL = 1000; // kg/m3
+    double rhoG = 20;   // kg/m3 (with the EOS on: the gas density the
+                        // injected rates and the initial state refer to)
+    double muL = 0.01;  // Pa s
+    double muG = 1e-5;  // Pa s
+    double cL = 0;      // J/(kg K), needed when the thermal block is present
+    double cG = 0;      // J/(kg K)
+    double gasR = 0;    // J/(kg K) specific gas constant; > 0 switches the
+                        // ideal-gas EOS on and rhoG becomes the per-section
+                        // state evolved by gas mass continuity
+    // 5.75 (A5): the LIQUID phase's power-law rheology. The mixture's wall
+    // stress becomes tau_w = alpha K' gamma^n + (1 - alpha) muG gamma on the
+    // Newtonian wall rate gamma = 8 vm/d, with K' = K ((3n+1)/4n)^n the
+    // Rabinowitsch-corrected consistency -- so at alpha = 1 the wall reads
+    // back the exact single-phase power-law pipe law, at n = 1 (and with no
+    // declaration at all) the Newtonian mixture law this row has always
+    // had. The apparent mixture viscosity tau_w/gamma drives the same
+    // Churchill blend. flowIndex 0 (the default) means Newtonian.
+    // 5.77 (A5 increment 3): the liquid share of the wall can also carry a
+    // yield stress tau_0, so tau_w gains + alpha tau_0 and the distributed
+    // static-wall threshold becomes sum_i (4 dx_i/d) alpha_i tau_0. A
+    // pressure-driven column offered less than that is HELD at u = 0 by
+    // the latch 5.49 gave the single-phase row: the wall law is not a
+    // function at u = 0, so its row is replaced instead of inverted. Zero
+    // declaration keeps the old law verbatim (bit for bit).
+    double flowIndex = 0;    // n; 0 = Newtonian liquid
+    double consistency = 0;  // K, Pa s^n; must be positive when n > 0
+    double yieldStress = 0;  // tau_0, Pa; 0 = no static wall
+};
+
+struct TwoFluidGeo
+{
+    std::string name;
+    double length = 0;   // m
+    double diameter = 0; // m
+    double roughness = 0;
+    double angleDeg = 0; // from horizontal, positive = uphill inlet -> outlet
+    int sections = 50;   // number of holdup cells along the pipe
+};
+
+struct TwoFluidClosure
+{
+    int model = 0;             // 0 = wallis (constant slip velocity),
+                               // 1 = zuber (vG = C0 vM + vD),
+                               // 2 = dynamic (transported slip state),
+                               // 3 = full gas momentum (transported slip
+                               // state driven by the per-cell gas momentum
+                               // balance: buoyancy + mixture acceleration
+                               // against the interfacial drag; the wall
+                               // friction rides the pressure field through
+                               // the proportional split)
+    double slipVelocity = 0;   // wallis us, m/s (positive = gas runs ahead)
+    double c0 = 1.0;           // zuber profile parameter
+    double driftVelocity = 0;  // zuber vD, m/s
+    double interfacialDrag = 0;// dynamic/full: kg/m4, drag law
+                               // sigma = C s |s| per unit volume;
+                               // required > 0 for models 2 and 3
+    bool gravitySlip = false;  // shut-in-safe algebraic variant (opt-in):
+                               // project the wallis/zuber drift by the local
+                               // inclination (us * sinT, zero on horizontal)
+                               // so a shut-in line does not drive a spurious
+                               // axial countercurrent. The thermal step
+                               // itself ALWAYS assembles the conservative
+                               // receive-capacity form (max principle exact,
+                               // 5.132) regardless of this flag. Default
+                               // false keeps the historical drift scheme
+                               // bit-for-bit.
+};
+
+/// One piecewise-constant inlet-rate point: from t on the phaseRates
+/// boundary imposes vsl/vsg until the next point; the boundary's scalar
+/// rates govern before the first point. The loader resolves missing keys
+/// to "hold the previous rate" and sorts the points by t (t must be > 0,
+/// the constructor reads the scalar rates at t = 0).
+struct TwoFluidSchedulePoint
+{
+    double t = 0;   // s, when this rate pair takes over
+    double vsl = 0; // m/s, imposed liquid superficial velocity
+    double vsg = 0; // m/s, imposed gas superficial velocity
+};
+
+struct TwoFluidBoundary
+{
+    enum class Type { sealed, phaseRates, fixedPressure };
+    Type type = Type::sealed;
+    double vsl = 0;          // phaseRates: imposed liquid superficial velocity
+    double vsg = 0;          // phaseRates: imposed gas superficial velocity
+    std::vector<TwoFluidSchedulePoint> schedule; // inlet rate schedule
+                                                 // (piecewise constant,
+                                                 // see TwoFluidSchedulePoint)
+    double pressure = 0;     // fixedPressure: Pa
+    double alpha = 0;        // fixedPressure inlet: composition of the
+                             // inflow ghost cell
+    double waterFraction = 0;// water cut of the inflow liquid
+    double hydrateFraction = 0; // hydrate fraction of the inflow liquid
+    // 5.97 (D2 increment 2): deposited-wax fraction carried by the inflow
+    // liquid. Gated on wax{} + a rate/pressure face; 0 when no wax. Named
+    // distinctly from TwoFluidWax::waxFraction (the thermodynamic z).
+    double waxDepositFraction = 0;
+    double entrainedFraction = 0; // droplet fraction of the inflow liquid
+                                  // (entrainment on): rate faces impose it
+                                  // as that share of the liquid rate,
+                                  // pressure ghosts inject it at the ghost
+                                  // gas velocity
+    double inhibitorFraction = 0; // inhibitor mass fraction of the inflow
+                                  // liquid (inhibitor on)
+    double sandFraction = 0;      // suspended sand fraction of the inflow
+                                  // liquid (sand on)
+    std::vector<double> zInlet;   // G1: mole fractions of the inflow liquid
+                                  // in the declared component order
+                                  // (composition on); empty = the declared
+                                  // feed z0
+    double temperature = 0;  // K, temperature of the inflow ghost cell
+                             // (required on both ends when thermal is on,
+                             // the unused one for potential backflow)
+    double rhoGInjected = 0; // gas density the boundary injects, kg/m3
+                             // (junction mixing); 0 = the fluid reference
+                             // rhoG. Consulted at rate-type faces by the
+                             // gas mass flux and the enthalpy advection.
+};
+
+/// Wall/formation heat exchange for the mixture temperature equation.
+/// wallHeatTransfer is an overall coefficient per unit pipe length (W/(m K)):
+/// the film, wall and cement resistances folded into one number, so the
+/// exchange per section is k' dx (T_wall - T). The wall temperature is either
+/// constant or a geothermal profile T = surfaceTemperature + gradient * d,
+/// with d the true vertical depth below surface (inletDepth at s = 0,
+/// decreasing uphill along the pipe).
+struct TwoFluidThermal
+{
+    double wallHeatTransfer = 0;   // W/(m K), 0 = insulated wall
+    int wallModel = 0;             // 0 = constant, 1 = geothermal
+    double wallTemperature = 0;    // K (constant model)
+    double surfaceTemperature = 0; // K (geothermal at depth 0)
+    double geothermalGradient = 0; // K/m
+    double inletDepth = 0;         // m below surface at s = 0
+};
+
+/// Radial formation conduction grid (D3). Without it the wall is an infinite
+/// isothermal reservoir at wallTemperature(i); with it a finite rock mass
+/// conducts radially from the bore wall r_w = diameter/2 out to a far field
+/// r_e held at wallTemperature(i) (the constant/geothermal profile becomes
+/// the FAR-FIELD boundary). The grid is M+1 nodes at geometric radii
+/// rho_j = r_w (r_e/r_w)^(j/M); node 0 is the wall the fluid film sees, node
+/// M is the far field. Cylindrical Fourier conduction between
+/// nodes gives the face conductance g_j = 2 pi k dx / ln(rho_{j+1}/rho_j),
+/// so the steady profile is the exact logarithm
+///   T_j = T_w + (T_e - T_w) ln(rho_j/r_w) / ln(r_e/r_w)
+/// at every node regardless of spacing, and the formation resistance per
+/// unit length is ln(r_e/r_w)/(2 pi k). Each node stores heat with capacity
+/// rhoC dx times its shell volume; the grid marches by implicit Euler,
+/// staggered with the fluid temperature step (exact at steady state).
+///
+/// D3 increment 2: `semiInfinite yes` replaces the fixed Dirichlet far field
+/// with the line-source (Theis) response of the rock OUTSIDE r_e. A step of
+/// heat q' [W/m] injected at r = 0 raises the temperature at radius r by
+/// q'/(4 pi k) E1(r^2/(4 alpha t)), alpha = k/rhoC; superposing the measured
+/// per-step far-field flux by Duhamel gives a time-dependent rise
+///   dT_e(t_n) = sum_m (q'_m - q'_{m-1}) F(t_n - t_m),
+///   F(s) = E1(r_e^2/(4 alpha s))/(4 pi k),  F(0) = 0.
+/// F(0) = 0 is why the current step's own flux cannot feed back into its own
+/// boundary: the rise is explicit in the recorded history yet exact for a
+/// piecewise-constant flux. Each section keeps its own geothermal far-field
+/// offset, so a depth-varying T_e profile survives the superposition.
+struct TwoFluidFormation
+{
+    double conductivity = 0; // W/(m K), radial rock conductivity k
+    double outerRadius = 0;  // m, far-field radius r_e (> bore radius)
+    double rhoC = 0;         // J/(m3 K), formation volumetric heat capacity
+    int shells = 0;          // M radial intervals (M+1 nodes, node M = far)
+    bool semiInfinite = false; // line-source outer field instead of T_e = const
+};
+
+/// E1(x) = integral_x^inf exp(-u)/u du, the Theis well function. Series for
+/// x < 1, a continued fraction for x >= 1, and exactly 0 in the x -> inf
+/// (s -> 0) limit. Exposed so the app can report probes the checker weighs
+/// against an independent numerical quadrature.
+double exponentialIntegralE1(double x);
+
+struct TwoFluidFill
+{
+    double from = 0;  // m along the pipe (cells whose centre is inside)
+    double to = 0;
+    double alpha = 0;
+};
+
+/// Slug-body detection over the transported holdup field: a statistics
+/// layer, not a two-regime model. A body is a maximal run of consecutive
+/// sections with alpha >= alphaThreshold whose total length reaches
+/// minLength; slugBodies() reports each run's face positions, length and
+/// liquid inventory. The detection rides the holdup the transport already
+/// solves and adds no physics - it is the bookkeeping a slug-tracking
+/// capability reports and verifies its models against.
+struct TwoFluidSlug
+{
+    double alphaThreshold = 0.5; // liquid fraction a body needs
+    double minLength = 0;        // m, shortest run that counts
+};
+
+struct TwoFluidSlugBody
+{
+    double rear = 0;      // m along the pipe (face coordinate)
+    double front = 0;     // m
+    double length = 0;    // m
+    double inventory = 0; // liquid volume per m2 of bore, sum alpha dx
+};
+
+/// O2 (5.161): OLGA-style full-front slug tracking. A set of Lagrangian
+/// slug objects rides beside the Eulerian holdup field. Each object carries
+/// a front face xF, a rear face xR, a liquid inventory re-estimated every
+/// step from the field over [xR, xF], and the two face velocities. Objects
+/// are GENERATED from the same maximal-run scan slugBodies() reports (so
+/// the two agree at birth within one cell), the front advances at the
+/// declared slug migration velocity (constant slugVelocity, or the 5.142
+/// gas-cap ejection value), the rear at the local liquid transport velocity
+/// at the rear cell. Two objects MERGE when the trailing front reaches the
+/// leading rear (volumes add, the front of the leader and the rear of the
+/// trailer survive); an object retires at the outlet (OUT) when its rear
+/// crosses the domain end. Simplifications, stated honestly: one dimension,
+/// no inter-slug transfer of entrained liquid, a merge is full coalescence,
+/// the front pins at the outlet while the rear drains through it, and the
+/// discharge volume is the liquid flux integrated over the outlet face
+/// while the span covers it.
+struct TwoFluidSlugTracking
+{
+    double alphaThreshold = 0.5; // liquid fraction a run needs to be tracked
+    double minLength = 0;        // m, shortest run that is generated
+    int velocityMode = 0;        // 0 = constant, 1 = gasCap (the 5.142 law)
+    double slugVelocity = 0;     // m/s, constant migration velocity (mode 0)
+    double gasCapTime = 0;       // s, cap-pressure relaxation (mode 1)
+    double maxSlugVelocity = 0;  // m/s optional ejection clamp (0 = none)
+    // E7b (5.182): opt-in Bendiksen front closure. frontMode 1 replaces the
+    // declared velocityMode law (they are mutually exclusive, loudly
+    // rejected at load time) with the translational-velocity correlation of
+    // Bendiksen (1984), "An experimental investigation of the motion of
+    // long bubbles in slug flow in horizontal pipes", Int. J. Multiphase
+    // Flow 10, 469-483:
+    //   v_front = C0 v_m + V_d,
+    //   V_d default = 0.35 sin(theta_cell) sqrt(g D (rhoL - rhoG)/rhoL)
+    // evaluated at the cell holding the front face. The default constants
+    // are the turbulent branch Bendiksen recommends for mixture velocities
+    // above roughly 5 m/s (C0 = 1.20, drift 0.35 sqrt(gD) sin(theta); the
+    // sqrt((rhoL-rhoG)/rhoL) factor is the density-corrected Taylor-bubble
+    // nose form used by the TUFFP-type unified models, reducing to
+    // Bendiksen's air-water value). APPLICABILITY, stated honestly: the
+    // correlation is a kinematic closure for turbulent slug flow; the
+    // low-velocity laminar branch Bendiksen also measured (C0 = 1.05
+    // + 0.15 sin(theta), V_d = (0.35 sin(theta) + 0.54 cos(theta))
+    // sqrt(gD)) is NOT implemented - the coefficients are declarable, so a
+    // user may pin them, but the defaults carry no laminar-branch term.
+    // The drift uses the DECLARED rhoL/rhoG, not the EOS per-cell densities.
+    int frontMode = 0;           // 0 = the velocityMode law, 1 = Bendiksen
+    double bendiksenC0 = 1.2;    // distribution coefficient C0 (declared)
+    double bendiksenVd = 0;      // m/s, declared constant drift velocity
+    bool bendiksenVdDeclared = false; // false: V_d from the default law above
+    // E7b (5.182): opt-in SLUG/FILM cell partition. A cell reports SLUG
+    // (1) when its CENTRE lies inside [xR, xF] of a live tracked slug
+    // object, FILM (0) otherwise, so the zone boundaries ride the moving
+    // faces frame by frame. Purely diagnostic (read-only over the tracking
+    // state); it never writes to the holdup field and leaves the existing
+    // cell-row keys (including the closure slip `s`) untouched.
+    bool zoning = false;
+};
+
+struct TwoFluidSlugTrack
+{
+    int id = 0;              // generation order, kept through a merge
+    double xR = 0;           // m, rear face arc position
+    double xF = 0;           // m, front face arc position (pinned at outlet)
+    double inv = 0;          // liquid per m2 of bore in [xR, xF], field re-estimate
+    double uF = 0;           // m/s, front face velocity
+    double uR = 0;           // m/s, rear face velocity
+    double tBorn = 0;        // s, generation time
+    double outVol = 0;       // m, liquid discharged through the outlet face
+                             // while the span covered the outlet
+    double capPressure = 0;  // Pa, gas-cap pressure behind the rear (mode 1)
+};
+
+struct TwoFluidSlugTrackEvent
+{
+    double t = 0;        // s, event time
+    int id = 0;          // surviving object's id (trailer on a merge)
+    int kind = 0;        // 1 GEN, 2 MERGE, 3 OUT
+    double xR = 0;       // m, faces at the event instant
+    double xF = 0;       // m
+    double inv = 0;      // inventory at the event (MERGE: the exact sum)
+    double uF = 0;       // m/s
+    double uR = 0;       // m/s
+    double outVol = 0;   // OUT only: accumulated discharge volume
+    double duration = 0; // OUT only: t - tBorn
+};
+
+/// O3 (5.162): OLGA-aligned distributed purge (blowdown) wave - the riser
+/// emptying stage of the severe-slugging cycle. The 5.142 terrain oscillator
+/// is the lumped-parameter approximation; this layer distributes the blowdown
+/// over the riser's cells. A gas cap state rides at the riser base: its
+/// pressure relaxes (implicit Euler, gasCapTime) towards the EOS pressure of
+/// the base cell - the same 5.142 relaxation idiom, but an independent state
+/// that never touches the dynamicUs criteria. While the riser column is
+/// continuous (every window cell at or above continuityAlpha) and the cap
+/// falls below triggerFactor * rhoL * g * H of the column head, the column is
+/// unsupported: a purge wave front is born at the riser base and travels up
+/// the column at the declared constant uWave (mode constant) or at the
+/// energy-balance value
+///   u_wave = sqrt(2 max(triggerFactor rhoL g H_trig - p_cap, 0) / rhoL)
+/// recomputed every step from the column head at the blowdown instant and
+/// the live cap pressure (mode closed). Every window
+/// cell the front has passed relaxes to the residual holdup alphaResidual -
+/// the section is blown dry by the gas - and the displaced liquid leaves
+/// through the riser top into the out accumulator (the flow pulse). When the
+/// front crosses the riser top the purge COMPLETEs, the cycle counter grows
+/// and the run returns to accumulation: the inflow refills the column, the
+/// cap re-charges towards the EOS base pressure, and the next blowdown
+/// triggers. Simplifications, stated honestly: one dimension, the front
+/// thickness is one numerical cell (cell centres), alphaResidual is a
+/// constant, the displaced liquid is vented at the top rather than sliding
+/// down the pipe, and no inter-phase slip detail rides the front.
+struct TwoFluidPurgeWave
+{
+    double triggerFactor = 1.0;   // fraction of the static head that still
+                                  // supports the column (cap below it = blowdown)
+    double continuityAlpha = 0.5; // alpha a window cell needs for a continuous column
+    int waveMode = 0;             // 0 = closed (imbalance formula), 1 = constant
+    double uWave = 0;             // m/s, constant-mode front speed (> 0 required)
+    double gasCapTime = 0;        // s, cap-pressure relaxation (> 0, needs gasR)
+    double alphaResidual = 0.05;  // residual liquid holdup behind the front
+    int maxCycles = 0;            // purge cycles allowed (0 = unlimited)
+    double riserStart = 0;        // m, arc of the riser window start
+    double riserEnd = 0;          // m, arc of the riser window end (0 = chain end)
+};
+
+struct TwoFluidPurgeState
+{
+    int phase = 0;          // 0 NONE, 1 TRIGGER, 2 PROPAGATE, 3 COMPLETE
+    double xWave = 0;       // m, arc of the wave front (0 while idle)
+    double uWave = 0;       // m/s, front velocity used by the last step
+    double capPressure = 0; // Pa, gas-cap state relaxing to the base EOS pressure
+    double basePressure = 0;// Pa, EOS pressure of the base cell this step
+    double head = 0;        // m, vertical liquid head of the window column
+    int cycles = 0;         // purges completed
+    double outVol = 0;      // m, liquid purged through the riser top (cumulative)
+};
+
+struct TwoFluidPurgeEvent
+{
+    double t = 0;         // s, event time
+    int kind = 0;         // 1 TRIGGER, 2 COMPLETE
+    double xWave = 0;     // m, front position at the event
+    double head = 0;      // m, column head the trigger saw (TRIGGER)
+    double capPressure = 0; // Pa, cap state at the event
+    int cycle = 0;        // COMPLETE only: 1-based cycle number
+    double outVol = 0;    // COMPLETE only: liquid purged during this cycle
+    double duration = 0;  // COMPLETE only: t - t_trigger
+    double period = 0;    // COMPLETE only: t - t_previousComplete (0 = first)
+};
+
+/// E6 (5.176): reduced 1D pigging (pipeline pig / scraper) transient element.
+///
+/// HONEST MODEL BOUNDARY. A pig is a single Lagrangian POINT object that
+/// rides beside the Eulerian holdup field. The physics is a closed, declared
+/// kinematic law -- NOT real multiphase pig mechanics:
+///   * the blockage fraction beta and the push efficiency eta are DECLARED
+///     constants (there is no bypass-flow, no seal-failure and no bend/
+///     elevation-resistance model);
+///   * the pig does NOT write back to the holdup field: the piled front
+///     volume `holdupFront` is a diagnosed swept-liquid inventory, not a
+///     redistribution of alpha (no local field <-> front exchange);
+///   * the front is at the pig's face (a moving piston); it is not a resolved
+///     two-region slug with a film, and inter-phase slip across it is absent;
+///   * one pig per run, no pig launching/retrieval stations or multi-pig trains.
+///
+/// Discrete law (all quantities re-derivable from the reported field):
+///   v_n = u0 (1 - beta clamp(H_{n-1}/C, 0, 1))  -- a growing front slows the
+///                                                  pig (blockage rises);
+///   x_n = min(x_{n-1} + v_n dt, endX);
+///   swept_n = integral of alpha over [x_{n-1}, x_n] at the step's final field;
+///   H_n = H_{n-1} + eta swept_n                 -- liquid piles up ahead;
+///   at x_n >= endX: outVol = H_n (ARRIVE), the front slug is released, and
+///                   the pig freezes (v = 0, event NONE afterwards).
+/// Field inventory is untouched, so the undeclared path is byte-identical and
+/// the declared run's whole report equals the undeclared twin once the `pig`
+/// lines are stripped.
+struct TwoFluidPigging
+{
+    double startX = 0;       // m, arc position where the pig is launched
+    double endX = 0;         // m, arrival arc (0 = chain end)
+    double pigVelocity = 0;  // m/s, declared base migration velocity u0 (> 0)
+    double blockage = 0;     // fraction [0,1): v = u0 (1 - beta H/C)
+    double pushEfficiency = 0; // fraction [0,1] of swept liquid piled ahead
+    double frontCapacity = 0;  // m, front volume C that fully chokes (beta) the pig
+};
+
+struct TwoFluidPigState
+{
+    bool launched = false;  // a pig exists (set at construction when enabled)
+    bool arrived = false;   // the pig reached endX and released its front
+    double x = 0;           // m, current arc position
+    double v = 0;           // m/s, velocity used by the last step
+    double holdupFront = 0; // m, swept liquid piled ahead (per m2 of bore)
+    double outVol = 0;      // m, cumulative front liquid released at arrival
+};
+
+/// E7c (5.183): linear along-the-line acoustics for the EOS mode (see the
+/// class documentation for the derivation, the source and the honest
+/// applicability boundary). All quantities are declarations - the kernel
+/// carries no property table; the EOS-self-consistent wave speed
+/// a = sqrt(gasR T) is the exact density derivative of the implemented
+/// gas law p = rhoG gasR T (isothermal form), and a declared soundSpeed
+/// replaces it wholesale when the case wants an adiabatic / bulk
+/// correction the kernel cannot derive (no cV is declared).
+struct TwoFluidAcoustics
+{
+    double initialGauge = 0;  // Pa, uniform initial acoustic overpressure
+                              // (> 0 when enabled; the field vents from it)
+    double soundSpeed = 0;    // m/s, declared wave speed (0 = the model
+                              // path below per cell)
+    std::string aModel = "twoPhase"; // wave-speed model:
+                              // "twoPhase" (default) = Wood's homogeneous
+                              // mixture speed, a^-2 = rho_m [alpha/(rhoL aL^2)
+                              // + (1-alpha)/(rhoG gasR T)], with the EOS-exact
+                              // gas compliance; absent a declared liquidSoundSpeed
+                              // the liquid is taken incompressible (aL -> inf,
+                              // zero liquid compliance) so no property table is
+                              // invented. Pure-gas cells give exactly sqrt(gasR T).
+                              // "eos" = the legacy pure-gas derivative
+                              // a^2 = gasR T on EVERY cell; "wood" = the full
+                              // Wood mixture speed with a declared aL required
+                              // (see acousticsStep)
+    double liquidSoundSpeed = 0; // m/s, the LIQUID phase sound speed aL
+                              // for aModel wood - declared, never derived
+                              // (the kernel invents no liquid EOS)
+    double cfl = 0.5;         // stability bound on a_max dt / dx_min,
+                              // (0, 0.5] (the pressure-release face updates
+                              // on a half control volume)
+    bool openAtInlet = false; // false: the OUTLET end vents (pressure
+                              // release); true: the inlet does. The other
+                              // end is a hard wall u' = 0.
+};
+
+/// 5.229 (H1b): six-equation distributed phase momentum. The lumped single
+/// mixture velocity row is replaced by one momentum row PER PHASE per cell
+/// (the two-fluid six-equation model reduced to pressure + friction LAGGED
+/// at the old state and the dynamic closure's interfacialDrag K = C|uG-uL|
+/// semi-implicit through the origin secant, the same pricing the dynamic
+/// closure slip row already uses). The phase rows drive on the cell's OWN
+/// EOS pressure gradient (needs the gas EOS), so the mixture velocity is no
+/// longer solved lumped: it is the arc-weighted mass-weighted average of the
+/// phase velocities. With acoustics{} also declared, writeBack true lets the
+/// linear acoustic face velocity superpose onto BOTH phase velocities after
+/// each acoustic step (two-way coupling: the mean state feeds the acoustic
+/// wave speed, the wave feeds back the phase momenta). Undeclared, the
+/// whole path is byte-identical to the lumped row.
+struct TwoFluidSixEquation
+{
+    bool writeBack = false; // superpose the acoustic face velocity onto the
+                            // phase momenta after each acousticsStep
+                            // (needs acoustics{} enabled)
+    bool hasU0 = false;     // a phase-velocity initial condition was declared
+    double uG0 = 0;         // m/s, initial gas velocity (with hasU0)
+    double uL0 = 0;         // m/s, initial liquid velocity (with hasU0)
+};
+
+struct TwoFluidPigEvent
+{
+    double t = 0;           // s, event time (ARRIVE)
+    int kind = 0;           // 1 ARRIVE
+    double x = 0;           // m, position at the event (endX)
+    double v = 0;           // m/s, the velocity that carried it to endX
+    double holdupFront = 0; // m, front volume released at arrival
+    double outVol = 0;      // m, cumulative released volume at the event
+};
+
+/// Terrain-induced slugging, increment 1 (D6): the low-point pooling map and
+/// its spill-fill initiation criterion. Like slug{} this is a statistics
+/// layer over the holdup the transport already solves and the elevation the
+/// chain already carries -- it adds no physics. A dip is a local minimum of
+/// the chain's elevation polyline (a face lower than both neighbours); its
+/// basin runs uphill on both sides to the nearest crest (or the chain end).
+/// The pool spills when its liquid inventory reaches the geometric volume
+/// the basin holds below the LOWER bounding crest -- the spill level. That
+/// volume is pure geometry: each basin cell contributes the arc fraction
+/// whose elevation lies below the spill level, so the capacity is the pipe
+/// length submerged at the spill free surface, per unit bore area. The
+/// initiation criterion is therefore volume conservation plus hydrostatics,
+/// not a transcribed correlation: fill = inventory / capacity >= 1 means the
+/// dip has filled to its spill point and any further liquid arrival must
+/// leave over the crest as a slug. `head` is the hydrostatic lift rhoL g
+/// depth a slug must overcome, depth being the dip bottom below the spill
+/// level. minDepth filters out dips shallower than a chosen vertical drop.
+struct TwoFluidTerrain
+{
+    double minDepth = 0; // m, smallest dip depth (spill level - bottom) reported
+    /// D6 increment 2: kinematic velocity (m/s) of a captured terrain slug.
+    /// 0 (default) keeps increment 1's read-only pooling map; > 0 enables the
+    /// sealed capture / travel / discharge cycle (terrainSlugStep).
+    double slugVelocity = 0;
+    /// G2: gas-cap feedback on the travel velocity. With dynamicUs the lump
+    /// no longer crawls at the constant slugVelocity: the gas pocket behind
+    /// it pushes at a DECLARED cap pressure that relaxes towards the EOS
+    /// pressure of the cell at the slug rear with time constant gasCapTime,
+    /// and the travel velocity is the energy-balance ejection value
+    ///   u_s = sqrt(2 max(p_cap - p_front, 0) / rhoL)
+    /// where p_front is the downstream cell's EOS pressure plus the
+    /// hydrostatic head rhoL g (z(front) - z(dip)) the front must still lift
+    /// the column over the terrain ahead. The slug therefore accelerates on
+    /// a high cap, decelerates climbing the rise (p_front grows with the
+    /// elevation) and the cycle period becomes terrain-dependent -- the
+    /// qualitative signature of severe slugging. Requires the EOS (gasR).
+    /// maxSlugVelocity (optional) clamps the ejection value; the declared
+    /// slugVelocity keeps its gate role (0 = no cycle at all).
+    bool dynamicUs = false;
+    double gasCapTime = 0;       // s, cap-pressure relaxation time (> 0)
+    double maxSlugVelocity = 0;  // m/s optional clamp (0 = none)
+};
+
+struct TwoFluidTerrainDip
+{
+    double position = 0;    // m along the chain, arc of the dip face
+    double depth = 0;       // m, spill level minus dip bottom (vertical)
+    double basinLength = 0; // m, arc length of the basin (crest to crest)
+    double inventory = 0;   // liquid per m2 of bore in the basin, sum alpha dx
+    double capacity = 0;    // m, basin arc submerged below the spill level
+    double fill = 0;        // inventory / capacity (>= 1 = spill point reached)
+    double head = 0;        // Pa, rhoL g depth: the hydrostatic lift of a slug
+    bool slugReady = false; // fill >= 1
+    int dipFace = 0;        // face index of the dip (cell starting at the dip)
+    int basinStart = 0;     // first basin cell (upstream crest, else 0)
+    int basinEnd = 0;       // one past the last basin cell (downstream crest, else n)
+};
+
+/// D6 increment 2: a captured terrain slug, a lumped liquid volume (per m2 of
+/// bore) that travels downstream at the declared kinematic velocity. On
+/// capture the basin is drawn down to its spill capacity and the excess becomes
+/// this lump; on reaching the outlet the lump is discharged into the downstream
+/// reach's available holdup capacity (1 - alpha) dx, so alpha stays in [0, 1]
+/// and the sealed total liquid sum(alpha dx) + sum(active volume) is conserved
+/// exactly. This is a reduced kinematic cycle (constant travel velocity, no
+/// shedding, no gas-pressure feedback): volume conservation + kinematics, not a
+/// transcribed correlation.
+struct TwoFluidTerrainSlug
+{
+    double front = 0;        // m along the chain, arc of the slug front
+    double volume = 0;       // liquid per m2 of bore carried by the lump
+    bool active = false;     // a lump is in flight
+    double capturedFrom = 0; // basin inventory at the capture instant (diagnostic)
+    double velocity = 0;     // m/s, current travel velocity (dynamicUs; the
+                             // constant slugVelocity when undeclared)
+    double capPressure = 0;  // Pa, gas-cap pressure behind the lump
+                             // (dynamicUs; 0 when undeclared)
+    double calcFront = 0;    // m, the front POSITION the reported velocity was
+                             // computed AT (dynamicUs; 0 = the branch has not
+                             // run this step, e.g. the capture frame). The
+                             // reported "front" is the post-travel value, so
+                             // independent checkers re-derive the ejection
+                             // relation from this one to land on the same
+                             // cell / elevation the kernel sampled.
+};
+
+/// Gas-hydrate kinetics (see the class documentation above). The equilibrium
+/// curve ln(p[Pa]) = curveA + curveB / T_eq is the first-order Clausius
+/// form of the dissociation line; the defaults anchor roughly on methane
+/// hydrate (T_eq ~ 295 K at 3 MPa). gasContent is the stoichiometric gas
+/// mass per m3 of hydrate (CH4 x 5.75 H2O ~ 122 kg/m3) and latentHeat the
+/// formation heat release per m3 (~ 4.2e8 J/m3).
+struct TwoFluidHydrate
+{
+    double curveA = 35.2;            // ln(p[Pa]) = curveA + curveB / T_eq
+    double curveB = -5684.0;         // K (negative: p up -> T_eq up)
+    double growthRate = 0.01;        // 1/(s K), first order in free water
+    double dissociationRate = 0.01;  // 1/(s K), first order in h
+    double gasContent = 122.0;       // kg gas consumed per m3 hydrate
+    double latentHeat = 4.2e8;       // J released per m3 hydrate formed
+    double initial = 0;              // initial hydrate fraction of the slurry
+};
+
+/// Wax precipitation / dissolution (5.96, D2 increment 1). A single
+/// precipitating wax component obeys the ideal-solution van't Hoff solid-liquid
+/// equilibrium x_sat(T) = exp[-(dHf/R)(1/T - 1/Tf)]. The declared mole fraction
+/// z is the wax content of the liquid; supersaturation z > x_sat(T) drives
+/// first-order precipitation at growthRate, undersaturation drives dissolution
+/// at dissolutionRate. The precipitated (solid) wax volume fraction rides the
+/// liquid as a deposited fraction; dissolution returns it to the liquid. The
+/// latent heat of fusion is released into the section energy equation.
+///
+/// This increment is LOCAL: the deposited wax is wall-bound and is NOT
+/// convected with the liquid, and the dissolved wax is a per-cell store rather
+/// than a transported component. Wax transport, deposition changing the bore,
+/// asphaltenes and scale are named boundaries of later increments.
+struct TwoFluidWax
+{
+    double meltingTemperature = 323.75; // K, pure-wax Tf (n-C24H50: NIST)
+    double fusionEnthalpy = 54890;      // J/mol, dHf (n-C24H50: NIST/Domalski)
+    double waxFraction = 0;             // z, wax mole fraction of the liquid
+    double growthRate = 0;              // 1/s, precipitation rate at full drive
+    double dissolutionRate = 0;         // 1/s, dissolution rate at full drive
+    double latentHeat = 0;              // J/m3 of wax precipitated (release)
+    double initial = 0;                 // initial deposited wax volume fraction
+    // 5.98 (D2 increment 3): thin-layer hydraulic feedback. feedback=no keeps
+    // the bore and wall roughness exactly as declared (bit-for-bit old path).
+    // feedback=yes replaces the wall-shear diameter per cell by
+    //   d_eff = D sqrt(1 - w)      (deposit occupies fraction w of the bore
+    //                              area; D sqrt(1-w) is the exact remaining
+    //                              circular diameter)
+    // and exposes the deposit's own roughness to the wall law. area(), the
+    // transport face areas and the thermal area stay at D: the thin-layer
+    // approximation keeps area change second order while the wall shear (and
+    // the yield threshold) feel the deposit at first order.
+    bool feedback = false;
+    double depositRoughness = 0;        // m, absolute roughness of the exposed
+                                        // deposit (relative = rough/d_eff)
+    // Coutinho activity-coefficient solubility (regular solution /
+    // Scatchard-Hildebrand, cf::pvt::coutinhoWaxSaturationMoleFraction).
+    // activity=no keeps the ideal van't Hoff saturation bit for bit.
+    // activity=yes replaces x_sat by x_sat / gamma_wax with
+    //   ln gamma_wax = vWax (deltaWax - deltaOil)^2 / (R T) >= 0,
+    // so the equilibrium solubility drops AT OR BELOW the ideal value and
+    // more wax precipitates at the same T. All three parameters are SI:
+    // deltaWax / deltaOil in Pa^0.5 (a declared 16.3 MPa^0.5 enters as
+    // 1.63e4), vWax in m3/mol. With activity=yes all three are mandatory
+    // and strictly positive (the parser refuses the incomplete set).
+    bool activity = false;
+    double deltaWax = 0;                // Pa^0.5, wax Hildebrand parameter
+    double deltaOil = 0;                // Pa^0.5, oil Hildebrand parameter
+    double vWax = 0;                    // m3/mol, wax liquid molar volume
+};
+
+/// 5.99 (D2 increment 4): asphaltene deposition driven by the DECLARED
+/// asphaltene-onset pressure AOP. The onset pressure is an experimental
+/// quantity of the declared fluid system (measured, e.g. by NIR / HPM) - the
+/// kernel does not carry an AOP correlation, exactly as it does not carry a
+/// kij or parachor table. Where the local cell-centre hydraulic pressure
+/// p (nodePressure profile) sits below the onset, the equilibrium deposit is
+/// the declared maximum fraction z_a (onsetWidth > 0 softens the step into a
+/// linear ramp over (pAOP - p)/onsetWidth); above it the asphaltene is fully
+/// soluble. First-order relaxation dw/dt = -k(w - w_eq) with implicit Euler,
+/// identical structure to waxStep. The deposit is wall-bound LOCAL: it is
+/// not convected and does not mix at junctions (transport is future work).
+/// No latent heat: the energy equation is untouched.
+struct TwoFluidAsphaltene
+{
+    double onsetPressure = 0;      // Pa, declared AOP of the fluid system
+    double onsetWidth = 0;         // Pa, 0 = sharp onset step
+    double asphalteneFraction = 0; // z_a, depositable volume fraction
+    double growthRate = 0;         // 1/s, deposition rate below onset
+    double dissolutionRate = 0;    // 1/s, redissolution rate above onset
+    double initial = 0;            // initial deposited volume fraction
+};
+
+/// 5.99 (D2 increment 4): CaCO3 scale deposition driven by the saturation
+/// ratio Omega = IAP / Ksp of the declared brine chemistry. The ion
+/// activities [Ca2+] and [CO3 2-] and the solubility product are DECLARED
+/// case inputs; the default Ksp cites calcite at 25 C, log Ksp = -8.480
+/// (+/- 0.020) (Plummer & Busenberg 1982, USGS; the same -8.48 appears in
+/// the geochemistry literature at large). SI = log10(Omega) is the standard
+/// saturation index. Omega > 1 is supersaturated (scale deposits), Omega < 1
+/// undersaturated (dissolution). The deposited fraction relaxes toward
+///   s_eq = z_s * clamp(Omega - 1, 0, 1)
+/// - a declared linear-yield model over Omega in [1, 2], since the deposit
+/// fraction is a pipeline-geometry quantity, not a thermodynamic one; only
+/// the DRIVE (Omega vs 1) is the verified physics. Same implicit-Euler
+/// relaxation as waxStep, wall-bound local, no latent heat.
+struct TwoFluidScale
+{
+    double calciumActivity = 0;    // declared a(Ca2+), mol/L scale
+    double carbonateActivity = 0;  // declared a(CO3 2-), mol/L scale
+    double solubilityProduct = 3.311e-9; // calcite 25 C: 10^-8.48
+    double scaleFraction = 0;      // z_s, depositable volume fraction
+    double growthRate = 0;         // 1/s, precipitation rate at full drive
+    double dissolutionRate = 0;    // 1/s, dissolution rate
+    double initial = 0;            // initial deposited volume fraction
+};
+
+/// Film-droplet split of the liquid (annular flow, transport level only:
+/// the closure, momentum and mixture properties stay untouched - the
+/// droplet fraction rides the gas but does not feed back yet). E_eq is the
+/// equilibrium entrained fraction the per-cell droplet fraction relaxes
+/// towards: a linear ramp of the closure gas velocity between vCrit (no
+/// entrainment below) and vCrit + vRef (full entrainment above), relaxed at
+/// the exchange time constant relaxTime.
+struct TwoFluidEntrainment
+{
+    double vCrit = 0;      // m/s, gas velocity where entrainment starts
+    double vRef = 1;       // m/s, ramp width to full entrainment
+    double relaxTime = 0;  // s, film <-> droplet exchange time constant
+    double initial = 0;    // initial droplet fraction of the liquid
+};
+
+/// Emulsion mixing viscosity of the liquid (see the class documentation):
+/// the water cut the transport already carries decides how far the declared
+/// oil viscosity muL is priced up. model 0 = no law (the wall keeps its
+/// Newtonian muL verbatim), 1 = brinkman, 2 = richardson. muWater is the
+/// dispersed water's own viscosity (only richardson reads it; it is still
+/// required so the declaration says what the emulsion is made of).
+struct TwoFluidEmulsion
+{
+    int model = 0;        // 0 = off, 1 = brinkman, 2 = richardson
+    double muWater = 0;   // Pa s, dispersed-phase viscosity (> 0 when on)
+};
+
+/// G10: 1D sand / cuttings transport, a DECLARED reduced model in the
+/// spirit of the wax/scale deposits (not a discrete-particle or bed-
+/// geometry solver). The liquid carries a suspended sand volume fraction
+/// S (transported on the liquid flux with the water-cut upwind rule, inlet
+/// composition sandFraction) and the wall holds a static bed fraction B
+/// (fraction of the cell's total volume, never transported). Per step the
+/// two exchange by a one-sided switch on the mixture velocity:
+///   vM < criticalVelocity: settling,  S_new = S / (1 + dt vt/(D/2)),
+///                          dB = alpha (S - S_new)
+///   vM >= criticalVelocity: erosion,  B_new = B / (1 + dt erodeRate
+///                          (vM/uCrit - 1)),  dS = (B - B_new)/alpha
+/// (implicit Euler on both sides, so S and B stay non-negative and the
+/// cell's total sand volume S alpha + B changes only by transport). With
+/// feedback the bed joins the deposit total that shrinks the effective
+/// bore (5.98/5.99 thin-layer law: dEff = D sqrt(1 - deposits - B)).
+struct TwoFluidSand
+{
+    double terminalVelocity = 0; // m/s, settling velocity vt (> 0)
+    double criticalVelocity = 0; // m/s, deposition/erosion switch uCrit (> 0)
+    double erodeRate = 0;        // 1/s, erosion rate coefficient (>= 0)
+    double initial = 0;          // initial suspended fraction of the liquid
+    double bedInitial = 0;       // initial bed fraction of the cell volume
+    bool feedback = false;       // bed shrinks the effective bore
+};
+
+/// Thermodynamic hydrate inhibition (Hammerschmidt-style linear depression):
+/// T_eq_eff = T_eq(p) - kDepression * c, with c the transported inhibitor
+/// mass fraction of the liquid. kDepression is a DECLARED coefficient (K per
+/// unit mass fraction) - the kernel carries no inhibitor chemistry table.
+struct TwoFluidInhibitor
+{
+    double kDepression = 0; // K per unit mass fraction, > 0 when on
+    double initial = 0;     // initial inhibitor fraction of the liquid
+};
+
+/// O4 (5.163): rigorous inhibitor phase equilibrium. The kinetics read the
+/// equilibrium line at the water activity aW = 1/(1 + activityK w) of the
+/// transported inhibitor instead of the Hammerschmidt offset:
+///   T_eq(p, w) = curveB / (ln p + ln aW - curveA).
+/// w is the inhibitor fraction on the declared basis (of the liquid mass
+/// when basis liquid, of the free water when basis water). activityK is a
+/// DECLARED coefficient (dimensionless activity constant) - the kernel
+/// carries no inhibitor chemistry table.
+struct TwoFluidInhibitorEquilibrium
+{
+    double activityK = 0;    // activity constant in aW = 1/(1+K w), > 0
+    bool basisWater = false; // false: w = c; true: w = c / water cut
+};
+
+/// 5.187 (F-class): the transient flow-assurance risk report, the transient
+/// counterpart of the steady `riskReport{}` (5.159 / P22). Three channels,
+/// all READ-ONLY:
+///
+///  * EROSION -- the API RP 14E velocity limit Ve = C / sqrt(rho_m), C in the
+///    published field-unit convention (ft/s at lb/ft3), priced at every
+///    section's own mixture density and read at the worst vm/Ve.
+///  * HYDRATE -- the declared Clausius-Clapeyron dissociation temperature
+///    (Tref, pRef, dH; the same three numbers 5.127 / 5.159 use) against the
+///    section's own temperature, worst subcooling and its K band. This is the
+///    NON-BLOCKING hydrate reading: hydrate fraction h is a transported
+///    thermodynamic field that enters no hydraulic term (see the class doc:
+///    d_eff stays the wax/asphaltene/scale thin-layer law, the liquid
+///    viscosity stays the emulsion law, the bore and the holdup stay as
+///    declared). Formation that DOES move the hydraulics is the kinetic
+///    `hydrate{}` block, whose only charges are the gas mass sink and the
+///    latent heat, never a flow-area or viscosity penalty.
+///  * CORROSION -- the declared CO2/H2S mole fractions at the highest section
+///    pressure against the declared Pa bands, sour at 0.5 psia H2S partial.
+///
+/// Grammar (one optional pipe-level block):
+///   riskReport
+///   {
+///       erosionC 100;
+///       hydrate { Tref 288.15; pRef 3.0e6; dH 60000; }   // optional
+///       corrosion { co2 0.05; h2s 0.001;                   // optional
+///                   co2Low 1.0e4; co2High 1.0e5; }
+///   }
+/// The hydrate and corrosion channels need the gas EOS (they price a
+/// pressure); a case declaring them without `gasR` is refused loudly. No
+/// section of this block is read back by any equation.
+struct TwoFluidRiskConfig
+{
+    bool declared = false;
+    double erosionC = 100.0;      // API RP 14E C factor (> 0)
+    bool hydrateOn = false;       // the three hydrate keys, all or none
+    double hydrateTref = 0;       // K
+    double hydratePRef = 0;       // Pa
+    double hydrateDH = 0;         // J/mol
+    double hydrateLowK = 3.0;     // K bands: NONE < low, LOW < medium, else HIGH
+    double hydrateMediumK = 8.0;
+    bool corrosionOn = false;     // co2 / h2s declared
+    double co2Fraction = 0;       // mole fraction [0,1]
+    double h2sFraction = 0;
+    double co2LowPa = 1e4;        // CO2 partial-pressure bands (Pa)
+    double co2HighPa = 1e5;
+};
+
+struct TwoFluidRiskReadout
+{
+    bool declared = false;
+    std::string pipeName;
+    // erosion
+    int erosionSeg = -1;
+    double erosionVm = 0;         // m/s
+    double erosionRhoM = 0;       // kg/m3 at the worst section
+    double erosionVelim = 0;      // m/s, API RP 14E Ve
+    double erosionRatio = 0;      // vm / Ve
+    int erosionOverCount = 0;     // sections over the limit
+    // hydrate (non-blocking reading)
+    bool hydrateOn = false;
+    int hydrateSeg = -1;
+    double hydrateP = 0;          // Pa at the worst (largest subcooling) section
+    double hydrateT = 0;          // K
+    double hydrateTeq = 0;        // K
+    double hydrateSubcool = 0;    // K, Teq - T (negative = no risk)
+    int hydrateGrade = 0;         // 0 NONE, 1 LOW, 2 MEDIUM, 3 HIGH
+    // corrosion
+    bool corrosionOn = false;
+    double co2Partial = 0;        // Pa at the highest section pressure
+    double h2sPartial = 0;
+    int co2Band = 0;              // 0 LOW, 1 MEDIUM, 2 HIGH
+    bool sour = false;
+};
+
+/// 5.227 (F-class): hydrate BLOCKAGE - the opt-in counterpart of the 5.186
+/// NON-blocking reading. While the transported fraction h stays out of the
+/// thin-layer diameter law, a declared `blockage{}` charges it two ways:
+///
+///  * DEPOSITION LAYER: hydrate builds a wall layer of thickness delta (m)
+///    per section, grown by the declared deposition rate and stripped by the
+///    declared erosion rate. The balance is the same implicit-Euler relaxation
+///    the wax/scale steps use,
+///        d delta_i / dt = depositionRate * h_i - erosionRate * delta_i
+///    (equilibrium delta_eq = depositionRate * h / erosionRate), and the bore
+///    loses the layer on both walls: d_eff = d_deposit - 2 * delta.
+///  * PARTICLE BRIDGING: where the local fraction reaches the packing limit
+///    (h_i >= packingFraction) the section bridges - the line plugs: the
+///    mixture velocity is held at exactly 0 for every step the bridge stands
+///    (the plug latch is re-read from the final field of every step, so it
+///    releases when dissociation drops h back below the limit).
+///
+/// Grammar (one optional pipe-level block; needs hydrate{}):
+///   blockage
+///   {
+///       packingFraction 0.6;     // (0,1], bridging limit on h
+///       depositionRate 2.0e-5;   // m/s, radial layer growth (>= 0)
+///       erosionRate 1.0e-4;      // 1/s, layer stripping (>= 0)
+///   }
+/// Undeclared, nothing runs: the passive twin is byte-identical to the 5.186
+/// non-blocking arm.
+struct TwoFluidBlockage
+{
+    double packingFraction = 0.6; // bridging limit on the local fraction
+    double depositionRate = 0;    // m/s, layer growth per unit hydrate drive
+    double erosionRate = 0;       // 1/s, layer removal per unit thickness
+};
+
+/// 5.228 (F-class): erosion / corrosion HYDRAULIC feedback - the opt-in
+/// counterpart of the 5.187 read-only risk report. The report only prices
+/// the risk; a declared `hydraulicFeedback{}` lets the risk move the bore:
+///
+///  * EROSION: where the frame's own |vm| exceeds the API RP 14E limit
+///    Ve = 0.3048 * erosionC / sqrt(rho_m / 16.0184634) (the same law and
+///    field-unit convention as riskReport), the wall wears: the section's
+///    effective bore GROWS by erosionRate * dt (m/s of radial... declared
+///    as a bore-diameter rate, m/s, applied explicitly every step).
+///  * CORROSION: while the sour line holds - the declared H2S mole fraction
+///    at the highest section EOS pressure is >= 3447 Pa (0.5 psia) - the
+///    wall thins and the bore grows by corrosionRate * dt on every section.
+///
+/// The wear is an explicit accumulation (exactly erosionRate * dt per step
+/// while the channel is active), so the checker re-derives it frame by
+/// frame from the reported state. The enlarged d_eff feeds the SAME wall
+/// law the wax/sand thin-layer feedback uses (a wider bore loses less
+/// friction - the opposite sign of a deposit).
+///
+/// Grammar (one optional pipe-level block):
+///   hydraulicFeedback
+///   {
+///       erosionC 100;            // API RP 14E C factor (> 0)
+///       erosionRate 1.0e-5;      // m/s of bore growth above Ve (>= 0)
+///       h2s 0.002;               // sour-gas mole fraction [0,1]
+///       corrosionRate 5.0e-6;    // m/s of bore growth while sour (>= 0)
+///   }
+/// corrosionRate > 0 prices a pressure: the gas EOS (fluid gasR) is needed.
+/// Undeclared, nothing runs: the passive twin is byte-identical to the 5.187
+/// read-only arm.
+struct TwoFluidHydraulicFeedback
+{
+    double erosionC = 100;        // API RP 14E C factor (> 0)
+    double erosionRate = 0;       // m/s, bore growth above the limit
+    double h2sFraction = 0;       // H2S mole fraction of the gas [0,1]
+    double corrosionRate = 0;     // m/s, bore growth while sour
+};
+
+/// 5.230 (F-class): time-varying ambient temperature. The thermal{} wall is
+/// either a constant or a fixed geothermal profile; a declared
+/// `ambientSchedule{}` makes the ambient level move with time:
+///     times[] and ambientT[] (equal length, times strictly ascending)
+/// define a piecewise-linear ambient temperature, held (clamped) outside the
+/// declared window. With wallModel constant the schedule IS the wall
+/// temperature; with wallModel geothermal it replaces the surface
+/// temperature and the gradient still adds the per-section depth offset.
+/// The value is evaluated at the step's END time (the implicit-Euler source
+/// point), and the frame reports it as the per-cell wallT column.
+/// Grammar (one optional pipe-level block; needs thermal{}):
+///   ambientSchedule
+///   {
+///       times    ( 0 3600 7200 );   // s, strictly ascending
+///       ambientT ( 280 290 285 );   // K, one per time
+///   }
+/// Undeclared, wallTemperature(i) is the old expression verbatim.
+struct TwoFluidAmbientSchedule
+{
+    std::vector<double> times;    // s, strictly ascending
+    std::vector<double> ambientT; // K, same length
+};
+
+/// 5.272 (F-class): hydrate KINETICS DEPOSITION - the subcooling-driven
+/// counterpart of the 5.227 fraction-driven blockage layer. The wall layer is
+/// grown by the deposition kinetics themselves, not by the transported
+/// fraction: the first-order saturating growth law
+///     d delta_i / dt = growthRate * max(T_eq(p_i) - T_i, 0)
+///                      * (1 - delta_i / deltaMax)
+/// is advanced with its EXACT exponential solution
+///     delta_n = deltaMax - (deltaMax - delta_{n-1})
+///               * exp(-growthRate * dTsub_n * dt / deltaMax)
+/// so for a constant subcooling the layer obeys the closed form
+///     delta(t) = deltaMax * (1 - exp(-growthRate * dTsub * t / deltaMax))
+/// (the analytical deposition-growth curve of Kim et al.-type kinetic
+/// deposition models). The equilibrium line is the one the hydrate kinetics
+/// read (declared curve, inhibitor-depressed when inhibitor{} is on). The
+/// layer charges the bore linearly, d_eff = d_deposit - 2 * delta, the same
+/// channel as the 5.227 blockage layer.
+/// Grammar (one optional pipe-level block; needs hydrate{} and the gas EOS):
+///   hydrateDeposit
+///   {
+///       growthRate 2.0e-6;   // m/s of layer per K of subcooling (>= 0)
+///       deltaMax 0.01;       // m, saturation thickness (> 0)
+///   }
+/// Undeclared, nothing runs: the passive twin is byte-identical.
+struct TwoFluidHydrateDeposit
+{
+    double growthRate = 0; // m/(s K), subcooling-driven layer growth
+    double deltaMax = 0;   // m, saturation layer thickness (> 0)
+};
+
+/// 5.273 (F-class): wax BULK-PRECIPITATION (BP) DEPOSITION PROFILE. The 5.96
+/// wax{} step precipitates locally out of the dissolved store; a declared
+/// `waxDeposit{}` turns the same thermodynamic drive into a WALL layer whose
+/// equilibrium is a profile along the line: where the section sits colder
+/// below the wax appearance temperature, more of the saturable thickness is
+/// claimed,
+///     drive_i = clamp((Tf - T_i)/(Tf - Tref), 0, 1)
+///     delta_eq,i = deltaMax * drive_i
+/// and the layer relaxes to it by the wax/scale implicit-Euler idiom,
+///     delta_n = (delta_{n-1} + dt * growthRate * delta_eq,n)/(1 + dt*growthRate).
+/// In a cooling line (T decreasing along the flow) the equilibrium drive is
+/// monotonic, so the deposition PROFILE is monotonic too - the checker
+/// witnesses it frame by frame. With no wax source - Tf at or below every
+/// section temperature - the drive is exactly 0, the layer never moves and
+/// the run is the passive twin.
+/// Grammar (one optional pipe-level block; needs thermal{}):
+///   waxDeposit
+///   {
+///       meltingTemperature 320;  // K, wax appearance temperature Tf
+///       referenceTemperature 300; // K, full-drive temperature (< Tf)
+///       growthRate 1.0e-4;        // 1/s, relaxation to the profile
+///       deltaMax 0.005;           // m, saturable thickness
+///   }
+struct TwoFluidWaxDeposit
+{
+    double meltingTemperature = 0;   // K, Tf (> referenceTemperature)
+    double referenceTemperature = 0; // K, full-drive temperature
+    double growthRate = 0;           // 1/s (>= 0)
+    double deltaMax = 0;             // m (> 0)
+};
+
+/// 5.274 (F-class): asphaltene AFT TITRATION DEPOSITION. The asphaltene
+/// filtration/flocculation titration (AFT) protocol injects n-alkane titrant
+/// into the oil and reads the deposited fraction against the cumulative
+/// titrant volume: flat below the onset, a LINEAR RAMP between the onset and
+/// the completion volume, saturated above - the standard two-knee titration
+/// curve. A declared `asphalteneTitration{}` runs the protocol on the clock:
+///     V(t) = titrantRate * t
+///     w(t) = depositFraction
+///            * clamp((V - onsetVolume)/(completionVolume - onsetVolume), 0, 1)
+/// Both knees are closed forms: the deposition starts exactly at
+/// t = onsetVolume/titrantRate and completes at
+/// t = completionVolume/titrantRate. Pure READOUT (the report line
+/// `titration V w`): the titration prices a lab curve, it does not move the
+/// bore - the pressure-driven 5.99 asphaltene{} deposit owns that channel.
+/// Grammar (one optional pipe-level block):
+///   asphalteneTitration
+///   {
+///       titrantRate 0.02;        // 1/s, cumulative volume fraction rate
+///       onsetVolume 0.2;         // knee 1 (>= 0)
+///       completionVolume 0.6;    // knee 2 (> onsetVolume)
+///       depositFraction 0.05;    // z_a, plateau [0,1]
+///   }
+struct TwoFluidAsphalteneTitration
+{
+    double titrantRate = 0;        // 1/s (>= 0)
+    double onsetVolume = 0;        // cumulative titrant volume fraction
+    double completionVolume = 0;   // cumulative titrant volume fraction
+    double depositFraction = 0;    // plateau deposit fraction [0,1]
+};
+
+/// 5.275 (F-class): scale DEPOSITION PROFILE - the spatial counterpart of
+/// the uniform 5.99 scale{} relaxation. The brine chemistry is the declared
+/// 5.99 one (calcium/carbonate activities, Ksp), but the solubility product
+/// rides the section's own hydraulic pressure (the cell-centre average of
+/// the node profile, the 5.99 asphaltene precedent) through the
+/// Oddo-Tomson-type declared exponential
+///     Ksp_i = Ksp * exp(pressureCoefficient * (p_i - referencePressure))
+/// so the saturation ratio Omega_i = IAP / Ksp_i - and with it the
+/// equilibrium layer thickness
+///     delta_eq,i = deltaMax * clamp(Omega_i - 1, 0, 1)
+/// - is a PROFILE along the line (the friction drop raises the drive
+/// downstream). The layer relaxes by the same implicit-Euler idiom; the
+/// layer charges the bore linearly (d_eff = d_deposit - 2 * delta). At
+/// thermodynamic equilibrium - IAP == Ksp with a flat coefficient - every
+/// Omega_i is exactly 1, the net deposition is exactly 0 and the run is the
+/// passive twin.
+/// Grammar (one optional pipe-level block; needs scale{}):
+///   scaleDeposit
+///   {
+///       growthRate 1.0e-4;          // 1/s (>= 0)
+///       deltaMax 0.004;             // m (> 0)
+///       pressureCoefficient 0;      // 1/Pa, Ksp(p) exponent (default 0)
+///       referencePressure 5.0e6;    // Pa (> 0 when the coefficient is on)
+///   }
+struct TwoFluidScaleDeposit
+{
+    double growthRate = 0;           // 1/s relaxation to the profile
+    double deltaMax = 0;             // m, saturable thickness (> 0)
+    double pressureCoefficient = 0;  // 1/Pa, declared Ksp(p) slope
+    double referencePressure = 0;    // Pa, Ksp reference pressure
+};
+
+/// 5.276 (F-class): sand TRANSPORT CRITERION. The 5.158/G10 sand{} takes the
+/// deposition/erosion switch velocity as DECLARED; a declared
+/// `sandTransport{}` computes it from the particle-fluid force balance, the
+/// closed-form critical velocity for incipient suspension of a grain,
+///     v_crit,i = sqrt(4 g d_p (rho_s - rho_m,i) / (3 C_D rho_m,i))
+/// priced at the section's own mixture density. Below the threshold the
+/// suspended fraction settles out of the flow into the bed by the implicit
+/// -Euler decay S_new = S/(1 + dt settlingRate) (exactly the closed form
+/// S_n = S_0 (1 + dt settlingRate)^{-n}); at or above it the criterion says
+/// "fully transported" and the local exchange is silent. The suspended and
+/// bed fractions are cell-volume fractions, so S_i + B_i is conserved
+/// exactly per cell. Opt-in and standalone: declaring it alongside sand{}
+/// (which owns the same two fields with a declared switch) is refused.
+/// Grammar (one optional pipe-level block):
+///   sandTransport
+///   {
+///       grainDiameter 2.0e-4;    // m, d_p (> 0)
+///       particleDensity 2650;    // kg/m3, rho_s (> mixture density)
+///       dragCoefficient 0.44;    // C_D (> 0)
+///       settlingRate 1.0e-3;     // 1/s (>= 0)
+///       suspendedFraction 0.02;  // initial S, cell-volume fraction [0,1)
+///   }
+struct TwoFluidSandTransport
+{
+    double grainDiameter = 0;    // m
+    double particleDensity = 0;  // kg/m3
+    double dragCoefficient = 0;  // dimensionless
+    double settlingRate = 0;     // 1/s
+    double suspendedFraction = 0;// initial suspended fraction of the cell
+};
+
+/// 5.277 (F-class): slug STATISTICS on a SYNTHETIC PERIODIC train. The
+/// emergent slug readers (5.160 slug{}, 5.161 slugTracking{}) measure the
+/// field; a declared `slugStats{}` validates the statistics machinery
+/// against a synthetic periodic slug train: fronts are born at the inlet on
+/// the clock (every `period` seconds) and travel at the declared constant
+/// `velocity`. The probe at arc position `probe` counts every front that
+/// passes it; the measured statistics are the closed forms
+///     frequency = velocity / (velocity * period) = 1 / period
+///     wavelength = velocity * period
+///     measured period = (t_last - t_first)/(count - 1) == period
+/// The kernel detects the passages on its own accumulated clock, so the
+/// checker re-derives the count frame by frame from the declared dt/period/
+/// velocity/probe alone (no field read) and ties every reported statistic to
+/// its analytical value at 1e-12. Pure readout: the synthetic train moves no
+/// field. Grammar (one optional pipe-level block):
+///   slugStats
+///   {
+///       period 10;      // s, generation period (> 0)
+///       velocity 2.0;   // m/s, front velocity (> 0)
+///       probe 100;      // m, probe arc position, 0 <= probe <= length
+///   }
+struct TwoFluidSlugStats
+{
+    double period = 0;   // s (> 0)
+    double velocity = 0; // m/s (> 0)
+    double probe = 0;    // m, [0, length]
+};
+
+struct TwoFluidSlugStatsReadout
+{
+    int count = 0;        // fronts passed the probe so far
+    double firstT = 0;    // s, first passage time (0 before the first)
+    double lastT = 0;     // s, most recent passage time
+    double period = 0;    // s, measured (0 while count < 2)
+    double length = 0;    // m, velocity * measured period (0 while count < 2)
+    double frequency = 0; // 1/s, 1/measured period (0 while count < 2)
+};
+
+/// 5.278 (F-class): sand PRODUCTION RATE - the 1D productivity face of the
+/// gaps list's Sand Production Rate (the 3D DPM grain line tracks
+/// particles; here the reservoir hands sand to the wellbore through a
+/// declared drawdown law). The release is priced per cell on the section's
+/// OWN hydraulic pressure (the cell-centre average of the node profile, the
+/// 5.275 scaleDeposit precedent):
+///     drawdown_i = max(0, p_res - p_i - dp_crit)
+///     m''_i      = Js * drawdown_i          [kg/(s m), per unit arc]
+///     rate       = sum_i m''_i * dx_i       [kg/s, the pipe total]
+///     cum_n      = cum_{n-1} + rate_n * dt  [kg, explicit Euler, so the
+///                  checker re-derives it frame by frame]
+/// Pure READOUT (the report line `sandprod t rate maxSeg cum p...`, the
+/// 5.187 risk idiom): no momentum, holdup or sand field consumes the
+/// released mass - the report prices the inflow, it does not charge it, so
+/// the undeclared twin is byte-identical. maxSeg is the section of largest
+/// m''; a TIE goes to the LOWEST index (the kernel's strict-greater scan).
+/// The block coexists with sand{} and sandTransport{} by design: this face
+/// owns no suspended/bed field, those own no pressure profile - the three
+/// sand declarations are independent.
+/// Grammar (one optional pipe-level block):
+///   sandProduction
+///   {
+///       reservoirPressure 6.0e6;   // Pa, p_res (> 0)
+///       drawdownCritical 0.2e6;    // Pa, dp_crit (>= 0)
+///       productivity 1.0e-8;       // kg/(s Pa m), Js (> 0)
+///   }
+struct TwoFluidSandProduction
+{
+    double reservoirPressure = 0; // Pa, the far-field reservoir pressure
+    double drawdownCritical = 0;  // Pa, drawdown threshold before sand flows
+    double productivity = 0;      // kg/(s Pa m), specific rate per unit arc
+};
+
+struct TwoFluidCase
+{
+    TwoFluidFluid fluid;
+    std::vector<TwoFluidGeo> pipes; // serial chain in flow order
+    TwoFluidClosure closure;
+    TwoFluidBoundary inlet;
+    TwoFluidBoundary outlet;
+    double alpha0 = 0;    // uniform initial liquid fraction
+    double water0 = 0;    // uniform initial water cut of the liquid
+    // 5.77: a pressure-driven pipe may start already moving, so the
+    // moving -> held crossing is observable without a time-varying
+    // boundary. 0 (the default) is "start from rest", exactly as before.
+    double vm0 = 0;       // initial mixture velocity, m/s
+    std::vector<TwoFluidFill> fills; // sub-range overrides of alpha0
+    bool thermalOn = false;      // energy equation solved (thermal{} present)
+    double temperature0 = 300;   // K, uniform initial temperature
+    TwoFluidThermal thermal;
+    bool formationOn = false;    // radial formation grid solved (formation{})
+    TwoFluidFormation formation;
+    bool hydrateOn = false;      // hydrate kinetics solved (hydrate{} present)
+    TwoFluidHydrate hydrate;
+    bool waxOn = false;          // wax precipitation solved (wax{} present)
+    TwoFluidWax wax;
+    bool asphalteneOn = false;   // asphaltene onset solved (asphaltene{})
+    TwoFluidAsphaltene asphaltene;
+    bool scaleOn = false;        // CaCO3 scale solved (scale{} present)
+    TwoFluidScale scale;
+    bool entrainmentOn = false;  // film-droplet split solved (entrainment{}
+                                 // present)
+    TwoFluidEntrainment entrainment;
+    bool emulsionOn = false;     // emulsion mixing viscosity declared
+                                 // (emulsion{} present)
+    TwoFluidEmulsion emulsion;
+    bool inhibitorOn = false;    // thermodynamic hydrate inhibition declared
+                                 // (inhibitor{} present; needs hydrate{})
+    TwoFluidInhibitor inhibitor;
+    bool inhibitorEquilibriumOn = false; // rigorous activity root declared
+                                         // (inhibitorEquilibrium{} present;
+                                         // needs inhibitor{} and hydrate{})
+    TwoFluidInhibitorEquilibrium inhibitorEquilibrium;
+    bool sandOn = false;         // sand/cuttings transport declared (sand{})
+    TwoFluidSand sand;
+    // G1: transient composition tracking + per-cell PR flash diagnostics
+    // (composition{} present). The loader validated the feed: names are
+    // known components, 2 <= N <= 8, z >= 0, sum within 1e-8 of 1
+    // (auto-normalised to exactly 1).
+    bool compositionOn = false;
+    std::vector<std::string> compositionNames; // declared component order
+    std::vector<double> compositionZ0;         // feed mole fractions z
+    bool slugOn = false;         // slug-body statistics solved (slug{} present)
+    TwoFluidSlug slug;
+    bool slugTrackingOn = false; // Lagrangian slug tracking solved
+                                 // (slugTracking{} present)
+    TwoFluidSlugTracking slugTracking;
+    bool terrainOn = false;      // low-point pooling map solved (terrain{} present)
+    TwoFluidTerrain terrain;
+    bool purgeWaveOn = false;    // distributed purge wave solved
+                                 // (purgeWave{} present)
+    TwoFluidPurgeWave purgeWave;
+    bool piggingOn = false;      // E6 (5.176): reduced pig tracking solved                                 // (pigging{} present); the undeclared path
+                                 // is byte-identical
+    TwoFluidPigging pigging;
+    bool acousticsOn = false;    // E7c (5.183): linear along-the-line
+                                 // pressure-wave acoustics solved
+                                 // (acoustics{} present and enabled); the
+                                 // undeclared path is byte-identical
+    TwoFluidAcoustics acoustics;
+    // 5.187 (F-class): the transient risk report (erosion / non-blocking
+    // hydrate / corrosion). Pure readout: no equation reads it, so a declared
+    // report is hydraulically inert (the twin regressions witness that).
+    bool riskOn = false;
+    TwoFluidRiskConfig risk;
+    // 5.227 (F-class): hydrate blockage (deposition layer + particle bridging).
+    // Opt-in: undeclared, the 5.186 non-blocking path is byte-identical.
+    bool blockageOn = false;
+    TwoFluidBlockage blockage;
+    // 5.228 (F-class): erosion / corrosion hydraulic feedback on the bore.
+    // Opt-in: undeclared, the 5.187 read-only path is byte-identical.
+    bool hydraulicFeedbackOn = false;
+    TwoFluidHydraulicFeedback hydraulicFeedback;
+    // 5.230 (F-class): time-varying ambient temperature for the wall.
+    // Opt-in: undeclared, the constant/geothermal wall is byte-identical.
+    bool ambientScheduleOn = false;
+    TwoFluidAmbientSchedule ambientSchedule;
+    // 5.229 (H1b): six-equation distributed phase momentum. Opt-in:
+    // undeclared, the lumped mixture-momentum row is byte-identical.
+    bool sixEquationOn = false;
+    TwoFluidSixEquation sixEquation;
+    // 5.272-5.277 (F-class): the flow-assurance capability family. Each one
+    // is opt-in: undeclared, the passive twin is byte-identical.
+    bool hydrateDepositOn = false;   // hydrateDeposit{} (5.272)
+    TwoFluidHydrateDeposit hydrateDeposit;
+    bool waxDepositOn = false;       // waxDeposit{} (5.273)
+    TwoFluidWaxDeposit waxDeposit;
+    bool asphalteneTitrationOn = false; // asphalteneTitration{} (5.274)
+    TwoFluidAsphalteneTitration asphalteneTitration;
+    bool scaleDepositOn = false;     // scaleDeposit{} (5.275)
+    TwoFluidScaleDeposit scaleDeposit;
+    bool sandTransportOn = false;    // sandTransport{} (5.276)
+    TwoFluidSandTransport sandTransport;
+    bool slugStatsOn = false;        // slugStats{} (5.277)
+    TwoFluidSlugStats slugStats;
+    bool sandProductionOn = false;   // sandProduction{} (5.278)
+    TwoFluidSandProduction sandProduction;
+    bool networkMode = false;    // branch-network member: the junction end
+                                 // boundary is owned by the TwoFluidNetwork
+                                 // (mutated every step), so the constructor
+                                 // skips the serial boundary-combination
+                                 // checks
+};
+
+/// One junction of a branch network: the named pipe ends it joins, each
+/// "pipeName.inlet" or "pipeName.outlet".
+struct TwoFluidJunctionSpec
+{
+    std::string name;
+    std::vector<std::string> ends;
+};
+
+/// Branch-network case: several TwoFluidPipe objects sharing junction
+/// nodes. The per-pipe physics (fluid/closure/initial/thermal/hydrate) is
+/// shared; geometry and the non-junction boundary of each pipe are per
+/// pipe. Every pipe joins one or two junctions (a two-junction pipe is a
+/// span between nodes and carries no boundary of its own); the per-step
+/// hydraulics solve as one global Newton over the whole network.
+struct TwoFluidNetworkCase
+{
+    TwoFluidCase perPipe; // networkMode = true; pipes/inlet/outlet unused
+    std::vector<TwoFluidGeo> pipes;
+    std::vector<TwoFluidJunctionSpec> junctions;
+    std::map<std::string, TwoFluidBoundary> boundaries; // "pipe.inlet"
+};
+
+class TwoFluidPipe
+{
+public:
+    explicit TwoFluidPipe(const TwoFluidCase& c);
+
+    /// One time step: implicit-Euler momentum for the mixture velocity
+    /// (frozen holdup), the slip update, then explicit Godunov transport of
+    /// alpha and the water cut. Fatals when dt violates the CFL condition.
+    void step(double dt);
+
+    double time() const { return t_; }
+    int sections() const { return n_; }
+    /// Per-cell arc step, m (one entry per section along the chain).
+    std::vector<double> cellSizes() const { return dxs_; }
+
+    /// Signed mixture (total volume-flux) velocity, m/s.
+    double mixtureVelocity() const { return vM_; }
+    /// 5.77 (A5 increment 3): 1 when the static wall held this pipe at
+    /// rest on the step just taken (its momentum row was replaced by
+    /// u = 0), 0 when the moving wall law was solved. Only pressure-driven
+    /// pipes can hold: a rate boundary imposes its velocity, a sealed pipe
+    /// is static by construction. At t = 0 no step has been taken, so the
+    /// flag reads 0 (the constructor state) even for a held case.
+    bool staticHold() const { return held_; }
+    /// p(inlet) - p(outlet) from the momentum balance, Pa.
+    double pressureDrop() const;
+    /// Node pressures at the cell faces, Pa (size sections + 1). Gauge
+    /// relative to the outlet for rate-driven and sealed cases.
+    std::vector<double> nodePressure() const;
+
+    std::vector<double> cellAlpha() const { return alpha_; }
+    std::vector<double> cellWater() const;  // water cut of the liquid
+    std::vector<double> cellVsl() const;    // superficial liquid velocity
+    std::vector<double> cellVsg() const;    // superficial gas velocity
+    /// Slip velocity vG - vL per section, m/s; zeros unless the dynamic
+    /// closure is on (the algebraic closures carry no slip state).
+    std::vector<double> cellSlip() const { return slip_; }
+    /// Thermodynamic section pressure from the gas EOS (p = rhoG gasR T),
+    /// Pa; zeros unless the EOS is on. This is the transported density's
+    /// pressure, not the hydraulic loss profile (see nodePressure()).
+    std::vector<double> cellPressure() const;
+    std::vector<double> cellTemperature() const { return T_; }
+    /// This step's face liquid volume flux F and face gas volume flux G
+    /// (the transport step's own face values, n_+1 entries each; the
+    /// model's identity F + G = vM closes exactly on every face). Empty
+    /// before the first transport step. The report layer emits them so an
+    /// independent checker can assert the identity from the report alone.
+    std::vector<double> faceLiquidFlux() const { return liquidFaceFlux_; }
+    std::vector<double> faceGasVolumeFlux() const { return gasFaceFlux_; }
+    /// Hydrate volume fraction of the liquid+hydrate slurry per section;
+    /// zeros unless the hydrate{} block is present.
+    std::vector<double> cellHydrate() const { return hydrate_; }
+    /// 5.187 (F-class): the TRANSIENT flow-assurance risk readout of this pipe,
+    /// priced from the state the last step left. Three read-only channels,
+    /// exactly the steady P22 report's laws (5.159) applied to a transient
+    /// frame:
+    ///   * erosion -- API RP 14E Ve = C / sqrt(rho_m) in its published field
+    ///     convention, at the section of worst vm/Ve, plus the count of
+    ///     sections over the limit;
+    ///   * hydrate -- the declared Clausius-Clapeyron dissociation line
+    ///     priced at each section's own EOS pressure and temperature, worst
+    ///     subcooling Teq - T and its band (this is the NON-BLOCKING hydrate
+    ///     reading: it enters no hydraulic term);
+    ///   * corrosion -- the declared CO2/H2S mole fractions at the highest
+    ///     section pressure, against the declared Pa bands; sour at the
+    ///     published 0.5 psia = 3447 Pa H2S partial-pressure line.
+    /// Every number is a report: no term of the momentum, holdup, mass or
+    /// energy rows reads it, so a declared report is hydraulically inert.
+    TwoFluidRiskReadout riskReadout() const;
+    /// Deposited (solid) wax volume fraction of the liquid per section;
+    /// zeros unless the wax{} block is present. The dissolved wax is a
+    /// per-cell store, so the checker reads the equilibrium saturation from
+    /// the reported section temperature, not from a transported field.
+    std::vector<double> cellWax() const { return wax_; }
+    /// Equilibrium wax saturation mole fraction x_sat the last waxStep
+    /// priced per section (Coutinho activity arm when declared, ideal
+    /// van't Hoff otherwise); zeros until the first step. Report-only
+    /// column, printed only under wax{ activity yes; }.
+    std::vector<double> cellWaxSaturation() const { return waxSat_; }
+    /// Effective wall-shear diameter per section (5.98). Equals the declared
+    /// bore everywhere unless wax{ feedback yes; } is declared, in which case
+    /// d_eff = D sqrt(1 - w).
+    std::vector<double> cellEffectiveDiameter() const { return dEff_; }
+    /// 5.227: hydrate deposition layer thickness per section, m (blockage on);
+    /// zeros unless the blockage{} block is present. The bore reads
+    /// d_eff = d_deposit - 2 * delta.
+    std::vector<double> cellBlockageThickness() const { return blockage_; }
+    /// 5.227: 1 while a bridging plug (h >= packingFraction somewhere) holds
+    /// the mixture velocity at zero (blockage on).
+    bool blocked() const { return blocked_; }
+    /// 5.230: the wall temperature the last thermal step actually saw, per
+    /// section, K (ambientSchedule on); zeros unless the block is declared.
+    std::vector<double> cellWallTemperature() const { return wallTUsed_; }
+    /// 5.272: hydrate kinetics deposition layer thickness per section, m
+    /// (hydrateDeposit on); zeros unless the block is declared. The bore
+    /// reads d_eff = d_deposit - 2 * delta (the 5.227 channel).
+    std::vector<double> cellHydrateDeposit() const { return hydDep_; }
+    /// 5.272: the subcooling the deposition kinetics see per section, K
+    /// (hydrateDeposit on); empty unless the block is declared. It is the
+    /// same inhibited equilibrium line the hydrate{} step reads.
+    std::vector<double> cellKineticSubcooling() const
+    {
+        if (!cfg_.hydrateDepositOn) return {};
+        const std::vector<double> p = cellPressure();
+        std::vector<double> t(n_);
+        for (int i = 0; i < n_; ++i)
+            t[i] = equilibriumTemperatureInhibited(p[i], i)
+                 - sectionTemperature(i);
+        return t;
+    }
+    /// 5.273: wax BP deposition layer thickness per section, m (waxDeposit
+    /// on); zeros unless the block is declared.
+    std::vector<double> cellWaxDeposit() const { return waxDep_; }
+    /// 5.273: the clamped temperature drive the deposition step used per
+    /// section (waxDeposit on); empty unless the block is declared.
+    std::vector<double> cellWaxDepositDrive() const
+    {
+        return cfg_.waxDepositOn ? waxDrv_ : std::vector<double>();
+    }
+    /// 5.273: the section temperature the deposition step priced the drive
+    /// at, K (waxDeposit on); empty unless the block is declared.
+    std::vector<double> cellWaxDepositTemperature() const
+    {
+        return cfg_.waxDepositOn ? waxT_ : std::vector<double>();
+    }
+    /// 5.274: the AFT titration readout - the cumulative titrant volume
+    /// fraction and the deposited fraction on the declared curve (empty
+    /// pair unless asphalteneTitration{} is declared).
+    std::vector<double> titrationReadout() const
+    {
+        if (!cfg_.asphalteneTitrationOn) return {};
+        return {titrV_, titrW_};
+    }
+    /// 5.275: scale deposition layer thickness per section, m (scaleDeposit
+    /// on); zeros unless the block is declared.
+    std::vector<double> cellScaleDeposit() const { return scaleDep_; }
+    /// 5.275: the saturation ratio Omega_i = IAP / Ksp(p_i) the deposition
+    /// profile used per section (scaleDeposit on); empty unless declared.
+    std::vector<double> cellScaleOmega() const
+    {
+        return cfg_.scaleDepositOn ? scaleOm_ : std::vector<double>();
+    }
+    /// 5.275: the section hydraulic pressure the deposition step priced Ksp
+    /// at, Pa (scaleDeposit on); empty unless the block is declared.
+    std::vector<double> cellScalePressure() const
+    {
+        return cfg_.scaleDepositOn ? scaleP_ : std::vector<double>();
+    }
+    /// 5.276: the incipient-suspension critical velocity per section, m/s
+    /// (sandTransport on); empty unless the block is declared.
+    std::vector<double> cellSandCriticalVelocity() const
+    {
+        if (!cfg_.sandTransportOn) return {};
+        std::vector<double> v(n_);
+        for (int i = 0; i < n_; ++i) v[i] = sandTransportVelocity(i);
+        return v;
+    }
+    /// 5.276: suspended sand fraction of the cell volume per section
+    /// (sandTransport on); zeros unless the block is declared.
+    std::vector<double> cellSandSuspended() const { return stSand_; }
+    /// 5.276: static bed fraction of the cell volume per section
+    /// (sandTransport on); zeros unless the block is declared.
+    std::vector<double> cellSandBed() const { return stBed_; }
+    /// 5.278: the sand production readout of the frame just taken - the
+    /// pipe-total release rate (kg/s), the cumulative released mass (kg)
+    /// and the section of largest release per unit arc (ties: the lowest
+    /// index); zeros while sandProduction{} is undeclared.
+    double sandProductionRate() const
+    {
+        return cfg_.sandProductionOn ? spRate_ : 0.0;
+    }
+    double sandProductionCum() const
+    {
+        return cfg_.sandProductionOn ? spCum_ : 0.0;
+    }
+    int sandProductionMaxSeg() const
+    {
+        return cfg_.sandProductionOn ? spMaxSeg_ : 0;
+    }
+    /// 5.278: the cell-centre hydraulic pressure the production step priced
+    /// the drawdown at, Pa (sandProduction on); empty unless declared.
+    std::vector<double> cellSandProductionPressure() const
+    {
+        return cfg_.sandProductionOn ? spP_ : std::vector<double>();
+    }
+    /// 5.277: the synthetic periodic slug train statistics (empty readout
+    /// unless slugStats{} is declared).
+    TwoFluidSlugStatsReadout slugStatsReadout() const
+    {
+        TwoFluidSlugStatsReadout r;
+        if (!cfg_.slugStatsOn) return r;
+        r.count = slugStatCount_;
+        r.firstT = slugStatFirst_;
+        r.lastT = slugStatLast_;
+        if (slugStatCount_ >= 2)
+        {
+            r.period = (r.lastT - r.firstT) / (slugStatCount_ - 1);
+            r.length = cfg_.slugStats.velocity * r.period;
+            r.frequency = 1.0 / r.period;
+        }
+        return r;
+    }
+    /// Deposited asphaltene volume fraction per section (5.99); zeros unless
+    /// the asphaltene{} block is present. Wall-bound local field.
+    std::vector<double> cellAsphaltene() const { return asph_; }
+    /// Deposited CaCO3 scale volume fraction per section (5.99); zeros unless
+    /// the scale{} block is present. Wall-bound local field.
+    std::vector<double> cellScale() const { return scale_; }
+    /// Droplet fraction of the liquid per section (entrainment on);
+    /// zeros unless the entrainment{} block is present.
+    std::vector<double> cellEntrained() const { return entrained_; }
+    /// Inhibitor mass fraction of the liquid per section (inhibitor on);
+    /// zeros unless the inhibitor{} block is present.
+    std::vector<double> cellInhibitor() const { return inhibitor_; }
+    /// O4 (5.163): rigorous inhibited equilibrium temperature
+    /// T_eq(p_i, w_i) per section; EMPTY unless inhibitorEquilibrium{} is
+    /// declared (the undeclared path reports no columns at all).
+    std::vector<double> cellEquilibriumTemperature() const
+    {
+        std::vector<double> t;
+        if (!cfg_.inhibitorEquilibriumOn) return t;
+        const std::vector<double> p = cellPressure();
+        t.resize(n_);
+        for (int i = 0; i < n_; ++i)
+            t[i] = rigorousEquilibriumTemperature(p[i], i);
+        return t;
+    }
+    /// Subcooling dT_sub = T_eq - T_i the kinetics see per section
+    /// (5.163); empty unless inhibitorEquilibrium{} is declared.
+    std::vector<double> cellSubcooling() const
+    {
+        std::vector<double> t = cellEquilibriumTemperature();
+        if (t.empty()) return t;
+        for (int i = 0; i < n_; ++i) t[i] -= sectionTemperature(i);
+        return t;
+    }
+    /// Suspended sand volume fraction of the liquid per section (sand on);
+    /// zeros unless the sand{} block is present.
+    std::vector<double> cellSand() const { return sandFrac_; }
+    /// Static bed fraction of the cell's total volume per section (sand
+    /// on); zeros unless the sand{} block is present.
+    std::vector<double> cellBed() const { return bed_; }
+    /// Cumulative suspended-sand volume (m3/m3 summed over cells and steps)
+    /// that the transport step routed into the bed because alpha*S exceeded
+    /// the bath. Zero when the clamp never fires; the report prints it only
+    /// when it is non-zero, so a silently parameterised case cannot grow one.
+    double sandClampToBed() const { return sandClampToBed_; }
+    double endSand(bool atInlet) const
+    {
+        return cfg_.sandOn ? (atInlet ? sandFrac_[0] : sandFrac_[n_ - 1])
+                           : 0.0;
+    }
+    /// G1: true when a composition{} feed was declared (the liquid carries
+    /// a transported mole-fraction vector and every cell is PR-flashed).
+    bool compositionOn() const { return cfg_.compositionOn; }
+    int compositionCount() const
+    {
+        return static_cast<int>(cfg_.compositionNames.size());
+    }
+    const std::vector<std::string>& compositionNames() const
+    {
+        return cfg_.compositionNames;
+    }
+    /// Mole fraction of component k (declared order) per section; empty
+    /// unless composition{} is declared. k = N - 1 is the closed fraction
+    /// 1 - sum of the transported ones.
+    std::vector<double> cellComposition(int k) const;
+    /// PR flash vapour fraction (mole basis) per section - the per-cell
+    /// flash DIAGNOSTIC of the transported composition at the cell's own
+    /// (T, p); empty unless composition{} is declared. It feeds the report
+    /// only: the momentum, holdup and density fields never read it.
+    std::vector<double> cellVaporFraction() const
+    {
+        return cfg_.compositionOn ? compBeta_ : std::vector<double>();
+    }
+    /// PR liquid / vapour phase mass densities (kg/m3) of the same flash;
+    /// empty unless composition{} is declared.
+    std::vector<double> cellFlashLiquidDensity() const
+    {
+        return cfg_.compositionOn ? compRhoL_ : std::vector<double>();
+    }
+    std::vector<double> cellFlashGasDensity() const
+    {
+        return cfg_.compositionOn ? compRhoG_ : std::vector<double>();
+    }
+    /// Component k of the state at an end (junction mixing); k = N - 1 is
+    /// the closed fraction.
+    double endComposition(int k, bool atInlet) const
+    {
+        if (!cfg_.compositionOn)
+            return 0.0;
+        const int i = atInlet ? 0 : n_ - 1;
+        if (k < static_cast<int>(compZ_.size()))
+            return compZ_[k][i];
+        double s = 0.0;
+        for (const std::vector<double>& zc : compZ_)
+            s += zc[i];
+        return 1.0 - s;
+    }
+    /// Effective Newtonian liquid viscosity per section (emulsion on): the
+    /// mixing law on the transported water cut; zeros unless emulsion{} is
+    /// declared.
+    std::vector<double> cellLiquidViscosity() const
+    {
+        if (!cfg_.emulsionOn) return std::vector<double>();
+        std::vector<double> mu(n_);
+        for (int i = 0; i < n_; ++i) mu[i] = liquidViscosityAt(i);
+        return mu;
+    }
+    /// Slug bodies in the current holdup field: maximal runs of sections
+    /// with alpha >= alphaThreshold and length >= minLength, in flow
+    /// order (empty unless the slug{} block is present). See TwoFluidSlug.
+    std::vector<TwoFluidSlugBody> slugBodies() const;
+    /// O2 (5.161): the live Lagrangian slug objects in flow order (empty
+    /// unless the slugTracking{} block is present). See
+    /// TwoFluidSlugTracking.
+    const std::vector<TwoFluidSlugTrack>& slugTracks() const
+    {
+        return slugTracks_;
+    }
+    /// E7b (5.182): the SLUG/FILM cell partition (1 = the cell centre lies
+    /// inside a live tracked slug span, 0 = film), all-zero unless
+    /// slugTracking{} is present AND zoning was declared. See
+    /// TwoFluidSlugTracking.zoning.
+    std::vector<int> cellZones() const;
+    /// O3 (5.162): the live purge wave state (phase, front, cap, head,
+    /// cycle count, purged volume); zeroed unless purgeWave{} is declared.
+    /// See the TwoFluidPurgeWave documentation.
+    const TwoFluidPurgeState& purgeState() const { return purgeState_; }
+    /// O3 (5.162): the TRIGGER/COMPLETE event journal (empty unless the
+    /// purgeWave{} block is declared and enabled).
+    const std::vector<TwoFluidPurgeEvent>& purgeEvents() const
+    {
+        return purgeJournal_;
+    }
+    /// E6 (5.176): the live pig state (position, velocity, piled front,
+    /// released volume); zeroed/unlaunched unless pigging{} is declared.
+    /// See TwoFluidPigging for the model boundary and discrete law.
+    const TwoFluidPigState& pigState() const { return pigState_; }
+    /// E6 (5.176): the ARRIVE event journal (empty unless pigging{} is
+    /// declared and the pig reached its end arc).
+    const std::vector<TwoFluidPigEvent>& pigEvents() const
+    {
+        return pigJournal_;
+    }
+    /// E7c (5.183): the linear acoustic pressure perturbation p'(t, x_i)
+    /// per section, Pa (empty unless acoustics{} is declared and enabled).
+    /// A REPORT-only linear perturbation field: it never enters the
+    /// momentum, holdup or EOS density fields, so the reported EOS `p`
+    /// column keeps meaning p = rhoG gasR T exactly. See the class
+    /// documentation for the model boundary.
+    std::vector<double> cellAcousticPressure() const
+    {
+        return cfg_.acousticsOn ? pA_ : std::vector<double>();
+    }
+    /// E7c (5.183): the face-staggered acoustic velocity u'(t, face_j),
+    /// m/s, one entry per face (size sections + 1; face 0 = inlet end,
+    /// face sections = outlet end; empty unless acoustics{} is declared
+    /// and enabled). The velocity the pressure rows were advanced with.
+    std::vector<double> faceAcousticVelocity() const
+    {
+        return cfg_.acousticsOn ? uA_ : std::vector<double>();
+    }
+    /// 5.229 (H1b): the per-cell gas phase velocity uG (m/s), the six-equation
+    /// momentum row's own state (empty unless sixEquation{} is declared and
+    /// enabled). The closure slip `s` column keeps its meaning; these are the
+    /// DISTRIBUTED phase velocities behind it.
+    std::vector<double> cellGasVelocity() const
+    {
+        return cfg_.sixEquationOn ? uG_ : std::vector<double>();
+    }
+    /// 5.229 (H1b): the per-cell liquid phase velocity uL (m/s) (empty unless
+    /// sixEquation{} is declared and enabled).
+    std::vector<double> cellLiquidVelocity() const
+    {
+        return cfg_.sixEquationOn ? uL_ : std::vector<double>();
+    }
+    /// Slug tracking events (GEN/MERGE/OUT) in occurrence order, so the
+    /// app can report every event even between two sampled frames.
+    const std::vector<TwoFluidSlugTrackEvent>& slugTrackEvents() const
+    {
+        return slugTrackJournal_;
+    }
+    /// Low-point pooling map of the chain's elevation profile: each dip's
+    /// basin inventory, geometric spill capacity and fill fraction, with the
+    /// spill-fill initiation verdict (empty unless the terrain{} block is
+    /// present). See TwoFluidTerrain.
+    std::vector<TwoFluidTerrainDip> terrainDips() const;
+    /// D6 increment 2: the captured terrain slug lumps, one per dip in flow
+    /// order (empty unless terrain{ slugVelocity > 0 } is declared). See
+    /// TwoFluidTerrainSlug.
+    std::vector<TwoFluidTerrainSlug> terrainSlugs() const;
+    /// Number of slug discharges into the downstream reach so far (the cycle
+    /// count witnessed by the checker); zero unless slug dynamics is on.
+    int terrainDeposits() const { return terrainDeposits_; }
+    /// Wall heat the sections absorb this step, W (positive = into the fluid);
+    /// zero unless thermal is on.
+    double wallHeatRate() const { return wallHeatRate_; }
+    /// Enthalpy the inflow boundaries inject, W (transport + sources only).
+    double inletHeatRate() const { return inletHeatRate_; }
+    /// Radial formation node temperatures for section i (M+1 nodes, inner =
+    /// bore wall, outer = far field); empty unless formation{} is present.
+    std::vector<double> formationProfile(int i) const;
+    /// Heat the formation rejects to the far field this step, W (positive =
+    /// out of the formation); zero unless formation is on.
+    double formationHeatRate() const { return formHeatRate_; }
+    /// Heat the formation absorbs from the fluid this step, W (positive =
+    /// into the formation); zero unless formation is on.
+    double formationIntakeRate() const { return formIntakeRate_; }
+    /// Rate of heat stored in the formation this step, W (= intake - far
+    /// field rejection, exactly); zero unless formation is on.
+    double formationStorageRate() const { return formStorageRate_; }
+    /// Line-source rise of the far-field temperature this step, K (identically
+    /// zero unless formation{ semiInfinite yes; } is declared).
+    double formationFarRise() const { return formFarRise_; }
+
+    // ---- junction support (used by TwoFluidNetwork) ----
+
+    /// Bore area, m2.
+    double area() const { return M_PI * diameter_ * diameter_ / 4.0; }
+    /// Impose the mixture velocity for the next step (the network's
+    /// coupled junction Newton owns the momentum equation of junction
+    /// branches; the flag is consumed by the next step()).
+    void setExternalMomentum(double vM)
+    {
+        externalMomentum_ = true;
+        vM_ = vM;
+    }
+    /// Overwrite one end's boundary. The network rewrites the junction
+    /// end every step: a fixed-pressure ghost at the mixed state for
+    /// branches feeding the junction, or the imposed junction split
+    /// (phaseRates with the mixed composition) for branches it supplies.
+    void setInletBoundary(const TwoFluidBoundary& b) { cfg_.inlet = b; }
+    void setOutletBoundary(const TwoFluidBoundary& b) { cfg_.outlet = b; }
+    /// Fixed-pressure-style momentum residual at trial velocity u with
+    /// the caller's signed driving difference folded in:
+    ///   inertia (u - uOld)/dt - slipInertia + fr(u) + grav - dpDrive
+    /// on the frozen holdup. The junction Newton assembles one row per
+    /// pressure-driven branch from this.
+    double momentumResidual(double dt, double u, double dpDrive) const;
+    /// Natural magnitude of that residual (Newton tolerance anchor):
+    /// inertia (|uOld| + 1)/dt + |grav| + 1.
+    double momentumScale(double dt) const;
+
+    // ---- distributed static wall (5.77 / A5 increment 3) ----
+
+    /// The drop the yielded wall can hold without moving, Pa:
+    ///   sum_i (4 dx_i / d) alpha_i tau_0.
+    /// Only the liquid share of each cell's wall yields, so a gas cell
+    /// contributes nothing and a non-uniform holdup field weights each
+    /// section by its own arc length. At uniform alpha this is exactly the
+    /// single-phase 4 tau_0 L / d of 5.49 scaled by alpha. Geometry and
+    /// holdup only -- the threshold knows neither n nor K.
+    double yieldThresholdPa() const;
+    /// Static gravity head sum_i rho_m,i g sinT_i dx_i, Pa. The drive the
+    /// static wall has to resist is dpDrive - this, the same quantity the
+    /// momentum residual moves.
+    double gravityHeadPa() const;
+    /// Latch the held set ONCE at the start of a step (5.49): the decision
+    /// reads the old velocity and the drive offered THEN, not the node
+    /// pressures the same solve is moving. dpDrive = p(inlet) - p(outlet).
+    void latchStaticHold(double dpDrive);
+    /// A moving column under a sub-threshold drive has NO root on its own
+    /// branch: friction is bounded below by the threshold there, so once
+    /// the old velocity is small enough even u -> 0 cannot balance the
+    /// drive. It parks at u = 0 for this step; the next step's latch
+    /// (old velocity now zero) owns it from there. This is 5.49's
+    /// `crossing` stated on the RESIDUAL, because the yielded wall law is
+    /// not a function at u = 0 and a Newton differencing through zero
+    /// would straddle the threshold jump (5.49's own frictionSlope note).
+    bool yieldCrossing(double dt, double u, double dpDrive) const;
+    /// Rate-driven and sealed pipes never hold: clear the flag so a pipe
+    /// whose boundary is rewritten by a network cannot inherit a stale
+    /// latch.
+    void clearStaticHold() { held_ = false; }
+    /// State at the given end (atInlet = face 0, else face n): the
+    /// boundary-cell holdup/water/hydrate/temperature/gas density the
+    /// junction mixing draws from, and the pipe's own phase volume
+    /// fluxes there (feeding branches deliver these to the junction).
+    double endAlpha(bool atInlet) const
+    {
+        return atInlet ? alpha_[0] : alpha_[n_ - 1];
+    }
+    double endWater(bool atInlet) const
+    {
+        return atInlet ? water_[0] : water_[n_ - 1];
+    }
+    double endHydrate(bool atInlet) const
+    {
+        return cfg_.hydrateOn ? (atInlet ? hydrate_[0] : hydrate_[n_ - 1])
+                              : 0.0;
+    }
+    double endWax(bool atInlet) const
+    {
+        return cfg_.waxOn ? (atInlet ? wax_[0] : wax_[n_ - 1]) : 0.0;
+    }
+    double endEntrained(bool atInlet) const
+    {
+        return cfg_.entrainmentOn
+                   ? (atInlet ? entrained_[0] : entrained_[n_ - 1])
+                   : 0.0;
+    }
+    double endInhibitor(bool atInlet) const
+    {
+        return cfg_.inhibitorOn
+                   ? (atInlet ? inhibitor_[0] : inhibitor_[n_ - 1])
+                   : 0.0;
+    }
+    double endTemperature(bool atInlet) const
+    {
+        return cfg_.thermalOn ? (atInlet ? T_[0] : T_[n_ - 1])
+                              : cfg_.temperature0;
+    }
+    double endGasDensity(bool atInlet) const
+    {
+        return atInlet ? cellGasDensity(0) : cellGasDensity(n_ - 1);
+    }
+    double endLiquidFlux(bool atInlet) const
+    {
+        return liquidFlux(atInlet ? alpha_[0] : alpha_[n_ - 1], 0.0);
+    }
+    double endGasVolumeFlux(bool atInlet) const
+    {
+        return gasVolumeFlux(atInlet ? alpha_[0] : alpha_[n_ - 1], 0.0);
+    }
+    /// The pipe's phase volume fluxes at an arbitrary holdup with its own
+    /// (signed) mixture velocity - the junction split a supplied branch
+    /// receives: F(aJ), G(aJ) with F + G = vM for every closure, so the
+    /// volume balance survives the split exactly.
+    double liquidFluxAt(double alpha) const { return liquidFlux(alpha, 0.0); }
+    double gasVolumeFluxAt(double alpha) const
+    {
+        return gasVolumeFlux(alpha, 0.0);
+    }
+
+private:
+    void momentumSolve(double dt);
+    void slipStep(double dt);
+    /// 5.229 (H1b): the distributed per-cell two-phase momentum rows that
+    /// replace the lumped mixture row + slip relaxation when sixEquation{}
+    /// is on; vM_ is then the arc-weighted mass-weighted mixture velocity.
+    void sixEquationMomentumSolve(double dt);
+    double mixtureVelocityFromPhases() const;
+    void transportStep(double dt);
+    void terrainSlugStep(double dt);
+    /// O2 (5.161): advance/generate/merge/retire the Lagrangian slug
+    /// objects over the transport's final field (see TwoFluidSlugTracking).
+    void slugTrackStep(double dt);
+    /// O3 (5.162): relax the gas-cap state, trigger / propagate / complete
+    /// the distributed purge wave over the riser window (see
+    /// TwoFluidPurgeWave). Writes the holdup field behind the front.
+    void purgeWaveStep(double dt);
+    /// E6 (5.176): advance the Lagrangian pig over the step's final field:
+    /// pile the swept liquid ahead, slow on a growing front, release at the
+    /// end arc. Reads alpha_ only; the field is untouched.
+    void piggingStep(double dt);
+    /// E7c (5.183): advance the linear acoustic state one step (u rows
+    /// first on the current p, then the p rows on the NEW u - the
+    /// symplectic pairing; forward Euler on both rows would be
+    /// unstable). Reads the fields only; no write-back to the mean
+    /// state. Fatals when a_max dt / dx_min exceeds the declared cfl.
+    void acousticsStep(double dt);
+    /// Maximal runs of sections with alpha >= alphaThreshold and length >=
+    /// minLength, in flow order: the scan slugBodies() reports and the
+    /// slug tracking generates from.
+    std::vector<TwoFluidSlugBody> slugRuns(double alphaThreshold,
+                                           double minLength) const;
+    void entrainmentStep(double dt);
+    void hydrateStep(double dt);
+    void sandStep(double dt);
+    /// G1 composition flash step: per-cell PR tpFlash of the transported
+    /// (T_i, p_i, z_i) feed into the diagnostic beta/rhoL/rhoG fields -
+    /// reads the fields, never writes them
+    void compositionStep(double dt);
+    void waxStep(double dt);
+    void asphalteneStep(double dt);
+    void scaleStep(double dt);
+    /// 5.98/5.99: refresh dEff_ from the TOTAL deposit (wax + asphaltene +
+    /// scale) under the thin-layer identity d_eff = D sqrt(1 - w_total).
+    /// With feedback off or nothing deposited this keeps d_eff = D.
+    /// 5.227: with blockage{} declared the hydrate layer step runs here (it
+    /// needs the step's dt for the implicit balance) and the layer is charged
+    /// linearly: d_eff = d_deposit - 2 * delta.
+    void refreshDepositDiameter(double dt);
+    /// 5.227: advance the hydrate deposition layer (implicit Euler on
+    /// d delta/dt = depositionRate*h - erosionRate*delta) and re-read the
+    /// bridging plug latch from the final hydrate field; a fresh bridge
+    /// zeroes the mixture velocity on the spot.
+    void hydrateBlockageStep(double dt);
+    /// 5.228: erosion / corrosion bore growth: wear_i += dt * (erosionRate
+    /// above the section's own Ve + corrosionRate while the sour line
+    /// holds), applied on top of the deposit diameter.
+    void erosionCorrosionFeedbackStep(double dt);
+    /// 5.272: hydrate kinetics deposition - the exact exponential saturating
+    /// growth driven by the subcooling the hydrate kinetics read.
+    void hydrateDepositStep(double dt);
+    /// 5.273: wax BP deposition profile - implicit-Euler relaxation to the
+    /// temperature-driven equilibrium profile.
+    void waxDepositStep(double dt);
+    /// 5.274: asphaltene AFT titration - cumulative titrant volume on the
+    /// clock and the two-knee deposition curve readout.
+    void titrationStep(double dt);
+    /// 5.275: scale deposition profile - implicit-Euler relaxation to the
+    /// pressure-dependent-solubility equilibrium profile.
+    void scaleDepositStep(double dt);
+    /// 5.276: sand transport criterion - the closed-form incipient-suspension
+    /// velocity per section and the below-threshold settling exchange.
+    void sandTransportStep(double dt);
+    /// 5.278: sand production rate - the drawdown-driven release profile on
+    /// the section's own hydraulic pressure (pure readout + accumulation).
+    void sandProductionStep(double dt);
+    /// 5.277: synthetic periodic slug train statistics at the probe.
+    void slugStatsStep();
+    /// 5.276: the closed-form critical velocity at a section, m/s.
+    double sandTransportVelocity(int i) const;
+    /// 5.272-5.275: true when any opt-in layer (5.227 blockage, 5.228 wear,
+    /// 5.272 hydrate kinetics, 5.273 wax BP, 5.275 scale profile) owns the
+    /// wall diameter through dEff_. Undeclared, exactly the pre-5.272 set.
+    bool layerFeedbackOn() const
+    {
+        return (cfg_.waxOn && cfg_.wax.feedback)
+            || (cfg_.sandOn && cfg_.sand.feedback)
+            || cfg_.blockageOn || cfg_.hydraulicFeedbackOn
+            || cfg_.hydrateDepositOn || cfg_.waxDepositOn
+            || cfg_.scaleDepositOn;
+    }
+    void thermalStep(double dt);
+    void formationStep(double dt);
+    /// Evaluate the inlet rate schedule at the step midpoint (robust to
+    /// t_ accumulation drift) into the boundary's scalar rates (no-op
+    /// without a schedule).
+    void applySchedule(double dt);
+    double wallTemperature(int i) const;
+    /// 5.230: the wall temperature at an explicit evaluation time: without
+    /// ambientSchedule{} the time is ignored and the constant/geothermal
+    /// expression is returned verbatim (bit-identical history); with it the
+    /// piecewise-linear ambient is interpolated at t.
+    double wallTemperatureAt(int i, double t) const;
+    /// 5.230: piecewise-linear ambient temperature of the declared schedule,
+    /// clamped (held) outside the declared time window.
+    double ambientAtTime(double t) const;
+    // hydrate equilibrium temperature T_eq(p) from ln(p) = A + B / T_eq
+    double equilibriumTemperature(double p) const
+    {
+        return cfg_.hydrate.curveB / (std::log(p) - cfg_.hydrate.curveA);
+    }
+    // the same line seen by the kinetics: with inhibitorEquilibrium{} the
+    // rigorous activity root of the declared curve (5.163); with plain
+    // inhibitor{} the transported fraction depresses it by kDepression c
+    // (Hammerschmidt linear term); without, the declared curve verbatim
+    double equilibriumTemperatureInhibited(double p, int i) const
+    {
+        if (cfg_.inhibitorEquilibriumOn)
+            return rigorousEquilibriumTemperature(p, i);
+        return equilibriumTemperature(p)
+             - (cfg_.inhibitorOn ? cfg_.inhibitor.kDepression * inhibitor_[i]
+                                 : 0.0);
+    }
+    // O4 (5.163): the rigorous root ln(p aW) = curveA + curveB/T_eq with
+    // aW = 1/(1 + activityK w). w = 0 gives aW = 1 and log(1) = 0 exactly,
+    // so the declared curve is reproduced bit for bit. The basis-water
+    // ratio c/water is clamped to 1 (documented simplification: the
+    // activity model saturates once the inhibitor matches the water).
+    double rigorousEquilibriumTemperature(double p, int i) const
+    {
+        double w = cfg_.inhibitorEquilibrium.basisWater
+                       ? (water_[i] > 0 ? inhibitor_[i] / water_[i] : 0.0)
+                       : inhibitor_[i];
+        if (w > 1.0) w = 1.0;
+        const double aW
+            = 1.0 / (1.0 + cfg_.inhibitorEquilibrium.activityK * w);
+        return cfg_.hydrate.curveB
+             / (std::log(p) + std::log(aW) - cfg_.hydrate.curveA);
+    }
+    // effective Newtonian liquid viscosity at a section: the emulsion law
+    // on the transported water cut when declared, muL otherwise
+    double liquidViscosityAt(int i) const;
+    // liquid-flux function coefficients F(a) = qa a^2 + qb a + qc at the
+    // current mixture velocity (algebraic closures; the dynamic closure
+    // builds face-local coefficients from the slip state)
+    void fluxCoeffs(double& qa, double& qb, double& qc) const;
+    void gasFluxCoeffs(double& qa, double& qb, double& qc) const;
+    // cell >= 0 lets an algebraic-closure caller ask for the
+    // gravity-projected drift (closure gravitySlip) at that section;
+    // the default -1 keeps the unprojected drift (bit-identical history)
+    double liquidFlux(double alpha, double s, int cell = -1) const;
+    double gasVolumeFlux(double alpha, double s, int cell = -1) const;
+    double gasVelocity(double alpha, double s, int cell = -1) const;
+    // the algebraic drift at a section: wallis us / zuber vD, projected by
+    // the local inclination when closure gravitySlip is on
+    double driftOf(int cell) const
+    {
+        const double base = cfg_.closure.model == 0
+                                ? cfg_.closure.slipVelocity
+                                : cfg_.closure.driftVelocity;
+        return cfg_.closure.gravitySlip ? base * sinT_[cell] : base;
+    }
+    // closures with a transported slip state share the face-local flux
+    // machinery (models 2 and 3 differ only in the slip ODE)
+    bool slipClosure() const
+    {
+        return cfg_.closure.model == 2 || cfg_.closure.model == 3;
+    }
+    bool eosOn() const { return cfg_.fluid.gasR > 0; }
+    double gasDensityOf(double p, double temperature) const
+    {
+        return p / (cfg_.fluid.gasR * temperature);
+    }
+    double sectionTemperature(int i) const
+    {
+        return cfg_.thermalOn ? T_[i] : cfg_.temperature0;
+    }
+    double cellFriction(int i, double vM) const; // sgn-agnostic |dp/dx| fric
+    std::vector<double> cellPressureLosses(double vM) const; // fr + grav, Pa
+    /// E7b (5.182): the Bendiksen front velocity priced at the cell holding
+    /// the front face: v_front = C0 v_m + V_d, with V_d the declared
+    /// constant or the default drift law 0.35 sin(theta) sqrt(g D
+    /// (rhoL-rhoG)/rhoL). See TwoFluidSlugTracking for the source and the
+    /// applicability boundary.
+    double bendiksenFrontVelocity(int frontCell) const;
+    /// Momentum residual in the u -> 0 limit on the branch the column
+    /// came FROM: friction tends to the signed distributed threshold, so
+    /// this is the exact rest value of the discontinuous wall law (5.77).
+    double restResidualPa(double dt, double dpDrive) const;
+    double mixtureRhoCell(int i) const; // with the per-section gas density
+    double cellGasDensity(int i) const; // guarded: constant rhoG when sealed
+    double ghostGasDensity(const TwoFluidBoundary& b) const;
+
+    TwoFluidCase cfg_;
+    int n_ = 0;
+    double diameter_ = 0, length_ = 0; // uniform bore and total arc length
+    std::vector<double> dxs_;    // per-cell arc step
+    std::vector<double> sinT_;   // per-cell slope
+    std::vector<double> relrough_;
+    std::vector<double> centerDrop_; // vertical drop of each cell centre
+                                     // from the chain inlet
+    std::vector<double> alpha_, water_, T_;
+    std::vector<TwoFluidTerrainSlug> terrainSlugs_; // D6 inc 2: one lump per dip
+    int terrainDeposits_ = 0; // D6 inc 2: slug discharges so far (cycle count)
+    std::vector<TwoFluidSlugTrack> slugTracks_; // O2: live tracked slugs
+    std::vector<TwoFluidSlugTrackEvent> slugTrackJournal_; // O2: events
+    int slugTrackNextId_ = 0; // O2: generation counter
+    TwoFluidPurgeState purgeState_; // O3: live purge wave state
+    std::vector<TwoFluidPurgeEvent> purgeJournal_; // O3: events
+    bool purgeInit_ = false;  // O3: cap state seeded from the base EOS
+    double purgeHeadAtTrigger_ = 0; // O3: column head at the blowdown instant
+    double purgeCycleOutStart_ = 0; // O3: outVol at the cycle's trigger
+    double purgeCycleStartT_ = 0;   // O3: trigger time of the live cycle
+    double purgeLastCompleteT_ = 0; // O3: previous COMPLETE (period clock)
+    TwoFluidPigState pigState_;   // E6: live reduced pig state
+    std::vector<TwoFluidPigEvent> pigJournal_; // E6: ARRIVE events
+    std::vector<double> pA_;      // E7c: cell acoustic pressure perturbation
+                                  // (Pa); allocated only when acoustics on
+    std::vector<double> uA_;      // E7c: face acoustic velocity (m/s), one
+                                  // entry per face (n_ + 1)
+    std::vector<double> uG_;      // 5.229: cell gas phase velocity (m/s);
+                                  // allocated only when sixEquation on
+    std::vector<double> uL_;      // 5.229: cell liquid phase velocity (m/s)
+    std::vector<double> slip_;    // dynamic closure: vG - vL per section
+    std::vector<double> sDotOld_; // last step's ds/dt, the lagged slip
+                                  // inertia the mixture momentum feels
+    std::vector<double> gasMass_; // gas inventory per unit area kg/m2 =
+                                  // rhoG (1 - alpha) dx; the transported
+                                  // state when the EOS is on
+    std::vector<double> liquidFaceFlux_; // this step's face liquid volume
+                                         // flux (superficial, m/s); the
+                                         // enthalpy carrier of the thermal
+                                         // step
+    std::vector<double> gasFaceFlux_;    // this step's face gas volume flux
+    std::vector<double> hydrate_; // hydrate volume fraction of the slurry
+    std::vector<double> hydrateDelta_; // this step's hydrate volume change
+                                       // per bulk m3 (the latent-heat source
+                                       // the thermal step consumes)
+    std::vector<double> wax_;      // deposited (solid) wax volume fraction
+                                   // of the liquid per section
+    std::vector<double> waxDelta_; // this step's wax precipitation (positive)
+                                   // per bulk m3, the latent-heat source
+    std::vector<double> waxSat_;   // last x_sat per section (report column)
+    std::vector<double> asph_;     // 5.99: deposited asphaltene fraction
+    std::vector<double> scale_;    // 5.99: deposited CaCO3 scale fraction
+    std::vector<double> dEff_;     // 5.98: effective wall-shear diameter;
+                                   // D when feedback is off, D sqrt(1-w) when
+                                   // on (area()/transport still use D)
+    std::vector<double> blockage_; // 5.227: hydrate deposition layer
+                                   // thickness per section, m (blockage on);
+                                   // d_eff loses 2 * blockage_
+    bool blocked_ = false;         // 5.227: bridging plug latch (blockage on)
+    std::vector<double> wear_;     // 5.228: erosion/corrosion bore growth per
+                                   // section, m (hydraulicFeedback on)
+    std::vector<double> wallTUsed_; // 5.230: the wall temperature the last
+                                    // thermal step saw, per section K
+                                    // (ambientSchedule on)
+    std::vector<double> hydDep_;  // 5.272: hydrate kinetics deposition layer
+                                  // thickness per section, m (hydrateDeposit
+                                  // on); d_eff loses 2 * hydDep_
+    std::vector<double> waxDep_;  // 5.273: wax BP deposition layer thickness
+                                  // per section, m (waxDeposit on)
+    std::vector<double> waxDrv_;  // 5.273: the clamped drive the waxDeposit
+                                  // step actually used this frame (reported
+                                  // verbatim so the checker re-derives the
+                                  // recursion from the exact stored value)
+    std::vector<double> waxT_;    // 5.273: the section temperature the
+                                  // waxDeposit step priced the drive at (K)
+    double titrV_ = 0;            // 5.274: cumulative titrant volume fraction
+    double titrW_ = 0;            // 5.274: deposited fraction on the titration
+                                  // curve (asphalteneTitration on)
+    std::vector<double> scaleDep_; // 5.275: scale deposition layer thickness
+                                   // per section, m (scaleDeposit on)
+    std::vector<double> scaleOm_;  // 5.275: the saturation ratio the
+                                   // scaleDeposit step used this frame
+                                   // (reported verbatim)
+    std::vector<double> scaleP_;   // 5.275: the section hydraulic pressure
+                                   // the step priced Ksp at (Pa)
+    std::vector<double> stSand_;   // 5.276: suspended sand fraction of the
+                                   // cell volume (sandTransport on)
+    std::vector<double> stBed_;    // 5.276: static bed fraction of the cell
+                                   // volume (sandTransport on)
+    std::vector<double> spP_;      // 5.278: the section hydraulic pressure
+                                   // the sandProduction step priced the
+                                   // drawdown at (Pa, reported verbatim so
+                                   // the checker re-derives the law exactly)
+    double spRate_ = 0;            // 5.278: pipe-total release rate, kg/s
+    double spCum_ = 0;             // 5.278: cumulative released mass, kg
+    int spMaxSeg_ = 0;             // 5.278: section of largest m'' (tie:
+                                   // lowest index)
+    int slugStatCount_ = 0;        // 5.277: fronts passed the probe
+    double slugStatFirst_ = 0;     // 5.277: first passage time, s
+    double slugStatLast_ = 0;      // 5.277: last passage time, s
+    double slugStatNext_ = 0;      // 5.277: next arrival time on the clock, s
+    std::vector<double> entrained_; // droplet fraction of the liquid
+                                    // (entrainment on)
+    std::vector<double> inhibitor_; // inhibitor mass fraction of the liquid
+                                    // (inhibitor on)
+    std::vector<double> sandFrac_;  // G10: suspended sand fraction of the
+                                    // liquid (sand on)
+    std::vector<double> bed_;       // G10: static bed fraction of the cell
+                                    // volume (sand on)
+    // G10 fix: cumulative suspended sand volume that the transport step found
+    // over-full and routed into the bed instead of dropping. Zero on every
+    // case that never over-fills a cell, so the readout is silent unless the
+    // clamp actually fires; the inventory alpha*S + B closes either way.
+    double sandClampToBed_ = 0.0;
+    // G1: transported liquid composition + per-cell PR flash diagnostics.
+    // compZ_ holds the N - 1 independent mole fractions (content alpha*z
+    // per component, upwind-transported with the water-cut/sand rule);
+    // the last component closes by 1 - sum. compBeta_/compRhoL_/compRhoG_
+    // are the tpFlash diagnostics of the last compositionStep.
+    std::vector<std::vector<double>> compZ_; // (N-1) x n_ mole fractions
+    std::vector<double> compBeta_;           // PR flash vapour fraction
+    std::vector<double> compRhoL_;           // PR flash liquid mass density
+    std::vector<double> compRhoG_;           // PR flash vapour mass density
+    double flashPRef_ = 0; // fixedPressure boundary pressure used as the
+                           // flash pressure where the cell EOS pressure is
+                           // unavailable (0 = none declared)
+    double wallHeatRate_ = 0;
+    double inletHeatRate_ = 0;
+    // radial formation grid (formationOn): node radii shared across sections,
+    // per-section face conductances / node capacities / node temperatures
+    std::vector<double> formR_;              // M+1 node radii, m
+    std::vector<std::vector<double>> formG_; // n_ x M face conductances, W/K
+    std::vector<std::vector<double>> formC_; // n_ x M node capacities, J/K
+    std::vector<std::vector<double>> formT_; // n_ x (M+1) node temperatures
+    // semi-infinite outer field: the recorded per-step average far-field flux
+    // (W/m) and its step-end time, used for the Duhamel superposition; empty
+    // on the Dirichlet path, which therefore stays bit-for-bit unchanged.
+    std::vector<double> formQHist_;  // W/m, q'_m
+    std::vector<double> formTHist_;  // s, t_m
+    double formFarRise_ = 0; // K, the line-source rise applied this step
+    double formHeatRate_ = 0;     // W, rejected to the far field this step
+    double formIntakeRate_ = 0;   // W, absorbed from the fluid this step
+    double formStorageRate_ = 0;  // W, stored in the rock this step
+    double vM_ = 0;   // current mixture velocity
+    double vMOld_ = 0;
+    double t_ = 0;
+    bool held_ = false;       // 5.77: the static wall owns this step's row
+    double driveLatch_ = 0;   // 5.77: dpDrive - gravityHead at latch time
+    bool externalMomentum_ = false; // one-shot: the next step() skips
+                                    // momentumSolve (junction branches)
+};
+
+/// Case grammar (see tests/cases/twoFluidFront/case.dict):
+///   fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; cL 4180; cG 2150;
+///           gasR 287; }   // gasR > 0: ideal-gas EOS on, rhoG is the
+///                         // gas density the injected rates refer to
+///   pipe { length 100; diameter 0.1; roughness 0; angleDeg 0; sections 200; }
+///         // or a serial chain of segments in flow order (uniform bore):
+///         // pipes { riser { length 400; diameter 0.02; roughness 0;
+///         //                 angleDeg 90; sections 40; }
+///         //         flowline { length 400; diameter 0.02; roughness 0;
+///         //                    angleDeg 0; sections 40; } }
+///   closure { model wallis; slipVelocity 0.3; }   // or model zuber;
+///                                                 //      C0 1.2; driftVelocity 0.15;
+///                                                 // or model dynamic;
+///                                                 //      interfacialDrag 500;
+///                                                 // or model full;
+///                                                 //      interfacialDrag 500;
+///   initial { alpha 0; water 0; temperature 300; vm 0; fills { ... } }
+///         // vm: optional initial mixture velocity for a pressure-driven
+///         // pipe (0 = start from rest); useful to observe a moving column
+///         // stop under a sub-threshold drive (5.77)
+///   boundaries
+///   {
+///       inlet { type phaseRates; vsl 1; vsg 0; waterFraction 0.25;
+///               temperature 330;
+///               schedule                    // optional inlet rate
+///               {                           // schedule (phaseRates only):
+///                   p30 { t 30; vsl 0.4; vsg 0; }   // from t on these
+///                   p35 { t 35; vsl 1;   vsg 0; }   // rates hold until
+///               }                                   // the next point;
+///       }                                           // missing keys hold
+///       outlet { type fixedPressure; p 0; temperature 300; }  // the
+///   }                                               // previous rate
+///   slug         // optional: slug-body statistics over the holdup field
+///   {
+///       alphaThreshold 0.3;      // liquid fraction a body needs
+///       minLength 1;             // m, shortest run that counts
+///   }
+///   purgeWave    // optional (5.162): distributed riser purge wave
+///   {
+///       enable true;             // false keeps the run byte-identical
+///       triggerFactor 1.0;       // cap below factor*rhoL*g*H = blowdown
+///       continuityAlpha 0.5;     // column continuity threshold
+///       waveMode closed;         // or constant (declared uWave)
+///       uWave 2;                 // m/s, constant mode; > 0 required
+///       gasCapTime 20;           // s, cap relaxation; > 0, needs gasR
+///       alphaResidual 0.05;      // holdup behind the front, < continuityAlpha
+///       maxCycles 0;             // 0 = unlimited
+///       riserStart 0;            // m, riser window arc start
+///       riserEnd 0;              // m, window end (0 = chain end)
+///   }
+///   slugTracking // optional (5.161): Lagrangian slug tracking
+///   {
+///       enable true;             // false keeps the run byte-identical
+///       alphaThreshold 0.45;     // liquid fraction a run needs
+///       minLength 0.5;           // m, shortest run that is generated
+///       velocityMode constant;   // or gasCap (the 5.142 ejection law)
+///       slugVelocity 1.5;        // m/s, constant mode; > 0 required
+///       gasCapTime 5;            // s, gasCap mode; > 0, needs gasR
+///       maxSlugVelocity 0;       // m/s optional clamp (0 = none)
+///   }
+///   pigging     // optional (5.176): reduced 1D pig (scraper) tracking
+///   {
+///       enable true;             // false keeps the run byte-identical
+///       startX 0;                // m, launch arc
+///       endX 20;                 // m, arrival arc (0 = chain end)
+///       pigVelocity 1.0;         // m/s, declared base velocity u0 (> 0)
+///       blockage 0.5;            // [0,1): v = u0 (1 - beta H/C)
+///       pushEfficiency 0.6;      // [0,1] fraction of swept liquid piled ahead
+///       frontCapacity 8;         // m, front volume that fully chokes the pig
+///   }
+///   thermal      // optional: presence switches the temperature state on
+///   {
+///       wallHeatTransfer 5;      // W/(m K), 0 = insulated
+///       wallModel constant;      // or geothermal;
+///       wallTemperature 280;     // constant model
+///       surfaceTemperature 288;  // geothermal: T(d) = surf + gradient*d
+///       gradient 0.03;           // K/m of true vertical depth
+///       inletDepth 2000;         // m below surface at s = 0
+///   }
+///   formation    // optional: finite radial rock grid; needs thermal{}
+///   {
+///       conductivity 2;          // W/(m K)
+///       outerRadius 0.2;         // m, r_e > diameter/2
+///       rhoC 10000;              // J/(m3 K)
+///       shells 10;               // radial intervals
+///       semiInfinite no;         // or yes: E1/Duhamel outer field (5.84)
+///   }
+///   hydrate      // optional: presence switches the hydrate kinetics on;
+///                // requires the gas EOS (gasR > 0) and a thermal{} block
+///   {
+///       curveA 35.2;             // ln(p[Pa]) = curveA + curveB / T_eq
+///       curveB -5684;            // K
+///       growthRate 0.01;         // 1/(s K), first order in free water
+///       dissociationRate 0.01;   // 1/(s K), first order in h
+///       gasContent 122;          // kg gas consumed per m3 hydrate
+///       latentHeat 4.2e8;        // J released per m3 hydrate formed
+///       initial 0;               // initial hydrate fraction of the slurry
+///   }
+///   entrainment  // optional: presence switches the film-droplet split on
+///   {
+///       vCrit 0.2;               // m/s, gas velocity where entrainment
+///                                // starts
+///       vRef 0.6;                // m/s, ramp width to full entrainment
+///       relaxTime 8;             // s, film<->droplet exchange time
+///       initial 0;               // initial droplet fraction of the liquid
+///   }
+///   emulsion     // optional: emulsion mixing viscosity on the water cut
+///   {
+///       model brinkman;          // or richardson
+///       muWater 0.001;           // Pa s, dispersed water viscosity
+///   }
+///   inhibitor    // optional: thermodynamic hydrate inhibition; needs
+///                // hydrate{}
+///   {
+///       kDepression 1.1;         // K per unit mass fraction
+///       initial 0;               // initial inhibitor fraction of the liquid
+///   }
+///   boundaries { inlet { ... inhibitorFraction 0.3; } }  // inflow fraction
+///   composition  // optional (G1): transient composition tracking +
+///                // per-cell PR flash diagnostics. 2..8 named components
+///                // (cf::pvt::requireComponent), each with its feed mole
+///                // fraction; the fractions must be >= 0 and sum to 1
+///                // within 1e-8 (auto-normalised to exactly 1, anything
+///                // else is refused). The liquid carries the mole
+///                // fractions (N - 1 transported, last closed by 1 - sum)
+///                // with the water-cut/sand upwind rule; every step every
+///                // cell flashes (T_i, p_i, z_i) with the pvt tpFlash and
+///                // reports beta + the two phase mass densities as
+///                // DIAGNOSTICS only - the momentum/holdup/density fields
+///                // are untouched.
+///   {
+///       methane 0.5;             // component name = its feed mole fraction
+///       propane 0.3;
+///       nHexane 0.2;
+///   }
+///   boundaries { inlet { ... zInlet (0.2 0.4 0.4); } }  // inflow mole
+///                // fractions in the declared component order (composition
+///                // on; empty = the declared feed z0)
+///   acoustics    // optional (5.183): linear along-the-line pressure-wave
+///                // acoustics for the EOS mode (depressurization waves);
+///                // needs the gas EOS (gasR > 0)
+///   {
+///       enable true;             // false keeps the run byte-identical
+///       initialGauge 1e6;        // Pa, uniform initial acoustic
+///                                // overpressure (> 0 when enabled)
+///       soundSpeed 0;            // m/s, declared wave speed (0 = the
+///                                // model path: default twoPhase Wood
+///                                // mixture speed, or aModel eos/wood)
+///       cfl 0.5;                 // stability bound a_max dt/dx_min,
+///                                // in (0, 0.5]; violations are fatal
+///       openEnd outlet;          // the venting end (outlet or inlet,
+///                                // pressure-release); the other end is
+///                                // a hard wall u' = 0
+///   }
+///   blockage     // optional (5.227): hydrate BLOCKAGE (the opt-in
+///                // counterpart of the 5.186 non-blocking reading); needs
+///                // hydrate{}
+///   {
+///       packingFraction 0.6;     // (0,1]: h >= it -> the line plugs (vM = 0)
+///       depositionRate 2.0e-5;   // m/s, wall layer growth (>= 0)
+///       erosionRate 1.0e-4;      // 1/s, layer stripping (>= 0)
+///   }
+///   hydraulicFeedback // optional (5.228): erosion/corrosion bore growth (the
+///                // opt-in counterpart of the 5.187 read-only risk report)
+///   {
+///       erosionC 100;            // API RP 14E C factor (> 0)
+///       erosionRate 1.0e-5;      // m/s bore growth above Ve (>= 0)
+///       h2s 0.002;               // sour mole fraction [0,1]
+///       corrosionRate 5.0e-6;    // m/s bore growth while sour (>= 0)
+///   }
+///   ambientSchedule // optional (5.230): time-varying ambient for the wall
+///                // (needs thermal{}); piecewise linear, held outside
+///   {
+///       times    ( 0 3600 7200 );   // s, strictly ascending
+///       ambientT ( 280 290 285 );   // K, one per time
+///   }
+///   time { dt 0.25; endTime 30; reportEvery 4; }
+TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict);
+
+/// Branch network of TwoFluidPipe objects joined at junction nodes. Each
+/// pipe joins one or two junctions: a single-junction pipe has a real
+/// boundary at its other end, a two-junction pipe is a span between nodes.
+/// Every step the hydraulics solve as ONE global Newton: the unknowns are
+/// the pressure-driven pipes' mixture velocities (fixed-pressure far end,
+/// or span) plus every junction pressure; the rows are the implicit-Euler
+/// momentum residual per driven pipe (analytic sensitivity to the junction
+/// pressures at its ends) and the volume balance sum(s A vM) = 0 per
+/// junction. Rate-driven far ends fix their branch velocity, sealed far
+/// ends are dead legs; each junction needs at least one fixed-pressure far
+/// end as its pressure reference. After the solve every junction mixes its
+/// inflows (holdup/water/hydrate/droplet volume-flow-weighted, temperature
+/// heat-capacity-flow-weighted, gas density mass-flux-weighted) and every
+/// junction face is set: feeding branches get a fixed-pressure ghost at
+/// the mixed state, supplied branches get the junction split imposed as
+/// phaseRates with the pipe's own flux functions at the mixed holdup
+/// (F + G = vM keeps the volume balance exact; the phase split is exact
+/// for the homogeneous closure and closure-approximate with slip). A span
+/// pipe can feed one junction and be supplied by the other. The dynamic
+/// closure is not supported yet.
+class TwoFluidNetwork
+{
+public:
+    explicit TwoFluidNetwork(const TwoFluidNetworkCase& c);
+
+    /// One network step: solve every junction (branch velocities + node
+    /// pressure + face state), then advance every pipe.
+    void step(double dt);
+
+    double time() const { return t_; }
+    std::vector<std::string> pipeNames() const;
+    const TwoFluidPipe& pipe(const std::string& name) const;
+    std::vector<std::string> junctionNames() const;
+    /// Last solved junction pressure, Pa.
+    double junctionPressure(const std::string& name) const;
+    /// Signed net mixture volume rate into the junction, m3/s (the
+    /// balance the Newton closed; ~0 at machine precision).
+    double junctionNetRate(const std::string& name) const;
+    /// Signed mixture volume rate of each connected pipe INTO the
+    /// junction, m3/s (connection order: positive = the pipe feeds the
+    /// junction).
+    std::vector<double> junctionPipeRates(const std::string& name) const;
+
+private:
+    struct EndRef
+    {
+        int pipe = 0;            // index into pipes_
+        bool atOutlet = false;   // the junction sits at the pipe's outlet
+        TwoFluidBoundary far;    // the pipe's non-junction boundary
+                                 // (sealed for a span pipe's junction end:
+                                 // the other end is another junction)
+    };
+    struct Junction
+    {
+        std::string name;
+        std::vector<EndRef> ends;
+        double p = 0;            // last solved junction pressure
+        double net = 0;          // last balance residual (diagnostic)
+        std::vector<double> rates; // signed per-pipe rates into the node
+        // last mixed junction-face state (kept when nothing flows in)
+        double alphaJ = 0, waterJ = 0, hydrateJ = 0, waxJ = 0, entrJ = 0,
+               inhibJ = 0, sandJ = 0, tJ = 0, rhoJ = 0;
+        std::vector<double> zJ; // G1: mixed mole fractions (composition on)
+    };
+    void solveNetwork(double dt);
+
+    TwoFluidNetworkCase cfg_;
+    std::vector<std::unique_ptr<TwoFluidPipe>> pipes_;
+    std::map<std::string, int> pipeIndex_;
+    std::vector<Junction> junctions_;
+    double t_ = 0;
+};
+
+/// Network case grammar: the shared physics blocks are the serial ones
+/// (fluid/closure/initial/thermal/hydrate); the topology lives in a
+/// network{} block:
+///   network
+///   {
+///       pipes { branchA { length 10; diameter 0.02; angleDeg 0;
+///                         sections 10; } ... }
+///       junctions { J { ends ( branchA.outlet branchB.outlet
+///                             outlet.inlet ); } }
+///       boundaries
+///       {
+///           branchA.inlet { type phaseRates; vsl 0.5; vsg 0;
+///                           temperature 300; }
+///           outlet.outlet { type fixedPressure; p 0; temperature 300; }
+///       }
+///   }
+/// (boundary keys name the pipe end; ends claimed by a junction must not
+/// carry a boundary, every other end must. A pipe may join two junctions -
+/// a span between nodes with both ends boundary-free:
+///   J1 { ends ( srcA.outlet srcB.outlet mid.inlet ); }
+///   J2 { ends ( mid.outlet sink1.inlet sink2.inlet ); } )
+TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict);
+
+} // namespace cf

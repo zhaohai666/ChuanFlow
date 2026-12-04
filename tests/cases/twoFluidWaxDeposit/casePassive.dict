@@ -1,0 +1,20 @@
+// 5.273 passive twin: the cooling line WITHOUT the waxDeposit{} block. No
+// deposition layer, no dEff/wdep/wdrv columns; the hydraulics and the
+// temperature field are the untouched 5.144 thermal path.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; cL 2000; cG 2100; }
+
+pipe { length 500; diameter 0.1; roughness 1.0e-4; angleDeg 0; sections 25; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 0.0; temperature 310; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; temperature 310; }
+    outlet { type fixedPressure; p 5.0e6; temperature 310; }
+}
+
+thermal { wallHeatTransfer 20; wallModel constant; wallTemperature 290; }
+
+time { dt 2.0; endTime 1000; reportEvery 1; }

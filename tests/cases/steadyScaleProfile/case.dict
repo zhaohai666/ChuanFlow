@@ -1,0 +1,63 @@
+// 5.330: a steady black-oil gathering line with a SCALE_DEPOSIT profile.
+// P1 declares the full 5.99 brine chemistry (Ca and CO3 activities, Ksp) plus
+// the optional 5.275 Ksp(p) pressure shift; P2 carries the same flow with NO
+// declaration and is the byte-identity control. The pressure drop along the
+// line (friction + elevation) raises Omega toward the outlet, so the worst
+// segment is the last. Physics checks live in
+// tests/check_steady_scale_profile.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.75;
+        oilDensity     850;
+        gor            300;   // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.025; // N/m
+    }
+}
+
+nodes
+{
+    W {};
+    Outlet { pressure 4.0e6; }
+}
+
+pipes
+{
+    //  W --(2 deg uphill, 5000 m)--> Outlet
+    P1
+    {
+        from W;
+        to Outlet;
+        length 5000;
+        diameter 0.2;
+        roughness 4.6e-5;
+        elevation 175;   // 5000 * sin(2 deg)
+        scaleReport
+        {
+            calciumActivity     0.002;    // mol/L
+            carbonateActivity   1.9e-6;   // mol/L: IAP == Ksp at the
+                                          // reference, so Omega starts at 1
+                                          // and rises toward the outlet
+            solubilityProduct   3.8e-9; // (mol/L)^2, CaCO3 ~ 25 deg C
+            pressureCoefficient 1.0e-7; // 1/Pa: Ksp falls with p, so the
+                                        // profile rises toward the outlet
+            referencePressure     4.5e6;
+            deltaMax            0.005;  // m, saturable layer
+            depositDensity      2710;   // kg/m3, calcite
+        }
+    }
+}
+
+sources
+{
+    well { node W; rate 0.002; }
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-10;
+}

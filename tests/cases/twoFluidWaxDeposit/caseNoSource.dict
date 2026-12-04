@@ -1,0 +1,30 @@
+// 5.273 NO-WAX-SOURCE twin: the same cooling line with the waxDeposit{}
+// block declared but the appearance temperature Tf = 280 K at or below every
+// section temperature (the line runs 290-310 K), so the clamped drive is
+// exactly 0 on every section of every frame, the layer never moves and the
+// run is the passive twin once the gated columns are stripped.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; cL 2000; cG 2100; }
+
+pipe { length 500; diameter 0.1; roughness 1.0e-4; angleDeg 0; sections 25; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 0.0; temperature 310; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; temperature 310; }
+    outlet { type fixedPressure; p 5.0e6; temperature 310; }
+}
+
+thermal { wallHeatTransfer 20; wallModel constant; wallTemperature 290; }
+
+waxDeposit
+{
+    meltingTemperature 280;
+    referenceTemperature 270;
+    growthRate 1.0e-4;
+    deltaMax 0.004;
+}
+
+time { dt 2.0; endTime 1000; reportEvery 1; }

@@ -1,0 +1,16 @@
+# 5.294 (I1): truncated virial EOS. Tsonopoulos (1974) B(T) closed form per
+# component, linear (Kay-type) mixture blend, pressure-series truncation at
+# the declared C (0 here: the two-term form). The low-pressure arm (1e3 Pa)
+# pins the Z -> 1 limit; B' = B/(RT) is echoed for the volume/pressure
+# coefficient pair.
+composition {
+    methane 0.6;
+    nitrogen 0.4;
+}
+temperature 300.0;
+pressures (1.0e5);
+virial {
+    temperature 300.0;
+    pressures (1.0e3 1.0e5 2.0e6);
+    C (0);
+}

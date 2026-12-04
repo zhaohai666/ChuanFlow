@@ -1,0 +1,32 @@
+// 5.272 passive twin: hydrate{} declared (the non-blocking kinetics), the
+// hydrateDeposit{} block UNDECLARED. No wall layer grows, no dEff/hdep
+// column prints; the hydraulics are the untouched 5.186/5.227 path.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; cL 2000; cG 2100; gasR 470; }
+
+pipe { length 200; diameter 0.1; roughness 1.0e-4; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.2; water 0.1; temperature 280; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 3.0; vsg 5.0; waterFraction 0.1;
+             temperature 280; }
+    outlet { type fixedPressure; p 5.0e6; temperature 280; }
+}
+
+thermal { wallHeatTransfer 50; wallModel constant; wallTemperature 280; }
+
+hydrate
+{
+    curveA 33.0;
+    curveB -5684;
+    growthRate 0.0;
+    dissociationRate 0.0;
+    gasContent 122;
+    latentHeat 4.2e8;
+    initial 0.0;
+}
+
+time { dt 1.0; endTime 400; reportEvery 1; }

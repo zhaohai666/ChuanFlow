@@ -1,0 +1,56 @@
+// 5.278: the beam pump with its three efficiency arms. Q_th = A_p S N is
+// the displacement closed form; the elastic stretch (Hooke), the gas
+// interference factor (polytropic re-compression of the free-gas charge)
+// and the slip line (Stokes backflow) are independent multiplicative
+// arms, each off until declared. BP_BARE carries only the elastic arm,
+// BP_GAS and BP_SLIP add one arm each against the same pressures, and
+// BP_ALL carries the product. BP_IDLE sees the differential the wrong way
+// round (NO-LOAD: full sweep, zero work), BP_STALL stretches past the
+// stroke (STALLED: the plunger never leaves bottom dead centre).
+//
+// Shared geometry: D 0.05, S 0.06, N 120 spm ->
+//   A_p = 1.963495408494e-3 m2, Q_th = 2.356194489e-4 m3/s.
+// verified by tests/check_steady_beam_pump.py (ctest verify.steadyBeamPump).
+beamPumps
+{
+    BP_BARE
+    {
+        plungerDiameter 0.05; strokeLength 0.06; strokesPerMinute 120;
+        rodDiameter 0.019; rodLength 1500; youngModulus 2.05e11;
+        rho 900; intakePressure 1.0e7; dischargePressure 1.04e7;
+    }
+    BP_GAS
+    {
+        plungerDiameter 0.05; strokeLength 0.06; strokesPerMinute 120;
+        rodDiameter 0.019; rodLength 1500; youngModulus 2.05e11;
+        rho 900; intakePressure 1.0e7; dischargePressure 1.04e7;
+        freeGasFraction 0.3; gasExponent 1.4;
+    }
+    BP_SLIP
+    {
+        plungerDiameter 0.05; strokeLength 0.06; strokesPerMinute 120;
+        rodDiameter 0.019; rodLength 1500; youngModulus 2.05e11;
+        rho 900; intakePressure 1.0e7; dischargePressure 1.04e7;
+        slipPerPressure 1.0e-11;
+    }
+    BP_ALL
+    {
+        plungerDiameter 0.05; strokeLength 0.06; strokesPerMinute 120;
+        rodDiameter 0.019; rodLength 1500; youngModulus 2.05e11;
+        rho 900; intakePressure 1.0e7; dischargePressure 1.04e7;
+        freeGasFraction 0.3; gasExponent 1.4; slipPerPressure 1.0e-11;
+    }
+    BP_IDLE
+    {
+        plungerDiameter 0.05; strokeLength 0.06; strokesPerMinute 120;
+        rodDiameter 0.019; rodLength 1500; youngModulus 2.05e11;
+        rho 900; intakePressure 1.0e7; dischargePressure 9.9e6;
+        freeGasFraction 0.3; gasExponent 1.4; slipPerPressure 1.0e-11;
+    }
+    BP_STALL
+    {
+        plungerDiameter 0.05; strokeLength 0.06; strokesPerMinute 120;
+        rodDiameter 0.019; rodLength 1500; youngModulus 2.05e11;
+        rho 900; intakePressure 1.0e7; dischargePressure 1.12e7;
+    }
+}

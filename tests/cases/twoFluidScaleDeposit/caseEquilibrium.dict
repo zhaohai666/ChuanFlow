@@ -1,0 +1,41 @@
+// 5.275 EQUILIBRIUM twin: the scaleDeposit{} block declared, but the brine
+// sits exactly at saturation - calciumActivity * carbonateActivity == Ksp
+// (3.311e-9 * 1.0, the multiplication by 1.0 is bit-exact) - and the
+// pressure coefficient is 0, so every Omega_i is exactly 1, the equilibrium
+// layer is exactly 0, the layer never grows and the run is the passive twin
+// once the gated columns are stripped. This is the "equilibrium = zero net
+// deposition" witness.
+fluid { rhoL 1000; rhoG 5; muL 0.001; muG 1.2e-5; gasR 470; }
+
+pipe { length 1000; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 1.0; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 2.0; vsg 3.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+scale
+{
+    calciumActivity 3.311e-9;
+    carbonateActivity 1.0;
+    solubilityProduct 3.311e-9;
+    scaleFraction 0.0;
+    growthRate 0.0;
+    dissolutionRate 0.0;
+    initial 0.0;
+}
+
+scaleDeposit
+{
+    growthRate 1.0e-4;
+    deltaMax 0.003;
+    pressureCoefficient 0.0;
+    referencePressure 5.0e6;
+}
+
+time { dt 2.0; endTime 1000; reportEvery 1; }

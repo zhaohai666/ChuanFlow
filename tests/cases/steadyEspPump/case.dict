@@ -1,0 +1,46 @@
+// 5.279: the ESP as a BEP-anchored centrifugal curve plus the affinity
+// triple. H_rated(q) = H_so - (H_so - H_bep) (q/Q_bep)^2 is pinned at the
+// declared BEP; the operating speed maps it by q' = r q, H' = r^2 H,
+// P' = r^3 P. ESP_RATED runs the curve at its anchor, ESP_FAST sits on
+// the BEP at r = 1.25 (head 1.5625x, BEP power 1.953125x), ESP_OFF and
+// ESP_ZERO read the curve off design, ESP_GAS prices the same head on
+// the homogeneous mixture density rho_L (1 - GVF) + rho_G GVF.
+// verified by tests/check_steady_esp_pump.py (ctest verify.steadyEspPump).
+espPumps
+{
+    ESP_RATED
+    {
+        ratedSpeed 1800; operatingSpeed 1800;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.004;
+        rhoL 900;
+    }
+    ESP_FAST
+    {
+        ratedSpeed 1800; operatingSpeed 2250;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.005;
+        rhoL 900;
+    }
+    ESP_OFF
+    {
+        ratedSpeed 1800; operatingSpeed 1800;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.002;
+        rhoL 900;
+    }
+    ESP_ZERO
+    {
+        ratedSpeed 1800; operatingSpeed 1800;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.0;
+        rhoL 900;
+    }
+    ESP_GAS
+    {
+        ratedSpeed 1800; operatingSpeed 1800;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.004;
+        gvf 0.4; rhoL 900; rhoG 120;
+    }
+}

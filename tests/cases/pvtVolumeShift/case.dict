@@ -1,0 +1,20 @@
+# 5.297 (I1): Peneloux/Salis volume translation on the PR state. Declared
+# per-component shifts c_i (m3/mol); the mixture shift is the linear blend
+# c_mix = sum x_i c_i. The fugacity arm shifts by exp(-c_i p / RT) in BOTH
+# phases at the same (T, p), so the liquid/vapour lnPhi difference (the
+# K-value exponent) is invariant -- the VLE twin the checker pins. The
+# subcritical propane/n-Butane state at 300 K, 1 MPa carries two distinct
+# PR roots, so the K exponents are non-trivial.
+composition {
+    propane { fraction 0.8; Tc 369.834; Pc 4.2477e6; omega 0.1523;
+              molarMass 0.044097; }
+    nButane { fraction 0.2; Tc 425.125; Pc 3.796e6; omega 0.2002;
+              molarMass 0.058123; }
+}
+temperature 300.0;
+pressures (1.0e6);
+volumeShift {
+    temperature 300.0;
+    pressure 1.0e6;
+    c (5.0e-5 1.0e-4);
+}

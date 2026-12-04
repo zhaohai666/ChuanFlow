@@ -1,0 +1,92 @@
+// 5.281 extension: the API choke theories (API 14B / API 11V2). The
+// vendor's the vendor choke flow routine defaults the discharge
+// coefficient: 0.90 API14B gas / 0.85 API14B liquid / 0.67
+// API11V2. The gas arm is the
+// isentropic nozzle (879-constant form, Guo et al. example 5.1 anchored
+// below); API11V2 guards the k->1 critical-ratio limit (the critical-ratio routine);
+// the liquid arm is the orifice equation (8074 field form).
+// verified by tests/check_api_choke_batch17b.py (ctest verify.apiChokes).
+apiChokes
+{
+    // Guo et al. example 5.1: 1-in bean, 800 psia, 535 degR, gamma_g 0.6,
+    // Z 1, k 1.3, Cd 0.62, d0n -- choked, qsc = 12,743 Mscf/d.
+    API14B_GAS_51
+    {
+        theory api14b; phase gas; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 0.0;
+        upstreamTemperature 297.22222222; gasSpecificGravity 0.6;
+        compressibility 1.0; kappa 1.3; dischargeCoeff 0.62;
+    }
+    // same well, vendor default Cd 0.90 -- the equivalence arm against
+    // the SI nozzle in chokeValveSolve
+    API14B_GAS_CD90
+    {
+        theory api14b; phase gas; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 0.0;
+        upstreamTemperature 297.22222222; gasSpecificGravity 0.6;
+        compressibility 1.0; kappa 1.3; dischargeCoeff 0.0;
+    }
+    // subcritical: p_down 600 psia (r = 0.75 > r* = 0.5457 at k 1.3)
+    API14B_GAS_SUB600
+    {
+        theory api14b; phase gas; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 4136854.37590;
+        upstreamTemperature 297.22222222; gasSpecificGravity 0.6;
+        compressibility 1.0; kappa 1.3; dischargeCoeff 0.62;
+    }
+    // subcritical, closer to p1: less rate (monotonicity arm)
+    API14B_GAS_SUB700
+    {
+        theory api14b; phase gas; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 4826330.10522;
+        upstreamTemperature 297.22222222; gasSpecificGravity 0.6;
+        compressibility 1.0; kappa 1.3; dischargeCoeff 0.62;
+    }
+    // API11V2, same well, vendor default Cd 0.67 (k 1.3 > 1.001: plain
+    // critical ratio, same r* as api14b)
+    API11V2_GAS
+    {
+        theory api11v2; phase gas; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 0.0;
+        upstreamTemperature 297.22222222; gasSpecificGravity 0.6;
+        compressibility 1.0; kappa 1.3; dischargeCoeff 0.0;
+    }
+    // API11V2 at k = 1.0005: the Taylor-limit branch r* = exp(-0.5 -
+    // 0.375*(k-1)) = 0.60637 instead of the power form's 0/0
+    API11V2_GAS_K1
+    {
+        theory api11v2; phase gas; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 0.0;
+        upstreamTemperature 297.22222222; gasSpecificGravity 0.6;
+        compressibility 1.0; kappa 1.0005; dischargeCoeff 0.62;
+    }
+    // liquid arm: 1-in bean, dp = 100 psi, rho = 50 lb/ft3, default Cd
+    // 0.85 -- the 8074 field form anchored by the checker
+    API14B_LIQ
+    {
+        theory api14b; phase liquid; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 4826330.10522;
+        rho 800.9231685; dischargeCoeff 0.0;
+    }
+    // doubled differential: sqrt(2) scaling arm
+    API14B_LIQ_2DP
+    {
+        theory api14b; phase liquid; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 4136854.37590;
+        rho 800.9231685; dischargeCoeff 0.0;
+    }
+    // doubled bore: d^2 scaling arm
+    API14B_LIQ_WIDE
+    {
+        theory api14b; phase liquid; diameter 0.0508;
+        upstreamPressure 5515805.83453; downstreamPressure 4826330.10522;
+        rho 800.9231685; dischargeCoeff 0.0;
+    }
+    // back pressure above the upstream pressure: the choke passes nothing
+    API14B_LIQ_BACK
+    {
+        theory api14b; phase liquid; diameter 0.0254;
+        upstreamPressure 5515805.83453; downstreamPressure 6205281.56385;
+        rho 800.9231685; dischargeCoeff 0.0;
+    }
+}

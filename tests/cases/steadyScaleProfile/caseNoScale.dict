@@ -1,0 +1,46 @@
+// 5.330 byte-identity control: the twin of case.dict with the scaleReport{}
+// block removed. Every line of the app's output must be identical to the
+// declared case's output with the scaleProf lines deleted.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.75;
+        oilDensity     850;
+        gor            300;   // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.025; // N/m
+    }
+}
+
+nodes
+{
+    W {};
+    Outlet { pressure 4.0e6; }
+}
+
+pipes
+{
+    //  W --(2 deg uphill, 5000 m)--> Outlet
+    P1
+    {
+        from W;
+        to Outlet;
+        length 5000;
+        diameter 0.2;
+        roughness 4.6e-5;
+        elevation 175;   // 5000 * sin(2 deg)
+    }
+}
+
+sources
+{
+    well { node W; rate 0.002; }
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-10;
+}

@@ -1,0 +1,39 @@
+// 5.314 (TABLETOLERANCE): a single-pipe steady network whose PVT table spans
+// [1e6, 3e6]. The base terminal (2e6) sits inside the table, so the default
+// (clamp) and `off` (strict) both accept. The checker rewrites the terminal
+// to 5e6 (above) or 5e4 (below) to exercise the refusal, and adds an invalid
+// keyword to verify the loader gate.
+//
+// Measured anchors (chflow-1d-steady, 12-digit output):
+//   p_A = 2001195.35674 (Newton, 6 iters, tol 1e-11)
+//   Q = 0.005, v 0.637105935231, Re 127423.30324000263, f 0.0196390729646
+//   dp 1195.35673838 (friction-only, horizontal)
+
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 2.0e6 3.0e6 );
+        rho      ( 10.0  30.0  50.0  );
+        mu       ( 1.0e-5 1.5e-5 2.0e-5 );
+    }
+}
+
+nodes
+{
+    A  {}
+    B  { pressure 2.0e6; }
+}
+
+pipes
+{
+    Line
+    {
+        from A; to B;
+        length 1000; diameter 0.1; roughness 4.6e-5;
+    }
+}
+
+sources { feed { node A; rate 0.005; } }
+
+solve { maxIter 100; tol 1e-11; }

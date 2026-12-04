@@ -1,0 +1,50 @@
+#pragma once
+
+#include <vector>
+
+#include "cf/common/Labels.h"
+
+namespace cf::pvt
+{
+
+/// 5.260 (D7): Whitson (1983) C7+ characterisation by the continuous gamma
+/// molar distribution. The number distribution over molecular weight is
+///
+///   p(M) dM = (M-eta)^(alpha-1) exp(-(M-eta)/beta) / (beta^alpha Gamma(alpha)) dM
+///             on M in [eta, infinity)
+///
+/// (Whitson & Brule, SPE Monograph 20, Eq. 2.178; eta is the MW of the cut,
+/// alpha the shape, beta the scale — all declared by the caller, the kernel
+/// holds no tables). The C7+ is split into N pseudocomponents of EQUAL MOLE
+/// FRACTION: the boundaries M_i solve the regularised lower incomplete gamma
+///   P(alpha, (M_i - eta)/beta) = i/N,
+/// and pseudocomponent i carries number-average MW
+///   MW_i = eta + beta N [P(alpha+1, x_i) - P(alpha+1, x_{i-1})],
+///   x_i = (M_i - eta)/beta,  P(a, infinity) = 1.
+///
+/// Consequences the checker pins at 1e-12: the cut mole fractions sum exactly
+/// to the declared C7+ fraction (cut sum = total), and the gamma distribution
+/// is normalised (the interval CDF differences are exactly 1/N).
+struct WhitsonC7plusSplit
+{
+    scalar alpha = 0;
+    scalar beta = 0;
+    scalar eta = 0;       // MW of the cut boundary (first lower bound)
+    std::vector<scalar> lowerMWs; // N cut boundaries, finite
+    std::vector<scalar> upperMWs; // N cut tops; the last is +infinity
+    std::vector<scalar> moleFractions; // N pseudocomponent feed fractions
+    std::vector<scalar> numberAverageMWs; // N pseudocomponent MWs
+};
+
+/// Regularised lower incomplete gamma P(a, x) = gamma(a, x)/Gamma(a),
+/// a > 0, x >= 0. Series for x < a+1, Lentz continued fraction otherwise
+/// (Numerical Recipes algorithm; the checker mirrors it independently).
+scalar regularizedGammaP(scalar a, scalar x);
+
+/// Split zC7plus of C7+ into N equal-mole-fraction pseudocomponents.
+/// Requires 0 < zC7plus <= 1, N >= 1, alpha > 0, beta > 0, eta >= 0.
+WhitsonC7plusSplit whitsonC7plusGammaSplit(scalar zC7plus, scalar eta,
+                                           scalar alpha, scalar beta,
+                                           std::size_t N);
+
+} // namespace cf::pvt

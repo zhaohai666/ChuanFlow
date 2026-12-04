@@ -1,0 +1,48 @@
+// Batch 16 (5.271 extension): Joshi (1988) horizontal-well IPR crossed with
+// the same Beggs-Brill lift curve as the nodalVogel case. The vendor's
+// the vendor's DWellHorizModel / FrmJoshiBabu model carries this form.
+//   q = 2 pi k_e h (p_res - p_wf) / (mu B [ln(R_e/r_w) + (h/L) ln(h/(2 r_w)) + s])
+//   R_e = sqrt(A / pi),  k_e = sqrt(k_h k_v) when k_v > 0
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.65;
+        oilDensity     850;
+        gor            90;    // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.03;  // N/m
+    }
+}
+
+ipr
+{
+    form                  horizontal;
+    reservoirPressure     2.2e7;    // Pa
+    permeability          1.0e-12;  // k_h, m2 (~1 darcy)
+    thickness             30;       // m, pay thickness
+    viscosity             0.001;    // Pa.s
+    wellboreRadius        0.05;     // m
+    horizontalLength      1000;     // m, horizontal section
+    drainageArea          1.0e6;    // m2 (1 km2)
+    verticalPermeability  5.0e-13;  // k_v, m2 (0.5 k_h)
+    skin                  0;
+    formationVolumeFactor 1.1;
+}
+
+well
+{
+    length    2400;    // m, measured depth
+    diameter  0.062;   // m
+    roughness 4.6e-5;  // m
+    elevation 2200;    // m, wellhead above the pay
+}
+
+wellheadPressure 2.5e6;  // Pa
+
+solve
+{
+    maxIter 100;
+    tol     1e-9;
+}

@@ -1,0 +1,11 @@
+// PIPESIM batch 3: the XIAO mechanistic family on the steady
+// black-oil march, near-horizontal pipes (the +/-15 deg effective band).
+fluid { blackoil { gasGravity 0.75; oilDensity 850; gor 120; waterCut 0.3; temperature 340; surfaceTension 0.025; } }
+nodes { W1 {}; W2 {}; M {}; Outlet { pressure 5.0e6; } }
+pipes {
+  P1 { from W1; to M; length 900; diameter 0.07; roughness 4.6e-5; elevation 40; correlation xiao; }
+  P2 { from W2; to M; length 1100; diameter 0.07; roughness 4.6e-5; elevation 20; correlation xiao; }
+  P3 { from M; to Outlet; length 1500; diameter 0.09; roughness 4.6e-5; elevation 0; correlation xiao; }
+}
+sources { well1 { node W1; rate 0.003; } well2 { node W2; rate 0.0015; } }
+solve { maxIter 100; tol 1e-10; }

@@ -1,0 +1,21 @@
+# Batch-7 (methanol dosage): the inverse Hammerschmidt arm. requiredDepressions
+# (K, subcooling + margin) are turned into the aqueous wt% that delivers them
+# (w = 100 M dT / (KH + M dT), the exact inverse of dT = KH w / (M (100 - w))),
+# and with a declared waterMassRate (kg/s) into the inhibitor mass rate
+# rate = water * w / (100 - w). Published cryoscopic constants: methanol
+# KH 2335 / M 32.04, MEG KH 2222 / M 62.07. The checker round-trips the two
+# arms against each other, pins the closed forms bitwise, and proves
+# methanol needs less per kelvin than MEG.
+composition { methane 1.0; }
+temperature 280.0;
+pressures (3.0e6);
+
+hydrateInhibitor {
+    weightPercents (0.0 10.0 20.0 30.0);
+    requiredDepressions (0.0 5.0 10.0 20.0);
+    waterMassRate 0.5;
+    methanolK 2335.0;
+    methanolM 32.04;
+    megK 2222.0;
+    megM 62.07;
+}

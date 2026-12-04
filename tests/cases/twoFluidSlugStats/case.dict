@@ -1,0 +1,35 @@
+// 5.277 (F-class): slug STATISTICS on a SYNTHETIC PERIODIC train. The
+// emergent slug readers (5.160 slug{}, 5.161 slugTracking{}) measure the
+// field; this block validates the STATISTICS machinery against a synthetic
+// periodic train: fronts are born at the inlet every `period` seconds of the
+// kernel's own clock and travel at the declared constant `velocity`; the
+// probe at arc position `probe` counts every passage. The measured period,
+// wavelength and frequency are closed forms:
+//   period   = (t_last - t_first)/(count - 1) = 10 s exactly
+//   length   = velocity * period             = 20 m exactly
+//   frequency = 1 / period                   = 0.1 1/s exactly
+// dt 0.5 and period 10 are exact binary, so the arrival steps land on the
+// clock without drift. Pure readout: the synthetic train moves no field, so
+// the hydraulics are the undeclared path.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; }
+
+pipe { length 1000; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 0.0; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+slugStats
+{
+    period 10;
+    velocity 2.0;
+    probe 100;
+}
+
+time { dt 0.5; endTime 300; reportEvery 1; }

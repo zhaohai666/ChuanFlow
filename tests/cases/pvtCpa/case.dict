@@ -1,0 +1,21 @@
+# 5.293 (I1): CPA = SRK + Wertheim 1A-site association. The association
+# strength a_i^A = a1 exp(eta (1/T - 1/Tref)) is declared per component
+# (published CPA/SRK water values a1 = 0.0065145 m3/mol, eta = 1486.59 K;
+# ethanol a1 = 0.001232 m3/mol, eta = 2509 K). The monomer fraction X_i is
+# the mass-action closed-form root; the checker also runs the a1 = 0 twin
+# (X == 1 bitwise, the state collapses to the plain SRK vapour root).
+composition {
+    ethanol { fraction 0.4; Tc 513.92;  Pc 6.148e6;  omega 0.644;
+              molarMass 0.046068; }
+    water   { fraction 0.6; Tc 647.096; Pc 22.064e6; omega 0.3443;
+              molarMass 0.018015; }
+}
+temperature 330.15;
+pressures (1.0e5);
+cpa {
+    temperature 330.15;
+    Tref 298.15;
+    a1 (0.001232 0.0065145);
+    eta (2509.0 1486.59);
+    pressures (1.0e5);
+}

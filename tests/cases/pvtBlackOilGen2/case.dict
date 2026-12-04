@@ -1,0 +1,19 @@
+// 5.259 (D7): black-oil table generation, family 2. blackOilGen2{ } sweeps
+// the declared pressure grid through the Petrosky-Farshad (1993) Rs/bubble
+// pair, the Al-Marhoun (1988) Rs/bubble pair and the Chew-Connally (1959)
+// saturated viscosity. The checker re-derives each cell at 1e-12, pins the
+// exact PF Rs<->pb algebraic round-trip and Rs monotonicity.
+composition { methane 0.5; propane 0.5; }
+temperature 300.0;
+pressures (4.0e6);
+
+blackOilGen2
+{
+    gasGravity 0.75;
+    api 35.0;
+    temperatureF 180.0;
+    temperatureR 639.67;
+    rsBubble 800.0;
+    muodCp 1.2;
+    pressures (1000.0 2000.0 3000.0 4000.0 5000.0);
+}

@@ -1,0 +1,84 @@
+// Coutinho activity-coefficient wax solubility (regular solution /
+// Scatchard-Hildebrand). Same sealed, stagnant, vertical geothermal line as
+// the 5.96 van't Hoff case, but wax{ activity yes; } switches the saturation
+// arm to
+//   ln gamma_wax = vWax (deltaWax - deltaOil)^2 / (R T)   (>= 0)
+//   x_sat(T)     = exp[-(dHf/R)(1/T - 1/Tf)] / gamma_wax,
+// so the equilibrium sits BELOW the ideal value and more wax precipitates.
+// The declared parameters are SI and cite the n-C24H50 probe magnitudes:
+// deltaWax 16.3 MPa^0.5 = 1.63e4 Pa^0.5, deltaOil 15.5 MPa^0.5 = 1.55e4
+// Pa^0.5 (liquid n-alkane mixture), vWax 460 cm3/mol = 4.60e-4 m3/mol.
+// The report carries the priced x_sat per cell as a `waxSat` column (full
+// 17-digit precision) whenever the activity arm is on.
+//
+// tests/check_pvt_coutinho.py re-derives x_sat and the implicit-Euler
+// deposit recursion from the reported T, witnesses gamma > 1, collapses the
+// delta-equal twin back onto the ideal value bit for bit and proves the
+// no-activity twin keeps the old report verbatim.
+fluid
+{
+    rhoL 850;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+    cL   2000;
+    cG   2150;
+}
+
+pipe
+{
+    length 200;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 90;
+    sections 20;
+}
+
+closure
+{
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 1;
+    temperature 340;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+thermal
+{
+    wallHeatTransfer 2000;
+    wallModel geothermal;
+    surfaceTemperature 300;
+    gradient 0.15;
+    inletDepth 200;
+}
+
+wax
+{
+    meltingTemperature 323.75;
+    fusionEnthalpy 54890;
+    waxFraction 0.5;
+    growthRate 0.01;
+    dissolutionRate 0.02;
+    latentHeat 0;
+    initial 0;
+    activity yes;
+    waxSolubilityParameter 1.63e4;
+    oilSolubilityParameter 1.55e4;
+    waxMolarVolume 4.60e-4;
+}
+
+time
+{
+    dt 10;
+    endTime 2000;
+    reportEvery 1;
+}

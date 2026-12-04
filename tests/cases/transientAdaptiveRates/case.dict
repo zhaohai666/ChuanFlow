@@ -1,0 +1,76 @@
+// transientAdaptiveRates (5.303): the OLGA TUNING/DTCONTROL rate criteria as
+// time-step budgets on the lumped network. 5.68 / D5 made the next dt the
+// Courant rule over the pipes; this adds the two node-side budgets OLGA
+// declares in its DTTCONTROL group --
+//
+//     dt_next = clamp( min( cfl * min_k(L_k A_k / |q_k|),        [cfl]
+//                           preFactor * dpMax / max_i|dp_i/dt|,  [pressure]
+//                           massFactor * min_i(V_L,i/|dV_L,i/dt|) [mass] ),
+//                      dtMin, dtMax )
+//
+// with the rates the step just committed (the honest first-difference reading
+// of OLGA's PRESSURE/GRADPRESSURE and MASS/MASSFACTOR pairs; ENERGY, RHEOLOGY,
+// VELFRONT and SOUND_CFL stay at the reduced model's boundary -- a lumped
+// network carries no energy, viscosity or wave-speed field to budget).
+//
+// The network: a compliant tank M between two fixed-pressure ports, being
+// charged through Fill while draining through Drain. The charge is the
+// pressure binder: dp/dt starts at ~7.5e5 Pa/s (K/V = 5e9 1/s on a 1.49e-4
+// m3/s net influx) and decays with tau = (V/K)/(R1||R2) ~ 0.2 s, so the
+// pressure budget grows from ~4.3e-3 s past the dtMax ceiling -- the march
+// visits the initial dt, the rule, the ceiling and the remainder clamp, the
+// same regime tour 5.68's case took with the Courant rule instead.
+//
+//     A  2.0e5 Pa fixed; M free (V 0.02, K 1e8, p0 1.0e5, half liquid);
+//     B  1.0e5 Pa fixed; Fill A->M and Drain M->B, L 5, d 0.01, both laminar
+//     (Re ~ 100 at the operating rate, so every state re-derives from the
+//      implicit-Euler rows in closed form), R1 = R2 = 2.037e9 Pa.s/m3;
+//     inj 1.0e-4 m3/s liquid into M -- the liquid the node cannot drain fast
+//     enough is what makes the MASS budget bind when the checker switches the
+//     variant to an empty initial inventory (liquidFraction 0.0: V_L grows at
+//     ~1e-4 m3/s, budget = 0.05 V_L / 1e-4 climbs from the dtMin floor to the
+//     dtMax ceiling as the slug fills).
+//
+// time{ dt 0.002; endTime 0.5; pressure 4e3; preFactor 0.8; dtMin 5e-4;
+// dtMax 2e-2 }: the checker (tests/check_transient_adaptive_rates.py, ctest
+// verify.transientAdaptiveRates) re-derives the whole schedule from the
+// printed states -- each h from the rows solved with the previous h, each
+// next h from the budgets on the state just committed -- across five
+// variants (no criteria, cfl only, pressure only, mass only, all three) and
+// checks the refusals. A case with no criterion marches exactly what 5.66's
+// loop marched, bit for bit; a cfl-only case takes exactly what 5.68's
+// cflStep took.
+
+fluid
+{
+    rho 850; mu 0.1;
+}
+
+nodes
+{
+    A { fixedPressure 2.0e5; }
+    M { volume 0.02; bulkModulus 1.0e8; pressure 1.0e5; liquidFraction 0.5; }
+    B { fixedPressure 1.0e5; }
+}
+
+sources
+{
+    inj { node M; rate 1.0e-4; fraction 1.0; }
+}
+
+pipes
+{
+    Fill  { from A; to M; length 5; diameter 0.01; }
+    Drain { from M; to B; length 5; diameter 0.01; }
+}
+
+time
+{
+    dt 0.002;
+    endTime 0.5;
+    reportEvery 1;
+    pressure 4.0e3;
+    preFactor 0.8;
+    dtMin 0.0005;
+    dtMax 0.02;
+}

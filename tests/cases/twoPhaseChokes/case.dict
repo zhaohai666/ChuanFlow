@@ -1,0 +1,52 @@
+// 5.281 extension: the two-phase critical-flow choke family. The vendor's
+// the vendor's choke model dispatches the liquid rate on a THEORY string
+// and holds the Gilbert-family constants verbatim:
+// the published table q_L = p_up s^n / (C GLR^m) with q_L in
+// stb/d, p_up in psia, s in 64ths of an inch, GLR in scf/stb.
+// verified by tests/check_two_phase_choke_batch17.py (ctest verify.twoPhaseChokes).
+twoPhaseChokes
+{
+    TP_GILBERT
+    {
+        theory gilbert; upstreamPressure 1.0e7; diameter 0.00635;
+        gasLiquidRatio 150.0;
+    }
+    TP_ROS
+    {
+        theory ros; upstreamPressure 1.0e7; diameter 0.00635;
+        gasLiquidRatio 150.0;
+    }
+    TP_BAXENDELL
+    {
+        theory baxendell; upstreamPressure 1.0e7; diameter 0.00635;
+        gasLiquidRatio 150.0;
+    }
+    TP_ACHONG
+    {
+        theory achong; upstreamPressure 1.0e7; diameter 0.00635;
+        gasLiquidRatio 150.0;
+    }
+    TP_PILEHVARI
+    {
+        theory pilehvari; upstreamPressure 1.0e7; diameter 0.00635;
+        gasLiquidRatio 150.0;
+    }
+    // monotonicity: a bigger bore passes more liquid (s^n, n > 0)
+    TP_GILBERT_WIDE
+    {
+        theory gilbert; upstreamPressure 1.0e7; diameter 0.0127;
+        gasLiquidRatio 150.0;
+    }
+    // higher GLR passes less liquid at the same pressure (GLR^m, m > 0)
+    TP_GILBERT_HIGHLR
+    {
+        theory gilbert; upstreamPressure 1.0e7; diameter 0.00635;
+        gasLiquidRatio 300.0;
+    }
+    // higher upstream pressure passes more liquid (linear in p_up)
+    TP_GILBERT_HIGHP
+    {
+        theory gilbert; upstreamPressure 2.0e7; diameter 0.00635;
+        gasLiquidRatio 150.0;
+    }
+}

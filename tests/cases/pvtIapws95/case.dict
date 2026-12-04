@@ -1,0 +1,22 @@
+# 5.297 (I1): IAPWS-95 Helmholtz engine (subset: the published functional
+# form, coefficients declared in-case in the official reduced units
+# tau = 647.096/T, delta = rho/17873.736 mol/m3). The declared arms mix
+# polynomial (l = 0) and exponential-gate (l > 0) residual terms so the
+# checker exercises both published term families. The ideal limit arm
+# (rho = 1e-3 mol/m3) pins Z -> 1 at 1e-8.
+composition {
+    water { fraction 1.0; Tc 647.096; Pc 22.064e6; omega 0.3443;
+            molarMass 0.01801528; }
+}
+temperature 300.0;
+pressures (1.0e5);
+iapws95 {
+    idealN (-9.6927576113774 10.086655968018);
+    idealJ (0 1);
+    resN (0.15 0.02 0.01 0.005);
+    resD (1 1 2 3);
+    resT (0 1 0 2);
+    resL (0 0 1 1);
+    temperatures (300.0 500.0);
+    pressures (1.0e5 1.0e7);
+}

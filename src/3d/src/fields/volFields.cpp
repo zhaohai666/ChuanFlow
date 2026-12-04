@@ -1,0 +1,316 @@
+#include "cf/fvm/Fields.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "cf/common/Error.h"
+
+namespace cf
+{
+namespace
+{
+
+/// unit face normal (outward of owner) and normal distance owner-centre->face
+scalar normalDistance(const polyMesh& mesh, label face)
+{
+    const Vector& sf = mesh.faceSf()[static_cast<std::size_t>(face)];
+    const scalar a = mag(sf);
+    if (a <= 0) cfFatal("fields: zero-area face");
+    const Vector n = sf / a;
+    return dot(mesh.deltaCoeffVec()[static_cast<std::size_t>(face)], n);
+}
+
+int dominantAxis(const Vector& n)
+{
+    const scalar ax = std::abs(n.x), ay = std::abs(n.y), az = std::abs(n.z);
+    if (ax >= ay && ax >= az)
+    {
+        if (ax < 1.0 - 1e-6) cfFatal("fields: symmetry normal not axis aligned");
+        return 0;
+    }
+    if (ay >= az)
+    {
+        if (ay < 1.0 - 1e-6) cfFatal("fields: symmetry normal not axis aligned");
+        return 1;
+    }
+    if (az < 1.0 - 1e-6) cfFatal("fields: symmetry normal not axis aligned");
+    return 2;
+}
+
+} // namespace
+
+// ------------------------------------------------------------------
+// volScalarField
+// ------------------------------------------------------------------
+
+volScalarField::volScalarField(const polyMesh& mesh, const std::string& name, scalar init)
+    : mesh_(mesh), name_(name), internal_(static_cast<std::size_t>(mesh.nCells()), init),
+      bc_(static_cast<std::size_t>(mesh.nPatches()))
+{
+}
+
+label volScalarField::patchIdOfFace(label face) const
+{
+    return mesh_.facePatchMap()[static_cast<std::size_t>(face)];
+}
+
+void volScalarField::setPatchValue(label patchId, const std::string& bcType, scalar value)
+{
+    auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    bc.type = bcType;
+    bc.value = value;
+}
+
+void volScalarField::setFaceValue(label face, scalar value)
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    if (static_cast<label>(u) < mesh_.nInternalFaces())
+    {
+        cfFatal("volScalarField::setFaceValue: internal face " + std::to_string(face));
+    }
+    if (u >= faceValueSet_.size())
+    {
+        faceValueOverride_.resize(static_cast<std::size_t>(mesh_.nFaces()), 0.0);
+        faceValueSet_.resize(static_cast<std::size_t>(mesh_.nFaces()), 0);
+    }
+    faceValueOverride_[u] = value;
+    faceValueSet_[u] = 1;
+}
+
+void volScalarField::clearFaceValues()
+{
+    faceValueOverride_.clear();
+    faceValueSet_.clear();
+}
+
+std::string volScalarField::patchBcType(label patchId) const
+{
+    return bc_[static_cast<std::size_t>(patchId)].type;
+}
+
+scalar volScalarField::patchValue(label patchId) const
+{
+    return bc_[static_cast<std::size_t>(patchId)].value;
+}
+
+scalar volScalarField::faceValue(label face) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    const label o = mesh_.owner()[u];
+    const scalar tp = internal_[static_cast<std::size_t>(o)];
+    if (face < mesh_.nInternalFaces())
+    {
+        const std::size_t n = static_cast<std::size_t>(mesh_.neighbour()[u]);
+        const Vector& d = mesh_.deltaCoeffVec()[u];
+        const scalar d2 = dot(d, d);
+        const scalar w = d2 > 0
+            ? std::min(1.0, std::max(0.0, dot(mesh_.faceCentres()[u] -
+                          mesh_.cellCentres()[static_cast<std::size_t>(o)], d) / d2))
+            : 0.5;
+        return w * tp + (1.0 - w) * internal_[n];
+    }
+    scalar c = 0, k = 0;
+    linearise(face, c, k);
+    return c * tp + k;
+}
+
+void volScalarField::linearise(label face, scalar& coeff, scalar& konst) const
+{
+    if (face < mesh_.nInternalFaces())
+    {
+        cfFatal("volScalarField::linearise called on internal face");
+    }
+    const label p = patchIdOfFace(face);
+    const auto& bc = bc_[static_cast<std::size_t>(p)];
+    const std::size_t u = static_cast<std::size_t>(face);
+    const scalar value = (u < faceValueSet_.size() && faceValueSet_[u]) ? faceValueOverride_[u]
+                                                                       : bc.value;
+    if (bc.type == "fixedValue")
+    {
+        coeff = 0;
+        konst = value;
+    }
+    else if (bc.type == "fixedGradient")
+    {
+        coeff = 1;
+        konst = value * normalDistance(mesh_, face);
+    }
+    else if (bc.type == "zeroGradient" || bc.type == "symmetry" || bc.type == "outlet")
+    {
+        coeff = 1;
+        konst = 0;
+    }
+    else
+    {
+        cfFatal("volScalarField: unknown patch bc type '" + bc.type + "'");
+    }
+}
+
+scalar volScalarField::min() const
+{
+    return *std::min_element(internal_.begin(), internal_.end());
+}
+
+scalar volScalarField::max() const
+{
+    return *std::max_element(internal_.begin(), internal_.end());
+}
+
+// ------------------------------------------------------------------
+// volVectorField
+// ------------------------------------------------------------------
+
+volVectorField::volVectorField(const polyMesh& mesh, const std::string& name, const Vector& init)
+    : mesh_(mesh), name_(name),
+      internal_(static_cast<std::size_t>(mesh.nCells()), init),
+      bc_(static_cast<std::size_t>(mesh.nPatches()))
+{
+}
+
+label volVectorField::patchIdOfFace(label face) const
+{
+    return mesh_.facePatchMap()[static_cast<std::size_t>(face)];
+}
+
+void volVectorField::setPatchValue(label patchId, const std::string& bcType, const Vector& value)
+{
+    auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    bc.type = bcType;
+    bc.value = value;
+}
+
+std::string volVectorField::patchBcType(label patchId) const
+{
+    return bc_[static_cast<std::size_t>(patchId)].type;
+}
+
+void volVectorField::setFaceValue(label face, const Vector& value)
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    if (static_cast<label>(u) < mesh_.nInternalFaces())
+    {
+        cfFatal("volVectorField::setFaceValue: internal face " + std::to_string(face));
+    }
+    if (u >= faceValueSet_.size())
+    {
+        faceValueOverride_.resize(static_cast<std::size_t>(mesh_.nFaces()), Vector::zero());
+        faceValueSet_.resize(static_cast<std::size_t>(mesh_.nFaces()), 0);
+    }
+    faceValueOverride_[u] = value;
+    faceValueSet_[u] = 1;
+}
+
+void volVectorField::clearFaceValues()
+{
+    faceValueOverride_.clear();
+    faceValueSet_.clear();
+}
+
+void volVectorField::adoptFaceValuesFrom(const volVectorField& source)
+{
+    if (source.mesh_.nFaces() != mesh_.nFaces())
+        cfFatal("volVectorField::adoptFaceValuesFrom: fields are on different meshes");
+    for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        if (u >= source.faceValueSet_.size() || !source.faceValueSet_[u]) continue;
+        if (u >= faceValueSet_.size())
+        {
+            faceValueOverride_.resize(static_cast<std::size_t>(mesh_.nFaces()), Vector::zero());
+            faceValueSet_.resize(static_cast<std::size_t>(mesh_.nFaces()), 0);
+        }
+        faceValueOverride_[u] = source.faceValueOverride_[u];
+        faceValueSet_[u] = 1;
+    }
+}
+
+Vector volVectorField::patchValue(label patchId) const
+{
+    return bc_[static_cast<std::size_t>(patchId)].value;
+}
+
+Vector volVectorField::faceValue(label face) const
+{
+    const label o = mesh_.owner()[static_cast<std::size_t>(face)];
+    const Vector tp = internal_[static_cast<std::size_t>(o)];
+    Vector out;
+    for (int c = 0; c < 3; ++c)
+    {
+        scalar coeff = 0, konst = 0;
+        linearise(face, c, coeff, konst);
+        out[c] = coeff * tp[c] + konst;
+    }
+    return out;
+}
+
+void volVectorField::linearise(label face, int comp, scalar& coeff, scalar& konst) const
+{
+    if (face < mesh_.nInternalFaces())
+    {
+        cfFatal("volVectorField::linearise called on internal face");
+    }
+    const label p = patchIdOfFace(face);
+    const auto& bc = bc_[static_cast<std::size_t>(p)];
+    const std::size_t u = static_cast<std::size_t>(face);
+    const Vector value = (u < faceValueSet_.size() && faceValueSet_[u])
+                             ? faceValueOverride_[u] : bc.value;
+    if (bc.type == "fixedValue")
+    {
+        coeff = 0;
+        konst = value[comp];
+    }
+    else if (bc.type == "fixedGradient")
+    {
+        coeff = 1;
+        konst = bc.value[comp] * normalDistance(mesh_, face);
+    }
+    else if (bc.type == "zeroGradient" || bc.type == "outlet")
+    {
+        coeff = 1;
+        konst = 0;
+    }
+    else if (bc.type == "symmetry" || bc.type == "wall")
+    {
+        const Vector& sf = mesh_.faceSf()[static_cast<std::size_t>(face)];
+        const int k = dominantAxis(sf / mag(sf));
+        coeff = (comp == k) ? 0.0 : 1.0;
+        konst = 0;
+    }
+    else
+    {
+        cfFatal("volVectorField: unknown patch bc type '" + bc.type + "'");
+    }
+}
+
+// ------------------------------------------------------------------
+// surfaceScalarField
+// ------------------------------------------------------------------
+
+surfaceScalarField::surfaceScalarField(const polyMesh& mesh, const std::string& name, scalar init)
+    : mesh_(mesh), name_(name), values_(static_cast<std::size_t>(mesh.nFaces()), init)
+{
+}
+
+void surfaceScalarField::correctBoundaryFlux(const volVectorField& U)
+{
+    for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        if (bcIsSurfaceEmpty(U.patchBcType(U.patchIdOfFace(f))))
+        {
+            values_[u] = 0;
+            continue;
+        }
+        values_[u] = dot(U.faceValue(f), mesh_.faceSf()[u]);
+    }
+}
+
+void surfaceScalarField::fixBoundaryVelocity(const Vector& U0)
+{
+    for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
+    {
+        values_[static_cast<std::size_t>(f)] = dot(U0, mesh_.faceSf()[static_cast<std::size_t>(f)]);
+    }
+}
+
+} // namespace cf

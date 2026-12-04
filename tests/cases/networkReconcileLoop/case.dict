@@ -1,0 +1,41 @@
+# 5.332: the reconcile -> re-solve loop. Two gathering lines carry measured
+# source rates m1/m2 into a junction; the export line C carries their sum,
+# metered as m3. The raw measurements violate the node balance m1 + m2 - m3
+# by -1e-4 m3/s. reconcile{} (5.286) projects them onto the conservation
+# subspace; reconcileNetwork{} then DRIVES the network with the corrected
+# values -- nodeExternalRate(S1) = x1, nodeExternalRate(S2) = x2 -- re-solves,
+# and reports the per-pipe rows. The checker re-derives the WLS projection in
+# Python and ties every printed number to it.
+fluid { rho 850; mu 0.001; }
+nodes {
+    S1 {};
+    S2 {};
+    J {};
+    OUT { pressure 1.0e6; }
+}
+pipes {
+    A { from S1; to J;   length 500;  diameter 0.1;  roughness 0; }
+    B { from S2; to J;   length 500;  diameter 0.1;  roughness 0; }
+    C { from J;  to OUT; length 1000; diameter 0.12; roughness 0; }
+}
+sources {
+    s1 { node S1; rate 0.001; }
+    s2 { node S2; rate 0.002; }
+}
+reconcile {
+    meters {
+        m1 { value 0.001;  variance 1.0e-8; };
+        m2 { value 0.002;  variance 1.0e-8; };
+        m3 { value 0.0031; variance 4.0e-8; };
+    }
+    balances {
+        b1 { m1 1; m2 1; m3 -1; };
+    }
+}
+reconcileNetwork {
+    sources {
+        m1 S1;
+        m2 S2;
+    }
+}
+solve { maxIter 100; tol 1e-12; }

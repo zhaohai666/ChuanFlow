@@ -1,0 +1,50 @@
+// 5.282: the completion inflow elements. The ICD prices dp = a q + b q^2
+// and inverts it in closed form -- the positive quadratic root -- so
+// every arm closes its own round trip (printed resid). ICD_LIN runs the
+// pure laminar arm, ICD_QUAD the pure kinetic arm, ICD_MIX both. The
+// AICD arm multiplies b by the gas factor above the switch GVF: AICD_ON
+// flows gas-rich and pays the restriction, AICD_OFF flows below the
+// switch and is the plain ICD. The perforation set is pure Bernoulli
+// over the open-hole area A = n (pi/4) d^2: PERF_FWD prices a declared
+// rate, PERF_INV inverts a declared drop.
+// verified by tests/check_steady_icd_perforation.py
+// (ctest verify.steadyIcdPerforation).
+icds
+{
+    ICD_LIN
+    {
+        linearCoeff 2.0e8; rate 1.0e-4;
+    }
+    ICD_QUAD
+    {
+        quadraticCoeff 5.0e9; pressureDrop 1.0e5;
+    }
+    ICD_MIX
+    {
+        linearCoeff 1.0e8; quadraticCoeff 2.0e9; pressureDrop 5.0e4;
+    }
+    AICD_ON
+    {
+        linearCoeff 1.0e8; quadraticCoeff 2.0e9; pressureDrop 5.0e4;
+        gasSwitchGvf 0.5; gasQuadraticFactor 5.0; flowingGvf 0.8;
+    }
+    AICD_OFF
+    {
+        linearCoeff 1.0e8; quadraticCoeff 2.0e9; pressureDrop 5.0e4;
+        gasSwitchGvf 0.5; gasQuadraticFactor 5.0; flowingGvf 0.4;
+    }
+}
+
+perforations
+{
+    PERF_FWD
+    {
+        holeDiameter 0.008; holeCount 12; dischargeCoeff 0.6;
+        rho 900; rate 5.0e-4;
+    }
+    PERF_INV
+    {
+        holeDiameter 0.008; holeCount 12; dischargeCoeff 0.6;
+        rho 900; pressureDrop 859.3;
+    }
+}

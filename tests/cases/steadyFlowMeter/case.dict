@@ -1,0 +1,51 @@
+// 5.283: the DP flow meter and the gas-lift valve, both closed forms.
+// The meter is Bernoulli through the bore with the velocity-of-approach
+// factor 1/sqrt(1 - beta^4) and (for gas) the ISO 5167-2 expansibility;
+// beta outside (0,1) is refused loudly. FM_LIQ is the incompressible
+// arm (eps = 1), FM_GAS pays the expansion through the plate, FM_ZERO
+// reads no differential, FM_SMALL runs a narrow plate.
+// The gas-lift valve is the 5.89 bellows balance and isentropic port at
+// depth: GLV_OPEN has the casing above Pvo (the port passes, choked),
+// GLV_SHUT sits below it (the nozzle law still prices what WOULD pass,
+// the mechanical open flag says no).
+// verified by tests/check_steady_flow_meter.py (ctest verify.steadyFlowMeter).
+flowMeters
+{
+    FM_LIQ
+    {
+        pipeDiameter 0.1; beta 0.5; dischargeCoeff 0.61;
+        upstreamPressure 5.0e6; downstreamPressure 4.9e6; rho 900;
+    }
+    FM_GAS
+    {
+        pipeDiameter 0.1; beta 0.5; dischargeCoeff 0.61;
+        upstreamPressure 5.0e6; downstreamPressure 4.9e6;
+        rho 60; kappa 1.3;
+    }
+    FM_ZERO
+    {
+        pipeDiameter 0.1; beta 0.5; dischargeCoeff 0.61;
+        upstreamPressure 5.0e6; downstreamPressure 5.0e6; rho 900;
+    }
+    FM_SMALL
+    {
+        pipeDiameter 0.1; beta 0.2; dischargeCoeff 0.6;
+        upstreamPressure 2.0e6; downstreamPressure 1.5e6; rho 1000;
+    }
+}
+
+gasLiftValves
+{
+    GLV_OPEN
+    {
+        domePressure 8.0e6; areaRatio 0.6; springPressure 5.0e5;
+        portArea 1.0e-5; dischargeCoeff 0.85; kappa 1.3;
+        tubingPressure 5.0e6; casingPressure 1.4e7; rhoUp 60;
+    }
+    GLV_SHUT
+    {
+        domePressure 8.0e6; areaRatio 0.6; springPressure 5.0e5;
+        portArea 1.0e-5; dischargeCoeff 0.85; kappa 1.3;
+        tubingPressure 5.0e6; casingPressure 1.0e7; rhoUp 60;
+    }
+}

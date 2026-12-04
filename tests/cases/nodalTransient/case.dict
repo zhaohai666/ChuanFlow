@@ -1,0 +1,54 @@
+// Batch 6 (5.271): the transient (infinite-acting radial-flow) IPR crossed
+// with the same Beggs-Brill lift curve as the nodalVogel case. The PI is the
+// published van Everdingen-Hurst / Ramey line-source asymptote
+//   J(t) = 4 pi k h / (mu B [ln t_D + 0.80907 + 2 s]),
+//   t_D  = k t / (phi mu c_t r_w^2),
+// the model the vendor's DWellTransient property map stands for
+// (PERMEABILITY/THICKNESS/SKIN/WELLBOREID/DAMAGEDPERM...). The snapshot time
+// is 1 year; the damaged annulus adds the D'Arcy mechanical skin. Physics
+// checks live in tests/check_nodal_ipr_batch6.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.65;
+        oilDensity     850;
+        gor            90;    // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.03;  // N/m
+    }
+}
+
+ipr
+{
+    form                   transient;
+    reservoirPressure      2.2e7;    // Pa, average (depleted) reservoir
+    permeability           1.0e-13;  // k, m2 (~0.1 darcy)
+    porosity               0.2;
+    thickness              20;       // m, pay
+    viscosity              5.0e-4;   // mu, Pa.s (0.5 cp reservoir oil)
+    compressibility        1.7e-9;   // c_t, 1/Pa
+    wellboreRadius         0.1;      // r_w, m
+    time                   3.1536e7; // t, s (one year of production)
+    skin                   1.0;
+    formationVolumeFactor  1.2;      // B, res m3 / sm3
+    damageDiameter         0.6;      // optional damaged annulus
+    damagePermeability     5.0e-14;
+}
+
+well
+{
+    length    2400;    // m, measured depth
+    diameter  0.062;   // m
+    roughness 4.6e-5;  // m
+    elevation 2200;    // m, wellhead above the pay
+}
+
+wellheadPressure 2.5e6;  // Pa, the separator holds the tubing head
+
+solve
+{
+    maxIter 100;
+    tol     1e-9;
+}

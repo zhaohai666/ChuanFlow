@@ -1,0 +1,55 @@
+// batch-olga-driftflux (P3 port): the TUFFP-steady drift-flux family on the
+// 5.143 correlation dispatch surface. A horizontal pipe and an up-inclined
+// vertical-band riser are marched under tuffpSteady (Tait-Duckler vertical
+// transition loci + mixture-Froude horizontal bands, Nicklin drift-flux
+// holdup); a parallel pipe stays on Beggs-Brill as the family-swap twin.
+// The checker re-derives every classification and closure independently;
+// see tests/check_steady_tuffp.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.65;
+        oilDensity     850;
+        gor            100;     // sm3/sm3
+        waterCut       0.2;
+        temperature    340;     // K
+        surfaceTension 0.03;    // N/m
+    }
+}
+
+nodes
+{
+    W {};
+    M {};
+    Outlet { pressure 4.0e6; }
+}
+
+pipes
+{
+    PH
+    {
+        from W; to M;
+        length 800; diameter 0.1; roughness 4.6e-5; elevation 0;
+        correlation beggsBrill;
+    }
+    PT
+    {
+        from W; to M;
+        length 800; diameter 0.1; roughness 4.6e-5; elevation 0;
+        correlation tuffpSteady;
+    }
+    PV
+    {
+        from M; to Outlet;
+        length 20; diameter 0.1; roughness 4.6e-5; elevation 12;
+        correlation tuffpSteady;
+    }
+}
+
+sources
+{
+    s { node W; rate 0.004; }
+}
+
+solve { maxIter 200; tol 1e-10; }

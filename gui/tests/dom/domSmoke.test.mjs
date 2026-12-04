@@ -1,0 +1,547 @@
+/**
+ * 零依赖浏览器 DOM 冒烟测试层 —— GUI 测试清单的第一批 25 条
+ * A 级冒烟用例。用 node:test + node:assert 驱动系统 Chrome（经 harness.mjs 的
+ * CDP 客户端），页面加载 gui/frontend/dist 并注入 __TAURI_INTERNALS__.invoke
+ * mock，不依赖任何内核二进制。
+ *
+ * 运行：node --test gui/tests/dom/domSmoke.test.mjs
+ * 无 Chrome 时（launchChrome 抛 NO_CHROME）全部用例 skip，exit 0。
+ */
+
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startServer, launchChrome, connectCdp, newPage } from './harness.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.resolve(HERE, '../../frontend/dist');
+
+let session = null;
+let noChrome = false;
+
+before(async () => {
+  let server = null;
+  try {
+    server = await startServer(DIST);
+    const chrome = await launchChrome();
+    const cdp = await connectCdp(chrome.port);
+    const page = await newPage(cdp, { url: server.url, distDir: DIST });
+    session = { server, chrome, cdp, page };
+  } catch (e) {
+    if (server) await server.close();
+    if (e && e.code === 'NO_CHROME') { noChrome = true; return; }
+    throw e;
+  }
+});
+
+after(async () => {
+  if (!session) return;
+  session.cdp.close();
+  session.chrome.kill();
+  await session.server.close();
+});
+
+/** 每条用例从干净页面开始：重新导航并等待应用就绪。 */
+async function begin(t) {
+  if (noChrome) { t.skip('no chrome'); return false; }
+  await session.page.reload();
+  return true;
+}
+
+const ev = (expr) => session.cdp.evaluate(expr);
+const waitFor = (expr, ms = 6000) => session.cdp.waitFor(expr, ms);
+const js = (v) => JSON.stringify(v);
+
+const clickId = (id) => ev(`document.getElementById(${js(id)}).click()`);
+const clickSel = (sel) => ev(`document.querySelector(${js(sel)}).click()`);
+const text = (sel) => ev(`(document.querySelector(${js(sel)}) || {}).textContent || ''`);
+
+/** 设值并派发事件（默认 change）。 */
+async function setInput(sel, value, evt = 'change') {
+  await ev(`(() => {
+    const el = document.querySelector(${js(sel)});
+    el.value = ${js(value)};
+    el.dispatchEvent(new Event(${js(evt)}, { bubbles: true }));
+  })()`);
+}
+
+/** 属性面板里按标签前缀找 numInput 的 input 选择器。 */
+const propFieldSel = (labelPrefix) =>
+  `[...document.querySelectorAll('#propPanel label.pfield')]`
+  + `.find(l => (l.querySelector('span') || {}).textContent?.startsWith(${js(labelPrefix)}))?.querySelector('input')`;
+
+/** viewBox 坐标 → 视口（client）坐标。 */
+const svgToClient = (vx, vy) => ev(`(() => {
+  const svg = document.getElementById('networkCanvas');
+  const pt = svg.createSVGPoint(); pt.x = ${vx}; pt.y = ${vy};
+  const c = pt.matrixTransform(svg.getScreenCTM());
+  return { x: c.x, y: c.y };
+})()`);
+
+async function canvasClickAt(vx, vy) {
+  const { x, y } = await svgToClient(vx, vy);
+  await ev(`(() => {
+    const svg = document.getElementById('networkCanvas');
+    svg.dispatchEvent(new MouseEvent('click', { clientX: ${x}, clientY: ${y}, bubbles: true }));
+  })()`);
+}
+
+async function canvasPointerDownAt(vx, vy) {
+  const { x, y } = await svgToClient(vx, vy);
+  await ev(`(() => {
+    const svg = document.getElementById('networkCanvas');
+    svg.dispatchEvent(new PointerEvent('pointerdown',
+      { clientX: ${x}, clientY: ${y}, bubbles: true, pointerId: 7, buttons: 1 }));
+  })()`);
+}
+
+async function canvasPointerMoveTo(vx, vy) {
+  const { x, y } = await svgToClient(vx, vy);
+  await ev(`(() => {
+    const svg = document.getElementById('networkCanvas');
+    svg.dispatchEvent(new PointerEvent('pointermove',
+      { clientX: ${x}, clientY: ${y}, bubbles: true, pointerId: 7, buttons: 1 }));
+  })()`);
+}
+
+async function canvasPointerUp() {
+  await ev(`document.getElementById('networkCanvas')
+    .dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7 }))`);
+}
+
+const nodeCount = () => ev(`document.querySelectorAll('#networkCanvas g.node').length`);
+const edgeCount = () => ev(`document.querySelectorAll('#networkCanvas line.edge').length`);
+const caseText = () => ev(`document.getElementById('caseText').value`);
+
+/** 默认模型节点坐标（freshModel(DEFAULT_CASE)：A(90,120) B(290,120) E(490,120)）。 */
+const PT = { A: [90, 120], B: [290, 120], E: [490, 120] };
+
+async function selectTreeRow(prefix, labelIncludes) {
+  const found = await ev(`(() => {
+    const rows = [...document.querySelectorAll('#projectTree .row[data-tree-id^="${prefix}:"]')];
+    const row = ${js(labelIncludes)} ? rows.find(r => r.textContent.includes(${js(labelIncludes)})) : rows[0];
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`);
+  assert.ok(found, `项目树里找不到 ${prefix} 行（${labelIncludes || ''}）`);
+}
+
+// ---------------------------------------------------------------------------
+// §5 第一批 25 条冒烟
+// ---------------------------------------------------------------------------
+
+test('1 启动：项目树两组 + 状态区就绪（T0）', async (t) => {
+  if (!await begin(t)) return;
+  const tree = await text('#projectTree');
+  assert.match(tree, /流体物性/);
+  assert.match(tree, /1D 生产管网/);
+  assert.match(await text('#status'), /就绪/);
+  assert.equal(await nodeCount(), 3);
+  assert.equal(await edgeCount(), 2);
+});
+
+test('2 11 个主标签逐个点，每次仅一个 .tab-page.active（T0-01）', async (t) => {
+  if (!await begin(t)) return;
+  const tabs = await ev(`[...document.querySelectorAll('#mainTabs .tab')].map(b => b.dataset.tab)`);
+  assert.equal(tabs.length, 11);
+  for (const tab of tabs) {
+    await ev(`document.querySelector('#mainTabs [data-tab=${js(tab)}]').click()`);
+    const r = await ev(`({
+      n: document.querySelectorAll('.tab-page.active').length,
+      id: (document.querySelector('.tab-page.active') || {}).id || '',
+    })`);
+    assert.equal(r.n, 1, `tab ${tab} 切换后 active 数应为 1`);
+    assert.equal(r.id, `tab-${tab}`);
+  }
+});
+
+test('3 深浅主题互切，html[data-theme] 与 #tbTheme 同步（T0-05）', async (t) => {
+  if (!await begin(t)) return;
+  assert.equal(await ev(`document.documentElement.dataset.theme`), 'dark');
+  await clickId('tbTheme');
+  assert.equal(await ev(`document.documentElement.dataset.theme`), 'light');
+  assert.equal(await text('#tbTheme'), '主题：浅');
+  await clickId('tbTheme');
+  assert.equal(await ev(`document.documentElement.dataset.theme`), 'dark');
+  assert.equal(await text('#tbTheme'), '主题：深');
+  await clickId('menuThemeLight');
+  assert.equal(await ev(`document.documentElement.dataset.theme`), 'light');
+  await clickId('menuThemeDark');
+  assert.equal(await ev(`document.documentElement.dataset.theme`), 'dark');
+});
+
+test('4 SI→油田→SI 往返，#unitChip 与节点标签回到原值（T0-06）', async (t) => {
+  if (!await begin(t)) return;
+  const before = await ev(`document.querySelector('#networkCanvas g.node text').textContent`);
+  assert.match(before, /Pa/);
+  await clickId('tbUnits');
+  assert.equal(await text('#unitChip'), '单位 油田');
+  const oil = await ev(`document.querySelector('#networkCanvas g.node text').textContent`);
+  assert.match(oil, /psi/);
+  assert.notEqual(oil, before);
+  await clickId('tbUnits');
+  assert.equal(await text('#unitChip'), '单位 SI');
+  const after = await ev(`document.querySelector('#networkCanvas g.node text').textContent`);
+  assert.equal(after, before);
+});
+
+test('5 折叠/展开左右栏，条带可见性切换并复原（T0-07）', async (t) => {
+  if (!await begin(t)) return;
+  const disp = (id) => ev(`getComputedStyle(document.getElementById(${js(id)})).display`);
+  assert.equal(await disp('expandLeft'), 'none');
+  assert.notEqual(await disp('dockLeft'), 'none');
+  await clickId('collapseLeft');
+  assert.equal(await ev(`document.querySelector('.workspace').classList.contains('no-left')`), true);
+  assert.equal(await disp('dockLeft'), 'none');
+  assert.notEqual(await disp('expandLeft'), 'none');
+  await clickId('expandLeft');
+  assert.equal(await ev(`document.querySelector('.workspace').classList.contains('no-left')`), false);
+  assert.notEqual(await disp('dockLeft'), 'none');
+  await clickId('collapseRight');
+  assert.equal(await ev(`document.querySelector('.workspace').classList.contains('no-right')`), true);
+  assert.equal(await disp('dockRight'), 'none');
+  assert.notEqual(await disp('expandRight'), 'none');
+  await clickId('expandRight');
+  assert.equal(await ev(`document.querySelector('.workspace').classList.contains('no-right')`), false);
+  assert.notEqual(await disp('dockRight'), 'none');
+});
+
+test('6 画布空白点击 ×3 → .node 数 +3（T2-01）', async (t) => {
+  if (!await begin(t)) return;
+  const base = await nodeCount();
+  for (const [x, y] of [[700, 450], [760, 500], [820, 450]]) {
+    await canvasClickAt(x, y);
+  }
+  assert.equal(await nodeCount(), base + 3);
+});
+
+test('7 依次点两节点 → 出现 1 条管线（T2-02）', async (t) => {
+  if (!await begin(t)) return;
+  const base = await edgeCount();
+  await canvasPointerDownAt(...PT.A);
+  await canvasPointerUp();
+  await canvasPointerDownAt(...PT.B);
+  await canvasPointerUp();
+  assert.equal(await edgeCount(), base + 1);
+  assert.match(await caseText(), /P3 \{ from A; to B;|P\d+ \{ from A; to B;/);
+});
+
+test('8 拖动节点到画布外 → 坐标被钳位（T2-03）', async (t) => {
+  if (!await begin(t)) return;
+  await canvasPointerDownAt(...PT.A);
+  await canvasPointerMoveTo(2000, -500);
+  await canvasPointerUp();
+  const pos = await ev(`(() => {
+    const g = [...document.querySelectorAll('#networkCanvas g.node')]
+      .find(x => x.querySelector('text').textContent.startsWith('A'));
+    const c = g.querySelector('circle');
+    return { x: Number(c.getAttribute('cx')), y: Number(c.getAttribute('cy')) };
+  })()`);
+  assert.equal(pos.x, 888);
+  assert.equal(pos.y, 12);
+});
+
+test('9 Delete 删除选中节点 → 关联管与源一并消失（T2-04/05）', async (t) => {
+  if (!await begin(t)) return;
+  await canvasPointerDownAt(...PT.E);
+  await canvasPointerUp();
+  await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))`);
+  assert.equal(await nodeCount(), 2);
+  assert.equal(await edgeCount(), 0);
+  const text_ = await caseText();
+  assert.ok(!/\brate\b/.test(text_), '源应随节点删除而消失');
+  assert.ok(!/\bE\b/.test(text_.replace(/endTime/g, '')), '字典里不应再出现节点 E');
+});
+
+test('10 依次加 9 类设备 → 字典各出现对应键（T2-07..15）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('pipe', 'P1');
+  assert.match(await text('#propPanel h3'), /管段 P1/);
+  const steps = [
+    ['addValveBtn', /\bvalve 20;/],
+    ['addPumpBtn', /pumpHead 25;/],
+    ['addGasLiftBtn', /liftDomePressure 16000000;/],
+    ['addRodPumpBtn', /rodPlungerDiameter 0\.038;/],
+    ['addJetPumpBtn', /jetPumps[\s\S]*nozzleArea/],
+    ['addPcpBtn', /pcpPumps[\s\S]*cavityVolume/],
+    ['addPlungerGasLiftBtn', /plungerGasLifts[\s\S]*gasVolumePerCycle/],
+    ['addSeparatorBtn', /separators[\s\S]*feedRate/],
+    ['addCompressorBtn', /pressureRatio 2;/],
+  ];
+  for (const [btn, re] of steps) {
+    await clickId(btn);
+    const dict = await caseText();
+    assert.match(dict, re, `${btn} 后字典应出现对应设备键`);
+  }
+});
+
+test('11 移除设备 → 设备键整块消失、几何键仍在（T2-16）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('pipe', 'P1');
+  await clickId('addValveBtn');
+  await clickId('addPumpBtn');
+  assert.match(await caseText(), /\bvalve 20;/);
+  await clickId('removeDeviceBtn');
+  const dict = await caseText();
+  assert.ok(!/\bvalve\s/.test(dict), 'valve 键应消失');
+  assert.ok(!/pumpHead/.test(dict), 'pumpHead 键应消失');
+  assert.match(dict, /length 20;/);
+  assert.match(dict, /diameter 0\.02;/);
+});
+
+test('12 改管长/内径 → caseText 同步且本地校验通过（T3-02）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('pipe', 'P1');
+  await ev(`(() => { const el = ${propFieldSel('管长')}; el.value = '25'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await ev(`(() => { const el = ${propFieldSel('内径')}; el.value = '0.03'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const dict = await caseText();
+  assert.match(dict, /length 25;/);
+  assert.match(dict, /diameter 0\.03;/);
+  await clickId('validateBtn');
+  await waitFor(`/本地校验通过/.test(document.getElementById('status').textContent)`);
+  assert.match(await text('#status'), /本地校验通过：3 节点 \/ 2 管道/);
+});
+
+test('13 改节点压力 → 画布标签与字典同时更新（T3-01/10）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('node', 'A');
+  await ev(`(() => { const el = ${propFieldSel('边界压力')}; el.value = '45000'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  assert.match(await caseText(), /A \{ pressure 45000; \}/);
+  const label = await ev(`[...document.querySelectorAll('#networkCanvas g.node text')]
+    .map(x => x.textContent).find(s => s.startsWith('A'))`);
+  assert.match(label, /45000/);
+});
+
+test('14 保温层厚度列表非法 → 报错且不写入字典（T3-07，见文件头说明）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('pipe', 'P1');
+  const before = await caseText();
+  assert.ok(!/insulation/.test(before));
+  const hit = await ev(`(() => {
+    const el = ${propFieldSel('insulThickness')};
+    if (!el) return false;
+    el.value = '0.05,0.05';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  assert.ok(hit, '属性面板应渲染 insulation 字段（E4 thermal 族）');
+  assert.match(await text('#status'), /无效数值：insulThickness/);
+  assert.equal(await ev(`document.getElementById('status').classList.contains('error')`), true);
+  assert.equal(await caseText(), before, '非法输入不得写入字典');
+});
+
+test('15 单位切换后属性面板数值同步换算（T0-06+T3）', async (t) => {
+  if (!await begin(t)) return;
+  await selectTreeRow('node', 'A');
+  const readVal = () => ev(`(() => { const el = ${propFieldSel('边界压力')}; return el ? el.value : null; })()`);
+  assert.equal(await readVal(), '30000');
+  await clickId('tbUnits');
+  const oil = Number(await readVal());
+  assert.ok(Number.isFinite(oil) && oil > 0);
+  assert.ok(Math.abs(oil - 30000 / 6894.757293168361) / 30 < 1, `油田值 ${oil} 应为 psi 换算`);
+  await clickId('tbUnits');
+  assert.equal(await readVal(), '30000');
+});
+
+test('16 应用字典（粘贴模板文本）→ 画布重建为对应节点数（T4-08）', async (t) => {
+  if (!await begin(t)) return;
+  const dict = [
+    'solver { type steadyNetwork; }',
+    'fluid { rho 900; mu 0.2; }',
+    'nodes',
+    '{',
+    '    A { pressure 5.0e4; }',
+    '    B { pressure 1.0e4; }',
+    '    C {}',
+    '    D {}',
+    '}',
+    'pipes',
+    '{',
+    '    P1 { from A; to C; length 10; diameter 0.03; }',
+    '    P2 { from C; to D; length 10; diameter 0.03; }',
+    '    P3 { from D; to B; length 10; diameter 0.03; }',
+    '}',
+    'sources { C { rate 2e-6; } }',
+    'time { dt 0.1; endTime 10; reportEvery 1; }',
+    '',
+  ].join('\n');
+  await ev(`(() => {
+    const el = document.getElementById('caseText');
+    el.value = ${js(dict)};
+    document.getElementById('applyDictBtn').click();
+  })()`);
+  await waitFor(`document.querySelectorAll('#networkCanvas g.node').length === 4`);
+  assert.equal(await edgeCount(), 3);
+  assert.match(await text('#status'), /字典已应用到模型/);
+});
+
+test('17 仅校验非法字典 → 错误信息定位（T4-10）', async (t) => {
+  if (!await begin(t)) return;
+  await ev(`(() => {
+    document.getElementById('caseText').value =
+      'solver { type steadyNetwork; }\\nfluid { rho 850; mu 0.1; }\\n'
+      + 'nodes { A { pressure 3.0e4; } B { pressure 2.0e4; } }\\n';
+    document.getElementById('validateBtn').click();
+  })()`);
+  await waitFor(`/缺少 pipes 块/.test(document.getElementById('status').textContent)`);
+  assert.match(await text('#status'), /本地校验失败[\s\S]*缺少 pipes 块/);
+
+  await ev(`(() => {
+    document.getElementById('caseText').value =
+      'nodes { A { pressure 3.0e4; } }\\n'
+      + 'pipes { P1 { from X; to A; length 10; diameter 0.02; } }\\n';
+    document.getElementById('validateBtn').click();
+  })()`);
+  await waitFor(`/起点 X 不存在/.test(document.getElementById('status').textContent)`);
+  assert.match(await text('#status'), /管 P1 起点 X 不存在/);
+});
+
+test('18 恢复示例 → 回到默认三节点（T4-11）', async (t) => {
+  if (!await begin(t)) return;
+  await canvasClickAt(700, 450);
+  assert.equal(await nodeCount(), 4);
+  await clickId('resetBtn');
+  await waitFor(`document.querySelectorAll('#networkCanvas g.node').length === 3`);
+  const dict = await caseText();
+  assert.match(dict, /steadyNetwork/);
+  assert.match(dict, /P1 \{ from A; to E;/);
+});
+
+test('19 流动保障勾选 hydrate → 字典出现/移除块（T6-02/03）', async (t) => {
+  if (!await begin(t)) return;
+  const values = {
+    curveA: '1.2', curveB: '500', growthRate: '1e-5',
+    dissociationRate: '1e-6', gasContent: '0.05', latentHeat: '1e8',
+  };
+  await ev(`(() => {
+    const chk = document.getElementById('fa-hydrate-on');
+    chk.checked = true;
+    chk.dispatchEvent(new Event('change', { bubbles: true }));
+    const v = ${js(values)};
+    for (const [k, val] of Object.entries(v)) document.getElementById('fa-hydrate-' + k).value = val;
+    document.getElementById('faApplyBtn').click();
+  })()`);
+  await waitFor(`/hydrate\\s*\\{/.test(document.getElementById('caseText').value)`);
+  assert.match(await caseText(), /hydrate\s*\{/);
+  assert.match(await text('#status'), /已应用流动保障声明/);
+
+  await ev(`(() => {
+    document.getElementById('fa-hydrate-on').checked = false;
+    document.getElementById('faApplyBtn').click();
+  })()`);
+  await waitFor(`!/hydrate\s*\{/.test(document.getElementById('caseText').value)`);
+  assert.ok(!/hydrate\s*\{/.test(await caseText()));
+});
+
+test('20 日程编辑器加两段事件 → valveSchedule 生成；ESD 预设生成 STEP 对（T13-05/06）', async (t) => {
+  if (!await begin(t)) return;
+  await ev(`document.getElementById('schedPipeSel').value = 'P1'`);
+  await clickId('schedAddValveBtn');
+  await waitFor(`!!document.querySelector('#schedBody .sched-valve[data-pipe="P1"]')`);
+  await ev(`document.querySelector('#schedBody .sched-valve[data-pipe="P1"] .sched-add-ev').click()`);
+  await waitFor(`document.querySelectorAll('#schedBody .sched-valve[data-pipe="P1"] .sched-evrow[data-i]').length === 2`);
+  await ev(`(() => {
+    const rows = document.querySelectorAll('#schedBody .sched-valve[data-pipe="P1"] .sched-evrow[data-i]');
+    rows[1].querySelector('.sched-t').value = '5';
+    rows[1].querySelector('.sched-v').value = '200';
+  })()`);
+  await clickId('schedApplyBtn');
+  await waitFor(`/valveSchedule/.test(document.getElementById('caseText').value)`);
+  assert.match(await caseText(), /valveSchedule/);
+
+  await clickId('schedEsdBtn');
+  await waitFor(`document.querySelectorAll('#schedBody .sched-valve[data-pipe="P1"] .sched-evrow[data-i]').length === 3`);
+  const rows = await ev(`[...document.querySelectorAll('#schedBody .sched-valve[data-pipe="P1"] .sched-evrow[data-i]')]
+    .map(r => ({ t: r.querySelector('.sched-t').value, k: r.querySelector('.sched-v').value }))`);
+  assert.deepEqual(rows.map(r => r.t), ['0', '5', '5'], 'ESD 应生成相等相邻 t 的 STEP 对');
+  await clickId('schedApplyBtn');
+  await waitFor(`/1000000000000/.test(document.getElementById('caseText').value)`);
+  assert.match(await caseText(), /valveSchedule/);
+});
+
+test('21 OLGA 搜索 DIAMETER → 命中非空，点击插入字典（T13-02/03）', async (t) => {
+  if (!await begin(t)) return;
+  await setInput('#olgaSearch', 'DIAMETER', 'input');
+  await waitFor(`document.querySelectorAll('#olgaSearchResults .olga-hit').length > 0`);
+  const n = await ev(`document.querySelectorAll('#olgaSearchResults .olga-hit').length`);
+  assert.ok(n > 0);
+  await ev(`document.querySelector('#olgaSearchResults .olga-hit').click()`);
+  await waitFor(`/DIAMETER;/.test(document.getElementById('caseText').value)`);
+  assert.match(await caseText(), /DIAMETER;/);
+  assert.match(await text('#status'), /已插入 case 字典/);
+});
+
+test('22 新建工况 + 编辑一个覆盖项 → 树与列表同时出现（T9-01/02）', async (t) => {
+  if (!await begin(t)) return;
+  await clickId('scenAddBtn');
+  await waitFor(`document.querySelectorAll('#scenList .scen-item').length === 1`);
+  assert.match(await text('#projectTree'), /工况 \(1\)/);
+  await ev(`document.getElementById('scenAddOv').click()`);
+  await waitFor(`!!document.querySelector('#scenEdit select[data-f="param"]')`);
+  assert.match(await text('#scenList .scen-item'), /1 项/);
+  const treeAfter = await text('#projectTree');
+  assert.match(treeAfter, /工况/);
+});
+
+test('23 新建参数集 → 导出 JSON → 导入回来条目数一致（T10-01/04/05）', async (t) => {
+  if (!await begin(t)) return;
+  await clickId('psAddBtn');
+  await waitFor(`document.querySelectorAll('#psList .scen-item').length === 1`);
+  await clickId('psExportBtn');
+  await waitFor(`/已导出/.test(document.getElementById('psStatus').textContent)`);
+  await clickId('psImportBtn');
+  await waitFor(`/已导入 1 个参数集/.test(document.getElementById('psStatus').textContent)`);
+  assert.equal(await ev(`document.querySelectorAll('#psList .scen-item').length`), 1);
+});
+
+test('24 单位切换后监测曲线刻度同步换算（T14-03+T0-06）', async (t) => {
+  if (!await begin(t)) return;
+  // 等 mock 的 default_engines 解析落位（引擎路径非空才能启动作业）。
+  await waitFor(`document.getElementById('exePath').value.length > 0`);
+  await clickId('tbRunSteady');
+  await waitFor(`!!document.querySelector('#nodeChart svg')`, 10000);
+  const chartTexts = () => ev(`[...document.querySelectorAll('#nodeChart svg text')].map(t => t.textContent)`);
+  const si = await chartTexts();
+  assert.ok(si.includes('30000'), `SI 刻度应含 30000：${si.join(',')}`);
+  await clickId('tbUnits');
+  const oil = await chartTexts();
+  assert.ok(oil.includes('4.351'), `油田刻度应含 4.351 psi：${oil.join(',')}`);
+  assert.ok(!oil.includes('30000'));
+  await clickId('tbUnits');
+  const back = await chartTexts();
+  assert.deepEqual(back, si);
+});
+
+test('25 面板折叠状态下切标签 → 折叠态保持、不布局错乱（T0-01/07 组合）', async (t) => {
+  if (!await begin(t)) return;
+  await clickId('collapseLeft');
+  await clickId('collapseRight');
+  await ev(`document.querySelector('#mainTabs [data-tab="dict"]').click()`);
+  const r = await ev(`(() => {
+    const ws = document.querySelector('.workspace');
+    const disp = (id) => getComputedStyle(document.getElementById(id)).display;
+    return {
+      noLeft: ws.classList.contains('no-left'),
+      noRight: ws.classList.contains('no-right'),
+      active: (document.querySelector('.tab-page.active') || {}).id || '',
+      dockLeft: disp('dockLeft'),
+      dockRight: disp('dockRight'),
+      expandLeft: disp('expandLeft'),
+      dictVisible: disp('tab-dict'),
+      caseTextVisible: (() => { const el = document.getElementById('caseText'); return el.clientWidth > 0 && el.clientHeight > 0; })(),
+    };
+  })()`);
+  assert.equal(r.noLeft, true);
+  assert.equal(r.noRight, true);
+  assert.equal(r.active, 'tab-dict');
+  assert.equal(r.dockLeft, 'none');
+  assert.equal(r.dockRight, 'none');
+  assert.notEqual(r.expandLeft, 'none');
+  assert.notEqual(r.dictVisible, 'none');
+  assert.equal(r.caseTextVisible, true, '折叠态下字典页不应布局错乱');
+  await clickId('expandLeft');
+  await clickId('expandRight');
+  assert.equal(await ev(`document.querySelector('.workspace').classList.contains('no-left')`), false);
+});

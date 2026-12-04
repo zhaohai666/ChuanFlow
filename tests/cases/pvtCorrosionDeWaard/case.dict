@@ -1,0 +1,15 @@
+# Batch-10 (low priority): the de Waard & Milliams (1975) CO2 corrosion rate.
+# log10(V[mm/yr]) = 7.28 - 1720/T + 0.62 log10(pCO2[bar]). The checker re-
+# derives each rate from the published closed form at 1e-12, pins the velocity
+# correction arm, and grades the refusals.
+composition { methane 1.0; }
+temperature 350.0;
+pressures (1.0e6);
+
+corrosionDeWaard {
+    temperature 350.0;
+    pCo2Pa (1.0e5 5.0e5 1.0e6);
+    velocityExponent 0.8;
+    velocityRef 1.0;
+    velocities (1.0 3.0);
+}

@@ -1,0 +1,14 @@
+# batch-olga-pvt: the Sutton gas PVT package (Multiflash
+# sutton::SuttonCorrelation anchor). gasPvt{} echoes Sutton (1985, SPE
+# 14265) pseudo-criticals, the Wichert-Aziz (1972) sour correction and the
+# Lee-Gonzalez-Eakin (1966, SPE 1340-PA) viscosity at the declared state.
+composition { methane 1.0; }
+temperature 350.0;
+pressure 1.0e7;
+gasPvt {
+    specificGravity 0.65;
+    temperature 350.0;
+    gasDensity 80.0;
+    h2s 0.03;
+    co2 0.07;
+}

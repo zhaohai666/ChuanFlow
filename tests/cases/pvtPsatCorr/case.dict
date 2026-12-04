@@ -1,0 +1,16 @@
+# batch-olga-pvt: pure-component vapour-pressure correlations (Multiflash
+# models::PsatCorrelations family). Antoine in the NIST mmHg/degC
+# transcription; Wagner in the 2.5-5 form with the IAPWS-92 water set, which
+# must reproduce 101325 Pa at the normal boiling point 373.1243 K.
+composition { methane 1.0; }
+temperature 373.15;
+pressure 1.0e5;
+psatCorr {
+    temperature 373.15;
+    antoine { A 8.07131; B 1730.63; C 233.426; }
+    wagner {
+        a1 -7.85951783; a2 1.84408259; a3 -11.7866497;
+        a4 22.6807411; a5 -15.9618719; a6 1.80122502;
+        Tc 647.096; Pc 22.064e6;
+    }
+}

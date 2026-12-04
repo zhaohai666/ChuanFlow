@@ -1,0 +1,35 @@
+// 5.276 (F-class): sand TRANSPORT CRITERION. The 5.158/G10 sand{} takes the
+// deposition/erosion switch velocity as declared; this block computes it from
+// the grain force balance, the closed-form incipient-suspension velocity
+//   v_crit,i = sqrt(4 g d_p (rho_s - rho_m,i) / (3 C_D rho_m,i))
+// priced at the section's own mixture density (constant densities here, so
+// rho_m = alpha rhoL + (1-alpha) rhoG is exact). Below the threshold the
+// suspended fraction settles by the implicit-Euler decay
+//   S_n = S_0 (1 + dt settlingRate)^{-n}
+// and the bed takes exactly what the suspension loses (S + B conserved per
+// cell). The pipe is sealed (vM = 0 < v_crit): the whole run is in the
+// settling regime, so the closed form is witnessed frame by frame.
+fluid { rhoL 1000; rhoG 1.2; muL 0.001; muG 1.2e-5; }
+
+pipe { length 100; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 10; }
+
+closure { model wallis; slipVelocity 0.0; }
+
+initial { alpha 0.5; }
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+sandTransport
+{
+    grainDiameter 2.0e-4;
+    particleDensity 2650;
+    dragCoefficient 0.44;
+    settlingRate 1.0e-3;
+    suspendedFraction 0.02;
+}
+
+time { dt 1.0; endTime 500; reportEvery 1; }

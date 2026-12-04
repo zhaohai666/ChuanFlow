@@ -1,0 +1,48 @@
+// 5.281: the choke family and its critical-flow transition points, both
+// closed forms. Gas: the isentropic nozzle bracket pins at the ratio the
+// bracket's own maximum places, r* = (2/(k+1))^(k/(k-1)) -- CK_GAS_SUB
+// feels its back pressure, CK_GAS_CRIT and CK_GAS_DEEP sit below p* and
+// pass the identical mass rate no matter how far the flowline drops.
+// Liquid: Bernoulli until the throat flashes -- the transition point is
+// p* = p_vap, and CK_FLASH pins at (p_up - p_vap). CK_REV sees the taps
+// the wrong way round and passes nothing.
+// verified by tests/check_steady_chokes.py (ctest verify.steadyChokes).
+chokes
+{
+    CK_GAS_SUB
+    {
+        phase gas; area 1.0e-4; dischargeCoeff 0.85;
+        upstreamPressure 2.0e7; downstreamPressure 1.5e7;
+        rho 120; kappa 1.4;
+    }
+    CK_GAS_CRIT
+    {
+        phase gas; area 1.0e-4; dischargeCoeff 0.85;
+        upstreamPressure 2.0e7; downstreamPressure 5.0e6;
+        rho 120; kappa 1.4;
+    }
+    CK_GAS_DEEP
+    {
+        phase gas; area 1.0e-4; dischargeCoeff 0.85;
+        upstreamPressure 2.0e7; downstreamPressure 2.0e6;
+        rho 120; kappa 1.4;
+    }
+    CK_LIQ
+    {
+        phase liquid; area 1.0e-4; dischargeCoeff 0.85;
+        upstreamPressure 5.0e6; downstreamPressure 3.0e6;
+        rho 900; vaporPressure 1.0e5;
+    }
+    CK_FLASH
+    {
+        phase liquid; area 1.0e-4; dischargeCoeff 0.85;
+        upstreamPressure 5.0e6; downstreamPressure 5.0e4;
+        rho 900; vaporPressure 1.0e5;
+    }
+    CK_REV
+    {
+        phase liquid; area 1.0e-4; dischargeCoeff 0.85;
+        upstreamPressure 5.0e6; downstreamPressure 6.0e6;
+        rho 900; vaporPressure 1.0e5;
+    }
+}

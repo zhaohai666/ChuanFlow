@@ -1,0 +1,153 @@
+// 5.281 family, batch 18: the Framo multiphase pump map (Framo
+// Engineering AS; output header CASE|PID|FQ|...|FNout|DP|POW,
+// "FRAMO Multiphase Pump Map FQ =", "GVF ="). The vendor's maps are
+// proprietary test-rig data; the
+// reproducible mechanism is the GVF x FN table read (FQ / DP / POW, SI)
+// with bilinear interpolation, edge clamping, and the gas-lock boundary
+// (DP -> 0 as GVF -> 1). verified by
+// tests/check_multiphase_pump_map_batch18.py (ctest verify.multiphasePumpMap).
+multiphasePumpMaps
+{
+    // one Framo-style map, shared by the duty points below:
+    // 6 GVF nodes x 3 speeds, head collapsing to zero at GVF = 1
+    MP_BASE
+    {
+        gvfGrid ( 0.0 0.2 0.4 0.6 0.8 1.0 );
+        fnGrid ( 4000 5500 7000 );
+        flow (
+            0.0171 0.0236 0.0300
+            0.0160 0.0220 0.0280
+            0.0143 0.0196 0.0250
+            0.0114 0.0157 0.0200
+            0.0069 0.0094 0.0120
+            0.0023 0.0031 0.0040 );
+        dp (
+            261000 494000 800000
+            212000 401000 650000
+            163000 309000 500000
+            105000 198000 320000
+            46000 86000 140000
+            0 0 0 );
+        power (
+            4480 11650 24000
+            3400 8830 18200
+            2330 6070 12500
+            1200 3100 6400
+            314 815 1680
+            224 580 1200 );
+        operatingGvf 0.4; operatingFn 5500;   // exact grid node
+    }
+    // cell centre: bilinear average of the four corners around
+    // (GVF 0.3, FN 6250)
+    MP_MID
+    {
+        gvfGrid ( 0.0 0.2 0.4 0.6 0.8 1.0 );
+        fnGrid ( 4000 5500 7000 );
+        flow (
+            0.0171 0.0236 0.0300
+            0.0160 0.0220 0.0280
+            0.0143 0.0196 0.0250
+            0.0114 0.0157 0.0200
+            0.0069 0.0094 0.0120
+            0.0023 0.0031 0.0040 );
+        dp (
+            261000 494000 800000
+            212000 401000 650000
+            163000 309000 500000
+            105000 198000 320000
+            46000 86000 140000
+            0 0 0 );
+        power (
+            4480 11650 24000
+            3400 8830 18200
+            2330 6070 12500
+            1200 3100 6400
+            314 815 1680
+            224 580 1200 );
+        operatingGvf 0.3; operatingFn 6250;
+    }
+    // gas lock: GVF = 1 collapses the head to zero, the shaft still burns
+    MP_LOCK
+    {
+        gvfGrid ( 0.0 0.2 0.4 0.6 0.8 1.0 );
+        fnGrid ( 4000 5500 7000 );
+        flow (
+            0.0171 0.0236 0.0300
+            0.0160 0.0220 0.0280
+            0.0143 0.0196 0.0250
+            0.0114 0.0157 0.0200
+            0.0069 0.0094 0.0120
+            0.0023 0.0031 0.0040 );
+        dp (
+            261000 494000 800000
+            212000 401000 650000
+            163000 309000 500000
+            105000 198000 320000
+            46000 86000 140000
+            0 0 0 );
+        power (
+            4480 11650 24000
+            3400 8830 18200
+            2330 6070 12500
+            1200 3100 6400
+            314 815 1680
+            224 580 1200 );
+        operatingGvf 1.0; operatingFn 7000;
+    }
+    // above the speed grid: clamped to the top row of cells
+    MP_CLAMP_HI
+    {
+        gvfGrid ( 0.0 0.2 0.4 0.6 0.8 1.0 );
+        fnGrid ( 4000 5500 7000 );
+        flow (
+            0.0171 0.0236 0.0300
+            0.0160 0.0220 0.0280
+            0.0143 0.0196 0.0250
+            0.0114 0.0157 0.0200
+            0.0069 0.0094 0.0120
+            0.0023 0.0031 0.0040 );
+        dp (
+            261000 494000 800000
+            212000 401000 650000
+            163000 309000 500000
+            105000 198000 320000
+            46000 86000 140000
+            0 0 0 );
+        power (
+            4480 11650 24000
+            3400 8830 18200
+            2330 6070 12500
+            1200 3100 6400
+            314 815 1680
+            224 580 1200 );
+        operatingGvf 0.5; operatingFn 8000;
+    }
+    // below the speed grid: clamped to the bottom row of cells
+    MP_CLAMP_LO
+    {
+        gvfGrid ( 0.0 0.2 0.4 0.6 0.8 1.0 );
+        fnGrid ( 4000 5500 7000 );
+        flow (
+            0.0171 0.0236 0.0300
+            0.0160 0.0220 0.0280
+            0.0143 0.0196 0.0250
+            0.0114 0.0157 0.0200
+            0.0069 0.0094 0.0120
+            0.0023 0.0031 0.0040 );
+        dp (
+            261000 494000 800000
+            212000 401000 650000
+            163000 309000 500000
+            105000 198000 320000
+            46000 86000 140000
+            0 0 0 );
+        power (
+            4480 11650 24000
+            3400 8830 18200
+            2330 6070 12500
+            1200 3100 6400
+            314 815 1680
+            224 580 1200 );
+        operatingGvf 0.0; operatingFn 3000;
+    }
+}

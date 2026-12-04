@@ -1,0 +1,39 @@
+# 5.290 follow-up (PIPESIM gap 11, LYNGBY half): Mod-UNIFAC (Lyngby) twin of
+# cases/pvtUnifac/case.dict -- the ONLY difference is the `model lyngby;` word.
+# Published fact: Lyngby and Dortmund share the same equation form (the r^(3/4)
+# corrected combinatorial arm + the temperature-dependent residual polynomial);
+# they differ only in their fitted parameter tables, which this kernel never
+# ships -- every group R/Q and every (a b c) interaction stays case-declared.
+# With these identical declarations the lyngby run must reproduce the dortmund
+# run bit-for-bit (graded by tests/check_pvt_unifac.py).
+composition {
+    ethanol { fraction 0.4; Tc 513.92;  Pc 6.148e6;  omega 0.644;
+              molarMass 0.046068; }
+    water   { fraction 0.6; Tc 647.096; Pc 22.064e6; omega 0.3443;
+              molarMass 0.018015; }
+}
+temperature 330.15;
+pressures (1.0e5);
+unifac {
+    model lyngby;
+    temperature 330.15;
+    groups {
+        CH3 { R 0.9011; Q 0.848; main CH2; }
+        CH2 { R 0.6744; Q 0.540; main CH2; }
+        OH  { R 1.0000; Q 1.200; main OH; }
+        H2O { R 0.9200; Q 1.400; main H2O; }
+    }
+    interactions {
+        CH2 { OH (986.5 0 0); H2O (1318.0 0 0); }
+        OH  { CH2 (156.4 0 0); H2O (353.5 0 0); }
+        H2O { CH2 (300.0 0 0); OH (-229.1 0 0); }
+    }
+    componentGroups {
+        ethanol { CH3 1; CH2 1; OH 1; }
+        water   { H2O 1; }
+    }
+    points {
+        mix         (0.4 0.6);
+        pureEthanol (1.0 0.0);
+    }
+}

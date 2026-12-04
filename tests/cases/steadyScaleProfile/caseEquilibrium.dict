@@ -1,0 +1,55 @@
+// 5.330 equilibrium twin: IAP == Ksp with a FLAT coefficient, so every
+// Omega is exactly 1, every delta is exactly 0 and the whole profile is the
+// passive twin -- the same closure 5.275 states for its relaxation.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.75;
+        oilDensity     850;
+        gor            300;   // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.025; // N/m
+    }
+}
+
+nodes
+{
+    W {};
+    Outlet { pressure 4.0e6; }
+}
+
+pipes
+{
+    P1
+    {
+        from W;
+        to Outlet;
+        length 5000;
+        diameter 0.2;
+        roughness 4.6e-5;
+        elevation 175;
+        scaleReport
+        {
+            // 1.0 * 3.8e-9 is the literal 3.8e-9 BITWISE, so the product is
+            // exactly Ksp and every Omega is exactly 1.0.
+            calciumActivity     1.0;    // mol/L
+            carbonateActivity   3.8e-9; // mol/L
+            solubilityProduct   3.8e-9; // (mol/L)^2
+            deltaMax            0.005;  // m
+            depositDensity      2710;   // kg/m3
+        }
+    }
+}
+
+sources
+{
+    well { node W; rate 0.002; }
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-10;
+}

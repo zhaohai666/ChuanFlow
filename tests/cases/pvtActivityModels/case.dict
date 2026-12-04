@@ -1,0 +1,63 @@
+// 5.316: NRTL / UNIQUAC / WILSON local-composition activity coefficients
+// (capability-gap batch 2). Kernels coded from the
+// published defining equations; every parameter is declared in-case (no
+// vendor constants are
+// transcribed). Parameter sets: Aspen-form NRTL for ethanol/water
+// (a12=-0.8009 b12=246.18, a21=3.4578 b21=-508.12, alpha 0.3) and
+// methanol/water (a12=-0.693, a21=2.6931); UNIQUAC Stavermann-Guggenheim
+// r/q (Abrams-Prausnitz 1975); Wilson ethanol/water molar-volume form.
+// gd1..gd9 form a water-ethanol binary path for the Gibbs-Duhem check.
+composition {
+    water    { fraction 0.4;  Tc 647.096;  Pc 22.064e6; omega 0.3443;
+               molarMass 0.018015; }
+    ethanol  { fraction 0.35; Tc 513.92;   Pc 6.148e6;  omega 0.644;
+               molarMass 0.046068; }
+    methanol { fraction 0.25; Tc 512.6;    Pc 8.097e6;  omega 0.565;
+               molarMass 0.032042; }
+}
+temperature 353.15;
+pressures (1.0e5);
+
+activityModels
+{
+    temperature 353.15;
+    points
+    {
+        mix         (0.4 0.35 0.25);
+        pureWater   (1.0 0.0 0.0);
+        pureEthanol (0.0 1.0 0.0);
+        pureMethanol (0.0 0.0 1.0);
+        gd1 (0.1 0.9 0.0); gd2 (0.2 0.8 0.0); gd3 (0.3 0.7 0.0);
+        gd4 (0.4 0.6 0.0); gd5 (0.5 0.5 0.0); gd6 (0.6 0.4 0.0);
+        gd7 (0.7 0.3 0.0); gd8 (0.8 0.2 0.0); gd9 (0.9 0.1 0.0);
+    }
+    nrtl
+    {
+        tau
+        {
+            ethanol  { water (-0.8009 246.18); methanol 0.0; }
+            water    { ethanol (3.4578 -508.12); methanol 2.6931; }
+            methanol { water -0.693; }
+        }
+        alpha { ethanol { water 0.3; } water { methanol 0.3; } }
+    }
+    uniquac
+    {
+        r (0.92 2.1055 1.4311);
+        q (1.40 2.05 1.432);
+        tau
+        {
+            ethanol { water 85.7; }
+            water   { ethanol -78.2; }
+        }
+    }
+    wilson
+    {
+        molarVolumes (18.07e-6 58.68e-6 40.73e-6);
+        tau
+        {
+            water   { ethanol 139.7; }
+            ethanol { water -71.0; }
+        }
+    }
+}

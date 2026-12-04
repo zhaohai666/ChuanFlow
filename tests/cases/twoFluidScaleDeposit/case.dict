@@ -1,0 +1,47 @@
+// 5.275 (F-class): scale DEPOSITION PROFILE - the spatial counterpart of
+// the uniform 5.99 scale{} relaxation. The brine chemistry is declared (the
+// 5.99 scale{} block, with IAP = 1.05 * Ksp so Omega > 1), and the
+// solubility product rides the section's own hydraulic pressure through the
+// declared Oddo-Tomson-type exponential
+//   Ksp_i = Ksp exp(kappa (p_i - pRef))
+// so the saturation ratio Omega_i = IAP / Ksp_i - and with it the
+// equilibrium layer deltaMax clamp(Omega_i - 1, 0, 1) - is a PROFILE along
+// the line (the friction drop raises the drive downstream). The layer
+// relaxes by the implicit-Euler idiom and charges the bore linearly
+// d_eff = D - 2 * delta. The checker re-derives the recursion from the
+// reported somg (the saturation ratio the step actually used) and witnesses
+// the bore identity.
+fluid { rhoL 1000; rhoG 5; muL 0.001; muG 1.2e-5; gasR 470; }
+
+pipe { length 1000; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.3; water 1.0; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 2.0; vsg 3.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+scale
+{
+    calciumActivity 1.0e-4;
+    carbonateActivity 3.47655e-5;
+    solubilityProduct 3.311e-9;
+    scaleFraction 0.0;
+    growthRate 0.0;
+    dissolutionRate 0.0;
+    initial 0.0;
+}
+
+scaleDeposit
+{
+    growthRate 1.0e-4;
+    deltaMax 0.003;
+    pressureCoefficient 2.0e-6;
+    referencePressure 5.25e6;
+}
+
+time { dt 2.0; endTime 1000; reportEvery 1; }

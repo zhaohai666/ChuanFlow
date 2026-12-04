@@ -1,0 +1,17 @@
+// 5.274 passive twin: the same line WITHOUT the asphalteneTitration{} block.
+// No `titration` line prints; the hydraulics are the untouched path.
+fluid { rhoL 900; rhoG 15; muL 0.002; muG 1.2e-5; }
+
+pipe { length 100; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 10; }
+
+closure { model wallis; slipVelocity 0.2; }
+
+initial { alpha 0.4; water 0.0; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 1.0; vsg 2.0; }
+    outlet { type fixedPressure; p 5.0e6; }
+}
+
+time { dt 2.0; endTime 100; reportEvery 1; }

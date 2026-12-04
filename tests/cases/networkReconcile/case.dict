@@ -1,0 +1,23 @@
+# 5.286 (H4): meter reconciliation by weighted least squares. Three meters
+# with variances, one conservation constraint m1 + m2 - m3 = 0. The raw
+# measurements violate it; the WLS projection minimises (x-m)^T W (x-m)
+# subject to A x = 0, and the closed-form Lagrange projection is what the
+# checker re-derives.
+fluid { rho 850; mu 0.001; }
+nodes {
+    X {};
+    TANK { pressure 1.0e6; }
+}
+pipes { P { from X; to TANK; length 100; diameter 0.1; roughness 0; } }
+sources { s1 { node X; rate 0.001; } }
+reconcile {
+    meters {
+        m1 { value 1.0; variance 0.01; };
+        m2 { value 2.0; variance 0.01; };
+        m3 { value 3.1; variance 0.02; };
+    }
+    balances {
+        b1 { m1 1; m2 1; m3 -1; };
+    }
+}
+solve { maxIter 100; tol 1e-12; }

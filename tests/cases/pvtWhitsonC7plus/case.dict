@@ -1,0 +1,19 @@
+// 5.260 (D7): Whitson (1983) C7+ characterisation by the continuous gamma
+// molar distribution. whitsonC7plus{ } splits the declared C7+ fraction into
+// N equal-mole-fraction pseudocomponents on [eta, infinity); an infinite cut
+// top prints as -1. The checker re-derives the regularised incomplete gamma
+// independently, pins the distribution normalisation (interval CDF
+// differences = 1/N, 1e-12) and that the pseudocomponent fractions sum to the
+// declared C7+ fraction exactly.
+composition { methane 0.5; nHexane 0.5; }
+temperature 300.0;
+pressures (4.0e6);
+
+whitsonC7plus
+{
+    fraction 0.12;
+    eta 96.0;
+    alpha 2.1;
+    beta 45.0;
+    components 6;
+}

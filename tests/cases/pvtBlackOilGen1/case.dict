@@ -1,0 +1,17 @@
+// 5.258 (D7): black-oil table generation, family 1. blackOilGen1{ } builds a
+// saturated/undersaturated table over a declared pressure grid from Beal
+// (1946) dead-oil viscosity, Glaso (1980) Rs and bubble point, Vazquez-Beggs
+// (1980) Rs/Bo and Beggs-Robinson (1975) viscosities. The checker re-derives
+// every cell at 1e-12 and pins Rs(p) monotone non-decreasing below pb.
+composition { methane 0.5; propane 0.5; }
+temperature 300.0;
+pressures (4.0e6);
+
+blackOilGen1
+{
+    gasGravity 0.75;
+    api 35.0;
+    temperatureF 180.0;
+    rsBubble 800.0;
+    pressures (500.0 1000.0 1500.0 2000.0 2500.0 3000.0 3500.0 4000.0);
+}

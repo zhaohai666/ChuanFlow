@@ -1,0 +1,23 @@
+# 5.288 (H4): the water-injection network. Injectors are parallel conductances
+# G_i = open_i * IPR_i from a common header to reservoir nodes. A total rate
+# fixes the header by the conductance divider
+#     p_h = (Q + sum G_i p_res_i) / sum G_i,
+# and each injector takes q_i = G_i (p_h - p_res_i). The checker re-derives
+# the allocation in closed form and asserts the sum equals the declared total.
+fluid { rho 850; mu 0.001; }
+nodes {
+    X {};
+    TANK { pressure 1.0e6; }
+}
+pipes { P { from X; to TANK; length 100; diameter 0.1; roughness 0; } }
+sources { s1 { node X; rate 0.001; } }
+waterInjection {
+    totalRate 0.05;
+    injectors {
+        i1 { injectivity 1.0e-9; reservoirPressure 2.0e7; open 1.0; };
+        i2 { injectivity 2.0e-9; reservoirPressure 2.0e7; open 0.5; };
+        i3 { injectivity 1.0e-9; reservoirPressure 2.1e7; open 1.0; };
+        i4 { injectivity 1.5e-9; reservoirPressure 1.9e7; open 0.8; };
+    }
+}
+solve { maxIter 100; tol 1e-12; }

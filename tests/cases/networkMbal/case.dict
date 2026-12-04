@@ -1,0 +1,23 @@
+# 5.287 (H4): the material-balance tank. A closed slightly-compressible
+# volume whose produced stock-tank volume times Bo equals the underground
+# depletion c_t V_0 (p_0 - p) exactly. The checker re-derives the pressure at
+# every step and the closure identity produced == depletion (1e-12).
+fluid { rho 850; mu 0.001; }
+nodes {
+    X {};
+    TANK { pressure 1.0e6; }
+}
+pipes { P { from X; to TANK; length 100; diameter 0.1; roughness 0; } }
+sources { s1 { node X; rate 0.001; } }
+mbal {
+    initialVolume 1.0e6;
+    initialPressure 3.0e7;
+    compressibility 1.0e-9;
+    formationVolumeFactor 1.2;
+    production {
+        p1 { time 1000.0; rate 0.01; };
+        p2 { time 2000.0; rate 0.02; };
+        p3 { time 3500.0; rate 0.005; };
+    }
+}
+solve { maxIter 100; tol 1e-12; }

@@ -942,3 +942,24 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
+
+/* Global status toast (#status is only on the case-dict page). */
+.toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 60;
+  max-width: 620px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  background: var(--panel, #1b1f24);
+  color: var(--fg, #e6e6e6);
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  white-space: pre-wrap;
+}
+.toast[hidden] { display: none; }
+.toast.error { border-left-color: var(--bad); color: var(--bad); }
+.toast.ok { border-left-color: var(--good); color: var(--good); }

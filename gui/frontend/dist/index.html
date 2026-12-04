@@ -211,6 +211,10 @@
               <label>剖面位置
                 <input id="exportPlaneFrac" type="range" min="0" max="1" value="1" step="0.01" />
               </label>
+              <label>剖面路径
+                <input id="exportPlanePath" type="text" spellcheck="false" style="width:200px"
+                       value="/tmp/chflow_gui_plane_export.csv" />
+              </label>
               <button id="exportPlaneCsvBtn">导出剖面 CSV</button>
             </div>
             <canvas id="fieldCanvas" class="field-canvas" role="img" aria-label="3D 场渲染（数值见右侧图例与日志）"></canvas>
@@ -653,6 +657,10 @@
         </div>
       </div>
     </div>
+
+    <!-- Global status toast: #status lives on the case-dict page only, so every
+         other tab used to swallow its own success/error messages. -->
+    <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
     <script type="module" src="./app.js"></script>
   </body>

@@ -178,6 +178,7 @@ const state = {
   coupled: null,
   coupledEdge: null,
   vtu: null,
+  vtuSeq: 0,
   colorMode: 'none',
   fieldMode: 'p',
   view3d: { yaw: 0, pitch: 0, clipAxis: 'none', clipFrac: 0.5, clipNormal: [1, 0, 0], vectors: false, streamlines: false, iso: { on: false, frac: 0.5 }, contours: { on: false, levels: 5 } },
@@ -423,10 +424,21 @@ function flushLog() {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+let toastTimer = null;
+
 function setStatus(msg, cls = '') {
   const el = $('status');
   el.textContent = msg;
   el.className = `status ${cls}`;
+  // #status sits on the case-dict page, so a message raised from 3D / slug /
+  // PVT used to be invisible. Mirror every message into a global toast.
+  const toast = $('toast');
+  if (!toast) return;
+  toast.textContent = msg;
+  toast.className = `toast ${cls}`;
+  toast.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, cls === 'error' ? 12000 : 6000);
 }
 
 function setJobChip(running, label = '') {
@@ -2077,7 +2089,8 @@ $('viewFieldBtn').addEventListener('click', () => {
 async function loadVtu() {
   const path = $('vtuPath').value.trim();
   if (!path) {
-    setStatus('VTU 路径为空。', 'error');
+    setStatus('VTU 路径为空：输入 .vtu 文件的绝对路径再点「载入并渲染」。', 'error');
+    appendLog('[vtu] 路径为空，未载入。');
     return;
   }
   try {
@@ -2085,6 +2098,7 @@ async function loadVtu() {
     const vtu = parseVtu(text);
     if (!vtu || vtu.cells.length === 0) {
       setStatus(`VTU 解析失败（不是 VtkWriter 输出？）: ${path}`, 'error');
+      appendLog(`[vtu] 解析失败：${path}`);
       return;
     }
     state.vtu = vtu;
@@ -2095,6 +2109,7 @@ async function loadVtu() {
     setStatus(`已载入 ${vtu.cells.length} 个单元的场数据。`, 'ok');
   } catch (e) {
     setStatus(`读取 VTU 失败: ${e}`, 'error');
+    appendLog(`[vtu] 读取失败：${e}`);
   }
 }
 
@@ -2411,15 +2426,18 @@ function renderField() {
 function recordReports() {
   const vtu = state.vtu;
   if (!vtu || !vtu.cellFaces || vtu.cellFaces.length !== vtu.cells.length) return;
-  if (state.reports.key !== vtu) {
-    state.reports.key = vtu;
-    state.reports.history = [];
-  }
-  if (state.reports.history.length && state.reports.history.at(-1).__vtu === vtu) return;
+  // The history is a series over FIELD UPDATES: every freshly loaded VTU is one
+  // point. It used to be wiped whenever the vtu object changed (i.e. on every
+  // load) and de-duplicated when it did not, so it could never hold two points
+  // and the chart never appeared.
+  if (!vtu.__seq) vtu.__seq = ++state.vtuSeq;
+  if (state.reports.history.length && state.reports.history.at(-1).__seq === vtu.__seq) return;
   const values = evaluateReports(vtu, state.reports.defs);
-  const entry = { __vtu: vtu };
+  const entry = { __seq: vtu.__seq };
   for (const r of values) entry[r.name] = r.value;
   state.reports.history.push(entry);
+  // keep the series bounded: the chart only draws the last 120 updates
+  while (state.reports.history.length > 240) state.reports.history.shift();
   renderReports();
 }
 
@@ -2567,8 +2585,11 @@ function exportNormal() {
       : a === 'z' ? [0, 0, 1] : state.view3d.clipNormal;
 }
 
-async function writeExport(csv, label) {
-  const path = $('exportPath').value.trim() || '/tmp/chflow_gui_field_export.csv';
+async function writeExport(csv, label, pathOverride = '') {
+  // Two exports used to share #exportPath, so a plane snippet silently
+  // overwrote the full-cell dump; each caller may now name its own file.
+  const path = String(pathOverride || '').trim()
+    || $('exportPath').value.trim() || '/tmp/chflow_gui_field_export.csv';
   try {
     await invoke('write_text_file', { path, content: csv });
     setStatus(`${label} -> ${path}`, 'ok');
@@ -2604,7 +2625,8 @@ $('exportPlaneCsvBtn').addEventListener('click', () => {
     appendLog('[export] 该 VTU 无 faces 数组，剖面无法定位。');
     return;
   }
-  writeExport(csv, `已导出剖面 ${csv.trim().split('\n').length - 1} 个单元`);
+  writeExport(csv, `已导出剖面 ${csv.trim().split('\n').length - 1} 个单元`,
+    $('exportPlanePath') && $('exportPlanePath').value.trim());
 });
 
 // ---------------------------------------------------------------------------

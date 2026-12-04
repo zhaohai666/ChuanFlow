@@ -466,3 +466,57 @@
 ### 13.3 打包
 
 `gui/package_app.sh` 重跑：`dist/ChuanFlow GUI.app` 21 个二进制，5 项 smoke 全 ok；正式包实测 toast、剖面路径、日志均生效。
+
+## 十四、第七轮：继续扫未测项 + 三项新缺陷
+
+### 14.1 本轮扫描出的未测/待确认项
+
+从 `index.html` 全部 id 与 `app.js` 已绑定控件的差集里，把 12.4 的遗留项继续往下清，得到下面这张表（本轮全部用 dev 包真实窗口点一遍，不用任何无头测试台）。
+
+| # | 未测项 | 入口 | 本轮结果 |
+|---|---|---|---|
+| 1 | 属性面板「非牛顿流变」写入 + 求解 | 管网拓扑 → 选 P1 → 右侧属性滚到「非牛顿流变」 | ✅ 通过（见 14.2-1） |
+| 2 | PVT 勾 LBC / WK 后的 μ、σ 曲线 | PVT 流体 → 两个复选框 → ▶ 闪蒸预览 | ✅ 通过 |
+| 3 | `monitorTreeBtn` 变量选择树 | 监测曲线 → 瞬态时序 → 「变量选择树」 | ❌→✅ 修复后通过（14.3-1） |
+| 4 | 瞬态帧滑条 | 同上，`#timeSlider` | ✅ 通过 |
+| 5 | 段塞帧滑条 + 播放器 | 段塞动画 → ▶ 运行段塞（twoFluidTerrainSlug） | ✅ 通过（14.2-4） |
+| 6 | 流动保障 hydrate/inhibitor/slugTracking/purgeWave 必填校验 | 段塞动画 → 展开「流动保障声明」 | ✅ 通过（14.2-5） |
+| 7 | 8 个求解器路径框写回 + 「内核来源」徽标联动 | case 字典 → 右列 | ❌→✅ 修复后通过（14.3-2） |
+| 8 | 龙卷风「添加参数 / 清空」 | 参数扫描 | ✅ 通过 |
+| 9 | 3D 族未测模板（标量输运 等） | 文件 → 模板库 → 「3D 标量输运（对流-扩散）」 | ✅ 通过 |
+
+### 14.2 通过项（真实窗口，输入→输出）
+
+1. **非牛顿幂律**：P1 填 `幂律指数 n=0.6`、`稠度系数 K=2.0`（逐框 `change`）→ 保存工程，JSON 得 `flowIndex: 0.6, consistency: 2.0, yieldStress: 0`；▶ 稳态 `iterations=3 residual=2.59e-13 收敛`，`P1 Q 8.2959e-07 v 0.00264 Re 0.0209 f 3059.9 dp 9068.2`，同算例牛顿基线是 `Q 9.3101e-06 / dp 4745.4` —— 幂律剪切变稠后流量降一个量级、压降翻倍，方向与量级都对。
+   - 期间出现过一次红 toast「非牛顿流变（per pipe）：flowIndex>0 时 consistency 必须为正」：这是先后两次 `change`（先 n=0.6、此时 K 仍空）触发的即时校验，K 填完后再校验即通过，属于校验时机而非误报。
+2. **PVT LBC / WK**：勾上「黏度 (LBC)」「表面张力 (WK)」→ ▶ 闪蒸预览，曲线族从 3 条变 5 条：`μ vs p·液相（1.30e-4..5.28e-4）`、`μ vs p·气相（1.08e-5..1.33e-4）`、`σ vs p（0.00..0.0137）`，ρ 两条不变。
+3. **瞬态帧滑条**：跑完 101 帧瞬态后滑条可点（AX 点＝真实 range 行为），`t=0 → t=0.5`，标题与 `#timeReadout` 同步，图上虚线帧游标跟着走到中点。
+4. **段塞播放器**：`▶ 运行段塞` 用包内 `twoFluidTerrainSlug.dict`，日志 `twoFluid solved: steps=12000`，`terrain count 1 / deposits 3 / slug 0 front 49.98 vol 2.4809`；播放器自动跑起来（`帧 23/121`、`t=22`、`vm=0`、`dp=-19923.5`），画布绘出 α 剖面 + 红框段塞单元，叠加量 p/alpha/water/vsl/vsg/s 六个复选框可切，事件时间轴 GEN/MERGE/OUT 有刻度；点「暂停」后按钮变「▶ 播放」，状态保持。
+5. **流动保障必填校验**：勾「水合物生成/分解（hydrate{}）」后**不填**直接点「应用到 case 字典」→ 红字 `流动保障声明校验失败：hydrate.curveA 是必需字段`，字典不被改写。字段旁 placeholder 就是 `必填`/`默认`，能看出哪些是必需。
+6. **龙卷风**：先「清空」再「▶ 龙卷风分析」→ `龙卷风分析完成：1 个参数（指标 最大 dp）`，无残留、无异常。
+7. **3D 标量输运模板**：模板库载入后 ▶ 3D，日志 `T solved: 0 iters, residual 8.92494e-11 (converged)`，3D 页自动载入 `块网格 100 单元 / 404 顶点 · 渲染场 压力 p`。
+
+### 14.3 本轮查出并修掉的三项缺陷
+
+| # | 缺陷 | 真因 | 修法 |
+|---|---|---|---|
+| 1 | 「变量选择树」点开后**看不见也点不到**，只能靠 AX 直接点复选框 | `#monitorTree` 是 `.curves-transient` flex 列里的普通子项，列高被底部面板的固定高度锁死，树和图表抢空间时被压成 ~0 高（`overflow:auto` 裁掉），DOM 里几百个复选框一个都没画出来（AX 却能看到，所以是"看起来没反应"） | `style.css`：树改成浮层 `position:absolute; bottom:calc(100% + 4px); max-height:260px; z-index:50`，`.curves-transient{position:relative}`；树向画布方向弹出，不再挤压图表，h3 里的按钮仍可再次点击收起 |
+| 2 | 「点元设备求解器」路径框**改了不起作用** | `app.js` 里 `['exePath','transientExePath',…]` 的 `change` 监听数组漏了 `pointElementsExePath`，`engines.pointElements` 永远停在解析值 | 改为 `ENGINE_EDIT_KEYS` 映射表，补上 `pointElementsExePath → pointElements`，并让 3D/耦合两框按"当前族成员"写回 |
+| 3 | 「内核来源」徽标**改完路径还显示旧的** | 徽标只在启动时 `renderEngineOrigins(entries)` 盖一次章，之后不再刷新，改完路径它仍说「随包」，正好毁掉这个徽标要防的坑 | 缓存 `engineOriginEntries`，每个路径框 `change` 后调 `markEngineEdited(key)` 把该行重盖章为「用户手填路径（未做随包/新旧核对）」 |
+
+### 14.4 修复后复测（dev 包，真实窗口）
+
+| 场景 | 结果 |
+|---|---|
+| 跑完 101 帧瞬态 → 点「变量选择树」 | 浮层在按钮上方展开，可见「节点 / 管段 / 瞬态帧 / OLGA 输出变量」四组、含 `p:A alpha:A hydrate:A p:B … br:P1:DPBR vol:A:HOL src:S1:Q 压力包络 全节点平均持液率 帧游标` |
+| 鼠标点树里的 `P1` 复选框 | 复选框打勾，图表立刻多一条 `Q:P1 -0.000135..0.00 m³/s`，橙色衰减曲线画出，图例同步 |
+| 再点「变量选择树」 | 浮层收起，图表恢复，按钮仍可再开 |
+| 字典页把「点元设备求解器」改成 `/tmp/no-point` | 徽标立即变「点元=用户手填路径（未做随包/新旧核对）」；重启后后端审计把它判为「持久化路径已不存在，已回退」并回填真实路径 |
+| 字典页把「稳态求解器」改成 `/tmp/no-such-solver` → ▶ 稳态 | 红 toast + `#status`：`启动失败: failed to spawn '/tmp/no-such-solver': No such file or directory (os error 2)`，不会静默成功 |
+| 点元路径坏但字典无点元设备 → ▶ 点元 | 先命中前置守卫：`当前字典没有点元设备，无需运行点元引擎。`（没去 spawn 坏路径，行为正确） |
+
+### 14.5 仍未覆盖
+
+- 其余 3D/耦合模板只抽了 1 个（标量输运），`startedChannel / dpmChannel / radiationP1Slab / combustionFixedOxidiser / lesSgs / meltingFront / cavitationVenturi / transientCoupled1d3d / coupled1d3dMulti / transientCoupledMulti1d3d` 尚未逐个"载入 + 运行"（其中 coupled1d3d 与 Sod、poiseuille 前几轮已跑过）。
+- 属性面板「热学键（wallHeatTransfer/wallTemperature）」「控制器」「泄漏」「示踪」的写入 + 求解仍未点。
+- 段塞帧滑条只用「暂停 + 自动播放 + AX 点滑条」验证，纯鼠标拖拽在自动化里不生效（与本项目所有 range 滑块一致，属工具侧限制，未判定为产品缺陷）。

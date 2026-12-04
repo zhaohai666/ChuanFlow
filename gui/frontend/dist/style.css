@@ -317,17 +317,27 @@ input[type='range'] { accent-color: var(--accent); }
 .dock-head .mini { text-transform: none; letter-spacing: 0; }
 .hidden-strip { display: none; }
 .hidden { display: none !important; }
+/* §R6: the tree is a popover anchored above the 瞬态时序 column. In the flex
+   column it used to compete with the chart for the (fixed) bottom-panel height
+   and got shrunk to a ~0-height strip: the DOM held hundreds of checkboxes but
+   none of them was painted or hit-testable. Floating it keeps the chart intact
+   and the button (in the h3 above) reachable for closing. */
 .monitor-tree {
-  max-height: 150px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  max-height: 260px;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--panel-2);
   padding: 6px 8px;
-  margin-bottom: 6px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 4px 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  z-index: 50;
 }
 .monitor-tree .mgroup { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
 .monitor-tree .mgroup b { color: var(--muted); font-size: 11px; margin-right: 4px; }
@@ -671,6 +681,7 @@ textarea {
   min-height: 0;
 }
 .curves-grid > div { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.curves-transient { position: relative; }
 .curves-grid h3 {
   margin: 0 0 5px;
   font-size: 11px;

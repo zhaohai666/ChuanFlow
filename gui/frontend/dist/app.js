@@ -299,6 +299,7 @@ function reflectEngines() {
 function renderEngineOrigins(entries) {
   const el = document.getElementById('engineOriginBadge');
   if (!el || !Array.isArray(entries) || !entries.length) return;
+  engineOriginEntries = entries.slice();
   const LABELS = {
     steady: '稳态', pointElements: '点元', transient: '瞬态', coupled: '耦合',
     twofluid: '双流体', nodal: '节点分析', pvt: 'PVT', threeD: '3D',
@@ -319,6 +320,20 @@ function renderEngineOrigins(entries) {
       return `${name}=${e.origin}${tag}`;
     });
   el.textContent = `内核来源：${rows.join('；')}`;
+}
+
+// §R6: the badge was stamped once from the backend audit at startup, so a box
+// the user then re-pointed kept advertising 随包 / build/ — the exact trap the
+// badge exists to prevent. Keep the audited rows and re-stamp the edited key.
+let engineOriginEntries = [];
+
+function markEngineEdited(key) {
+  if (!engineOriginEntries.length) return;
+  const i = engineOriginEntries.findIndex((e) => e && e.key === key);
+  const patched = { key, origin: '用户手填路径（未做随包/新旧核对）', source: 'user' };
+  if (i >= 0) engineOriginEntries[i] = { ...engineOriginEntries[i], ...patched };
+  else engineOriginEntries.push(patched);
+  renderEngineOrigins(engineOriginEntries);
 }
 
 let uidTimer = Date.now() % 100000;
@@ -5634,14 +5649,32 @@ async function reconcileRegimeBoundaries() {
   }
 }
 
-['exePath', 'transientExePath', 'coupledExePath', 'twofluidExePath', 'nodalExePath', 'pvtExePath', 'threeDExePath', 'coupledCasePath'].forEach((id) => {
+// id -> engines key, so the change handler can also re-stamp the origin badge.
+const ENGINE_EDIT_KEYS = {
+  exePath: 'steady',
+  pointElementsExePath: 'pointElements',
+  transientExePath: 'transient',
+  coupledExePath: null, // active coupling family member
+  twofluidExePath: 'twofluid',
+  nodalExePath: 'nodal',
+  pvtExePath: 'pvt',
+  threeDExePath: null, // active 3D family member
+  coupledCasePath: 'coupledCase',
+};
+
+Object.keys(ENGINE_EDIT_KEYS).forEach((id) => {
   $(id).addEventListener('change', (e) => {
     const v = e.target.value.trim();
+    let editedKey = ENGINE_EDIT_KEYS[id];
     if (id === 'exePath') engines.steady = v;
+    // §R6: 点元设备求解器 used to have no listener at all — the box accepted
+    // text and the run kept using the audited path (silent no-op).
+    if (id === 'pointElementsExePath') engines.pointElements = v;
     if (id === 'transientExePath') engines.transient = v;
     if (id === 'coupledExePath') {
       // edits the active coupling family member (mirrors the 3D exe box)
       engines[activeCoupledEngine] = v;
+      editedKey = activeCoupledEngine;
     }
     if (id === 'twofluidExePath') engines.twofluid = v;
     if (id === 'nodalExePath') engines.nodal = v;
@@ -5649,9 +5682,11 @@ async function reconcileRegimeBoundaries() {
     if (id === 'threeDExePath') {
       // E1 (§5.181): the box edits the *active* family member's binary
       engines[active3DEngine] = v;
+      editedKey = active3DEngine;
     }
     if (id === 'coupledCasePath') engines.coupledCase = v;
     persistEngines();
+    if (editedKey) markEngineEdited(editedKey);
   });
 });
 

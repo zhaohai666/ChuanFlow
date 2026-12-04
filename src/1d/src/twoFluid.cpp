@@ -197,6 +197,7 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     }
     alpha_.assign(n_, cfg_.alpha0);
     water_.assign(n_, cfg_.water0);
+    waterSlip_.assign(n_, 0.0); // 5.402: the split starts undeveloped
     slip_.assign(n_, 0.0);
     sDotOld_.assign(n_, 0.0);
     std::vector<double> centers(n_);
@@ -744,6 +745,17 @@ double TwoFluidPipe::gasVolumeFlux(double alpha, double s, int cell) const
     return qc + alpha * (qb + qa * alpha);
 }
 
+// 5.402: the liquid the cell actually holds. Without waterPhase{} the liquid is
+// one phase of the declared density and this returns it verbatim; with the
+// declaration the cell's liquid is the transported cut of two liquids, so the
+// inertia, the gravity head and the water column follow the separated profile.
+double TwoFluidPipe::liquidRhoCell(int i) const
+{
+    if (!cfg_.waterPhaseOn) return cfg_.fluid.rhoL;
+    const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+    return fw * cfg_.waterPhase.rhoWater + (1.0 - fw) * cfg_.fluid.rhoL;
+}
+
 double TwoFluidPipe::mixtureRhoCell(int i) const
 {
     double rhoG = cfg_.fluid.rhoG;
@@ -752,7 +764,7 @@ double TwoFluidPipe::mixtureRhoCell(int i) const
         const double ag = 1.0 - alpha_[i];
         rhoG = ag > 1e-12 ? gasMass_[i] / (ag * dxs_[i]) : cfg_.fluid.rhoG;
     }
-    return alpha_[i] * cfg_.fluid.rhoL + (1.0 - alpha_[i]) * rhoG;
+    return alpha_[i] * liquidRhoCell(i) + (1.0 - alpha_[i]) * rhoG;
 }
 
 // 5.187 (F-class): the transient risk report, the transient P22 readout
@@ -1309,6 +1321,49 @@ void TwoFluidPipe::slipStep(double dt)
     }
 }
 
+// 5.402: one implicit-Euler step of the oil/water slip sW = vW - vO, the reduced
+// two-momentum form of the gas/liquid slip applied to the two liquids (the
+// shared dp/dx eliminated, so no new pressure row is introduced):
+//   K_W dsW/dt = (1/rhoW - 1/rhoO)(rho_m du/dt + loss/dx) - D_W C_W sW|sW|
+// with alpha_o = alpha(1 - fw), alpha_w = alpha fw,
+//   D_W = 1/(rhoO alpha_o) + 1/(rhoW alpha_w),
+//   K_W = 1 + alpha_o alpha_w (rhoW - rhoO)^2 / (rhoO rhoW alpha^2).
+// The drag is the same origin secant as slipStep: unconditionally stable, and it
+// lands on the terminal slip sW* = sign(R) sqrt(|R| / (C_W D_W)). A cell holding
+// only one of the two liquids has no oil/water interface, so its slip is reset
+// rather than left to a division by zero.
+void TwoFluidPipe::waterSlipStep(double dt)
+{
+    if (!cfg_.waterPhaseOn) return;
+    const double rhoW = cfg_.waterPhase.rhoWater;
+    const double rhoO = cfg_.fluid.rhoL; // the declared liquid is the oil
+    const double aM = (vM_ - vMOld_) / dt;
+    std::vector<double> old = waterSlip_;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double a = alpha_[i];
+        const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+        const double ao = a * (1.0 - fw);
+        const double aw = a * fw;
+        if (ao <= 1e-12 || aw <= 1e-12)
+        {
+            waterSlip_[i] = 0.0;
+            continue;
+        }
+        const double drho = rhoW - rhoO;
+        const double kw = 1.0 + (ao * aw / (a * a)) * drho * drho / (rhoO * rhoW);
+        const double loss = (vM_ >= 0 ? cellFriction(i, vM_)
+                                      : -cellFriction(i, vM_))
+                          + mixtureRhoCell(i) * kGravity * sinT_[i] * dxs_[i];
+        const double drive = (1.0 / rhoW - 1.0 / rhoO)
+                           * (mixtureRhoCell(i) * aM + loss / dxs_[i]);
+        const double d = 1.0 / (rhoO * ao) + 1.0 / (rhoW * aw);
+        const double rate = cfg_.waterPhase.interfacialDrag * std::abs(old[i])
+                          * d / kw;
+        waterSlip_[i] = (old[i] / dt + drive / kw) / (1.0 / dt + rate);
+    }
+}
+
 // 5.229 (H1b): one implicit-Euler step of the DISTRIBUTED two-phase momentum
 // rows that replace the lumped mixture row when sixEquation{} is declared.
 // Per cell i (holdup and EOS density frozen at the old time level):
@@ -1511,6 +1566,8 @@ void TwoFluidPipe::transportStep(double dt)
     const TwoFluidBoundary& in = cfg_.inlet;
     const TwoFluidBoundary& out = cfg_.outlet;
     std::vector<double> flux(n_ + 1), wflux(n_ + 1);
+    // 5.402: the oil/water relative (drift) flux of the water volume, per face
+    std::vector<double> driftFlux(n_ + 1, 0.0);
     std::vector<double> hflux(n_ + 1, 0.0);
     std::vector<double> wxf(n_ + 1, 0.0); // 5.97: deposited-wax content flux
     std::vector<double> iflux(n_ + 1, 0.0); // inhibitor content flux
@@ -1593,6 +1650,35 @@ void TwoFluidPipe::transportStep(double dt)
         else
         {
             wflux[j] = (flux[j] >= 0 ? water_[j - 1] : water_[j]) * flux[j];
+        }
+
+        // 5.402: with an independent water phase the cut also DRIFTS relative to
+        // the oil. The water volume crosses the face at vW = vL + (1 - fw) sW, so
+        // its flux is the passive term above plus alpha fw (1 - fw) sW; the oil
+        // flux is whatever the liquid flux leaves over, which keeps
+        // alpha_o vO + alpha_w vW = alpha vL exact and leaves the holdup equation
+        // seeing the flux it always saw. At sW = 0 the addition is zero and the
+        // face flux is the passive-cut flux token for token.
+        // The drift is a relative flux of its OWN: it upwinds on its own sign, not
+        // on the liquid flux sign, because a circulating column (sealed ends give
+        // the liquid and the gas opposite face fluxes with a zero mixture velocity)
+        // has the two disagree, and upwinding against the transport direction turns
+        // the term anti-diffusive and overshoots the cut bound. The mobility
+        // fw (1 - fw) vanishes at both ends, so the flux cannot carry water out of
+        // a dry cell nor push the cut past the holdup on its own; the explicit
+        // step still needs dt |sW| < dx and the limiter below enforces it.
+        // Boundary faces keep the imposed composition with no drift: the incoming
+        // liquid arrives undeveloped, and the model has no slip state to carry in.
+        if (cfg_.waterPhaseOn && j > 0 && j < n_)
+        {
+            auto mobil = [&](int i)
+            {
+                const double f = std::min(std::max(water_[i], 0.0), 1.0);
+                return alpha_[i] * f * (1.0 - f) * waterSlip_[i];
+            };
+            const double dL = mobil(j - 1);
+            const double dR = mobil(j);
+            driftFlux[j] = dL >= 0 ? dL : dR;
         }
 
         // 5.97 (D2): the deposited-wax fraction rides the liquid flux beside
@@ -1851,6 +1937,28 @@ void TwoFluidPipe::transportStep(double dt)
             }
         }
     }
+    // 5.402: fold the drift into the water content flux. One scale factor
+    // multiplies every face flux, so the exchange stays conservative (the total
+    // water volume is untouched by the limiter) while it caps what a cell may
+    // trade in a step at half the water it holds / half the oil room it has -
+    // the explicit monotonicity condition on the mobility alpha fw (1 - fw).
+    // Without the cap a drift faster than the grid Courant number empties a cell
+    // or overshoots the holdup and the transport bound check below fires.
+    if (cfg_.waterPhaseOn)
+    {
+        double scale = 1.0;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double g = std::abs(driftFlux[i]) + std::abs(driftFlux[i + 1]);
+            if (g == 0.0) continue;
+            const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+            const double room
+                = alpha_[i] * std::min(fw, 1.0 - fw) * 0.5 * dxs_[i] / dt;
+            scale = std::min(scale, room / g);
+        }
+        for (int j = 0; j <= n_; ++j) wflux[j] += scale * driftFlux[j];
+    }
+
     liquidFaceFlux_ = flux;
     gasFaceFlux_ = gvol;
 
@@ -2571,6 +2679,7 @@ void TwoFluidPipe::step(double dt)
         if (externalMomentum_) externalMomentum_ = false;
         else momentumSolve(dt);
         slipStep(dt);
+        waterSlipStep(dt); // 5.402: rides the same step's vM and holdup
     }
     transportStep(dt);
     terrainSlugStep(dt);
@@ -2885,6 +2994,54 @@ std::vector<double> TwoFluidPipe::nodePressure() const
 }
 
 std::vector<double> TwoFluidPipe::cellWater() const { return water_; }
+
+// 5.402: the two liquids' own velocities behind the transport split. vL is the
+// closure's liquid transport velocity (the superficial liquid flux divided by the
+// holdup that carries it); the water takes (1 - fw) sW of drift off it and the
+// oil gives up fw sW, so the pair re-weights back to exactly vL.
+std::vector<double> TwoFluidPipe::cellWaterPhaseVelocity() const
+{
+    std::vector<double> v(static_cast<std::size_t>(n_), 0.0);
+    if (!cfg_.waterPhaseOn) return v;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double a = alpha_[i];
+        const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+        const double vL = a > 1e-12
+                        ? liquidFlux(a, slipClosure() ? slip_[i] : 0.0, i) / a
+                        : vM_;
+        v[static_cast<std::size_t>(i)] = vL + (1.0 - fw) * waterSlip_[i];
+    }
+    return v;
+}
+
+std::vector<double> TwoFluidPipe::cellOilPhaseVelocity() const
+{
+    std::vector<double> v(static_cast<std::size_t>(n_), 0.0);
+    if (!cfg_.waterPhaseOn) return v;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double a = alpha_[i];
+        const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+        const double vL = a > 1e-12
+                        ? liquidFlux(a, slipClosure() ? slip_[i] : 0.0, i) / a
+                        : vM_;
+        v[static_cast<std::size_t>(i)] = vL - fw * waterSlip_[i];
+    }
+    return v;
+}
+
+std::vector<double> TwoFluidPipe::cellWaterLayerHoldup() const
+{
+    std::vector<double> v(static_cast<std::size_t>(n_), 0.0);
+    if (!cfg_.waterPhaseOn) return v;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+        v[static_cast<std::size_t>(i)] = alpha_[i] * fw;
+    }
+    return v;
+}
 
 std::vector<double> TwoFluidPipe::cellVsl() const
 {
@@ -4070,6 +4227,58 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         c.entrainment.vRef = ed.getScalarOr("vRef", 1.0);
         c.entrainment.relaxTime = ed.getScalarOr("relaxTime", 0.0);
         c.entrainment.initial = ed.getScalarOr("initial", 0.0);
+    }
+
+    // 5.402 (P2-OLGA): free water as a phase of its own. Both densities and the
+    // oil/water drag are required whenever the block is declared: without a drag
+    // the slip ODE integrates without bound, and without a water density there is
+    // no composition to weight the liquid by. A neutrally buoyant declaration
+    // (rhoWater == rhoL) is legal and degenerates to zero drive.
+    if (caseDict.has("waterPhase"))
+    {
+        c.waterPhaseOn = true;
+        const Dictionary& wd = caseDict.getDict("waterPhase");
+        if (wd.has("enable"))
+        {
+            const std::string w = wd.getWord("enable");
+            if (w == "true") c.waterPhaseOn = true;
+            else if (w == "false") c.waterPhaseOn = false;
+            else cfFatal("twoFluid: waterPhase enable must be true or false");
+        }
+        if (!c.waterPhaseOn) cfFatal("twoFluid: waterPhase declares enable false;"
+                                    " drop the block instead (the keys below are"
+                                    " not read on a disabled declaration, so a"
+                                    " re-enabled file would carry a typo)");
+        c.waterPhase.rhoWater = wd.getScalar("rhoWater");
+        c.waterPhase.interfacialDrag = wd.getScalar("interfacialDrag");
+        if (!(c.waterPhase.rhoWater > 0.0))
+            cfFatal("twoFluid: waterPhase rhoWater must be a positive density");
+        if (!(c.waterPhase.interfacialDrag > 0.0))
+            cfFatal("twoFluid: waterPhase interfacialDrag must be positive: it is"
+                    " the only thing that bounds the oil/water slip");
+        if (caseDict.has("sixEquation"))
+            cfFatal("twoFluid: waterPhase cannot be combined with sixEquation: the"
+                    " distributed liquid row already owns the phase velocities"
+                    " this split derives from");
+        if (!(c.water0 > 0.0))
+        {
+            // the feed composition lives in boundaries{inlet{...}} (the
+            // boundary struct is loaded later in this parse), so the raw
+            // dictionary is the only place to read it from here
+            double inletWater = 0.0;
+            const Dictionary* inlet = nullptr;
+            if (caseDict.has("boundaries")
+                && caseDict.getDict("boundaries").has("inlet"))
+                inlet = &caseDict.getDict("boundaries").getDict("inlet");
+            else if (caseDict.has("inlet"))
+                inlet = &caseDict.getDict("inlet");
+            if (inlet && inlet->has("waterFraction"))
+                inletWater = inlet->getScalar("waterFraction");
+            if (!(inletWater > 0.0))
+                cfFatal("twoFluid: waterPhase declares a separate water phase but"
+                        " neither the initial nor the inflowing liquid holds any"
+                        " water to separate");
+        }
     }
 
     if (caseDict.has("emulsion"))

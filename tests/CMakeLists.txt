@@ -4302,3 +4302,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPressureOutlet/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPressureBackflow/case.dict)
 set_tests_properties(verify.fvm3dNumerics PROPERTIES TIMEOUT 300)
+
+# 5.402 (P2-OLGA): the free water phase of its own. Two runs grade the increment:
+# a sealed dipping column that nobody pumps (so only internal redistribution is
+# possible) segregates water to the toe against a drag-limited slip while the
+# sealed inventory stays exact, and a horizontal flowing line holds water back -
+# the delivered cut falls below the fed cut, which the passive-cut model cannot
+# do at all. Both twins without the block, the equal-density twin (which must be
+# inert token for token), a 50x coarser step (the drift flux is limited, so the
+# Courant number cannot create or destroy water) and eight malformed declarations
+# are graded from the published report.
+add_test(
+    NAME verify.waterPhase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_water_phase.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterPhase/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterPhaseLag/case.dict)
+set_tests_properties(verify.waterPhase PROPERTIES TIMEOUT 240)

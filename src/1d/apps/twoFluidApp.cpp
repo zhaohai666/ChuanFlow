@@ -245,6 +245,11 @@ int main(int argc, char** argv)
                           ? (" uG0 " + num(c.sixEquation.uG0)
                              + " uL0 " + num(c.sixEquation.uL0))
                           : std::string());
+        // 5.402: the opt-in separated water phase names its own closure
+        if (c.waterPhaseOn)
+            log::info("twoFluid waterPhase: rhoWater ",
+                      num(c.waterPhase.rhoWater), " drag ",
+                      num(c.waterPhase.interfacialDrag));
         if (c.compositionOn) log::info(compositionDecl(c)); // G1
 
         TwoFluidPipe sim(c);
@@ -399,6 +404,21 @@ int main(int argc, char** argv)
             const std::vector<double> ul
                 = c.sixEquationOn ? s.cellLiquidVelocity()
                                   : std::vector<double>();
+            // 5.402: the separated water/oil columns ride the cell rows as
+            // `wA`/`vW`/`vO`/`wS` keys - absent unless waterPhase{} was
+            // declared, so every existing two-fluid report is unchanged.
+            const std::vector<double> wa
+                = c.waterPhaseOn ? s.cellWaterHoldup()
+                                 : std::vector<double>();
+            const std::vector<double> vw
+                = c.waterPhaseOn ? s.cellWaterVelocity()
+                                 : std::vector<double>();
+            const std::vector<double> vo
+                = c.waterPhaseOn ? s.cellOilVelocity()
+                                 : std::vector<double>();
+            const std::vector<double> wsl
+                = c.waterPhaseOn ? s.cellWaterSlip()
+                                 : std::vector<double>();
             // one face acoustic velocity line per face (same idiom as the
             // node pressure lines), gated on the acoustics{} block
             if (!uAc.empty())
@@ -455,6 +475,11 @@ int main(int argc, char** argv)
                                              + " somg " + num17(somg[i])
                                              + " sp " + num17(sp17[i])),
                           vc.empty() ? "" : (" vcrit " + num17(vc[i])),
+                          wa.empty() ? ""
+                                     : (" wA " + num17(wa[i])
+                                        + " vW " + num17(vw[i])
+                                        + " vO " + num17(vo[i])
+                                        + " wS " + num17(wsl[i])),
                           su.empty() ? "" : (" susp " + num17(su[i])
                                              + " sandbed " + num17(sb[i])),
                           compositionReport(s, i));

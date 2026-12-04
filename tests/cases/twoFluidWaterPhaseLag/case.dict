@@ -1,0 +1,60 @@
+// 5.402 (P2-OLGA), the flowing sibling: water LAG in a horizontal production
+// line. A 500 m x 0.1 m horizontal pipe (angleDeg 0, so no buoyancy component
+// along the axis at all), 50 sections of dx = 10 m, liquid fed at vsl = 0.06
+// and gas at vsg = 0.24 (vM = 0.3 m/s) with a 0.6 water cut, held at 10 bar at
+// the outlet. The dynamic closure prices the mixture momentum, and the
+// waterPhase{} split now sees a drive that is not gravity but the flow
+// resistance: the shared -dp/dx pushes both liquids equally per unit volume, so
+// the denser one accelerates less and falls behind,
+//   drive = (1/rhoW - 1/rhoO)(rho_m du/dt + loss/dx)  < 0 for loss/dx > 0,
+// which is the sign of water moving SLOWER than oil. Consequences the checker
+// reads off the report: the cut enriches at the inlet end and depletes at the
+// outlet end (the line holds back water), the delivered cut drops below the
+// fed 0.6, and the slip settles on its drag-limited magnitude rather than
+// growing. Without waterPhase{} the cut is passive: the profile stays flat at
+// 0.6 and the delivered cut equals the fed cut, so this increment is the first
+// place the model can report a water holdup different from the liquid holdup.
+fluid
+{
+    rhoL 850;
+    rhoG 12;
+    muL  0.005;
+    muG  1e-5;
+}
+
+pipes
+{
+    line { length 500; diameter 0.1; roughness 0; angleDeg 0; sections 50; }
+}
+
+closure
+{
+    model dynamic;
+    interfacialDrag 1000;
+}
+
+initial
+{
+    alpha 0.6;
+    water 0.6;
+}
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.06; vsg 0.24; waterFraction 0.6; }
+    outlet { type fixedPressure; p 1e6; alpha 0.6; }
+}
+
+waterPhase
+{
+    enable true;
+    rhoWater 1000;
+    interfacialDrag 40;
+}
+
+time
+{
+    dt 0.01;
+    endTime 600;
+    reportEvery 20000;
+}

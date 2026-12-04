@@ -1361,6 +1361,37 @@ struct TwoFluidSandProduction
     double productivity = 0;      // kg/(s Pa m), specific rate per unit arc
 };
 
+/// 5.402 (P2-OLGA): the free water as a phase of its own. The two-fluid model
+/// carries a water CUT (line 17: "a passive water cut transported with the
+/// liquid") -- one liquid velocity, water going exactly where the oil goes. That
+/// is the assumption OLGA drops: free water separates, moves at its own rate and
+/// accumulates at low points, and the hydrostatic head then follows the local
+/// oil/water mix rather than a fixed liquid density.
+///
+/// The declaration keeps the reduced single-pressure form the model already
+/// uses for gas/liquid slip and applies it to the oil/water pair: the liquid
+/// FLUX the closure produces is untouched, and it is split between the two
+/// liquids by a transported water volume fraction aw = alpha * water with its
+/// own velocity
+///   vO = vL - water   * sW,   vW = vL + (1 - water) * sW
+/// so alpha_o vO + alpha_w vW = alpha vL identically -- the holdup equation sees
+/// exactly the liquid flux it saw before, and sW = 0 reproduces the passive-cut
+/// transport token for token. sW (oil to water) relaxes on the same semi-implicit
+/// quadratic drag as the gas/liquid slip, driven by the reduced two-momentum
+/// difference of the two liquids:
+///   K_W dsW/dt = (1/rhoO - 1/rhoW)(rho_m du/dt + loss/dx) - D_W C_W sW|sW|,
+///   D_W = 1/(rhoO alpha_o) + 1/(rhoW alpha_w),
+///   K_W = 1 + alpha_o alpha_w (rhoO - rhoW)^2 / (rhoO rhoW alpha^2).
+/// rhoWater != rhoOil also makes the cell's liquid density composition-weighted
+/// (fw rhoWater + (1-fw) rhoOil), so the mixture inertia, the gravity head and
+/// the water column follow the separated profile.
+struct TwoFluidWaterPhase
+{
+    bool on = false;
+    double rhoWater = 0.0;        // kg/m3; the declared oil density is fluid.rhoL
+    double interfacialDrag = 0.0; // kg/m4, the oil/water drag coefficient C_W
+};
+
 struct TwoFluidCase
 {
     TwoFluidFluid fluid;
@@ -1394,6 +1425,9 @@ struct TwoFluidCase
     bool emulsionOn = false;     // emulsion mixing viscosity declared
                                  // (emulsion{} present)
     TwoFluidEmulsion emulsion;
+    bool waterPhaseOn = false;   // free water solved as its own phase
+                                 // (waterPhase{} present)
+    TwoFluidWaterPhase waterPhase;
     bool inhibitorOn = false;    // thermodynamic hydrate inhibition declared
                                  // (inhibitor{} present; needs hydrate{})
     TwoFluidInhibitor inhibitor;
@@ -1531,6 +1565,25 @@ public:
     /// Slip velocity vG - vL per section, m/s; zeros unless the dynamic
     /// closure is on (the algebraic closures carry no slip state).
     std::vector<double> cellSlip() const { return slip_; }
+    /// 5.402: per-section water volume fraction of the PIPE (alpha * water),
+    /// the phase velocities of the split liquid, and the oil-to-water slip sW.
+    /// All zero/empty unless waterPhase{} is declared.
+    std::vector<double> cellWaterHoldup() const
+    {
+        return cfg_.waterPhaseOn ? cellWaterLayerHoldup() : std::vector<double>();
+    }
+    std::vector<double> cellWaterVelocity() const
+    {
+        return cfg_.waterPhaseOn ? cellWaterPhaseVelocity() : std::vector<double>();
+    }
+    std::vector<double> cellOilVelocity() const
+    {
+        return cfg_.waterPhaseOn ? cellOilPhaseVelocity() : std::vector<double>();
+    }
+    std::vector<double> cellWaterSlip() const
+    {
+        return cfg_.waterPhaseOn ? waterSlip_ : std::vector<double>();
+    }
     /// Thermodynamic section pressure from the gas EOS (p = rhoG gasR T),
     /// Pa; zeros unless the EOS is on. This is the transported density's
     /// pressure, not the hydraulic loss profile (see nodePressure()).
@@ -2032,6 +2085,12 @@ public:
 private:
     void momentumSolve(double dt);
     void slipStep(double dt);
+    /// 5.402: one implicit-Euler step of the oil/water slip sW (see
+    /// TwoFluidWaterPhase). Runs after the gas/liquid slip so it sees the same
+    /// step's vM and holdup.
+    void waterSlipStep(double dt);
+    double liquidRhoCell(int i) const; // 5.402: composition-weighted liquid
+                                       // density; fluid.rhoL when off
     /// 5.229 (H1b): the distributed per-cell two-phase momentum rows that
     /// replace the lumped mixture row + slip relaxation when sixEquation{}
     /// is on; vM_ is then the arc-weighted mass-weighted mixture velocity.
@@ -2218,6 +2277,9 @@ private:
     /// came FROM: friction tends to the signed distributed threshold, so
     /// this is the exact rest value of the discontinuous wall law (5.77).
     double restResidualPa(double dt, double dpDrive) const;
+    std::vector<double> cellWaterPhaseVelocity() const; // vW per section
+    std::vector<double> cellOilPhaseVelocity() const;   // vO per section
+    std::vector<double> cellWaterLayerHoldup() const;   // alpha * water
     double mixtureRhoCell(int i) const; // with the per-section gas density
     double cellGasDensity(int i) const; // guarded: constant rhoG when sealed
     double ghostGasDensity(const TwoFluidBoundary& b) const;
@@ -2253,6 +2315,7 @@ private:
                                   // allocated only when sixEquation on
     std::vector<double> uL_;      // 5.229: cell liquid phase velocity (m/s)
     std::vector<double> slip_;    // dynamic closure: vG - vL per section
+    std::vector<double> waterSlip_; // 5.402: vW - vO per section (waterPhase)
     std::vector<double> sDotOld_; // last step's ds/dt, the lagged slip
                                   // inertia the mixture momentum feels
     std::vector<double> gasMass_; // gas inventory per unit area kg/m2 =

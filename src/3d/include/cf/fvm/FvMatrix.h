@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,25 @@ struct Schemes
     std::string grad = "corrected";   // linear | corrected | leastSquares
     scalar blendCoeff = 0.9;          // for div=blend (fraction of central)
     scalar relaxation = 1.0;          // under-relaxation applied after solve
+
+    /// 5.412 (T12): per-field time-scheme exceptions. `ddt` is the run-wide
+    /// default and this table overrides it for named fields, which is the role
+    /// OpenFOAM's ddtSchemes table plays with its `default` entry plus per-term
+    /// entries. The reason it exists is verification: a case that claims
+    /// second order can only be checked field by field if it can also be run
+    /// first order for one field while the others stay quadratic (otherwise a
+    /// Richardson slope of -2 in the velocity says nothing about the energy
+    /// equation, and the only way to see that is to make the two independent).
+    std::map<std::string, std::string> ddtPerField;
+
+    /// The scheme a field actually gets: its exception, else the run default.
+    /// Empty/unset falls back to `ddt`, so an untouched Schemes behaves exactly
+    /// as it did before this table existed.
+    std::string ddtFor(const std::string& field) const
+    {
+        const auto it = ddtPerField.find(field);
+        return it != ddtPerField.end() && !it->second.empty() ? it->second : ddt;
+    }
 };
 
 /// Multi-component implicit matrix: A x = b assembled face by face.
@@ -182,6 +202,84 @@ void ddtBackward(fvMatrix& eqn, const Field<scalar>& oldField,
 void ddtBackward(fvMatrix& eqn, const Field<Vector>& oldField,
                  const Field<Vector>& oldOldField, scalar dt, scalar dtPrev,
                  int sign = 1);
+
+/// 5.412 (T12): the history one field carries for a three-level derivative.
+/// `older` is the level BEFORE the field the caller passes to the equation, and
+/// `dtPrev` the step that separated them. Both unset is the normal start-up of
+/// any second-order scheme (there is no quadratic to fit yet); `older` set with
+/// no `dtPrev` is a contradiction and the solvers refuse it.
+template <class T>
+struct TimeHistory
+{
+    const Field<T>* older = nullptr;
+    scalar dtPrev = 0.0;
+    bool live() const { return older != nullptr && dtPrev > 0.0; }
+    bool inconsistent() const { return older != nullptr && !(dtPrev > 0.0); }
+};
+
+/// Rolls one field's history: the `old` snapshot and `dt` of the step just
+/// taken become the third level and the separating step of the next one.
+/// `quadraticStep` is what fvm::ddtScheme reported for this step, so the bank
+/// can state how many steps actually ran on three levels - the number an app
+/// has to publish, because a case that asks for `backward` and never carries
+/// the history is a first-order run wearing a second-order name.
+struct ScalarHistory
+{
+    Field<scalar> prevOld;
+    scalar prevDt = 0.0;
+    bool have = false;
+    long quadratic = 0;
+    long total = 0;
+
+    TimeHistory<scalar> hist() const
+    {
+        TimeHistory<scalar> h;
+        if (have) { h.older = &prevOld; h.dtPrev = prevDt; }
+        return h;
+    }
+    void roll(const Field<scalar>& old, scalar dt, bool quadraticStep)
+    {
+        prevOld = old;
+        prevDt = dt;
+        have = true;
+        ++total;
+        if (quadraticStep) ++quadratic;
+    }
+};
+
+/// The ddt term for one field, honouring Schemes::ddtFor(field). Returns true
+/// when the step actually took the quadratic (three-level) form.
+///
+/// Only `backward` is treated specially: with a usable third level the equation
+/// gets the quadratic (BDF2) derivative, without one it gets Euler, which is the
+/// start-up every second-order scheme needs. Every other word - including the
+/// `steady` default and any value these fields have always been handed - keeps
+/// the first-order step they already took, so installing this cannot change a
+/// case that does not ask for `backward`. The momentum equation of pisoSolver
+/// additionally refuses unknown words (5.401); these fields do not, because
+/// several apps reach them with `steady` set while still marching in time.
+template <class T>
+inline bool ddtScheme(fvMatrix& eqn, const Field<T>& oldField, scalar dt,
+                      const Schemes& schemes, const std::string& field,
+                      const TimeHistory<T>& hist, const char* tag)
+{
+    if (schemes.ddtFor(field) != "backward")
+    {
+        ddt(eqn, oldField, dt);
+        return false;
+    }
+    if (hist.inconsistent())
+        cfFatal(std::string(tag) + ": schemes ddt backward was given a third"
+                " time level for '" + field + "' but no step that separates it"
+                " (dtPrev)");
+    if (hist.live())
+    {
+        ddtBackward(eqn, oldField, *hist.older, dt, hist.dtPrev);
+        return true;
+    }
+    ddt(eqn, oldField, dt); // first step: no third level exists yet
+    return false;
+}
 
 /// scheme: upwind | linear | blend (uses eqn.schemes().blendCoeff)
 void div(fvMatrix& eqn, const Field<scalar>& phi, const std::string& scheme, int sign = 1);

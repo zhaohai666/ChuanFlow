@@ -96,7 +96,11 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // transient step can honour is refused rather than silently downgraded --
     // a case that asked for `steady` and gets an unsteady solve is exactly the
     // kind of lie this kernel does not keep.
-    if (schemes.ddt == "backward")
+    // 5.412 (T12): addressed as "U", so ddtExceptions { U Euler; } can hold the
+    // momentum at first order while the transported fields go quadratic (or the
+    // other way round) - which is the only way to attribute a Richardson slope
+    // to one equation instead of to the run.
+    if (schemes.ddtFor("U") == "backward")
     {
         // A caller that has no third level yet -- the first step of the run --
         // arrives with a null history, and that is the start-up every
@@ -111,7 +115,7 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         else
             fvm::ddt(UEqn, UOld, ctl.dt); // first step: no third level exists yet
     }
-    else if (schemes.ddt == "Euler" || schemes.ddt.empty())
+    else if (schemes.ddtFor("U") == "Euler" || schemes.ddtFor("U").empty())
     {
         fvm::ddt(UEqn, UOld, ctl.dt);
     }

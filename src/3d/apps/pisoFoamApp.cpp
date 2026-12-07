@@ -285,7 +285,11 @@ int main(int argc, char** argv)
             PisoControls stepCtl = ctl;
             stepCtl.dt = dt;
             const Field<Vector> levelOld = U.internalField();
-            if (!levelBeforeOld.empty())
+            // 5.412 (T12): counted (and handed over) only when the momentum
+            // really runs backward - ddtExceptions { U Euler; } keeps the level in
+            // the app but the solver takes the first-order step, and the report
+            // must follow the solver, not the declaration.
+            if (!levelBeforeOld.empty() && schemes.ddtFor("U") == "backward")
             {
                 stepCtl.uTimeOldOld = &levelBeforeOld;
                 stepCtl.dtPrev = dtPrev;
@@ -352,6 +356,26 @@ int main(int argc, char** argv)
         if (schemes.ddt == "backward")
             log::info("time scheme backward: BDF2 steps ", bdfSteps,
                       " of ", step, " (the first step is Euler by construction)");
+
+        // 5.412 (T12): the same honesty check for the equations this app also
+        // time-marches. Printed for either global word, because ddtExceptions can
+        // put one field on backward inside an Euler run (or the reverse), and the
+        // count is what proves which of them actually carried three levels.
+        if (energy.model)
+            log::info("time scheme T ", schemes.ddtFor("T"), ": quadratic ",
+                      energy.model->thermalQuadraticSteps(), " of ",
+                      energy.model->thermalSteps(),
+                      " (quadratic > 0 only when the app fed the solver the level"
+                        " two steps back)");
+        if (turb)
+        {
+            for (const char* f : {"k", "epsilon", "omega", "gamma"})
+            {
+                if (turb->advancedSteps(f) <= 0) continue;
+                log::info("time scheme ", f, " ", schemes.ddtFor(f), ": quadratic ",
+                          turb->quadraticSteps(f), " of ", turb->advancedSteps(f));
+            }
+        }
         if (outletPatch >= 0)
         {
             // the outlet's own statement: the level it was given, the rate that

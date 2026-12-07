@@ -56,7 +56,14 @@ void TransitionModel::solveGamma(scalar dt)
     fvMatrix eqn(mesh_, viewOf(gamma_), "gammaEqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, old, dt);
+    // 5.412 (T12): the intermittency field, same rule as k and epsilon.
+    if (dt > 0)
+    {
+        fvm::ScalarHistory& h = histFor("gamma");
+        const bool quad = fvm::ddtScheme(eqn, old, dt, schemes_, "gamma",
+                                         h.hist(), "turbulence");
+        h.roll(old, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
     Field<scalar> gamma(nC);
     for (std::size_t c = 0; c < nC; ++c)

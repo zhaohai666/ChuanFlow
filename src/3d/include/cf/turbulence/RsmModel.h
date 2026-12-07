@@ -85,6 +85,31 @@ private:
     const surfaceScalarField& phi_;
     scalar nu_;
     Schemes schemes_;
+
+  public:
+    /// 5.412 (T12): per-equation three-level history, keyed the same way as
+    /// RansModel's ("R0".."R6" for the seven stresses, "epsilon" for the
+    /// dissipation transport), so a case can keep one equation first order
+    /// while the rest of the system goes quadratic.
+    fvm::ScalarHistory& histFor(const std::string& field) { return hist_[field]; }
+    const fvm::ScalarHistory* history(const std::string& field) const
+    {
+        const auto it = hist_.find(field);
+        return it == hist_.end() ? nullptr : &it->second;
+    }
+    long quadraticSteps(const std::string& field) const
+    {
+        const fvm::ScalarHistory* h = history(field);
+        return h ? h->quadratic : 0;
+    }
+    long advancedSteps(const std::string& field) const
+    {
+        const fvm::ScalarHistory* h = history(field);
+        return h ? h->total : 0;
+    }
+
+  private:
+    std::map<std::string, fvm::ScalarHistory> hist_;
     Config cfg_;
 
     volScalarField R_[6];

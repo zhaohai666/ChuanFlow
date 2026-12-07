@@ -26,8 +26,18 @@ struct Controls
 /// `phi` is the owner-to-neighbour face flux of a divergence-free velocity;
 /// boundary faces take their alpha from the BCs already set on the field, so an
 /// inflow patch has to carry the phase fraction it feeds.
+/// 5.412 (T12): `alphaOldOld` + `dtPrev` let the transport step see a third
+/// time level, so `schemes { ddt backward; }` (or the per-field exception
+/// `ddtExceptions { alpha backward; }`) makes ddt(alpha) second order once two
+/// levels exist. The caller - not this function - owns the history, because the
+/// interface-capturing loops around it sometimes re-solve the same step (a
+/// corrector or a sub-cycle), and only the caller knows whether the previous
+/// level is genuinely the previous TIME level. Null / dtPrev <= 0 is the normal
+/// start-up: the step stays first order, which is not an error.
 SolverReport advectAlpha(volScalarField& alpha, const Field<scalar>& phi,
-                         scalar dt, const Schemes& schemes, const Controls& ctl);
+                         scalar dt, const Schemes& schemes, const Controls& ctl,
+                         const Field<scalar>* alphaOldOld = nullptr,
+                         scalar dtPrev = 0.0);
 
 /// Volume occupied by phase 1, sum(alpha V).
 scalar phaseVolume(const polyMesh& mesh, const Field<scalar>& alpha);

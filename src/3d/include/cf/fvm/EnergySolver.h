@@ -192,6 +192,13 @@ public:
     /// the boundary heat input
     scalar totalEnthalpy() const;
 
+    /// 5.412 (T12): steps that ran the energy equation on three levels over the
+    /// steps it advanced, plus whether the case asked for `backward` at all.
+    /// An app publishes these so `schemes { ddt backward; }` on a run that only
+    /// ever took Euler steps is visible instead of inferred.
+    long thermalQuadraticSteps() const { return tHist_.quadratic; }
+    long thermalSteps() const { return tHist_.total; }
+
     /// State of the thermal wall function on a patch's fixed-value wall faces:
     /// area-weighted u_tau, y+, T+ and the wall heat rate (W). `active` is
     /// false when the patch carries no such face or no wall layer was handed
@@ -230,6 +237,10 @@ public:
     const Field<scalar>* eps_;
     EnergyWallLayer wallLayer_;
     volScalarField t_;
+    /// 5.412 (T12): the temperature's own three-level history, rolled once per
+    /// correctEnergy() with dt > 0, so an app cannot claim a second-order
+    /// thermal step it never carried.
+    fvm::ScalarHistory tHist_;
     Field<Vector> buoyancy_;
     bool hasBuoyancy_ = false;
     Field<scalar> fl_;

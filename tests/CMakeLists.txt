@@ -4424,3 +4424,24 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_hydrate_plug.py
         $<TARGET_FILE:chflow-1d-twofluid>)
 set_tests_properties(verify.hydratePlug PROPERTIES TIMEOUT 900)
+
+# 5.412 (T12, §11): BDF2 on every equation the 3D kernel time-marches, plus the
+# per-field fallback that lets one equation be held at first order inside a
+# second-order run. Graded on a measured time-order ladder (energy 0.998 vs
+# 2.003, interface centroid 0.999 vs 2.000, with both arms extrapolating to the
+# same dt->0 value), on the honesty of the quadratic-step counts, on
+# bit-identical zero intrusion when nothing is declared, and on four malformed
+# declarations. The RSM stress ladder is registered as a boundary: its observed
+# order is 0.85 in both arms because production and the pressure-strain return
+# are split explicitly, so that case measures the splitting rather than ddt.
+add_test(
+    NAME verify.bdf2Fields
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_bdf2_fields.py
+        $<TARGET_FILE:chflow-piso-foam>
+        $<TARGET_FILE:chflow-vof>
+        $<TARGET_FILE:chflow-3d-rsm>
+        $<TARGET_FILE:chflow-3d-cavitation>
+        $<TARGET_FILE:chflow-3d-melting>
+        $<TARGET_FILE:chflow-3d-les>)
+set_tests_properties(verify.bdf2Fields PROPERTIES TIMEOUT 900)

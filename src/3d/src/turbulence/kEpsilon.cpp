@@ -54,7 +54,14 @@ void KEpsilon::solveDissipation(scalar dt)
     fvMatrix eqn(mesh_, viewOf(diss_), "epsilonEqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, eOld, dt);
+    // 5.412 (T12): see solveK; the epsilon equation is its own scheme entry.
+    if (dt > 0)
+    {
+        fvm::ScalarHistory& h = histFor("epsilon");
+        const bool quad = fvm::ddtScheme(eqn, eOld, dt, schemes_, "epsilon",
+                                         h.hist(), "turbulence");
+        h.roll(eOld, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
 
     Field<scalar> sigma(static_cast<std::size_t>(mesh_.nCells()), 1.0 / sigmaE);

@@ -52,15 +52,19 @@ static int appRun(int argc, char** argv)
     // carries the two previous levels. This solver steps from one level only, so
     // a case that asks for `backward` here is refused instead of being run at
     // first order under a name it did not choose.
-    if (!schemes.ddt.empty() && schemes.ddt != "Euler")
+    // 5.412 (T12): unlocked. The loop below now carries the two previous
+    // velocity levels, so `backward` is honoured in this solver instead of being
+    // refused for want of a third level. The words that have always meant "take
+    // the first-order step" (steady, unset) are still normalised to Euler, and
+    // anything else is still refused rather than silently downgraded.
+    if (schemes.ddt.empty() || schemes.ddt == "steady") schemes.ddt = "Euler";
+    if (schemes.ddt != "Euler" && schemes.ddt != "backward")
     {
         log::error("melting: schemes ddt '", schemes.ddt,
-                   "' is not available in this solver: its transient step keeps"
-                     " one previous level, so the time derivative is first order;"
-                     " declare Euler or drop ddt");
+                   "' is not a transient scheme: this solver honours"
+                     " Euler and backward (BDF2)");
         std::exit(2);
     }
-    schemes.ddt = "Euler";
 
     if (!caseDict.has("energy")) cfFatal("melting: case needs an energy{} block");
     const EnergyProps props = EnergyProps::fromCase(caseDict);
@@ -174,6 +178,12 @@ static int appRun(int argc, char** argv)
     qPrev = patchHeat();
     report();
     int step = 0;
+    // 5.412 (T12): the third time level BDF2 needs for the momentum. The first
+    // iteration carries none, which is the Euler start-up every second-order
+    // scheme wants; the energy equation keeps its own history inside EnergyModel.
+    Field<Vector> levelBeforeOld;
+    scalar dtPrev = 0.0;
+    int bdfSteps = 0;
     while (t < endTime - 1e-12 * std::max(1.0, endTime))
     {
         const scalar dt = std::min(ctl.dt, endTime - t);
@@ -191,8 +201,20 @@ static int appRun(int argc, char** argv)
         }
         PisoControls stepCtl = ctl;
         stepCtl.dt = dt;
+        const Field<Vector> levelOld = U.internalField();
+        // 5.412 (T12): the level BEFORE levelOld is the third time level of the
+        // step about to be taken, and dtPrev the step that separated them.
+        if (!levelBeforeOld.empty() && dtPrev > 0.0
+            && schemes.ddtFor("U") == "backward")
+        {
+            stepCtl.uTimeOldOld = &levelBeforeOld;
+            stepCtl.dtPrev = dtPrev;
+            ++bdfSteps;
+        }
         solveTransientIncompressiblePiso(mesh, U, p, phi, nu, schemes, stepCtl,
                                          nullptr, &energy);
+        levelBeforeOld = levelOld;
+        dtPrev = dt;
         t += dt;
         ++step;
 
@@ -203,6 +225,12 @@ static int appRun(int argc, char** argv)
     }
     report();
 
+
+    if (schemes.ddt == "backward")
+        log::info("time scheme backward: BDF2 momentum steps ", bdfSteps,
+                  " of ", step, "; temperature quadratic ",
+                  energy.thermalQuadraticSteps(), " of ", energy.thermalSteps(),
+                  " (the first step is Euler by construction)");
     if (caseDict.has("output"))
     {
         const Dictionary& od = caseDict.getDict("output");

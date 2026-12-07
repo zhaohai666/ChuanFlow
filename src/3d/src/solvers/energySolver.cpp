@@ -259,7 +259,16 @@ void EnergyModel::correctEnergy(scalar dt)
     // the matrix' own relaxation would blend against its zero initial guess;
     // the steady blend below is against the field the equation started from
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, oldT, dt);
+    if (dt > 0)
+    {
+        // 5.412 (T12): ddt schemes { ddt backward; } or the per-field exception
+        // ddtExceptions { T backward; } buys the quadratic derivative once the
+        // solver has two levels; every other word keeps the step this equation
+        // has always taken.
+        const bool quad = fvm::ddtScheme(eqn, oldT, dt, schemes_, "T",
+                                         tHist_.hist(), "energy");
+        tHist_.roll(oldT, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
     fvm::laplacianFace(eqn, faceGamma(), schemes_.laplacian, -1);
     for (label c = 0; c < nC; ++c)

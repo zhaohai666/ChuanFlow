@@ -277,7 +277,14 @@ void RansModel::solveK(scalar dt)
     fvMatrix eqn(mesh_, viewOf(k_), "kEqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, kOld, dt);
+    // 5.412 (T12): the k equation follows schemes.ddtFor("k").
+    if (dt > 0)
+    {
+        fvm::ScalarHistory& h = histFor("k");
+        const bool quad = fvm::ddtScheme(eqn, kOld, dt, schemes_, "k",
+                                         h.hist(), "turbulence");
+        h.roll(kOld, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
 
     const Field<scalar> sigma = kDiffusivity();

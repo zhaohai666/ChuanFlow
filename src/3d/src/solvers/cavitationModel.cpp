@@ -57,7 +57,13 @@ void CavitationModel::correct(scalar dt, const Field<scalar>& pCell)
     fvMatrix eqn(mesh_, viewOf(alpha_), "alphaEqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, old, dt);
+    if (dt > 0)
+    {
+        // 5.412 (T12): ddt schemes { ddt backward; } / ddtExceptions { alpha ... }
+        const bool quad = fvm::ddtScheme(eqn, old, dt, schemes_, "alpha",
+                                         aHist_.hist(), "cavitation");
+        aHist_.roll(old, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
     if (cfg_.diffusivity > 0)
     {

@@ -10,7 +10,8 @@ namespace cf::vof
 {
 
 SolverReport advectAlpha(volScalarField& alpha, const Field<scalar>& phi,
-                         scalar dt, const Schemes& schemes, const Controls& ctl)
+                         scalar dt, const Schemes& schemes, const Controls& ctl,
+                         const Field<scalar>* alphaOldOld, scalar dtPrev)
 {
     if (!(dt > 0)) cfFatal("vof: dt must be positive");
     if (static_cast<label>(phi.size()) != alpha.mesh().nFaces())
@@ -22,7 +23,13 @@ SolverReport advectAlpha(volScalarField& alpha, const Field<scalar>& phi,
     // the relaxation is a solver knob for iterative coupling; a transport step
     // has to move the whole solution
     eqn.schemes().relaxation = 1.0;
-    fvm::ddt(eqn, alpha.internalField(), dt);
+    {
+        fvm::TimeHistory<scalar> h;
+        h.older = alphaOldOld;
+        h.dtPrev = dtPrev;
+        fvm::ddtScheme(eqn, alpha.internalField(), dt, schemes, "alpha", h,
+                       "vof");
+    }
     fvm::div(eqn, phi, schemes.div);
 
     const SolverReport rep = eqn.solve(fvMatrix::Controls{ctl.tol, ctl.maxIter, 0});

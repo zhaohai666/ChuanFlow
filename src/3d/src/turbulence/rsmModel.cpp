@@ -170,7 +170,16 @@ void RsmModel::solveStress(int comp, scalar dt, const Field<scalar>* prod,
     fvMatrix eqn(mesh_, viewOf(R), "REqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, old, dt);
+    // 5.412 (T12): each stress equation carries its own history, addressed as
+    // R0..R6 in ddtExceptions.
+    if (dt > 0)
+    {
+        const std::string key = "R" + std::to_string(comp);
+        fvm::ScalarHistory& h = histFor(key);
+        const bool quad = fvm::ddtScheme(eqn, old, dt, schemes_, key,
+                                         h.hist(), "turbulence");
+        h.roll(old, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
 
     const std::size_t nC = static_cast<std::size_t>(mesh_.nCells());
@@ -209,8 +218,14 @@ void RsmModel::solveEpsilon(scalar dt)
     fvMatrix eqn(mesh_, viewOf(eps_), "epsilonEqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, old, dt);
-    fvm::div(eqn, phi_.values(), schemes_.div);
+    // 5.412 (T12): the dissipation transport of the RSM.
+    if (dt > 0)
+    {
+        fvm::ScalarHistory& h = histFor("epsilon");
+        const bool quad = fvm::ddtScheme(eqn, old, dt, schemes_, "epsilon",
+                                         h.hist(), "turbulence");
+        h.roll(old, dt, quad);
+    }
 
     Field<scalar> gamma(nC), sp(nC, 0.0), rhs(nC, 0.0);
     for (std::size_t c = 0; c < nC; ++c)

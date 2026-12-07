@@ -156,6 +156,48 @@ Schemes loadSchemes(const Dictionary& caseDict)
     s.grad = d.getWordOr("grad", s.grad);
     s.blendCoeff = d.getScalarOr("blendCoeff", s.blendCoeff);
     s.relaxation = d.getScalarOr("relaxation", s.relaxation);
+    // 5.412 (T12): per-field ddt exceptions, e.g.
+    //   schemes { ddt backward; ddtExceptions { T Euler; alpha Euler; } }
+    // Validated here rather than at use: a misspelt word in a time scheme would
+    // otherwise show up as a first-order Richardson slope, which reads as a
+    // numerical finding instead of what it is - a typo.
+    if (d.has("ddtExceptions"))
+    {
+        const Dictionary& e = d.getDict("ddtExceptions");
+        for (const std::string& name : e.keys())
+        {
+            const Dictionary::Node& nd = e.find(name);
+            if (nd.kind != Dictionary::Kind::word)
+                cfFatal("schemes ddtExceptions '" + name + "' must be a word:"
+                        " Euler, backward or steady");
+            const std::string& w = nd.word;
+            if (w != "steady" && w != "Euler" && w != "backward")
+                cfFatal("schemes ddtExceptions '" + name + "' = '" + w +
+                        "' is not a time scheme: the transient step honours"
+                        " Euler and backward (BDF2); 'steady' means the field"
+                        " keeps the first-order step it has always taken");
+            // The name must belong to an equation the kernel addresses, or a
+            // misspelling would sit in the dictionary doing nothing - which reads
+            // as "my exception had no effect" and gets blamed on the scheme.
+            static const char* const addressed[] = {
+                "U", "T", "k", "epsilon", "omega", "gamma", "alpha",
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6",
+            };
+            bool known = false;
+            for (const char* f : addressed)
+                if (name == f) { known = true; break; }
+            if (!known)
+                cfFatal("schemes ddtExceptions names '" + name + "', which no"
+                        " equation of this kernel answers to (the addressable names"
+                        " are U, T, k, epsilon, omega, gamma, alpha and the"
+                        " Reynolds stresses R0-R6)");
+            s.ddtPerField[name] = w;
+        }
+    }
+    if (!s.ddt.empty() && s.ddt != "steady" && s.ddt != "Euler"
+        && s.ddt != "backward")
+        cfFatal("schemes ddt '" + s.ddt + "' is not a time scheme: the transient"
+                " step honours Euler and backward (BDF2)");
     return s;
 }
 

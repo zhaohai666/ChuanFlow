@@ -419,8 +419,11 @@ expect_refusal("periodic_onecell", ring_src.replace("cells (2 2 2);", "cells (1 
 expect_refusal("periodic_degenerate", ring_src.replace("max   (0.1 0.1 0.1);",
                                                        "max   (0 0.1 0.1);"),
     "a periodic axis needs a positive extent")
+# 5.412 (T12) moved this refusal upstream: `loadSchemes` now vetoes the word for
+# every app instead of each solver discovering it on its own, so the text is the
+# loader's. What is asserted is unchanged - a bogus ddt must still die loudly.
 expect_refusal("ddt_bogus", chan_src.replace("ddt       Euler;", "ddt       crankNicolson;"),
-    "is not a transient scheme: use Euler or backward")
+    "is not a time scheme")
 expect_refusal("outlet_no_p", re.sub(r"right \{ p 0; \}", "right { }", outlet_src),
     "is a pressureOutlet but declares no p")
 expect_refusal("outlet_with_U", outlet_src.replace("right { p 0; }",

@@ -71,10 +71,21 @@ public:
     scalar alphaMin() const;
     const Config& config() const { return cfg_; }
 
+    /// 5.412 (T12): how many of the void-fraction steps actually ran on three
+    /// time levels, over how many were advanced. Published so a case that asks
+    /// for `backward` cannot report a second-order transport it never had.
+    long vaporQuadraticSteps() const { return aHist_.quadratic; }
+    long vaporSteps() const { return aHist_.total; }
+
 private:
     const polyMesh& mesh_;
     const surfaceScalarField& phi_;
     Schemes schemes_;
+
+    /// 5.412 (T12): the void fraction's own three-level history, so
+    /// `schemes { ddt backward; }` buys the cavitation transport a quadratic
+    /// derivative instead of being honoured only in the momentum.
+    fvm::ScalarHistory aHist_;
     Config cfg_;
     volScalarField alpha_;
 

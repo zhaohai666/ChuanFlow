@@ -155,7 +155,15 @@ void KOmegaSST::solveDissipation(scalar dt)
     fvMatrix eqn(mesh_, viewOf(diss_), "omegaEqn");
     eqn.schemes() = schemes_;
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0) fvm::ddt(eqn, wOld, dt);
+    // 5.412 (T12): see solveK; omega is addressable on its own so a case can
+    // keep the stiffest equation first order while the rest go quadratic.
+    if (dt > 0)
+    {
+        fvm::ScalarHistory& h = histFor("omega");
+        const bool quad = fvm::ddtScheme(eqn, wOld, dt, schemes_, "omega",
+                                         h.hist(), "turbulence");
+        h.roll(wOld, dt, quad);
+    }
     fvm::div(eqn, phi_.values(), schemes_.div);
 
     Field<scalar> gamma(nC);

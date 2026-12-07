@@ -217,6 +217,34 @@ protected:
     Schemes schemes_;
     TurbulenceConfig cfg_;
 
+  public:
+    /// 5.412 (T12): one three-level history per transported turbulence field,
+    /// keyed by the name the ddt table uses ("k", "epsilon", "omega", "gamma",
+    /// "R0"...), so `schemes { ddt backward; ddtExceptions { omega Euler; } }`
+    /// addresses exactly the equation it names. The bank is kept here rather
+    /// than in the app because the model owns the advance: an app cannot forget
+    /// to roll it, and a model that is not advanced cannot invent steps.
+    fvm::ScalarHistory& histFor(const std::string& field) { return hist_[field]; }
+    const fvm::ScalarHistory* history(const std::string& field) const
+    {
+        const auto it = hist_.find(field);
+        return it == hist_.end() ? nullptr : &it->second;
+    }
+    /// steps run on three levels / steps advanced, for the app's log line
+    long quadraticSteps(const std::string& field) const
+    {
+        const fvm::ScalarHistory* h = history(field);
+        return h ? h->quadratic : 0;
+    }
+    long advancedSteps(const std::string& field) const
+    {
+        const fvm::ScalarHistory* h = history(field);
+        return h ? h->total : 0;
+    }
+
+  protected:
+    std::map<std::string, fvm::ScalarHistory> hist_;
+
     volScalarField k_;
     volScalarField diss_;
 

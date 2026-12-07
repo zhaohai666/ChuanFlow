@@ -543,7 +543,17 @@ int main(int argc, char** argv)
             cfFatal("vof: a case drives either the transport or the momentum, not both");
 
         Schemes schemes = loadSchemes(caseDict);
-        if (schemes.ddt != "Euler") cfFatal("vof: schemes ddt must be Euler");
+        // 5.412 (T12): unlocked. This driver's transport loop now carries the
+        // alpha level two steps back, so `backward` is honoured instead of refused
+        // for want of a third level. `steady` and an unset word keep the step this
+        // kernel has always taken; anything else is still refused rather than
+        // quietly downgraded.
+
+        if (schemes.ddt.empty() || schemes.ddt == "steady") schemes.ddt = "Euler";
+        if (schemes.ddt != "Euler" && schemes.ddt != "backward")
+            cfFatal("vof: schemes ddt '" + schemes.ddt
+                    + "' is not a time scheme this solver honours"
+                      " (Euler or backward)");
 
         volScalarField alpha(mesh, "alpha", 0.0);
         loadAlpha(caseDict, alpha);
@@ -651,6 +661,12 @@ int main(int argc, char** argv)
                       " max |div(phi)| ", num(maxDiv));
 
             SolverReport last;
+            // 5.412 (T12): the transport's own three-level history. The caller
+            // keeps it because only the caller knows whether the previous level
+            // is the previous TIME level (a PLIC re-solve is not).
+            Field<scalar> alphaOldOld;
+            scalar dtAlpha = 0.0;
+            long alphaBdf2 = 0, alphaSteps = 0;
             for (int step = 1; step <= nSteps; ++step)
             {
                 const scalar t = static_cast<scalar>(step) * dt;
@@ -665,7 +681,16 @@ int main(int argc, char** argv)
                 }
                 else
                 {
-                    last = vof::advectAlpha(alpha, phi, dt, schemes, vc);
+                    const Field<scalar> alphaLevel = alpha.internalField();
+                    const bool alphaHist = !alphaOldOld.empty() && dtAlpha > 0.0
+                        && schemes.ddtFor("alpha") == "backward";
+                    last = vof::advectAlpha(alpha, phi, dt, schemes, vc,
+                                            alphaHist ? &alphaOldOld : nullptr,
+                                            alphaHist ? dtAlpha : 0.0);
+                    if (alphaHist) ++alphaBdf2;
+                    ++alphaSteps;
+                    alphaOldOld = alphaLevel;
+                    dtAlpha = dt;
                 }
                 if (step % reportEvery != 0 && step != nSteps) continue;
                 const scalar mass = vof::phaseVolume(mesh, alpha.internalField());
@@ -694,6 +719,9 @@ int main(int argc, char** argv)
                           plic.geometricAdvect ? "" : num(last.iterations),
                           plic.geometricAdvect ? "" : " residual ",
                           plic.geometricAdvect ? "" : num(last.finalResidual));
+                log::info("vof alpha history: three-level steps ", alphaBdf2,
+                          " of ", alphaSteps, " (a transport counts three-level"
+                          " steps only when it really runs backward)");
                 if (!std::isfinite(mass) || !std::isfinite(alpha.min()) || !std::isfinite(alpha.max()))
                 {
                     log::error("vof: non-finite phase fraction at step ", step);
@@ -807,12 +835,28 @@ int main(int argc, char** argv)
 
             PisoStepResult last;
             SolverReport transport;
+            // 5.412 (T12): the transport's own three-level history. The caller
+            // keeps it because only the caller knows whether the previous level
+            // is the previous TIME level (a PLIC re-solve is not).
+            Field<scalar> alphaOldOld;
+            scalar dtAlpha = 0.0;
+            long alphaBdf2 = 0, alphaSteps = 0;
             for (int step = 1; step <= nSteps; ++step)
             {
                 last = solveTransientIncompressiblePiso(mesh, U, p, phi, st.nu, schemes, ctl);
                 if (st.advect)
                 {
-                    transport = vof::advectAlpha(alpha, phi.values(), dt, schemes, vc);
+                    const Field<scalar> alphaLevel = alpha.internalField();
+                    const bool alphaHist = !alphaOldOld.empty() && dtAlpha > 0.0
+                        && schemes.ddtFor("alpha") == "backward";
+                    transport = vof::advectAlpha(alpha, phi.values(), dt, schemes,
+                                                 vc,
+                                                 alphaHist ? &alphaOldOld : nullptr,
+                                                 alphaHist ? dtAlpha : 0.0);
+                    if (alphaHist) ++alphaBdf2;
+                    ++alphaSteps;
+                    alphaOldOld = alphaLevel;
+                    dtAlpha = dt;
                     // the next step is driven by the interface as it now is
                     normal = vof::interfaceNormal(alpha, schemes.grad, threshold);
                     kappa = vof::interfaceCurvature(mesh, normal);
@@ -845,6 +889,9 @@ int main(int argc, char** argv)
                           " cont ", num(last.continuityError),
                           " dpMax ", num(last.pressureCorrectionMax),
                           " solver ", transport.iterations, " residual ", num(transport.finalResidual));
+                log::info("vof alpha history: three-level steps ", alphaBdf2,
+                          " of ", alphaSteps, " (a transport counts three-level"
+                          " steps only when it really runs backward)");
                 if (!std::isfinite(pIn - pOut) || !std::isfinite(uMax) ||
                     !std::isfinite(alpha.min()) || !std::isfinite(alpha.max()))
                 {

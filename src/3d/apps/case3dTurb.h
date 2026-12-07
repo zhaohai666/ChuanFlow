@@ -76,6 +76,7 @@ inline PisoControls pisoControls(const Dictionary& caseDict, scalar& endTime,
     if (!caseDict.has("piso")) cfFatal("case needs a piso { dt; endTime; ... } block");
     const Dictionary& sd = caseDict.getDict("piso");
     ctl.dt = sd.getScalar("dt");
+    loadDualTime(sd, ctl);   // 5.413 (T9): absent block -> the plain step
     endTime = sd.getScalar("endTime");
     ctl.correctors = static_cast<int>(sd.getScalarOr("correctors", ctl.correctors));
     ctl.continuityTol = sd.getScalarOr("continuityTol", ctl.continuityTol);

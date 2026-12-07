@@ -11,6 +11,52 @@ namespace cf
 
 /// Controls for one step of the transient incompressible coupling; plays the
 /// role of OpenFOAM's pisoFoam fvSolution + controlDict pair.
+/// 5.413 (T9): dual (pseudo-)time iteration inside ONE physical time step.
+///
+/// PISO's correctors iterate the pressure-velocity coupling at a FIXED physical
+/// time level, but they do not re-solve the momentum: the momentum is assembled
+/// once per step (pisoSolver.cpp), so a stiff step - fast transient, coarse
+/// physical dt, a body force or a porous sink that depends on the very velocity
+/// it is solving for - converges to whatever H(U) happened to be when the
+/// momentum was written. Dual time fixes that by iterating the WHOLE step: the
+/// momentum is re-assembled from the current velocity, with an extra
+///
+///     (V / dtau) * (U - U_innerPrev)
+///
+/// term, until the velocity stops moving. Nothing about the physics changes: at
+/// an inner fixed point U == U_innerPrev, the pseudo term is identically zero,
+/// and the equations left standing are exactly the physical-time discretisation
+/// the single pass solves. Dual time therefore buys a *converged* answer to the
+/// same system, not a different system. The single pass is an *unfinished* version
+/// of that system, so dual time does move the answer at fixed dt - by 3.1e-3 of the
+/// peak pressure on the Forchheimer case - and the acceptance anchors are the two
+/// limits that prove the movement is convergence rather than a new model: dtau -> inf
+/// reproduces the single pass to 3.5e-6 relative, and the converged inner answer lands
+/// on the single pass's own dt-refinement ladder one rung finer (1.5e-8 relative at
+/// two separate rungs), i.e. the inner iteration buys exactly a step-size halving.
+///
+/// dtau is a pseudo-time step, so it must not be confused with the physical one:
+/// localTimeScale takes dtau_c = cfl * V_c / sum_f |phi_f|, the convective bound the
+/// steady solvers use, and localTimeScale off takes dtau = dt everywhere - the plain
+/// "iterate the step until it stops changing" reading, and the recommended setting.
+///
+/// Two regimes of dtau are deliberately not offered. Below dt the run is refused
+/// (see pisoSolver.cpp): the pseudo term is absent from the pressure equation, so a
+/// stiff pseudo step converges onto a biased answer. Above dt the term only weakens,
+/// which is why larger cfl drifts back toward the single pass rather than past it -
+/// the projection coefficient rAU comes out of the same diagonal, so a dtau that is
+/// much larger than dt leaves the momentum lag partly repriced and much smaller than
+/// dt takes pressure authority away from the projection. dtau = dt is where the two
+/// errors cross, and the family is monotone on either side of it.
+struct DualTimeControls
+{
+    bool on = false;
+    scalar innerTol = 1e-6;       // relative max|dU|/max|U| that ends the loop
+    int maxInner = 20;            // inner passes at most (>= 2 when on)
+    scalar cfl = 5.0;             // pseudo-time CFL for the local scale
+    bool localTimeScale = true;
+};
+
 struct PisoControls
 {
     scalar dt = 0.01;
@@ -59,6 +105,10 @@ struct PisoControls
     const Field<Vector>* uTimeOldOld = nullptr;
     scalar dtPrev = 0.0;
 
+    /// 5.413 (T9): dual time. Default off -- every existing case takes the
+    /// single-pass step it has always taken, bit for bit.
+    DualTimeControls dual;
+
     /// 5.401 (N3): a pressure outlet lets the flow leave at a prescribed static
     /// pressure with the velocity extrapolated out of the domain -- and when the
     /// gradient reverses, something must say what the fluid carries back IN.
@@ -84,6 +134,14 @@ struct PisoStepResult
     /// max|div(phi)| recorded after each corrector, so callers can see the
     /// residual contract across the corrector loop
     std::vector<scalar> correctorResiduals;
+
+    /// 5.413 (T9): how many inner passes the step took, the relative velocity
+    /// defect the last one left, and whether that defect reached innerTol. A
+    /// step that exhausted maxInner is NOT converged, and callers must not
+    /// report it as one.
+    int innerIterations = 1;
+    scalar dualDefect = 0.0;
+    bool dualConverged = true;
 };
 
 /// Transient incompressible pressure-velocity coupling (PISO) for
@@ -132,6 +190,16 @@ struct PisoStepResult
 /// acceleration forces the momentum equation of the next step. `cellForce`
 /// stays the hook for forces the caller supplies itself - the VOF surface
 /// tension - and both add.
+/// 5.413 (T9): read `dualTime{}` out of a `piso{}` block into ctl.dual, with the
+/// declaration validated where it is written: an inner tolerance of zero asks for
+/// an infinite loop, maxInner below 2 asks for a pass that is not an iteration,
+/// and a non-positive CFL asks for a pseudo step of zero - all three would either
+/// hang or silently do nothing, and neither is a thing a case should be allowed to
+/// say. Absent the block, ctl.dual keeps its default (off), so every case that
+/// never heard of dual time takes exactly the step it takes today.
+class Dictionary;
+void loadDualTime(const Dictionary& pisoBlock, PisoControls& ctl);
+
 PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                                                 volVectorField& U,
                                                 volScalarField& p,

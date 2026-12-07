@@ -4445,3 +4445,12 @@ add_test(
         $<TARGET_FILE:chflow-3d-melting>
         $<TARGET_FILE:chflow-3d-les>)
 set_tests_properties(verify.bdf2Fields PROPERTIES TIMEOUT 900)
+
+# 5.413 (T9) - dual time: inner iteration convergence, dtau family, corrector
+# invariance, agreement with the plain dt ladder, and the two refused regimes.
+add_test(
+    NAME verify.dualTime
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dual_time.py
+        $<TARGET_FILE:chflow-piso-foam>)
+set_tests_properties(verify.dualTime PROPERTIES TIMEOUT 900)

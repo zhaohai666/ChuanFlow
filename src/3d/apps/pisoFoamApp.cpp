@@ -212,6 +212,7 @@ int main(int argc, char** argv)
             ctl.linearMaxIter = static_cast<int>(sd.getScalarOr("linearMaxIter", ctl.linearMaxIter));
             ctl.nonOrthCorrectors =
                 static_cast<int>(sd.getScalarOr("nonOrthCorrectors", ctl.nonOrthCorrectors));
+            loadDualTime(sd, ctl);   // 5.413 (T9): absent block -> the plain step
             reportEvery = static_cast<int>(sd.getScalarOr("reportEvery", reportEvery));
             pRgh = sd.getWordOr("pRgh", "false") == "true";
             if (sd.has("force"))
@@ -349,6 +350,15 @@ int main(int argc, char** argv)
         if (turb) turb->correctTurbulence(ctl.dt);
         if (turb) app::logWallReport(*turb);
         if (energy.model) energy.logBalance();
+
+        // 5.413 (T9): the inner iteration is only worth having if the run says
+        // whether it converged. A step that spent maxInner passes and still moved
+        // is reported as not converged rather than quietly accepted.
+        if (ctl.dual.on)
+            log::info("dual time: inner passes ", res.innerIterations,
+                      " defect ", res.dualDefect,
+                      res.dualConverged ? "" : " NOT CONVERGED (raise maxInner or"
+                                               " loosen innerTol)");
 
         // 5.401 (N1): how much of the run really ran on three time levels. A
         // backward case that never carried the history would otherwise report

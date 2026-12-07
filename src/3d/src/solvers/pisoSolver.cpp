@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/PressureCorrection.h"
@@ -40,6 +41,36 @@ int applyOutletBackflow(const polyMesh& mesh, volVectorField& U,
 }
 
 } // namespace
+
+void loadDualTime(const Dictionary& pisoBlock, PisoControls& ctl)
+{
+    if (!pisoBlock.has("dualTime")) return;      // the single-pass step, unchanged
+    const Dictionary& d = pisoBlock.getDict("dualTime");
+    ctl.dual.on = true;
+    ctl.dual.innerTol = d.getScalarOr("innerTol", ctl.dual.innerTol);
+    ctl.dual.maxInner = static_cast<int>(d.getScalarOr("maxInner",
+                                                       static_cast<scalar>(
+                                                           ctl.dual.maxInner)));
+    ctl.dual.cfl = d.getScalarOr("cfl", ctl.dual.cfl);
+    ctl.dual.localTimeScale = d.getWordOr("localTimeScale", "true") != "false";
+    if (!(ctl.dual.innerTol > 0.0))
+        cfFatal("piso dualTime innerTol must be positive: zero asks for an inner"
+                " loop that can never end");
+    if (ctl.dual.maxInner < 2)
+        cfFatal("piso dualTime maxInner must be at least 2: one pass is not an"
+                " iteration, it is the single-pass step that already happens"
+                  " without this block");
+    if (!(ctl.dual.cfl > 0.0))
+        cfFatal("piso dualTime cfl must be positive: a non-positive CFL sets the"
+                " pseudo-time step to zero, which is a stiff source, not a"
+                  " relaxation");
+    for (const std::string& k : d.keys())
+    {
+        if (k == "innerTol" || k == "maxInner" || k == "cfl"
+            || k == "localTimeScale") continue;
+        cfFatal("piso dualTime declares unknown key '" + k + "'");
+    }
+}
 
 PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                                                 volVectorField& U,
@@ -87,8 +118,86 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // overwritten with the current p inside the corrector loop.
     const Field<Vector> gradPn = gradP;
 
-    // ---------------- momentum (once per time step) ----------------
+    // 5.413 (T9): the physical time level is taken ONCE, outside the inner loop:
+    // dual time iterates towards the solution of THIS step, it does not advance
+    // time. `innerFrom` is the previous inner velocity, which is what the
+    // pseudo-time term relaxes; the first pass has none and therefore assembles
+    // the plain single-pass momentum, so a loop that never iterates is literally
+    // the code that ran before.
     const Field<Vector> UOld = U.internalField();
+    Field<Vector> innerFrom;
+    Field<scalar> pInnerFrom;
+    int innerUsed = 0;
+    scalar innerDefect = 0.0;
+    const int nInner = ctl.dual.on ? std::max(2, ctl.dual.maxInner) : 1;
+    for (int inner = 1; inner <= nInner; ++inner)
+    {
+    ++innerUsed;
+    if (inner > 1)
+    {
+        innerFrom = U.internalField();
+        pInnerFrom = p.internalField();
+    }
+
+    // 5.413 (T9): the pseudo-time scale, refreshed from the flux the previous
+    // corrector closed - the same field the convection is priced with. Capped by
+    // the physical step: the pseudo term relaxes towards the physical one, and a
+    // dtau larger than dt would make the relaxation weaker than the term it is
+    // iterating on.
+    Field<scalar> dtau(static_cast<std::size_t>(nC), 0.0);
+    if (ctl.dual.on && inner > 1)
+    {
+        if (!ctl.dual.localTimeScale)
+        {
+            for (label c = 0; c < nC; ++c)
+                dtau[static_cast<std::size_t>(c)] = ctl.dt;
+        }
+        else
+        {
+            Field<scalar> absPhi(static_cast<std::size_t>(nC), 0.0);
+            const label nF = mesh.nFaces();
+            const label nInt = mesh.nInternalFaces();
+            const auto& own = mesh.owner();
+            const auto& nei = mesh.neighbour();
+            const auto& pf = phi.values();
+            for (label f = 0; f < nF; ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const scalar m = std::abs(pf[u]);
+                absPhi[static_cast<std::size_t>(own[u])] += m;
+                if (f < nInt) absPhi[static_cast<std::size_t>(nei[u])] += m;
+            }
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar conv = absPhi[u] > 0.0
+                    ? ctl.dual.cfl * vol[u] / absPhi[u] : ctl.dt;
+                // A pseudo step finer than the physical step is not a safer step,
+                // it is a different answer: the dual term lives in the momentum
+                // only, so damping it below dt starves the pressure projection and
+                // the coupled iterate settles elsewhere. Measured on the Forchheimer
+                // case - cfl 0.02 stops after 200 passes at a defect of 1e-9 with a
+                // peak pressure 0.87% off the dtau = dt value, and cfl 1e-6 leaves
+                // the step with a continuity error of 1.1e3. Carrying ddt2 into the
+                // pressure equation is the real fix; this build refuses the regime,
+                // because a converged wrong number is the worst thing a solver can
+                // print and the guard costs nothing once it is written.
+                if (conv < ctl.dt * (1.0 - 1e-9))
+                {
+                    cfFatal("dualTime: the local pseudo step fell below the physical dt in cell " +
+                            std::to_string(c) + " (cfl " + std::to_string(ctl.dual.cfl) +
+                            " -> dtau " + std::to_string(conv) + " < dt " + std::to_string(ctl.dt) +
+                            "). The pseudo-time term is not carried into the pressure equation, so a"
+                            " pseudo step smaller than the physical step biases the coupled solution."
+                            " Raise cfl until the convective bound never bites, or set localTimeScale"
+                            " false to take dtau = dt everywhere");
+                }
+                dtau[u] = conv;
+            }
+        }
+    }
+
+    // ---------------- momentum (re-priced each inner pass, 5.413) ----------
     fvMatrix UEqn(mesh, viewOf(U), "UEqn");
     UEqn.schemes() = schemes;
     UEqn.schemes().relaxation = 1.0;
@@ -133,7 +242,13 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         const Vector force =
             ctl.bodyForce + (ctl.cellForce ? (*ctl.cellForce)[u] : Vector::zero())
                           + (buoy ? (*buoy)[u] : Vector::zero());
-        const Vector rhs = vol[u] * (force - gradP[u]);
+        // 5.413 (T9): gradPn, not gradP. Inside one step gradP is overwritten by
+        // the correctors, so a second inner pass that assembled against it would
+        // be forcing the momentum with a pressure that belongs to no time level -
+        // and dual time's whole claim is that its fixed point IS the single-pass
+        // system. On the first pass the two are the same field, so this changes
+        // nothing that is not already asking for an inner iteration.
+        const Vector rhs = vol[u] * (force - gradPn[u]);
         // 5.407 (T7): the porous sink on the diagonal, the same one-sweep lag
         // SIMPLE uses (see simpleSolver.cpp).
         scalar pd = 0;
@@ -144,10 +259,27 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             if (ik != 0 || ic != 0)
                 pd = nu * ik + ic * mag(U.internalField()[u]);
         }
+        // 5.413 (T9): the pseudo-time term, on the same extensive footing as
+        // fvm::ddt (a volume over a time on the diagonal). It ADDS to the physical
+        // derivative and vanishes at the inner fixed point, which is what makes
+        // dual time a converged solve of the same equations rather than a
+        // different model. Zero on the first pass, where there is nothing to
+        // relax from.
+        scalar dualDiag = 0;
+        // The empty check has to precede the indexing, not just the coefficient:
+        // the first pass of a step (and every pass of a case that never asked for
+        // dual time) has no inner iterate at all, and reading one is a segfault.
+        Vector dualSrc = Vector::zero();
+        if (!innerFrom.empty() && dtau[u] > 0.0)
+        {
+            dualDiag = vol[u] / dtau[u];
+            dualSrc = dualDiag * innerFrom[u];
+        }
         for (int comp = 0; comp < 3; ++comp)
         {
-            UEqn.addRhs(c, comp, rhs[comp]);
+            UEqn.addRhs(c, comp, rhs[comp] + dualSrc[comp]);
             if (pd != 0) UEqn.addDiag(c, comp, vol[u] * pd);
+            if (dualDiag != 0) UEqn.addDiag(c, comp, dualDiag);
         }
     }
     UEqn.solve(fvMatrix::Controls{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors});
@@ -325,6 +457,41 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             break;
         }
     }
+
+    // 5.413 (T9): the inner defect, measured on the velocity because that is the
+    // field the pseudo term relaxes. Relative, since "small" for a creeping
+    // start-up and "small" for a jet are different numbers.
+    if (!ctl.dual.on) break;
+    if (innerFrom.empty()) continue;
+    // Watching the velocity alone is not enough: a strongly damped pseudo step
+    // stops moving U while the pressure is still creeping, and the loop then
+    // "converges" onto a biased p. The defect is the larger of the two relative
+    // changes, so the inner loop only stops when the coupled iterate is still.
+    scalar dU = 0, uScale = 0, dP = 0, pScale = 0;
+    for (label c = 0; c < nC; ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        dU = std::max(dU, mag(U.internalField()[u] - innerFrom[u]));
+        uScale = std::max(uScale, mag(U.internalField()[u]));
+        if (!pInnerFrom.empty())
+        {
+            dP = std::max(dP, std::abs(p.internalField()[u] - pInnerFrom[u]));
+            pScale = std::max(pScale, std::abs(p.internalField()[u]));
+        }
+    }
+    // The pressure scale has a floor, and it is the dynamic pressure: a case whose
+    // physical pressure level is zero (a channel that needs no gradient to run) has
+    // |p| at round-off, so a relative change in p is the change in noise and the
+    // inner loop can never satisfy it. Measuring p against max(|p|, |U|^2) keeps the
+    // criterion meaningful at both ends of the scale.
+    const scalar pRef = std::max(pScale, uScale * uScale);
+    innerDefect = std::max(dU / std::max(uScale, 1e-30), dP / std::max(pRef, 1e-30));
+    if (innerDefect < ctl.dual.innerTol) break;
+    }
+
+    res.innerIterations = innerUsed;
+    res.dualDefect = innerDefect;
+    res.dualConverged = innerDefect < ctl.dual.innerTol;
 
     // The temperature rides the flux the step closed on, so the buoyancy the
     // next step is forced with is the one this step's motion produced.

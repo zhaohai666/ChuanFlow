@@ -3371,7 +3371,8 @@ if(CHFLOW_GUI_CARGO AND CHFLOW_GUI_NODE)
         COMMAND ${CHFLOW_GUI_NODE} --test
             ${PROJECT_SOURCE_DIR}/gui/tests/frontend.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/dictBlocks.test.mjs
-            ${PROJECT_SOURCE_DIR}/gui/tests/olgaSearch.test.mjs)
+            ${PROJECT_SOURCE_DIR}/gui/tests/olgaSearch.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/pipeSubBlocks.test.mjs)
     # first offline resolution walks the full cached dependency tree
     set_tests_properties(gui.unit gui.build PROPERTIES TIMEOUT 900)
 

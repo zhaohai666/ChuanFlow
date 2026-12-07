@@ -78,6 +78,11 @@ import {
   blackoilPvtMutexWarning, correlationScopeWarning,
   blackoilRangeAdvisory, flowAssuranceAdvisories,
 } from './dictBlocks.js';
+import {
+  SUB_BLOCKS, SUB_BLOCK_NAMES, TRACERS_SPEC,
+  parsePipeSubBlock, applyPipeSubBlock, pipeEntryFlatKv,
+  subBlockAdvisories, applyTracers, parseTracers, tracerNamesOf,
+} from './pipeSubBlocks.js';
 import { outputVarGroups, lookupVar } from './outputVars.js';
 import {
   OLGA_BLOCKS, lookup, search, sectionsMatching, alignReport,
@@ -651,6 +656,153 @@ function warnPara(msg) {
   return warn;
 }
 
+// ---------------------------------------------------------------------------
+// §5.403 E6 — the six NESTED per-pipe declaration blocks the kernel reads through
+// `pd.getDict(...)`: controllers{} / leak{} / heatExchanger{} / insulation{} /
+// survey{} / tracerInjection{}, plus the case-level tracers{} that feeds
+// tracerInjection's slots. Same contract as the flow-assurance / dictBlocks
+// panels: the schema is the kernel's own whitelist, every guard mirrors a real
+// cfFatal, and none of it touches state.model (the model serializer carries no
+// such keys — afterModelChange() here would drop them).
+// ---------------------------------------------------------------------------
+
+/** 子块守卫需要的上下文：管长（heatExchanger/survey 的位置区间）与示踪剂名。 */
+function subBlockContext(text, pipeName) {
+  const flat = pipeEntryFlatKv(text, pipeName) || {};
+  const ctx = { tracerNames: tracerNamesOf(text) };
+  const len = Number(flat.length);
+  if (Number.isFinite(len)) ctx.length = len;
+  return ctx;
+}
+
+function subBlockFieldInput(blockId, f, value) {
+  const shown = Array.isArray(value) ? value.join(' ') : (value ?? '');
+  if ((f.kind === 'word' || f.kind === 'bool') && (f.options || f.kind === 'bool')) {
+    const sel = document.createElement('select');
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = '—';
+    sel.append(blank);
+    const opts = f.kind === 'bool'
+      ? [['1', '开 (on)'], ['0', '关 (off)']]
+      : f.options.map((o) => [o, o]);
+    for (const [v, label] of opts) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = label;
+      sel.append(o);
+    }
+    sel.value = f.kind === 'bool' && shown !== ''
+      ? (/^(0|false|no|off)$/i.test(String(shown)) ? '0' : '1') : shown;
+    sel.id = `psub-${blockId}-${f.key}`;
+    return sel;
+  }
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.spellcheck = false;
+  input.value = shown;
+  if (f.kind === 'list' || f.kind === 'words') input.placeholder = '(a b c) 或 a b c';
+  input.id = `psub-${blockId}-${f.key}`;
+  return input;
+}
+
+function collectSubBlockValues(fields, inputs) {
+  const values = {};
+  for (const f of fields) {
+    const el = inputs[f.key];
+    if (!el) continue;
+    const v = String(el.value ?? '').trim();
+    if (v !== '') values[f.key] = v;
+  }
+  return values;
+}
+
+/** 选中管段面板里的六个嵌套子块分组（与 correlations/rheology 并列）。 */
+function renderPipeSubBlockGroups(p) {
+  const text = caseText.value;
+  const ctx = subBlockContext(text, p.name);
+  const adv = subBlockAdvisories(text, p.name);
+  for (const blockId of SUB_BLOCK_NAMES) {
+    const spec = SUB_BLOCKS[blockId];
+    const values = parsePipeSubBlock(text, p.name, blockId) || {};
+    const box = document.createElement('div');
+    box.className = 'psub-block';
+    box.dataset.block = blockId;
+
+    const head = document.createElement('p');
+    head.className = 'note';
+    head.textContent = `${spec.label}（留空 = 未设置）：`;
+    box.appendChild(head);
+    if (spec.note) {
+      const n = document.createElement('p');
+      n.className = 'note';
+      n.style.color = '#8a93a6';
+      n.textContent = spec.note;
+      box.appendChild(n);
+    }
+
+    // 动态块（tracerInjection）的字段就是算例 tracers{} 的物种名。
+    const fields = spec.dynamic
+      ? (ctx.tracerNames || []).map((nm) => ({ key: nm, kind: 'num', hint: `${nm} 注入浓度` }))
+      : spec.fields;
+    if (spec.dynamic && fields.length === 0) {
+      const n = document.createElement('p');
+      n.className = 'note';
+      n.style.color = '#e0a800';
+      n.textContent = '本算例没有 tracers{}：请先在流动保障页声明示踪剂集合，字段才会出现（内核会拒绝向没有槽位的物种注入）。';
+      box.appendChild(n);
+    }
+
+    const inputs = {};
+    for (const f of fields) {
+      const wrap = document.createElement('label');
+      wrap.className = 'pfield';
+      const span = document.createElement('span');
+      span.textContent = f.hint || f.key;
+      span.title = f.key;
+      const el = subBlockFieldInput(blockId, f, values[f.key]);
+      inputs[f.key] = el;
+      wrap.append(span, el);
+      box.appendChild(wrap);
+    }
+
+    const apply = () => {
+      const collected = collectSubBlockValues(fields, inputs);
+      try {
+        setDictText(applyPipeSubBlock(caseText.value, p.name, blockId,
+          Object.keys(collected).length ? collected : null, subBlockContext(caseText.value, p.name)));
+        renderProps();
+      } catch (e) {
+        setStatus(`${spec.label}：${e.message}`, 'error');
+      }
+    };
+    for (const el of Object.values(inputs)) el.addEventListener('change', apply);
+
+    const row = document.createElement('div');
+    row.className = 'prow';
+    const clear = document.createElement('button');
+    clear.textContent = '清除本块';
+    clear.addEventListener('click', () => {
+      try {
+        setDictText(applyPipeSubBlock(caseText.value, p.name, blockId, null,
+          subBlockContext(caseText.value, p.name)));
+        renderProps();
+      } catch (e) {
+        setStatus(`${spec.label}：${e.message}`, 'error');
+      }
+    });
+    row.appendChild(clear);
+    box.appendChild(row);
+
+    for (const a of adv.filter((x) => x.block === blockId)) {
+      const para = warnPara(`${a.level === 'warn' ? '内核会拒绝：' : '说明：'}${a.msg}`);
+      para.classList.add('psub-warn');
+      box.appendChild(para);
+    }
+    propsEl.appendChild(box);
+  }
+}
+
 /** Per-pipe correlations + rheology groups in the selected pipe's panel. */
 function renderPipeDictGroups(p) {
   const entry = parsePipeEntry(caseText.value, p.name) || {};
@@ -968,6 +1120,9 @@ function renderProps() {
 
     // E2b: per-pipe correlations / rheology, dictionary-level blocks.
     renderPipeDictGroups(p);
+    // E6: the six nested per-pipe blocks (controllers / leak / heatExchanger /
+    // insulation / survey / tracerInjection).
+    renderPipeSubBlockGroups(p);
 
     // inline equipment (network.cpp pipe keys), 0 = absent
     const devHead = document.createElement('p');
@@ -2972,6 +3127,59 @@ function buildFlowAssuranceGrid() {
     box.classList.add('off');
     grid.append(box);
   }
+  // §5.403 E6：算例级 tracers{} —— tracerInjection 的槽位来源。count 由 names 自动
+  // 给出（内核要求二者相等，界面上不重复一个可写错的数）。
+  const tb = document.createElement('div');
+  tb.className = 'fa-block off';
+  tb.dataset.block = 'tracers';
+  const th = document.createElement('div');
+  th.className = 'fa-head';
+  const tc = document.createElement('input');
+  tc.type = 'checkbox';
+  tc.id = 'fa-tracers-on';
+  const tl = document.createElement('label');
+  tl.htmlFor = tc.id;
+  tl.textContent = TRACERS_SPEC.label;
+  th.append(tc, tl);
+  tb.append(th);
+  const tf = document.createElement('div');
+  tf.className = 'fa-fields';
+  const tw = document.createElement('label');
+  const tk = document.createElement('span');
+  tk.className = 'fa-key';
+  tk.textContent = 'names';
+  tk.title = '物种名列表，如 T1 T2；count 自动等于其个数';
+  const ti = document.createElement('input');
+  ti.type = 'text';
+  ti.spellcheck = false;
+  ti.id = 'fa-tracers-names';
+  ti.placeholder = 'T1 T2';
+  tw.append(tk, ti);
+  tf.append(tw);
+  tb.append(tf);
+  tc.addEventListener('change', () => tb.classList.toggle('off', !tc.checked));
+  grid.append(tb);
+}
+
+/** 从 tracers 盒读表单（未勾选 -> null = 移除整块）。 */
+function readTracersForm() {
+  const chk = $('fa-tracers-on');
+  if (!chk || !chk.checked) return null;
+  const names = String($('fa-tracers-names').value || '').trim()
+    .replace(/^\(|\)$/g, '').split(/[\s,]+/).filter(Boolean);
+  if (names.length === 0) return null;
+  return { count: names.length, names };
+}
+
+/** 用算例字典回填 tracers 盒。 */
+function syncTracersBox(text) {
+  const chk = $('fa-tracers-on');
+  const inp = $('fa-tracers-names');
+  if (!chk || !inp) return;
+  const t = parseTracers(text);
+  chk.checked = !!(t && t.names.length);
+  chk.closest('.fa-block')?.classList.toggle('off', !chk.checked);
+  inp.value = t ? t.names.join(' ') : '';
 }
 
 /** Read the form model from the grid inputs. */
@@ -2991,6 +3199,7 @@ function readFlowAssuranceForm() {
 
 /** Populate the grid inputs from a parsed form model. */
 function renderFlowAssuranceForm(form) {
+  syncTracersBox(caseText.value);
   for (const name of FA_BLOCK_NAMES) {
     const entry = form[name] || { enabled: false, values: {} };
     const chk = $(`fa-${name}-on`);
@@ -3032,12 +3241,15 @@ function applyFlowAssuranceToCase() {
   let next;
   try {
     next = applyFlowAssurance(text, form);
+    // §5.403 E6：同一个「应用」按钮里连带写算例级 tracers{}（勾选才写，取消勾选移除）。
+    next = applyTracers(next, readTracersForm());
   } catch (e) {
     setStatus(`流动保障声明校验失败：${e.message}`, 'error');
     return null;
   }
   $('caseText').value = next;
   state.flowAssurance = form;
+  syncTracersBox(next);
   return next;
 }
 

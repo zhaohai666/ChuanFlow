@@ -588,3 +588,204 @@ test('25 面板折叠状态下切标签 → 折叠态保持、不布局错乱（
   await clickId('expandRight');
   assert.equal(await ev(`document.querySelector('.workspace').classList.contains('no-left')`), false);
 });
+
+// ---------------------------------------------------------------------------
+// §5.403 E6：六个「嵌套管段子字典」（controllers / leak / heatExchanger /
+// insulation / survey / tracerInjection）+ 算例级 tracers{} 的属性面板化。
+// 字段表与守卫逐条对应内核读点（src/1d/src/network.cpp 5258-5921 / 6234-6290）；
+// 面板只生成内核语法吃得下的键值，并在写回前挡下内核会 cfFatal 的组合。
+// ---------------------------------------------------------------------------
+
+/** 项目树选中管段（与 domDevices 同法），并等六个子块分组渲染出来。 */
+async function selectPipe(name = 'P1') {
+  const found = await ev(`(() => {
+    const row = [...document.querySelectorAll('#projectTree .row[data-tree-id^="pipe:"]')]
+      .find((r) => r.textContent.includes(${js(name)}));
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`);
+  assert.ok(found, `项目树里找不到管 ${name}`);
+  await waitFor(`document.querySelectorAll('#propPanel .psub-block').length === 6`);
+}
+
+/** 批量填子块输入（id = #psub-<block>-<key>），最后一次 change 触发写回。
+ *  msgRe 给出时断言「守卫拦下、字典逐字未变、#status 命中该措辞」。 */
+async function fillSub(block, values, msgRe = null) {
+  const before = await caseText();
+  await ev(`(() => {
+    const v = ${js(values)};
+    let last = null;
+    for (const k of Object.keys(v)) {
+      const el = document.getElementById('psub-${block}-' + k);
+      if (!el) throw new Error('missing input #psub-${block}-' + k);
+      el.value = v[k];
+      last = el;
+    }
+    if (last) last.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const after = await caseText();
+  const status = await text('#status');
+  if (msgRe) {
+    assert.equal(after, before, `应被守卫拦下但字典变了：${status}`);
+    assert.match(status, msgRe, `错误提示措辞不符：${status}`);
+    return;
+  }
+  assert.notEqual(after, before, `写回未生效：${status}`);
+}
+
+/** 从字典里取某管段条目全文（含嵌套花括号，按深度配平）。 */
+async function entryOf(name = 'P1') {
+  const dict = await caseText();
+  const i = dict.indexOf(name + ' {');
+  assert.ok(i >= 0, `字典里没有管段 ${name}`);
+  let depth = 0;
+  for (let j = dict.indexOf('{', i); j < dict.length; j += 1) {
+    if (dict[j] === '{') depth += 1;
+    else if (dict[j] === '}') { depth -= 1; if (depth === 0) return dict.slice(i, j + 1); }
+  }
+  return '';
+}
+
+async function pipeLength(name = 'P1') {
+  const m = (await entryOf(name)).match(/\blength\s+([0-9.eE+-]+)/);
+  assert.ok(m, '管段没有 length 键');
+  return Number(m[1]);
+}
+
+const clearSub = (block) =>
+  ev(`document.querySelector('#propPanel .psub-block[data-block="${block}"] button').click()`);
+
+test('26 管段面板 controllers{} → 写回、兄弟语句逐字保留、清除只删本块（E6-01/02）', async (t) => {
+  if (!await begin(t)) return;
+  await selectPipe('P1');
+  // 内核 5568：pid 无正增益 fatal —— 面板先拒，且不得改动字典。
+  await fillSub('controllers', { type: 'pid', kp: '', setpoint: '200000' }, /没有任何正增益/);
+  await fillSub('controllers', { type: 'pid', kp: '1.5', ki: '0.2', setpoint: '200000', mode: '1', delay: '3' });
+  let e = await entryOf('P1');
+  assert.match(e, /controllers\s*\{[^}]*type pid;[^}]*kp 1.5/, e);
+  assert.match(e, /\bfrom\b/, '兄弟语句 from 被吃掉');
+  assert.match(e, /\bto\b/, '兄弟语句 to 被吃掉');
+  assert.match(e, /\blength\b/, '兄弟语句 length 被吃掉');
+  assert.match(e, /\bdiameter\b/, '兄弟语句 diameter 被吃掉');
+  assert.equal((e.match(/controllers\s*\{/g) || []).length, 1, '重复写回不得新增第二个块');
+  await fillSub('controllers', { mode: '9' }, /outside 1\.\.5/);   // 内核 5537 MODE 1..5
+  await clearSub('controllers');
+  e = await entryOf('P1');
+  assert.ok(!/controllers\s*\{/.test(e), '清除后块仍在');
+  assert.match(e, /\bdiameter\b/, '清除 controllers 不应动其他语句');
+});
+
+test('27 管段面板 leak{} → 开关与孔板互斥守卫照内核（E6-03）', async (t) => {
+  if (!await begin(t)) return;
+  await selectPipe('P1');
+  await fillSub('leak', { on: '1', diameter: '0' }, /diameter 不为正/);        // 内核 5878
+  await fillSub('leak', { on: '0', diameter: '0.01' }, /关闭（on 0）时不得声明/); // 内核 5882
+  await fillSub('leak', { on: '1', diameter: '0.01', Cd: '2' }, /Cd 必须在/);
+  await fillSub('leak', { on: '1', diameter: '0.01', Cd: '0.8' });
+  let e = await entryOf('P1');
+  assert.match(e, /leak\s*\{\s*on 1;[^}]*diameter 0.01;[^}]*Cd 0.8/, e);
+  // 块内 diameter 与管段扁平 diameter 同名但互不干扰（内核读扁平键作管径）。
+  assert.equal((e.match(/\bdiameter\b/g) || []).length, 2, '块内 + 扁平各一处');
+  await fillSub('leak', { on: '0', diameter: '', Cd: '' });
+  e = await entryOf('P1');
+  const body = e.match(/leak\s*\{([^}]*)\}/)[1];
+  assert.ok(!/diameter/.test(body), `关闭后块内仍有 diameter：${body}`);
+  assert.match(e, /\bdiameter\b/, '扁平管径不得被删掉');
+});
+
+test('28 管段面板 heatExchanger{} → 类型家族与位置守卫（E6-04）', async (t) => {
+  if (!await begin(t)) return;
+  await selectPipe('P1');
+  const L = await pipeLength('P1');
+  await fillSub('heatExchanger', { type: 'setpoint', temperature: '' }, /没有温度/);       // 5270
+  await fillSub('heatExchanger', { type: 'controlled', capacity: '0' }, /capacity 为 0/); // 5266
+  await fillSub('heatExchanger', { type: 'setpoint', temperature: '60', absPosition: String(L * 1.5) }, /落在管外/);
+  await fillSub('heatExchanger', { type: 'setpoint', temperature: '60', absPosition: '10' });
+  let e = await entryOf('P1');
+  assert.match(e, /heatExchanger\s*\{[^}]*type setpoint;[^}]*temperature 60/, e);
+  assert.match(e, /absPosition 10/, e);
+  // 词表即内核白名单（network.cpp:5261）：下拉只有两个家族，非法值根本无法产生。
+  const hxTypes = await ev(`[...document.querySelectorAll('#psub-heatExchanger-type option')]
+    .map((o) => o.value).filter(Boolean)`);
+  assert.deepEqual(hxTypes, ['setpoint', 'controlled'], 'type 词表与内核不一致');
+  // 留空 = 未声明：内核 getWordOr("type","setpoint") 落回 setpoint，缺温度同样被拒。
+  await fillSub('heatExchanger', { type: '', temperature: '', absPosition: '10' }, /setpoint 卡没有温度/);
+  e = await entryOf('P1');
+  assert.match(e, /temperature 60/, '非法写回不得改动已有块');
+  await clearSub('heatExchanger');
+  assert.ok(!/heatExchanger\s*\{/.test(await entryOf('P1')), '清除失败');
+});
+
+test('29 管段面板 insulation{} / survey{} → 层栈与测斜列表（E6-05）', async (t) => {
+  if (!await begin(t)) return;
+  await selectPipe('P1');
+  const L = await pipeLength('P1');
+  await fillSub('insulation', { innerRadius: '0', thickness: '0.05', conductivity: '0.2' }, /需要正的 innerRadius/);
+  await fillSub('insulation', { innerRadius: '0.1', thickness: '0.05 0.02', conductivity: '0.2' }, /每个厚度需要一个导热系数/);
+  await fillSub('insulation', { innerRadius: '0.1', thickness: '0.05 0', conductivity: '0.2 0.05' }, /thickness 必须为正/);
+  await fillSub('insulation', { innerRadius: '0.1', thickness: '0.05 0.02', conductivity: '0.2 0.05', outerCoefficient: '8' });
+  let e = await entryOf('P1');
+  assert.match(e, /insulation\s*\{[^}]*innerRadius 0.1/, e);
+  assert.match(e, /thickness \(0.05 0.02\)/, e);
+  assert.match(e, /conductivity \(0.2 0.05\)/, e);
+  assert.match(e, /outerCoefficient 8/, e);
+  await fillSub('survey', { md: '0 10 20', inclination: '0 5' }, /个测深但/);        // 5770
+  await fillSub('survey', { md: `0 ${L / 2}`, inclination: '0 10' }, /管长是/);      // 5776
+  await fillSub('survey', { md: `0 ${L / 2} ${L}`, inclination: '0 120 0' }, /超出 \[/); // 5786
+  await fillSub('survey', { md: `0 ${L * 0.8} ${L}`, inclination: '0 10 20' });
+  e = await entryOf('P1');
+  assert.match(e, new RegExp(`survey\\s*\\{[^}]*md \\(0 ${L * 0.8} ${L}\\)`), e);
+  assert.match(e, /inclination \(0 10 20\)/, e);
+});
+
+test('30 流动保障页 tracers{} → 管段 tracerInjection 字段按物种生成并写回（E6-06/07）', async (t) => {
+  if (!await begin(t)) return;
+  await ev(`(() => {
+    const chk = document.getElementById('fa-tracers-on');
+    chk.checked = true;
+    chk.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('fa-tracers-names').value = 'T1 T2';
+    document.getElementById('faApplyBtn').click();
+  })()`);
+  await waitFor(`/tracers\\s*\\{/.test(document.getElementById('caseText').value)`);
+  assert.match(await caseText(), /tracers\s*\{[^}]*count 2;[^}]*names \(T1 T2\)/, 'tracers{} 未写入');
+  await selectPipe('P1');
+  const keys = await ev(`[...document.querySelectorAll(
+      '#propPanel .psub-block[data-block="tracerInjection"] label.pfield span')].map((s) => s.textContent)`);
+  assert.ok(keys.some((k) => k.startsWith('T1')) && keys.some((k) => k.startsWith('T2')),
+    `注入字段未按 tracers 生成：${JSON.stringify(keys)}`);
+  await fillSub('tracerInjection', { T1: '1', T2: '-0.5' }, /浓度为负/);   // 内核 5916
+  await fillSub('tracerInjection', { T1: '1', T2: '0.5' });
+  const e = await entryOf('P1');
+  assert.match(e, /tracerInjection\s*\{\s*T1 1;[^}]*T2 0.5/, e);
+  // 取消勾选并应用 → 整块 tracers{} 移除（内核没有槽位，注入块也该由用户清掉）。
+  await ev(`(() => {
+    document.getElementById('fa-tracers-on').checked = false;
+    document.getElementById('faApplyBtn').click();
+  })()`);
+  await waitFor(`!/tracers\\s*\\{/.test(document.getElementById('caseText').value)`);
+  assert.ok(!/tracers\s*\{/.test(await caseText()), 'tracers{} 未被移除');
+});
+
+test('31 面板提示层：内核 fatal/档位差异与兄弟键互斥在面板可见（E6-08）', async (t) => {
+  if (!await begin(t)) return;
+  await selectPipe('P1');
+  await fillSub('controllers', { type: 'pid', kp: '1', setpoint: '200000', mode: '1' });
+  await fillSub('heatExchanger', { type: 'setpoint', temperature: '55' });
+  const warns = await ev(`[...document.querySelectorAll('#propPanel .psub-warn')].map((x) => x.textContent)`);
+  assert.ok(warns.some((w) => w.includes('稳态求解器忽略其语义')), `缺 controllers 档位说明：${JSON.stringify(warns)}`);
+  assert.ok(warns.some((w) => w.includes('瞬态内核没有管段温度场')), `缺 heatExchanger 边界说明：${JSON.stringify(warns)}`);
+  // 兄弟键 elevation（扁平键，走原有高程差输入）与 survey 互斥提示：内核 6272-6290。
+  await ev(`(() => {
+    const l = [...document.querySelectorAll('#propPanel label.pfield')]
+      .find((x) => (x.querySelector('span') || {}).textContent.startsWith('高程差'));
+    l.querySelector('input').value = '5';
+    l.querySelector('input').dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await selectPipe('P1');
+  const L = await pipeLength('P1');
+  await fillSub('survey', { md: `0 ${L / 2} ${L}`, inclination: '0 5 10' });
+  const w2 = await ev(`[...document.querySelectorAll('#propPanel .psub-warn')].map((x) => x.textContent)`);
+  assert.ok(w2.some((w) => w.includes('elevation 与测斜积分一致')), `缺 survey/elevation 互斥提示：${JSON.stringify(w2)}`);
+});

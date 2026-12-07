@@ -556,7 +556,44 @@
 
 `app.js` 里没有任何 热学键（`wallHeatTransfer`/`wallTemperature`）/ 控制器 / 泄漏 / 示踪 的属性面板块，属性面板对管段只提供三块：**关联式（持液率定律 / 流型 / HB 分支）、非牛顿流变、内嵌设备**。前三者本轮已实测；后者的 13 个设备按钮第二轮已实测。上面这些键在内核里属于 twofluid（`TwoFluid.h` 的 `wallHeatTransfer`/`wallTemperature`）等路径，界面上**没有输入口**，只能走 case 字典——而字典路径（仅校验 / 运行字典 / ▶ 各求解器）前几轮已反复验证。因此这一项不是"没测"，是"没有 UI 可测"。
 
+**后续状态（§5.403 第九轮）**：这句话在第八轮当时为真，现已不成立——六个嵌套管段子字典与算例级 `tracers{}` 已进属性面板，见下文十六节。扁平热键（`heatCapacity` / `wallTemperature` 等）仍无独立输入口，靠模型序列化携带。
+
 ### 15.5 剩余
 
 - 3D 族里 `coupled1d3d`（稳态单边）与 `poiseuilleChannel`/`compressibleNsSod` 前几轮已跑；`startedChannel` 之外的 PISO 参数变体（改 correctors/dt）未做参数化抽查。
 - 空化模板的 `cavitation{}` 可选项（`Ce/Cc/Rb/alpha0/diffusivity`）未逐个改值验证。
+
+
+## 十六、第九轮：⑥ 六个嵌套子字典面板化 + 真内核读写闭环（§5.403）
+
+### 16.1 本轮补上的 UI 缺口
+
+管段属性页新增六个嵌套块分组（`gui/frontend/dist/pipeSubBlocks.js` + `app.js:renderPipeSubBlockGroups`），流动保障页新增算例级 `tracers{}` 盒：
+
+| 面板块 | 内核读点 | 面板在写回前挡下的组合（此前只能等 fatal） |
+| --- | --- | --- |
+| controllers{} | network.cpp:5518-5862 | 缺 type、mode 不在 1..5、增益为负、pid/cascade/std 无正增益、psv 无正 setpoint、switch 无 setpoint、cascade 无 secondary、selector/override 缺 highFrom+lowFrom、scaler 缺量程、algebraic 缺 function、table 列不等长或 x 不单调、manual 缺 manualOutput、std 的 measure=pressure、线性组合系数超三项、travel time/maxChange 非正、openMode/measure/selectionMode/rangeCheck/outputUnit/function 越词表 |
+| leak{} | network.cpp:5869-5890 | 开启但 diameter 非正；关闭却声明 diameter/Cd；Cd 不在 (0,1]；`on` 既非数字也非开关词 |
+| heatExchanger{} | network.cpp:5258-5321 | type 不在 setpoint/controlled；controlled 而 capacity 为 0；声明 time 序列；setpoint 无温度；位置落在管外 [0, length] |
+| insulation{} | network.cpp:5370-5420 | innerRadius 非正；thickness/conductivity 不等长；厚度或导热系数非正；outerCoefficient 为负；与 wallHeatTransfer / wallHeatTransferSegments 并存 |
+| survey{} | network.cpp:6234-6290 | 测站少于两个；md 与 inclination 不等长；起点 md ≠ 0；终点 md ≠ 管长；md 不单调；倾角超出 [−90, 90] |
+| tracerInjection{} + tracers{} | network.cpp:5902-5921 / 4850-4870 | 物种不在 `tracers names` 里；浓度为负；块内空声明；`count` 与 `names` 不等（界面上 count 自动取 names 个数） |
+
+提示层（`.psub-warn`，不阻断写回）另覆盖两条纯内核约束：insulation 层栈算出 `wallHeatTransfer` 后需要壁温基准（5485 起）；热块落在常物性网络上会被 5423 直接 fatal，应先换 blackoil / pvt 填充。
+
+### 16.2 本轮修掉的三处实现错误（都是测试先跑再改）
+
+1. **删块吃掉同名扁平键**：`leak{diameter}` 与管段 `diameter` 同名，第一版删块时按块内键名清理兄弟语句，把管径改了。改为只按语句首词判定归属，E6-5b + dom 27 + K6 三处分别锁住（K6 里表现为「清除后 `P1 { ... diameter 0.05` 仍在」）。
+2. **开关词被当成 NaN 判开**：`on false` 原实现 `num(v.on) !== 0` 为真 → 误判开。改为词形归一 + 数字原样保留，`on 0.6` 合法、`on maybe` 拒。
+3. **写回值被数值化**：`setpoint 2e5` 落进字典是 `200000`，回读断言按展开值；界面不再假装保留指数写法。
+
+### 16.3 真实界面与真内核读数（不用无头替身）
+
+- `gui.frontend`：E6-1…E6-20 共 21 条，白名单/词表逐条对 `src/1d/src/network.cpp` 取源校验（已进 `tests/CMakeLists.txt` 的 gui.frontend 文件清单）。
+- `gui.dom`（真浏览器，CDP 驱动）：26–31 六条新用例——写回后兄弟语句 `from/to/length/diameter` 逐字保留、重复写回不产生第二个块、清除只删本块、非法值使字典逐字不变且 `#status` 命中措辞、`type` 下拉只有内核的两个家族、`tracerInjection` 字段随 `tracers names` 生成。32 条全绿。
+- `gui.domKernel`（同一界面经 CDP 回调真跑 `chflow-1d-steady`）：新增 K6、K7 两条真输入输出闭环，K6 数字见 §9.4（面板写孔板 → 内核 iterations=2、residual 2.19e-16；抽走 2.667e-4 与闭式重算相对差 < 0.5%；清除后逐位复原）。K7 在 pvt 网络上把五块写进同一条管：`insulation` 定价 `u 1.81294405673`，`heatExchanger setpoint 400` 把 `Tout` 钉到 673.15，`survey` 把流量从 0.0748506971939 压到 0.0711724989422。7 条全绿。
+
+### 16.4 本轮未做（诚实边界）
+
+- 六块挂在稳态管段属性页；瞬态页没有重复挂（`transient.cpp:3540-3547` 对管级热键 fatal，热块在瞬态本就无意义），controllers/leak/tracers/tracerInjection 虽在瞬态同样被读，本轮未做瞬态页面板。
+- 扁平热键 `heatCapacity` / `wallTemperature` / `surfaceTemperature` / `geothermalGradient` / `jouleThomson` 仍无数值输入口（模型序列化携带，界面靠字典）。

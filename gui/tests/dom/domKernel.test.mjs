@@ -235,3 +235,198 @@ test('K5 停止真作业：运行中点停止，作业态回空闲（T4-06）', 
   assert.match(await text('#status'), /作业已停止/);
   assert.equal(await ev(`document.getElementById('jobChip').classList.contains('idle')`), true);
 });
+
+// ---------------------------------------------------------------------------
+// K6/K7 — §5.403 E6：面板生成的嵌套子块喂给**真内核**，输入改变 → 输出改变。
+// A 级只证明字典文本对；这两条走 CDP→Node 的真 child_process 求解，锚的是
+// 「面板写进去的键，内核读得出、算得动、撤得掉」。
+// ---------------------------------------------------------------------------
+
+/** 属性面板子块批量写值（id = #psub-<block>-<key>），最后一次 change 触发写回。 */
+async function fillSub(block, values) {
+  const before = await caseText();
+  await ev(`(() => {
+    const v = ${js(values)};
+    let last = null;
+    for (const k of Object.keys(v)) {
+      const el = document.getElementById('psub-${block}-' + k);
+      if (!el) throw new Error('missing input #psub-${block}-' + k);
+      el.value = v[k];
+      last = el;
+    }
+    if (last) last.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  assert.notEqual(await caseText(), before, `${block} 写回未生效：${await text('#status')}`);
+}
+
+async function waitPipePanel() {
+  await waitFor(`document.querySelectorAll('#propPanel .psub-block').length === 6`);
+}
+
+/** 点一次真稳态求解，等日志真的变长（而不是上一轮的残留状态）。 */
+async function runSteady() {
+  // 日志面板每轮重建，长度/计数都不是单调量 —— 先清空再等新 converged 行出现，
+  // 这样读到的必然是本轮内核输出。
+  await ev(`document.getElementById('logPanel').textContent = ''`);
+  await clickId('tbRunSteady');
+  try {
+    await waitFor(`/steady solved/.test(document.getElementById('logPanel').textContent)
+      && /稳态完成/.test(document.getElementById('status').textContent)`, 30000);
+  } catch (e) {
+    const st = await text('#status');
+    const log = await text('#logPanel');
+    throw new Error(`${e.message} || status: ${st} || log尾: ${log.slice(-400)}`);
+  }
+  const status = await text('#status');
+  assert.match(status, /稳态完成：iterations=\d+ residual=\S+ \(converged\)/, status);
+  assert.ok(!/iterations=5/.test(status), '不得是 A 级 mock 的假输出');
+  return status;
+}
+
+async function logText() { return text('#logPanel'); }
+async function pipeQ(pipe) {
+  const log = await logText();
+  // 内核按行打印 `pipe <名> Q <值>`，取**最后一次**出现（本轮结果）。
+  const all = [...log.matchAll(new RegExp(`pipe ${pipe} Q ([\\d.eE+-]+)`, 'g'))];
+  if (!all.length) throw new Error(`日志里没有 pipe ${pipe} Q 行`);
+  return Number(all[all.length - 1][1]);
+}
+
+const LEAK_DICT = `solver { type steadyNetwork; }
+fluid { rho 850; mu 0.1; }
+nodes
+{
+    A { pressure 3.0e6; }
+    B { pressure 1.0e6; }
+    E {}
+}
+pipes
+{
+    P1 { from A; to E; length 200; diameter 0.05; }
+    P2 { from E; to B; length 200; diameter 0.05; }
+}
+solve { maxIter 100; tol 1e-10; }
+`;
+
+async function nodeP(name) {
+  const all = [...(await logText()).matchAll(new RegExp(`node ${name} p ([\\d.eE+-]+)`, 'g'))];
+  if (!all.length) throw new Error(`日志里没有 node ${name} p 行`);
+  return Number(all[all.length - 1][1]);
+}
+
+test('K6 面板写的 leak{} 真被内核读走：抽走量等于孔板闭式解（E6-09 真输入输出）', async (t) => {
+  if (!await begin(t)) return;
+  await waitFor(`document.getElementById('exePath').value.includes('chflow-1d-steady')`);
+  await pasteAndApply(LEAK_DICT);
+  // 基准：串联两管没有旁路，进出逐位相等。
+  await runSteady();
+  const bal0 = (await pipeQ('P2')) - (await pipeQ('P1'));
+  assert.ok(Math.abs(bal0) < 1e-15, `无泄漏时串联管流量应当相等，差 ${bal0}`);
+
+  await selectTreeRow('pipe', 'P1');
+  await waitPipePanel();
+  await fillSub('leak', { on: '1', diameter: '1e-4', Cd: '0.6' });
+  assert.match(await caseText(), /leak\s*\{\s*on 1;/, '面板没写出 leak 块');
+  await runSteady();
+  const drained = (await pipeQ('P1')) - (await pipeQ('P2'));
+  assert.ok(drained > 1e-6, `孔板没有真的抽走流量：${drained}`);
+  // 内核 network.cpp:2161 的孔板闭式解 Q = Cd·A·sqrt(2·rho·(p_to − 101325))：
+  // 用本轮日志里的节点压力自己重算一遍，锚的是物理而不是抄来的数。
+  const pE = await nodeP('E');
+  assert.ok(pE > 101325, `E 点压力已掉到大气压以下，孔板应无流：${pE}`);
+  const area = 0.25 * Math.PI * 1e-4 * 1e-4;
+  const closed = 0.6 * area * Math.sqrt(2 * 850 * (pE - 101325));
+  assert.ok(Math.abs(drained - closed) / closed < 5e-3,
+    `面板写的孔板与内核读数不符：实测 ${drained}，闭式 ${closed}`);
+
+  // 撤掉块 → 逐位回到基准（清除不留残余键，也没有改掉管径）。
+  await ev(`document.querySelector('#propPanel .psub-block[data-block="leak"] button').click()`);
+  assert.ok(!/leak\s*\{/.test(await caseText()), '清除后 leak 块仍在');
+  assert.match(await caseText(), /P1 \{[^}]*diameter 0.05/, '清除不该动管径');
+  await runSteady();
+  const bal2 = (await pipeQ('P2')) - (await pipeQ('P1'));
+  assert.ok(Math.abs(bal2 - bal0) < 1e-15, `清除后未回到基准：${bal0} vs ${bal2}`);
+});
+
+const PVT_HEAT_DICT = `solver { type steadyNetwork; }
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 );
+        rho ( 60 180 );
+        mu ( 1.2e-5 1.6e-5 );
+        temperature 320;
+    }
+}
+nodes
+{
+    A { pressure 3.0e6; }
+    B { pressure 1.0e6; }
+}
+pipes
+{
+    P1 { from A; to B; length 1000; diameter 0.1; roughness 4.6e-5;
+         heatCapacity 2500; wallTemperature 300; }
+}
+solve { maxIter 100; tol 1e-11; }
+`;
+
+async function thermalTout() {
+  const log = await logText();
+  const all = [...log.matchAll(/thermal P1 u ([\d.eE+-]+) rout [\d.eE+-]+ pts \d+ Tout ([\d.eE+-]+)/g)];
+  if (!all.length) throw new Error('日志里没有 thermal P1 汇总行');
+  return { u: Number(all[all.length - 1][1]), tout: Number(all[all.length - 1][2]) };
+}
+
+test('K7 面板写的 insulation / heatExchanger / controllers / survey / tracerInjection 全被稳态内核吃下（E6-10 真输入输出）', async (t) => {
+  if (!await begin(t)) return;
+  await waitFor(`document.getElementById('exePath').value.includes('chflow-1d-steady')`);
+  await pasteAndApply(PVT_HEAT_DICT);
+  await selectTreeRow('pipe', 'P1');
+  await waitPipePanel();
+
+  // ① 层栈：内核用 stack 自己算 U（network.cpp:5413），汇总行打印 u / rout。
+  await fillSub('insulation', { innerRadius: '0.05', thickness: '0.05', conductivity: '0.2' });
+  await runSteady();
+  const bare = await thermalTout();
+  assert.ok(bare.u > 0 && Number.isFinite(bare.tout), JSON.stringify(bare));
+
+  // ② 换热器卡（setpoint 家族）：出口温度被拉到设定值附近。
+  await fillSub('heatExchanger', { type: 'setpoint', temperature: '400' });
+  await runSteady();
+  const heated = await thermalTout();
+  const qHeated = await pipeQ('P1');
+  assert.ok(heated.tout > bare.tout + 1, `换热器没有抬温：${bare.tout} -> ${heated.tout}`);
+  assert.ok(Math.abs(heated.tout - (400 + 273.15)) < 60,
+    `出口温度应向 400 °C 收敛，实得 ${heated.tout} K`);
+
+  // ③ 其余三块同算例并存：控制器（稳态有语法无语义）、测斜、示踪注入。
+  await ev(`(() => {
+    const chk = document.getElementById('fa-tracers-on');
+    chk.checked = true;
+    chk.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('fa-tracers-names').value = 'T1 T2';
+    document.getElementById('faApplyBtn').click();
+  })()`);
+  await waitFor(`/tracers\\s*\\{/.test(document.getElementById('caseText').value)`);
+  await selectTreeRow('pipe', 'P1');
+  await waitPipePanel();
+  await fillSub('controllers', { type: 'pid', kp: '1.5', setpoint: '1.5e6', mode: '1' });
+  await fillSub('survey', { md: '0 500 1000', inclination: '0 10 20' });
+  await fillSub('tracerInjection', { T1: '1', T2: '0.5' });
+  const dict = await caseText();
+  for (const b of ['controllers', 'survey', 'tracerInjection', 'insulation', 'heatExchanger']) {
+    assert.match(dict, new RegExp(`${b}\\s*\\{`), `字典缺少 ${b} 块`);
+  }
+  await runSteady();
+  const all5 = await thermalTout();
+  assert.ok(Number.isFinite(all5.tout) && all5.u > 0, JSON.stringify(all5));
+  // 换热器 setpoint 卡把出口温度钉在 400 °C（内核按设定值闭合），所以温度读数
+  // 不动；测斜改变的是高程账 —— 两端压力固定，dp 恒等于 2e6，被重新分配的是
+  // 摩擦账，于是流量必须变小（survey 铺出的爬升要还重力债）。
+  const qFinal = await pipeQ('P1');
+  assert.ok(Math.abs(qFinal - qHeated) / qHeated > 1e-2,
+    `survey 没有改变流量账：${qHeated} -> ${qFinal}`);
+  assert.ok(qFinal < qHeated, `爬升应当减流：${qHeated} -> ${qFinal}`);
+});

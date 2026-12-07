@@ -1,0 +1,64 @@
+# WASP 10 bar(g) 水平空气-水分层流 —— 逐 run 实测值（外部真值）
+#
+# 出处（逐字转录，未做换算/未做修约）：
+#   Somprasong Srichai, "High Pressure Separated Two-Phase Flow",
+#   PhD thesis, Department of Chemical Engineering and Chemical Technology,
+#   Imperial College of Science, Technology and Medicine, University of London,
+#   September 1994（SOAR: http://hdl.handle.net/10044/1/8656）。
+#   本文件取自 CORE 开放镜像 https://core.ac.uk/download/1591593.pdf
+#   （访问日期 2026-12-07）。实验设施 WASP = Water, Air, Sand, Petroleum。
+#
+# 试验段：水平，长 37 m，内径 0.07792 m (3 inch)，粗糙度 0.046 mm（论文 Table 5.7）。
+# 持液率：γ 密度计横断面扫描，15 个位置 × 10 s，再对 150 s 取平均（论文 §4.3.1）。
+# 压力梯度：沿管顶两只平齐测压孔，倾斜式差压计，量距 2 m（论文 §4.3.3）。
+# 5 个工况的数值取自论文 Figure 4.14 (a)-(e) 的图题，以及 §4.3.3 正文里
+# "The pressure gradient increased from 11.5 Pa/m, for the smooth interface at
+#  U_G = 1.63 m/s, to 172.5 Pa/m at superficial velocity of 5.69 m/s."
+# 转录说明：正文把最低气速写成 1.63 m/s，图 4.14(a) 图题写 1.62 m/s；
+#   本文件取图题值 1.62，并在此登记该处 0.01 m/s 的原文自相矛盾（不影响其余量）。
+#   除此之外，5 行的四个量与图题逐字一致，未取整、未插值、未从图上读数。
+#
+# 物性（论文 Table 4.1 "Average flow conditions and physical properties of
+# fluids at 20 °C"，10 bar(g) 列；水密度另见 Table A1 的 20 °C = 998.23）：
+# @rhoL	998.3
+# @rhoG	13.49
+# @muL	1.0e-3
+# @muG	1.81e-5
+# @T	293.15
+# 说明：muG 论文未给数字，附录 A1(b) 只说明"由 Coulson 图版读 20 °C 干空气"，
+#   故本处取标准干空气 20 °C 的 1.81e-5 Pa·s 并登记为推定值（湍流摩阻对该量不敏感）。
+# @D	0.07792
+# @roughness	4.6e-5
+# @p_abs	1.101325e6
+# @length	37.0
+# @tapDistance	2.0
+#
+# 论文自述的覆盖范围（用作转录自检，见 checker 的 Anchor A）：
+#   Re_sG ∈ [85840, 358000]（§5.1 "Re_G = 85,840 to 358,000 for air"）
+# @ReG_min	85840
+# @ReG_max	358000
+#   10 bar(g) 下气速范围 1.5–6.5 m/s、水速范围 0.09–0.25 m/s（Table 4.1）
+# @Ug_min	1.5
+# @Ug_max	6.5
+# @UL_min	0.09
+# @UL_max	0.25
+#   密度比包络 51:1 – 135:1（§5.1，5→15 bar(g)）
+# @densRatio_min	51
+# @densRatio_max	135
+#
+# 论文对同一批数据给出的已发表关联式表现（平均偏差%/标准差%，空气-水）：
+#   Sinai(1983)    Table 5.2  持液率 -50.69/12.09   梯度 +15.37/22.79   @10 bar(g)
+#   Kowalski(1987) Table 5.3  持液率  -2.56/ 9.40   梯度 -31.77/ 6.21
+#   Andritsos-Hanratty(1987) Table 5.4 持液率 -25.86/14.46 梯度 +6.41/9.72
+#   Hand(1991)     Table 5.5  持液率  +7.93/ 5.36   梯度 -20.05/ 9.34
+#   论文自身方法    Table 5.9  持液率  -7.58/ 7.20   梯度 +21.62/14.62
+# 这五组数是 checker 里"文献带宽"的唯一依据：本基准不用它当通过线，只用它
+# 判断 ChuanFlow 的偏差落在文献同档、还是明显出档，并把结论如实登记。
+#
+# 数据列（制表符分隔）：run	Ug[ m/s ]	UL[ m/s ]	dp/dz[ Pa/m ]	HL[ - ]
+run	Ug	UL	dpdz	HL
+4.14a	1.62	0.144	11.5	0.312
+4.14b	2.03	0.140	29.7	0.285
+4.14c	3.183	0.147	63.0	0.203
+4.14d	3.51	0.157	77.0	0.190
+4.14e	5.69	0.140	172.5	0.120

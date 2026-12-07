@@ -1,0 +1,49 @@
+// 5.404 (P3-⑤)：WASP 10 bar(g) 水平空气-水分层流 run 4.14e 的手工复算算例。
+// 数值出处见 tests/benchmarks/wasp10bar.tsv（Srichai 1994, Imperial College，
+// Figure 4.14(e) 图题逐字：Ug = 5.69 m/s, UL = 0.14 m/s,
+// pressure = 10 bar(g), pressure gradient = 172.5 Pa/m, holdup = 0.12）。
+// 物性取论文 Table 4.1 原值（10 bar(g) 列，20 °C）：rho_air 13.49、
+// rho_water 998.3、mu_water 1e-3；mu_air 论文只有图版读数，取标准干空气
+// 20 °C = 1.81e-5 Pa·s（登记为推定值）。管长 10 m（设施 37 m、量距 2 m，
+// 水平管摩阻沿程均一，且 checker 的 C 组已证明读数与 initial alpha 无关）。
+//
+//   ./build2/src/1d/apps/chflow-1d-twofluid tests/benchmarks/wasp10bar-414e.dict
+// 末轮 `[chflow] t 60 vm 5.83 dp 1498.75951565` ÷ 10 = 149.875952 Pa/m，
+// 末轮 20 个 cell 的 alpha 均值 = 0.0240137221（= 无滑移液相分数 λL）。
+fluid
+{
+    rhoL 998.3;
+    rhoG 13.49;
+    muL 1e-3;
+    muG 1.81e-5;
+}
+
+pipes
+{
+    line { length 10; diameter 0.07792; roughness 4.6e-5; angleDeg 0; sections 20; }
+}
+
+// 内核默认闭包：未针对本数据做任何调参（§9.5 的 E 组才是对比调参的影响）
+closure
+{
+    model wallis;
+}
+
+initial
+{
+    alpha 0.5;
+    temperature 293.15;
+}
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.14; vsg 5.69; }
+    outlet { type fixedPressure; p 1.101325e6; }
+}
+
+time
+{
+    dt 0.001;
+    endTime 60;
+    reportEvery 500;
+}

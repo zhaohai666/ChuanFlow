@@ -4321,3 +4321,29 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterPhase/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterPhaseLag/case.dict)
 set_tests_properties(verify.waterPhase PROPERTIES TIMEOUT 240)
+
+# 5.404 (P3-external): the first comparison against measurements nobody here
+# took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
+# horizontal, 10 bar(g) air-water), five runs transcribed line by line from the
+# thesis into tests/benchmarks/wasp10bar.tsv together with the paper's own
+# fluid properties, so the checker never re-infers a density. The kernel is
+# driven through boundaries inlet { phaseRates } with the two measured
+# superficial velocities and the report's own pipe-integrated dp. Anchors:
+# transcription self-checks (monotonicity, holdup above the no-slip fraction,
+# the thesis's stated Re and velocity ranges, the density-ratio envelope),
+# solver fidelity (vsl/vsg echoed bit for bit, alpha uniform along the line),
+# initial-condition independence (three different initial alphas, one answer),
+# then the ledger itself: the rough-interface end lands inside the band the
+# published correlations achieve on the same data, the smooth-interface end and
+# the whole holdup column are REGISTERED AS OUT OF BAND (gap G-5-1) together
+# with the mechanism that causes it - the default closure gives strictly zero
+# axial slip in a horizontal pipe, and dividing the interfacial drag by 100
+# still cannot reach the measured holdup, so the gap is structural, not a
+# tuning accident.
+add_test(
+    NAME verify.benchmarkWasp
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_benchmark_wasp.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/wasp10bar.tsv)
+set_tests_properties(verify.benchmarkWasp PROPERTIES TIMEOUT 240)

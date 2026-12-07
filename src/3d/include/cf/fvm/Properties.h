@@ -1,0 +1,104 @@
+#pragma once
+
+#include "cf/common/Field.h"
+#include "cf/common/Labels.h"
+
+#include <algorithm>
+#include <string>
+
+namespace cf
+{
+
+class polyMesh;
+
+/// Increment 5.409 (T14, §11): fluid properties as a supplied service, so the
+/// 3D kernels can take their density and viscosity from `cf_pvt` instead of from
+/// a number typed into the case file.
+///
+/// The README has claimed a "unified PVT" since the library existed, and the
+/// measurement behind §10's ④-d said how much of it was true: `pvt::` appears 24
+/// times under `src/1d` and 4 times under `src/3d` + `src/coupling` (all four in
+/// one VOF surface-tension hook). Every 3D case therefore ran on a constant
+/// nu typed by hand, which is the kind of gap that shows up as a wrong answer
+/// the moment the wellbore fluid is not the one the engineer assumed.
+///
+/// Like `IPorousResistance` (5.407), the interface is stated in the units the
+/// solver already carries, and it is deliberately free of any fluid library:
+/// `cf3d` must not link `cf_pvt`, the adapter lives in the application layer.
+///     nuCell  - kinematic viscosity [m2/s] per cell, i.e. mu/rho. It enters the
+///               momentum diffusion through `harmonicFaceGamma`, the face rule
+///               already used by the shear-thinning model, because a diffusion
+///               coefficient is harmonically averaged across a face: the layer
+///               of low viscosity does not get to be as resistive as the
+///               arithmetic mean pretends it is.
+///     rhoCell - mass density [kg/m3] per cell. These solvers advance a
+///               kinematic momentum equation, so `p` carries m2/s2 and density
+///               cancels out of every force balance; what rho owes the user is
+///               the scale that turns that reading into the Pascal drop a
+///               pipeline engineer compares against a 1D network, which is what
+///               the apps now report. A variable-density *momentum*
+///               (d(rho U)/dt) is not this increment and is not claimed.
+///
+/// `update()` re-reads the state after a step. It returns the number of cells
+/// whose nu changed by more than a relative `tol`, so an app can report how
+/// strongly the flow feeds back on its own properties - the honest measure of
+/// whether "constant nu" was ever a good assumption for this case.
+class IProperties
+{
+public:
+    virtual ~IProperties() = default;
+
+    virtual const Field<scalar>& nuCell() const = 0;
+    virtual const Field<scalar>& rhoCell() const = 0;
+
+    /// Recompute from the given cell pressure [Pa] and temperature [K]; either
+    /// may be empty when the case does not solve that field. Returns the count
+    /// of cells whose kinematic viscosity moved by more than `tol` relative.
+    virtual label update(const Field<scalar>& p, const Field<scalar>& T, scalar tol) = 0;
+
+    /// Human-readable model name for the log line.
+    virtual std::string modelName() const = 0;
+};
+
+/// The trivial provider: one constant pair, which is what every existing case
+/// means. Present so the solver has exactly one code path for "where does nu
+/// come from" instead of two, and so an app can hand a uniform state to the
+/// same interface a live flash would serve.
+class ConstantProperties : public IProperties
+{
+public:
+    ConstantProperties(label nCells, scalar nu, scalar rho)
+        : nu_(static_cast<std::size_t>(nCells), nu),
+          rho_(static_cast<std::size_t>(nCells), rho)
+    {
+    }
+
+    const Field<scalar>& nuCell() const override { return nu_; }
+    const Field<scalar>& rhoCell() const override { return rho_; }
+    label update(const Field<scalar>&, const Field<scalar>&, scalar) override { return 0; }
+    std::string modelName() const override { return "constant"; }
+
+    /// Overwrite the whole domain (the hook an app uses when a case declares a
+    /// state once at load time rather than a model).
+    void set(scalar nu, scalar rho)
+    {
+        std::fill(nu_.begin(), nu_.end(), nu);
+        std::fill(rho_.begin(), rho_.end(), rho);
+    }
+
+private:
+    Field<scalar> nu_;
+    Field<scalar> rho_;
+};
+
+/// Face viscosity for the momentum laplacian: harmonic across the face, which
+/// is the rule `GeneralizedNewtonian` already uses, so a case cannot get one
+/// face rule from turbulence and another from the fluid model. Boundary faces
+/// take the owner's cell value, exactly as `harmonicFaceGamma` does.
+Field<scalar> nuFaceForMomentum(const polyMesh& mesh, const IProperties& props);
+
+/// The min/max of a cell field, formatted nowhere - the caller logs it. Used by
+/// both apps so "did the properties move" reads the same way in either one.
+void propertyRange(const Field<scalar>& v, scalar& lo, scalar& hi);
+
+} // namespace cf

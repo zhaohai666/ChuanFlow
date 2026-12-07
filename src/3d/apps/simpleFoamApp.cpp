@@ -11,6 +11,7 @@
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/SimpleSolver.h"
 #include "cf/fvm/PorousZone.h"
+#include "FluidProperties.h"
 #include "cf/fvm/VtkWriter.h"
 
 #include "caseEnergy.h"
@@ -46,7 +47,16 @@ int main(int argc, char** argv)
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
         log::info("mesh: ", mesh.nCells(), " cells, ", mesh.nPatches(), " patches");
 
-        const scalar nu = caseDict.getScalar("nu");
+        // 5.409 (T14): same rule as the transient app -- either the case names a
+        // viscosity or it names a fluid, never both. The scalar carried below
+        // (turbulence seeding, energy diffusivity) becomes the provider's own.
+        const std::unique_ptr<IProperties> props =
+            loadProperties(caseDict, mesh.nCells());
+        if (props && caseDict.has("nu"))
+            cfFatal("SIMPLE: the case declares both 'nu' and 'properties'; a"
+                    " properties provider IS the viscosity, so drop the scalar"
+                    " (model constant reproduces exactly what it said)");
+        const scalar nu = props ? props->nuCell()[0] : caseDict.getScalar("nu");
 
         volVectorField U(mesh, "U");
         volScalarField p(mesh, "p");
@@ -136,6 +146,12 @@ int main(int argc, char** argv)
                 ctl.bodyForce = Vector{f[0], f[1], f[2]};
             }
         }
+        if (props)
+        {
+            ctl.props = props.get();
+            log::info("SIMPLE: properties come from the fluid model '",
+                      props->modelName(), "' for ", mesh.nCells(), " cells");
+        }
         if (caseDict.has("porous"))
         {
             porous = PorousZone::fromDict(mesh, caseDict.getDict("porous"));
@@ -171,6 +187,16 @@ int main(int argc, char** argv)
         for (const Vector& u : U.internalField()) uMax = std::max(uMax, mag(u));
         log::info("U max magnitude: ", uMax);
         log::info("p range: ", p.min(), " .. ", p.max());
+        if (props)
+        {
+            const Field<scalar>& pCell = p.internalField();
+            log::info(propertiesReading(*props, props->update(pCell, Field<scalar>(), 1.0e-6)));
+            scalar rlo = 0.0, rhi = 0.0;
+            propertyRange(props->rhoCell(), rlo, rhi);
+            log::info("p dynamic range [Pa]: ",
+                      num((p.max() - p.min()) * (rlo > 0.0 ? rlo : 1.0)), " at rho ",
+                      num(rlo));
+        }
 
         Field<scalar> pTrue(static_cast<std::size_t>(mesh.nCells()), 0.0);
         if (pRgh)

@@ -4,6 +4,7 @@
 // once and asks every block for the drop at the rate that pass delivers through
 // its own edge, so the edges are refreshed together and the pass stops on the
 // worst of them.
+#include "LivePhases.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -83,9 +84,14 @@ BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
     const scalar probeMax = pd.getScalar("max");
     if (!(probeMin < probeMax))
         cfFatal("coupled1d3d: details." + edgeName + " probe min must be below max");
+    // 5.409 (T14): the phase constants may come from the fluid library instead
+    // of the case text, so they are read into a named object first -- the only
+    // way a live flash can overwrite them before the block is built.
+    PhaseConfig phases = readPhases(dd);
+    applyLivePvt(phases, dd);
     return BlockSpec{MeshLoader::fromCase(dd, argv0), loadSchemes(dd), loadSimple(dd),
                      probeMin, probeMax, dd.getWordOr("vtk", ""),
-                     TurbulenceConfig::fromCase(dd), readPhases(dd),
+                     TurbulenceConfig::fromCase(dd), phases,
                      readCompressible(dd)};
 }
 

@@ -3,6 +3,7 @@
 #include "cf/fvm/EddyViscosity.h"
 #include "cf/fvm/EnergyCoupling.h"
 #include "cf/fvm/PorousZone.h"
+#include "cf/fvm/Properties.h"
 #include "cf/fvm/FvMatrix.h"
 
 namespace cf
@@ -33,6 +34,14 @@ struct PisoControls
     /// 5.407 (T7): an optional Darcy-Forchheimer zone (see PorousZone.h), the
     /// same hook and the same lag SIMPLE applies. Null leaves the row unchanged.
     const IPorousResistance* porous = nullptr;
+
+    /// 5.409 (T14): fluid properties (nu per cell, rho per cell) supplied by the
+    /// case instead of the scalar `nu` argument. Null -- every existing case --
+    /// leaves the assembly on the path it has always taken, bit for bit. Declared
+    /// together with a turbulence model is refused: the turbulence face field
+    /// already carries the laminar nu, so adding a second viscosity would be a
+    /// silent doubling rather than a model.
+    const IProperties* props = nullptr;
 
     /// Optional per-cell 1/rho multiplying the momentum response rAU, so the
     /// pressure correction (and the flux built from rAUf) sees the mixture

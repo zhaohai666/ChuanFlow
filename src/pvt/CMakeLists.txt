@@ -1,4 +1,5 @@
 add_library(cf_pvt STATIC
+    src/flowProperties.cpp
     src/components.cpp
     src/componentData.cpp
     src/pengRobinson.cpp

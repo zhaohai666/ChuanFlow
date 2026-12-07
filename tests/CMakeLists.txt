@@ -4369,6 +4369,30 @@ set_tests_properties(verify.shutInPrimitives PROPERTIES TIMEOUT 300)
 # the sink is graded against the closed form nu*L*u/K and C*L*u^2 on the transient
 # path -- plus the resolution trend, the u^2 law, and fourteen ways a zone cannot
 # be declared. The steady path is pinned at its stall, not praised.
+# 5.409 (T14, §11): cf_pvt on the 3D and the coupled main paths. The provenance
+# anchor compares the digits the 3D app prints against chflow-pvt for the same TP
+# state; the plumbing anchor requires a constant provider to be bit-identical to
+# typing the same nu; the coupling anchor requires the 1D<->3D interface to move
+# when its phases come from the flash instead of the case text. ~36 anchors over
+# 30 short runs.
+add_test(
+    NAME verify.pvtProperties3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_properties.py
+        $<TARGET_FILE:chflow-piso-foam>
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-pvt>
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPvtDuct/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPvtChannel/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPvtNu/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPvtPerCell/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledPvtPhases/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledMultiphase/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPorousDarcy/case.dict
+        ${CMAKE_SOURCE_DIR})
+set_tests_properties(verify.pvtProperties3d PROPERTIES TIMEOUT 420)
+
 add_test(
     NAME verify.porousCellZone
     COMMAND ${Python3_EXECUTABLE}

@@ -7,6 +7,7 @@
 // Every step is logged with its own state, so a regression can check the
 // interface at each time level rather than only at the end: the ramp the two
 // solvers produce together is the result, not a number the case was given.
+#include "LivePhases.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -156,7 +157,8 @@ int main(int argc, char** argv)
         const GeneralizedNewtonianControls gnCtl =
             readGeneralizedNewtonianControls(caseDict);
         // 5.78: a two-phase partner block (absent in every older case).
-        const PhaseConfig blockPhases = readPhases(dd);
+        PhaseConfig blockPhases = readPhases(dd);
+        applyLivePvt(blockPhases, dd);
         const CompressibleConfig blockCompressible = readCompressible(dd);
         // 5.101 / D8 increment 1: an optional energy pass over the coupled
         // edge. An undeclared detail{} leaves this disabled and the interface

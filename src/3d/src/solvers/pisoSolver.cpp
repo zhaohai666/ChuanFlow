@@ -59,6 +59,21 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
 
     if (turb) turb->correctTurbulence(ctl.dt);
     const Field<scalar>* nuEffFace = turb ? &turb->nuEffFace() : nullptr;
+    // 5.409 (T14): a properties provider takes the same slot the turbulence model
+    // uses, because it is the same quantity -- the face viscosity of the momentum
+    // diffusion. Two suppliers of one coefficient is not a model, so the case that
+    // declares both is refused rather than summed.
+    Field<scalar> nuPropFace;
+    if (ctl.props)
+    {
+        if (turb)
+            cfFatal("piso: a properties block and a turbulence model both supply"
+                    " the face viscosity, and the turbulence field already carries"
+                    " the laminar nu -- adding them would double the viscosity in"
+                    " silence, so declare one of the two");
+        nuPropFace = nuFaceForMomentum(mesh, *ctl.props);
+        nuEffFace = &nuPropFace;
+    }
     // the buoyancy of the temperature the previous step left behind; it rides
     // into HbyA with the other forces, so it reaches the flux the same way
     const Field<Vector>* buoy = energy ? energy->buoyancyForce() : nullptr;

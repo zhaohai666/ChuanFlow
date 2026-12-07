@@ -47,6 +47,22 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
     scalar contLag1 = std::numeric_limits<scalar>::infinity();
     scalar contLag2 = std::numeric_limits<scalar>::infinity();
 
+    // 5.409 (T14): a properties provider replaces the scalar `nu` with a cell
+    // field, harmonically averaged onto faces -- the same rule the shear-thinning
+    // model uses, so a case cannot get one face rule from turbulence and another
+    // from the fluid. Built once per solve: the provider moves only when its
+    // update() is called, which is the caller's schedule, not the sweep's.
+    Field<scalar> nuFace;
+    if (ctl.props)
+    {
+        if (turb)
+            cfFatal("SIMPLE: a properties block and a turbulence model both supply"
+                    " the face viscosity, and the turbulence field already carries"
+                    " the laminar nu -- adding them would double the viscosity in"
+                    " silence, so declare one of the two");
+        nuFace = nuFaceForMomentum(mesh, *ctl.props);
+    }
+
     for (int iter = 1; iter <= ctl.maxIterations; ++iter)
     {
         if (turb) turb->correctTurbulence(0);
@@ -94,7 +110,8 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
             fvm::ddt(UEqn, *ctl.uTimeOld, ctl.dt);
         }
         fvm::div(UEqn, phi.values(), schemes.div);
-        if (turb) fvm::laplacianFace(UEqn, turb->nuEffFace(), schemes.laplacian, -1);
+        if (!nuFace.empty()) fvm::laplacianFace(UEqn, nuFace, schemes.laplacian, -1);
+        else if (turb) fvm::laplacianFace(UEqn, turb->nuEffFace(), schemes.laplacian, -1);
         else fvm::laplacian(UEqn, nu, schemes.laplacian, -1);
         for (label c = 0; c < nC; ++c)
         {

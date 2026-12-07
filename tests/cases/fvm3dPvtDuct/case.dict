@@ -1,0 +1,75 @@
+// 5.409 (T14, §11): the same channel, but the fluid is no longer a number -- it
+// is a composition. `cf_pvt` is asked the question a PVT library exists to
+// answer (a TP flash) and the 3D solve runs on the answer.
+//
+// Two anchors ride this case, and neither one is a fitted tolerance:
+//
+//   1. PROVENANCE. `chflow-pvt` was asked the identical state -- methane/propane
+//      0.5/0.5 at T 300 K, p 4 MPa, viscosity lbc -- and reports
+//         rhoL 451.85233223   muL 9.30131100712e-05   beta 0.673898961821
+//      The 3D run must print the same digits. Same composition, same T, same p
+//      therefore same bits: that is the entire content of the README's "unified
+//      PVT" claim, and until now `pvt::` appeared 4 times under src/3d against 24
+//      under src/1d, i.e. the claim held for the 1D half only.
+//
+//   2. USE. The case declares no `nu` (declaring both is refused, and the refusal
+//      is itself a check), so the momentum diffusion can only have come from the
+//      provider. The kinematic solve carries m2/s2, so the Pa reading the engineer
+//      compares with a 1D network is rho * span -- printed by the same line, from
+//      the same density, and the checker re-multiplies the printed numbers rather
+//      than trusting the app to have done the arithmetic.
+//
+// What is deliberately NOT claimed here: this is not a quantitative pressure
+// drop. The flashed liquid has nu = muL/rhoL = 2.06e-07 m2/s, four orders below
+// the twins' 0.01, so over 0.4 s the wall boundary layer is a fraction of a cell
+// and the profile is plug flow. The closed-form viscous anchors live in the
+// constant twin pair; this case establishes where the properties come from and
+// that the run consumes them.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (10 8 2);
+
+    xmin  { name left;   type symmetry;      }
+    xmax  { name right;  type symmetry;      }
+    ymin  { name bottom; type wall;          }
+    ymax  { name top;    type wall;          }
+    zmin  { name front;  type periodic;      }
+    zmax  { name back;   type periodic;      }
+}
+
+properties
+{
+    model       liveFlash;
+    composition { methane 0.5; propane 0.5; }
+    temperature 300.0;
+    pressure    4.0e6;
+    phase       liquid;
+}
+
+patches
+{
+    left  { UType zeroGradient; p 0; pType fixedValue; } // one reference = anchor
+    right { UType zeroGradient; pType zeroGradient;     }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.02;
+    endTime     0.4;
+    correctors  2;
+    continuityTol 1e-8;
+    reportEvery 5;
+    force       (0.1 0 0);
+}

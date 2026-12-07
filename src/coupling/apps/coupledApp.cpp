@@ -8,6 +8,7 @@
 // ( X1 X2 ); ... }` pairs each named pipe with its own `details { X1 { ... }
 // }` block; every edge is solved on the same network pass and reported on its
 // own `coupled solved: edge ...` line.
+#include "LivePhases.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -82,7 +83,8 @@ BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
 {
     const TurbulenceConfig turb = TurbulenceConfig::fromCase(dd);
     const Rheology rheology = readPartnerRheology(caseDict, edgeName);
-    const PhaseConfig phases = readPhases(dd);
+    PhaseConfig phases = readPhases(dd);
+    applyLivePvt(phases, dd);
     const CompressibleConfig compressible = readCompressible(dd);
     scalar probeMin = -std::numeric_limits<scalar>::infinity();
     scalar probeMax = probeMin;

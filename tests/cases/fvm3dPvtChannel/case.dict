@@ -1,0 +1,52 @@
+// 5.409 (T14) twin B -- nu and rho supplied by a properties provider instead of
+// the scalar. `model constant` is the provider that must reproduce the typed
+// number exactly (it is the same fluid, just stated as a service), so every
+// digit of the answer has to match twin A. rho is demanded even though the
+// incompressible solve divides it out, because it is the number the pressure
+// report is scaled by -- see the [Pa] line, which twin A cannot print at all.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (10 8 2);
+
+    xmin  { name left;   type symmetry;      }
+    xmax  { name right;  type symmetry;      }
+    ymin  { name bottom; type wall;          }
+    ymax  { name top;    type wall;          }
+    zmin  { name front;  type periodic;      }
+    zmax  { name back;   type periodic;      }
+}
+
+properties
+{
+    model constant;
+    nu      0.01;
+    rho     1000.0;
+}
+
+patches
+{
+    left  { UType zeroGradient; p 0; pType fixedValue; } // one reference = anchor
+    right { UType zeroGradient; pType zeroGradient;     }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.02;
+    endTime     0.4;
+    correctors  2;
+    continuityTol 1e-8;
+    reportEvery 5;
+    force       (0.1 0 0);
+}

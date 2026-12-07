@@ -1,0 +1,24 @@
+// 5.405 (T5): the raw-key twin of ../transientShutInAlias. valveClose /
+// valveOpen price the same K(t); the run must reproduce the alias run's
+// numbers exactly and print no `event` journal at all.
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    TANK { volume 5; bulkModulus 4.0e7; pressure 5.0e5; liquidFraction 1; }
+    OUT  { fixedPressure 0; }
+}
+
+pipes
+{
+    LINE
+    {
+        from TANK; to OUT;
+        length 100; diameter 0.05;
+        valve 20;
+        valveClose { start 2; end 6; closedK 1.0e12; }
+        valveOpen  { start 10; end 14; }
+    }
+}
+
+time { dt 0.02; endTime 20; reportEvery 1; }

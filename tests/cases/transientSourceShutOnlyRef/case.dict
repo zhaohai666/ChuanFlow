@@ -1,0 +1,29 @@
+// 5.405 (T5): the handwritten table twin of ../transientSourceShutOnlyAlias.
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    TANK { volume 5; bulkModulus 4.0e7; pressure 5.0e5; liquidFraction 0.9; }
+    // a 10% gas cap is what makes a bare shut-in marchable here: with the
+    // node liquid-full and the line at rest, the first step's injection has
+    // nowhere to go but over the volume constraint
+    OUT  { fixedPressure 0; }
+}
+
+pipes
+{
+    LINE { from TANK; to OUT; length 100; diameter 0.05; }
+}
+
+sourceSchedule
+{
+    node TANK;
+    events
+    {
+        e1 { t 0;  rate 0.006; }
+        e2 { t 10; rate 0.006; }
+        e3 { t 12; rate 0; }
+    }
+}
+
+time { dt 0.02; endTime 24; reportEvery 1; }

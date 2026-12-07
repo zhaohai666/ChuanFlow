@@ -1,0 +1,31 @@
+// 5.405 (T5): raw-key twin of ../transientSourceCycleAlias -- openRate with a
+// close (ramp up) and an open (ramp down) window, the same numbers inverted.
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    TANK { volume 5; bulkModulus 4.0e7; pressure 5.0e5; liquidFraction 1; }
+    OUT  { fixedPressure 0; }
+}
+
+pipes
+{
+    LINE { from TANK; to OUT; length 100; diameter 0.05; }
+}
+
+sources
+{
+    WELL
+    {
+        node TANK;
+        rate 0.002;
+        schedule
+        {
+            openRate 0.008;
+            close { start 2; end 5; }
+            open  { start 12; end 14; }
+        }
+    }
+}
+
+time { dt 0.02; endTime 24; reportEvery 1; }

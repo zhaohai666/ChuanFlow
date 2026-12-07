@@ -407,6 +407,17 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         e.end = s.end;
         e.reopenStart = s.reopenStart;
         e.reopenEnd = s.reopenEnd;
+        e.shutInT0 = s.shutInT0;
+        e.shutInT1 = s.shutInT1;
+        e.journal = s.journal;
+        // 5.405 (T5): the bare-shutIn alias arrives as a table; the same
+        // eventsOn flag the top-level sourceSchedule uses picks the evaluator.
+        if (s.useTable)
+        {
+            e.eventsOn = true;
+            e.eventT = s.eventT;
+            e.eventRate = s.eventRate;
+        }
         sourceEntries_.push_back(e);
         // The fraction is constant; the rate is re-summed every step() so the
         // schedule can move it. Pre-fill with the value the schedule holds at
@@ -653,6 +664,7 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         d.kClosed = pc.valveKClosed;
         d.openStart = pc.valveOpenStart;
         d.openEnd = pc.valveOpenEnd;
+        d.journal = pc.valveJournal;
         // The opt-in multi-segment table rides on the dynamic state like the
         // ramps do; declared or not, the step reads exactly one of the two.
         d.valveEventsOn = pc.valveEventsOn;
@@ -2849,6 +2861,71 @@ std::vector<TracerOutReadout> TransientNetwork::tracerOutReadouts() const
 // with Q the committed rate the same frame's `pipe <name> Q` line reports, so
 // a checker re-derives every number from the output alone. A pipe declaring
 // no base valve returns nothing.
+// Increment 5.405 (T5, §11): the shut-in / start-up journal. The primitive is
+// naming, not a second code path, so what it adds on the OUTPUT side is the
+// narrative: which element changed state, at which report clock, and what the
+// committed row actually charged there. Only elements declared through the
+// primitive are read, so an untouched case still prints byte-identical output.
+const std::vector<ShutInRecord>& TransientNetwork::shutInJournal() const
+{
+    auto note = [&](const std::string& key, const char* kind,
+                    const std::string& name, const std::string& phase,
+                    double value)
+    {
+        std::string* last = nullptr;
+        for (std::size_t j = 0; j < shutInStates_.size(); ++j)
+            if (shutInStates_[j].first == key)
+            {
+                last = &shutInStates_[j].second;
+                break;
+            }
+        if (last && *last == phase) return;
+        if (last) *last = phase;
+        else shutInStates_.emplace_back(key, phase);
+        ShutInRecord r;
+        r.kind = kind;
+        r.name = name;
+        r.phase = phase;
+        r.t = t_;
+        r.value = value;
+        shutInJournal_.push_back(r);
+    };
+
+    for (std::size_t k = 0; k < pipes_.size(); ++k)
+    {
+        const PipeDyn& pd = pipes_[k];
+        if (!pd.journal) continue;
+        const double kv = valveKAt(pd.geo.valveK, pd.kClosed, pd.closeStart,
+                                   pd.closeEnd, pd.openStart, pd.openEnd, t_);
+        std::string phase = "open";
+        if (t_ >= pd.closeStart && t_ < pd.closeEnd) phase = "rampClose";
+        else if (t_ >= pd.closeEnd
+                 && (pd.openStart < 0 || t_ < pd.openStart)) phase = "closed";
+        else if (pd.openStart >= 0 && t_ >= pd.openStart && t_ < pd.openEnd)
+            phase = "rampOpen";
+        note("pipe/" + pipeNames_[k], "pipe", pipeNames_[k], phase, kv);
+    }
+
+    for (std::size_t k = 0; k < sourceEntries_.size(); ++k)
+    {
+        const SourceEntry& e = sourceEntries_[k];
+        if (!e.journal) continue;
+        const double q = e.eventsOn
+            ? eventTableAt(e.eventT, e.eventRate, t_)
+            : sourceRateAt(e.rate, e.openRate, e.start, e.end,
+                           e.reopenStart, e.reopenEnd, t_);
+        std::string phase = "on";
+        if (e.start >= 0 && t_ < e.start) phase = "off";
+        else if (e.start >= 0 && t_ < e.end) phase = "rampUp";
+        if (e.reopenStart >= 0 && t_ >= e.reopenStart)
+            phase = (t_ < e.reopenEnd) ? "rampDown" : "off";
+        else if (e.shutInT0 >= 0 && t_ >= e.shutInT0)
+            phase = (t_ < e.shutInT1) ? "rampDown" : "off";
+        note("source/" + e.name, "source", e.name, phase, q);
+    }
+    return shutInJournal_;
+}
+
 std::vector<ValveOutReadout> TransientNetwork::valveOutReadouts() const
 {
     std::vector<ValveOutReadout> out;
@@ -3655,6 +3732,59 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                         " fraction in [0,1]: the share of the pipe drop that"
                         " drives the pig");
         }
+        // ---- Increment 5.405 (T5, §11): the named shut-in / start-up -------
+        // primitives. They write the same fields the raw keys write, so an
+        // alias case marches to an identical solution -- the reason the keys
+        // exist at all is that README claims shut-in / start-up as a scenario,
+        // and until now the only way to say it was valveClose/valveOpen (whose
+        // `closedK` reads like a knob, not an event) or the multi-segment
+        // table. One exception is enforced: a "shut-in" whose closed K is not
+        // tighter than the open K is not a shut-in, it is a knob.
+        if (pd.has("shutIn") || pd.has("startup"))
+        {
+            if (pd.has("valveClose") || pd.has("valveOpen")
+                || pd.has("valveSchedule"))
+                cfFatal("transient: pipe '" + p.name + "' declares both the"
+                        " shutIn/startup primitive and the raw valveClose/"
+                        "valveOpen/valveSchedule keys: one schedule prices"
+                        " the valve");
+            if (pd.has("shutIn"))
+            {
+                const Dictionary& si = pd.getDict("shutIn");
+                const double at = si.getScalar("at");
+                const double ramp = si.getScalarOr("ramp", 0.0);
+                const double kk = si.getScalar("closedK");
+                if (!(at >= 0) || !(ramp >= 0) || !std::isfinite(at)
+                    || !std::isfinite(ramp))
+                    cfFatal("transient: pipe '" + p.name + "' shutIn at/ramp"
+                            " are non-negative seconds (ramp 0 is the"
+                            " instantaneous close)");
+                if (!(kk >= 0) || !std::isfinite(kk))
+                    cfFatal("transient: pipe '" + p.name + "' shutIn closedK"
+                            " must be a finite non-negative loss coefficient");
+                if (!(kk > p.valveK))
+                    cfFatal("transient: pipe '" + p.name + "' shutIn closedK"
+                            " must exceed the open `valve` K: a shut-in that"
+                              " does not tighten the row is a knob, not an"
+                              " event");
+                p.valveCloseStart = at;
+                p.valveCloseEnd = at + ramp;
+                p.valveKClosed = kk;
+            }
+            if (pd.has("startup"))
+            {
+                const Dictionary& su = pd.getDict("startup");
+                const double at = su.getScalar("at");
+                const double ramp = su.getScalarOr("ramp", 0.0);
+                if (!(at >= 0) || !(ramp >= 0) || !std::isfinite(at)
+                    || !std::isfinite(ramp))
+                    cfFatal("transient: pipe '" + p.name + "' startup at/ramp"
+                            " are non-negative seconds");
+                p.valveOpenStart = at;
+                p.valveOpenEnd = at + ramp;
+            }
+            p.valveJournal = true;
+        }
         if (pd.has("valveClose"))
         {
             const Dictionary& vc = pd.getDict("valveClose");
@@ -4123,6 +4253,80 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             s.name = name;
             s.nodeName = sd.getWord("node");
             s.fraction = sd.getScalarOr("fraction", 1.0);
+            // ---- Increment 5.405 (T5, §11): the source-side primitive. -----
+            // The raw schedule is mirror-imaged BY CONSTRUCTION: sourceRateAt
+            // is valveKAt with "open" = 0 (off) and "closed" = openRate (on),
+            // so `schedule.close` is the ramp UP and `schedule.open` the ramp
+            // DOWN. A crew asking for a start-up and a shut-in should not have
+            // to invert the words to get the physics, so the primitives are
+            // spelled out and land on the same fields: startup fills the ramp
+            // pair, and a startup+shutIn pair fills the reopen window -- both
+            // bit-identical to the handwritten schedule. A BARE shutIn has to
+            // stay on until its window, which the ramp cannot express, so it
+            // compiles onto the piecewise-linear table (rate held, then down
+            // to zero), i.e. exactly the sourceSchedule the user could write.
+            const bool hasStartup = sd.has("startup");
+            const bool hasShutIn = sd.has("shutIn");
+            const bool hasAlias = hasStartup || hasShutIn;
+            if (hasAlias && sd.has("schedule"))
+                cfFatal("transient: source '" + name + "' declares both the"
+                        " startup/shutIn primitive and a schedule block: one"
+                        " table prices the source");
+            if (hasStartup)
+            {
+                const Dictionary& su = sd.getDict("startup");
+                const double at = su.getScalar("at");
+                const double ramp = su.getScalarOr("ramp", 0.0);
+                if (!su.has("rate"))
+                    cfFatal("transient: source '" + name + "' startup needs a"
+                            " `rate` to ramp up to");
+                const double target = su.getScalar("rate");
+                if (!(at >= 0) || !(ramp >= 0) || !(target >= 0)
+                    || !std::isfinite(at) || !std::isfinite(ramp)
+                    || !std::isfinite(target))
+                    cfFatal("transient: source '" + name + "' startup at/ramp"
+                            " are non-negative seconds and rate is a"
+                              " non-negative m3/s");
+                s.openRate = target;
+                s.start = at;
+                s.end = at + ramp;
+                s.journal = true;
+            }
+            if (hasShutIn)
+            {
+                const Dictionary& si = sd.getDict("shutIn");
+                const double at = si.getScalar("at");
+                const double ramp = si.getScalarOr("ramp", 0.0);
+                if (!(at > 0) || !(ramp >= 0) || !std::isfinite(at)
+                    || !std::isfinite(ramp))
+                    cfFatal("transient: source '" + name + "' shutIn at is a"
+                            " positive time and ramp a non-negative duration");
+                if (hasStartup)
+                {
+                    if (!(at >= s.end))
+                        cfFatal("transient: source '" + name + "' shutIn must"
+                                " not start before the startup ramp ends");
+                    s.reopenStart = at;
+                    s.reopenEnd = at + ramp;
+                }
+                else
+                {
+                    if (!sd.has("rate"))
+                        cfFatal("transient: source '" + name + "' shutIn holds"
+                                " the declared `rate` until its window, so the"
+                                " rate must be declared");
+                    s.useTable = true;
+                    // `s.rate` is filled by the block below, so the held value
+                    // is read from the dictionary here -- reading s.rate at
+                    // this point would silently build a zero table.
+                    const double held = sd.getScalar("rate");
+                    s.eventT = {0.0, at, at + ramp};
+                    s.eventRate = {held, held, 0.0};
+                }
+                s.shutInT0 = at;
+                s.shutInT1 = at + ramp;
+                s.journal = true;
+            }
             const bool hasRate = sd.has("rate");
             const bool hasSchedule = sd.has("schedule");
             if (hasRate) s.rate = sd.getScalar("rate");
@@ -4156,9 +4360,10 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                                 + "' schedule.open start must be <= end");
                 }
             }
-            if (!hasRate && !hasSchedule)
+            if (!hasRate && !hasSchedule && !hasAlias)
                 cfFatal("transient: source '" + name
-                        + "' needs a `rate` or a `schedule` block");
+                        + "' needs a `rate`, a `schedule` block or the"
+                          " startup/shutIn primitive");
             c.sources.push_back(s);
         }
     }

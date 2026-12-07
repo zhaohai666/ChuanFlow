@@ -1,0 +1,33 @@
+// 5.405 (T5): the source-side primitive for a start-up and a shut-in. The raw
+// schedule is mirror-imaged BY CONSTRUCTION (sourceRateAt is valveKAt with
+// "open" = 0 = off), so `schedule.close` ramps the rate UP and `schedule.open`
+// ramps it back DOWN -- the primitive says what the operator means. The rate is
+// kept small on purpose: a line this narrow at this pressure carries only so
+// much, and an injected rate the row cannot pass packs the node until the
+// liquid exceeds its volume.
+// twin: ../transientSourceCycleRef.
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    TANK { volume 5; bulkModulus 4.0e7; pressure 5.0e5; liquidFraction 1; }
+    OUT  { fixedPressure 0; }
+}
+
+pipes
+{
+    LINE { from TANK; to OUT; length 100; diameter 0.05; }
+}
+
+sources
+{
+    WELL
+    {
+        node TANK;
+        rate 0.002;
+        startup { at 2; ramp 3; rate 0.008; }
+        shutIn  { at 12; ramp 2; }
+    }
+}
+
+time { dt 0.02; endTime 24; reportEvery 1; }

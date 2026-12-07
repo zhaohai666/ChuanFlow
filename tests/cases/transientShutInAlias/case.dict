@@ -1,0 +1,27 @@
+// 5.405 (T5): the shut-in / start-up primitive on a line valve. Same numbers
+// as the raw-key twin in ../transientShutInRef: K 20 while open, ramped to
+// 1.0e12 over [2, 6] s (shutIn), held, ramped back over [10, 14] s (startup).
+// The checker grades the two runs as identical once the alias run's `event`
+// journal lines are removed, so the primitive is proven to be naming, not a
+// second code path, and the journal is proven to be the only new surface.
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    TANK { volume 5; bulkModulus 4.0e7; pressure 5.0e5; liquidFraction 1; }
+    OUT  { fixedPressure 0; }
+}
+
+pipes
+{
+    LINE
+    {
+        from TANK; to OUT;
+        length 100; diameter 0.05;
+        valve 20;
+        shutIn  { at 2; ramp 4; closedK 1.0e12; }
+        startup { at 10; ramp 4; }
+    }
+}
+
+time { dt 0.02; endTime 20; reportEvery 1; }

@@ -1,0 +1,17 @@
+// 5.405 (T5): raw-key twin of ../twoFluidShutInAlias.
+fluid { rhoL 1010; rhoG 85; muL 0.0008; muG 1.4e-5; gasR 470; }
+
+pipe { length 400; diameter 0.12; roughness 3e-5; angleDeg 0; sections 20; }
+
+closure { model wallis; slipVelocity 0.3; gravitySlip yes; }
+
+initial { alpha 0.15; temperature 278; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.25; vsg 2.5;
+             schedule { stop { t 60; vsl 0; vsg 0; } } }
+    outlet { type fixedPressure; p 8.0e6; }
+}
+
+time { dt 0.25; endTime 120; reportEvery 40; }

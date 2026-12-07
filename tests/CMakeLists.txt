@@ -4347,3 +4347,18 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/wasp10bar.tsv)
 set_tests_properties(verify.benchmarkWasp PROPERTIES TIMEOUT 240)
+
+# 5.405 (T5, §11): the named shut-in / start-up primitives on the transient
+# engine (line valve and source) and on the two-phase imposed inlet. The
+# primitive writes the same schedule fields the raw keys write, so four alias/twin
+# pairs must report identical numbers with the alias run's `event` journal as the
+# only difference; the journal's phase order, the choked/reopened line, the drained
+# inventory, twelve malformed declarations and the silence of an untouched case are
+# all graded.
+add_test(
+    NAME verify.shutInPrimitives
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_shutin_primitives.py
+        $<TARGET_FILE:chflow-1d-transient>
+        $<TARGET_FILE:chflow-1d-twofluid>)
+set_tests_properties(verify.shutInPrimitives PROPERTIES TIMEOUT 300)

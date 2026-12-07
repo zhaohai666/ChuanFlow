@@ -110,6 +110,12 @@ struct TransientPipeConfig
     bool valveEventsOn = false;
     std::vector<double> valveEventT; // s, ascending, duplicates = steps
     std::vector<double> valveEventK; // loss coefficients, each >= 0
+    // 5.405 (T5, §11): set when the case spelled the valve motion through the
+    // named `shutIn` / `startup` primitive. The primitive fills EXACTLY the
+    // fields valveClose/valveOpen fill, so an alias run is identical to its
+    // handwritten twin; this flag only opts the element into the event
+    // journal, so a case that never asked for one prints no new lines.
+    bool valveJournal = false;
 
     // 5.190 (E6b): the pig as a KINEMATIC POINT on this pipe's arc. The
     // network transient row carries no per-cell holdup field, so the reduced
@@ -298,6 +304,22 @@ struct TracerOutReadout
 /// recorded boundary, not a fake. The SSSV and the choke print their own
 /// K lines, and a controller's opening rides the `ctrl` line; valveOut
 /// reports only the pipe's own base valve schedule.
+/// Increment 5.405 (T5, §11): one shut-in / start-up state transition, read
+/// at a report clock. `value` is what the committed row actually used: the
+/// effective loss coefficient K for a pipe valve, the m3/s rate for a source.
+/// The phases are the primitive's own words -- a pipe runs
+/// open -> rampClose -> closed -> rampOpen -> open, a source
+/// off -> rampUp -> on -> rampDown -> off -- so the log states the shut-in
+/// narrative instead of leaving the user to diff the series.
+struct ShutInRecord
+{
+    std::string kind;   // "pipe" | "source"
+    std::string name;
+    std::string phase;
+    double t = 0;       // s, the report clock the transition was read at
+    double value = 0;   // K (pipe) or m3/s (source) at that clock
+};
+
 struct ValveOutReadout
 {
     std::string pipeName;
@@ -523,6 +545,18 @@ struct TransientSource
     double openRate = 0;
     double start = -1, end = -1;
     double reopenStart = -1, reopenEnd = -1;
+    // Increment 5.405 (T5, §11): the named shut-in / start-up primitive.
+    // `startup` maps onto the ramp fields above (bit-identical to writing
+    // schedule{ openRate; close{...} } by hand). A BARE `shutIn` has to hold
+    // the declared rate until its window opens, which the single-cycle ramp
+    // cannot say (it is off before `start`), so it compiles onto the same
+    // piecewise-linear table the top-level sourceSchedule block reads.
+    // `shutInT0/T1` are the declared window, for the journal; `journal` is the
+    // opt-in, inert on every case that does not use the primitive.
+    bool useTable = false;
+    bool journal = false;
+    std::vector<double> eventT, eventRate;
+    double shutInT0 = -1, shutInT1 = -1;
 };
 
 // ---- E7a (§5.177): opt-in transient wellbore equipment ---------------------
@@ -980,6 +1014,13 @@ public:
     /// ValveOutReadout). Empty when the case declares no valve, so an
     /// undeclared run reports nothing new.
     std::vector<ValveOutReadout> valveOutReadouts() const;
+
+    /// Increment 5.405 (T5, §11): the shut-in / start-up event journal. Reads
+    /// every element the primitive declared at the current clock, appends one
+    /// record per state CHANGE and returns the whole journal, so the app prints
+    /// with a cursor the way the pig ARRIVE journal does. Cases that declare no
+    /// primitive leave the vector empty and print nothing.
+    const std::vector<ShutInRecord>& shutInJournal() const;
     /// Increment 5c-6 (leakout): the OLGA Leak group's output surface, one
     /// entry per pipe carrying a leak declaration (see LeakOutReadout).
     /// Empty when the case declares no leak, so an undeclared run reports
@@ -1136,6 +1177,9 @@ private:
         // [closeStart, closeEnd] and back over [openStart, openEnd];
         // negative start times disable the ramps
         double closeStart = -1, closeEnd = -1, kClosed = 0;
+        // 5.405 (T5): the shut-in / start-up primitive opted this row into the
+        // event journal. Inert otherwise, so untouched cases print nothing new.
+        bool journal = false;
         double openStart = -1, openEnd = -1;
         // The opt-in multi-segment table: non-empty means K(t) is read here
         // and the linear-ramp fields above are inert (refused at load time).
@@ -1354,6 +1398,10 @@ private:
         // a table and by a sources{} entry is refused at load time).
         bool eventsOn = false;
         std::vector<double> eventT, eventRate;
+        // 5.405 (T5): the primitive's declared window and its journal opt-in.
+        // Inert (and never read) unless the case spelled `shutIn`/`startup`.
+        double shutInT0 = -1, shutInT1 = -1;
+        bool journal = false;
     };
     std::vector<SourceEntry> sourceEntries_;
     // 5.185: the declared reservoir inflows, in declaration order.
@@ -1369,6 +1417,13 @@ private:
     std::vector<TransientPigState> pigs_;
     std::vector<std::size_t> pigPipe_;   // pipe index per pig
     std::vector<TransientPigEvent> pigEvents_;
+    // 5.405 (T5): the shut-in journal and the last phase seen per element
+    // (key -> phase). Both empty on every case that declares no primitive.
+    // mutable because the journal is written as it is READ: the state an
+    // element is in is a function of the report clock, and the app emits at the
+    // report cadence through a const network reference (5.405).
+    mutable std::vector<ShutInRecord> shutInJournal_;
+    mutable std::vector<std::pair<std::string, std::string>> shutInStates_;
     std::vector<double> p_;  // current node pressures (all nodes)
     std::vector<double> q_;  // current pipe flows
     // 5.303: the per-node rates the adaptive march budgets against,

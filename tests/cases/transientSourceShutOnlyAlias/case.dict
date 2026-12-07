@@ -1,0 +1,28 @@
+// 5.405 (T5): a BARE shut-in. The single-cycle ramp cannot express it (a
+// scheduled source is OFF before its start), so the alias compiles onto the
+// piecewise-linear table: hold `rate`, ramp to zero over the window, stay off.
+// twin: ../transientSourceShutOnlyRef spells the same table as a
+// sourceSchedule, which is why the block key here is the node name (a table
+// entry is reported under its node, having no key of its own).
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    TANK { volume 5; bulkModulus 4.0e7; pressure 5.0e5; liquidFraction 0.9; }
+    // a 10% gas cap is what makes a bare shut-in marchable here: with the
+    // node liquid-full and the line at rest, the first step's injection has
+    // nowhere to go but over the volume constraint
+    OUT  { fixedPressure 0; }
+}
+
+pipes
+{
+    LINE { from TANK; to OUT; length 100; diameter 0.05; }
+}
+
+sources
+{
+    TANK { node TANK; rate 0.006; shutIn { at 10; ramp 2; } }
+}
+
+time { dt 0.02; endTime 24; reportEvery 1; }

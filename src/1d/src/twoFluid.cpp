@@ -4011,6 +4011,70 @@ TwoFluidBoundary loadTwoFluidBoundary(const Dictionary& d)
                 cfFatal("twoFluid: schedule points need distinct times");
         }
     }
+    // Increment 5.405 (T5, §11): the named shut-in / start-up primitives on an
+    // imposed inlet. The rate schedule here is piecewise CONSTANT (a point
+    // takes over and holds, the scalar rates govern before the first point), so
+    // a ramped close is the DECLARED staircase of `steps` points -- never an
+    // interpolator sneaking a shape in. With no ramp the primitive is exactly
+    // the `schedule { stop { t; vsl 0; vsg 0; } }` point the case would have
+    // written by hand, which is the anchor the checker grades.
+    if (d.has("shutIn") || d.has("startup"))
+    {
+        if (d.has("schedule"))
+            cfFatal("twoFluid: boundary declares both the shutIn/startup"
+                    " primitive and a schedule block: one table prices the"
+                    " inlet");
+        if (b.type != TwoFluidBoundary::Type::phaseRates)
+            cfFatal("twoFluid: shutIn/startup price an imposed inlet rate: the"
+                    " boundary type must be phaseRates");
+        if (d.has("startup"))
+        {
+            const Dictionary& su = d.getDict("startup");
+            const double at = su.getScalar("at");
+            if (!(at > 0))
+                cfFatal("twoFluid: startup needs at > 0 (the scalar rates"
+                        " govern at t = 0)");
+            TwoFluidSchedulePoint pt;
+            pt.t = at;
+            pt.vsl = su.getScalarOr("vsl", b.vsl);
+            pt.vsg = su.getScalarOr("vsg", b.vsg);
+            b.schedule.push_back(pt);
+        }
+        if (d.has("shutIn"))
+        {
+            const Dictionary& si = d.getDict("shutIn");
+            const double at = si.getScalar("at");
+            const double ramp = si.getScalarOr("ramp", 0.0);
+            if (!(at > 0) || !(ramp >= 0) || !std::isfinite(ramp))
+                cfFatal("twoFluid: shutIn at is a positive time and ramp a"
+                        " non-negative duration");
+            const double steps = si.getScalarOr("steps", ramp > 0 ? 10.0 : 1.0);
+            const int n = static_cast<int>(steps + 0.5);
+            if (!(n >= 1) || std::abs(steps - static_cast<double>(n)) > 1e-9)
+                cfFatal("twoFluid: shutIn steps must be a whole number >= 1");
+            const double vsl0 = b.vsl, vsg0 = b.vsg;
+            for (int j = 1; j <= n; ++j)
+            {
+                const double f = static_cast<double>(j) / static_cast<double>(n);
+                TwoFluidSchedulePoint pt;
+                pt.t = at + ramp * f;
+                pt.vsl = vsl0 * (1.0 - f);
+                pt.vsg = vsg0 * (1.0 - f);
+                b.schedule.push_back(pt);
+            }
+        }
+        std::sort(b.schedule.begin(), b.schedule.end(),
+                  [](const TwoFluidSchedulePoint& x,
+                     const TwoFluidSchedulePoint& y) { return x.t < y.t; });
+        for (std::size_t k = 0; k < b.schedule.size(); ++k)
+        {
+            if (!(b.schedule[k].t > 0))
+                cfFatal("twoFluid: schedule points need t > 0 (the scalar"
+                        " rates govern at t = 0)");
+            if (k && !(b.schedule[k - 1].t < b.schedule[k].t))
+                cfFatal("twoFluid: schedule points need distinct times");
+        }
+    }
     b.pressure = d.getScalarOr("p", 0.0);
     b.alpha = d.getScalarOr("alpha", 0.0);
     b.waterFraction = d.getScalarOr("waterFraction", 0.0);

@@ -158,6 +158,7 @@ int main(int argc, char** argv)
         // 5.190: the ARRIVE journal cursor, so an event prints once (the app's
         // own bookkeeping; the kernel journals each arrival exactly once).
         std::size_t pigEvPrinted = 0;
+        std::size_t shutInPrinted = 0; // 5.405 (T5): the shut-in journal cursor
         auto emit = [&](const TransientNetwork& s)
         {
             log::info("t ", num(s.time()));
@@ -361,6 +362,19 @@ int main(int argc, char** argv)
                           " tlaunched ", num(r.tsinceLaunch), " status ",
                           r.pigsta, " mass ", num(r.pigm), " dp ",
                           num(r.dppig), " dyn ", r.dynamic ? 1 : 0);
+            }
+            // Increment 5.405 (T5): the shut-in / start-up journal, printed
+            // once per state transition (the kernel appends exactly once) on
+            // its own `event` lines, so every pre-existing line stays
+            // byte-identical. A case declaring no primitive prints none.
+            {
+                const std::vector<ShutInRecord>& ev = s.shutInJournal();
+                for (; shutInPrinted < ev.size(); ++shutInPrinted)
+                {
+                    const ShutInRecord& r = ev[shutInPrinted];
+                    log::info("event ", r.kind, " ", r.name, " ", r.phase,
+                              " t ", num(r.t), " value ", num(r.value));
+                }
             }
             // Increment 5c-5 (valveout): the OLGA Valve group's output
             // surface -- GVALVE/VALVDP/UVALVE/PVALVE/ARCH plus the effective

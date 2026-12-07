@@ -266,6 +266,22 @@ int main(int argc, char** argv)
         {
             log::info("t ", num(s.time()), " vm ", num(s.mixtureVelocity()),
                       " dp ", num(s.pressureDrop()));
+            // 5.410 (T3): prove the separated-layer closure is driving the
+            // solve, not just being parsed - printed only when a section
+            // carries a live layer solution this step
+            // 5.411 (T4): the plug lifecycle ledger - the widest occlusion, the
+            // line mean, the largest shear the plugs felt, and the conserved
+            // hydrate inventory (plug + slurry) the checker pins
+            if (s.plugOn())
+                log::info("plug max ", num(s.plugMax()), " mean ",
+                          num(s.plugVolume()), " tau ",
+                          num(s.plugMaxShear()), " budget ",
+                          num(s.plugBudget()), " failing ",
+                          s.plugFailingCount());
+            if (s.stratLiveCells() > 0)
+                log::info("stratified sections ", s.stratLiveCells(), " of ",
+                          s.sections(), " us ", num(s.stratMaxSlip()),
+                          " dpdz ", num(s.stratMeanGrad()));
             // 5.77: the latch the step that produced this sample started
             // with -- 1 means this velocity is the row's own u = 0, not a
             // value the moving-wall law was solved for. At t = 0 no step

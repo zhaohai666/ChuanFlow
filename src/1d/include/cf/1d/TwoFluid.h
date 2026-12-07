@@ -277,6 +277,42 @@ struct TwoFluidClosure
     double interfacialDrag = 0;// dynamic/full: kg/m4, drag law
                                // sigma = C s |s| per unit volume;
                                // required > 0 for models 2 and 3
+    // 5.410 (T3): separated-layer (stratified) closure for near-horizontal
+    // sections. Opt-in; off leaves every standing case bit-for-bit. With it on,
+    // the circular-segment geometry (area / wetted perimeter / interface chord
+    // from the liquid area fraction) plus per-layer Churchill friction and a
+    // shared pressure gradient are solved LOCALLY for the pair (uL, uG) under
+    // the mixture constraint alpha uL + (1 - alpha) uG = vM. The solved slip
+    // feeds the drift-flux transport (so the holdup rises above the no-slip
+    // value lambdaL) and the solved gradient feeds cellFriction (so the wall
+    // loss is priced per layer instead of on the mixture kinetic energy).
+    bool stratified = false;
+    double stratAngleDeg = 15.0;        // |inclination| tolerance for the
+                                        // layer solution; beyond it the
+                                        // section keeps the existing path
+    double stratInterfaceFactor = 1.0;  // interface-roughness friction
+                                        // amplification on the gas-side
+                                        // interfacial shear (1 = smooth
+                                        // interface, Andritsos-type knob)
+    // 5.410 (T3): Andritsos-type WAVE amplification of the interfacial
+    // friction. The smooth-interface factor above is the value AT the onset;
+    // beyond it the interface is a rough, form-dragged surface whose amplitude
+    // grows with the gas shear, priced on the same dimensionless group the
+    // classical stability criterion uses,
+    //     F^2 = rhoG uG^2 / ((rhoL - rhoG) g D),
+    //     f_i *= 1 + waveCoupling * max(0, F^2 - waveOnset).
+    // Both keys default to the smooth interface (0 / 0), so a case that
+    // declares neither is token-for-token the constant-factor closure. The
+    // published amplitude curve itself is NOT reproduced (its tabulated
+    // constants are not verifiable under the rule this benchmark ledger
+    // follows), so the coupling is a declared coefficient and the checker
+    // pins the direction of its effect, not a literature value.
+    double stratWaveCoupling = 0.0;
+    double stratWaveOnset = 0.0;
+    double stratFLimit = 0.0;           // KH-style stability cut on
+                                        // F^2 = rhoG uG^2 / ((rhoL - rhoG) g D);
+                                        // 0 = no cut (regime left to the
+                                        // existence of the layer solution)
     bool gravitySlip = false;  // shut-in-safe algebraic variant (opt-in):
                                // project the wallis/zuber drift by the local
                                // inclination (us * sinT, zero on horizontal)
@@ -1069,11 +1105,50 @@ struct TwoFluidRiskReadout
 ///   }
 /// Undeclared, nothing runs: the passive twin is byte-identical to the 5.186
 /// non-blocking arm.
+// 5.411 (T4): plug-level blockage mechanics, the missing step between the 5.227
+// wall layer (blockage{}, which narrows the bore and latches vM to zero at the
+// packing limit) and a real hydrate plug. A plug occludes the WHOLE bore cross
+// section, so it is an area fraction of the section volume rather than a
+// thickness: it takes its volume out of the transported hydrate slurry
+// (alpha * hydrate) and gives it back when it fails, which makes the hydrate
+// budget of every section exactly conserved.
+//
+// Lifecycle. Below the critical wall shear the consifying hydrate grows the
+// plug at cohesionGrowth per unit slurry fraction (with a (1 - phi) saturation
+// and a maxFraction cap so the bore never closes); above it the same mass peels
+// back off at shearBreak per unit excess shear. The shear that decides this is
+// evaluated on the NARROWED bore and the area-corrected velocity
+// (A_eff = A (1 - phi), so v_eff = vM / (1 - phi)), which closes the loop:
+// plug grows -> throat narrows -> shear rises -> plug fails -> throat opens ->
+// shear drops -> plug grows again. That is the four-stage sequence (block,
+// pressure build-up, shear breakthrough, re-flow) rather than a latch.
+struct TwoFluidPlug
+{
+    double criticalShear = 0;   // Pa, the wall shear the plug can hold
+    double cohesionGrowth = 0;  // 1/s, consolidation rate per unit slurry
+    double shearBreak = 0;      // 1/s, failure rate per unit excess shear
+    double maxFraction = 0.95;  // area occlusion cap (0 < cap < 1)
+    // 5.411: hysteresis, measured in the plug's own depth. The plug bursts at
+    // the static threshold criticalShear and then keeps eroding until it has
+    // been worn down to releaseFraction of the occlusion it had at the burst.
+    // A shear-based band was tried first and is wrong in general: the throat
+    // shear at an open bore (here 5.2 Pa) can already sit above any fraction of
+    // criticalShear that still means something, and then the latch never lets go
+    // - the plug is erased once and never reforms. Depth is the state variable
+    // the latch actually acts on, so the band is meaningful at any rate point.
+    // Without a band at all the growth term vanishes exactly at the threshold,
+    // the plug parks at the marginal size, and the four-stage sequence dies at
+    // stage three: blockage and pressure rise, no burst, no re-flow.
+    double releaseFraction = 0.5;
+    bool on = false;            // declared at all
+};
+
 struct TwoFluidBlockage
 {
     double packingFraction = 0.6; // bridging limit on the local fraction
     double depositionRate = 0;    // m/s, layer growth per unit hydrate drive
     double erosionRate = 0;       // 1/s, layer removal per unit thickness
+    TwoFluidPlug plug;            // 5.411 (T4): plug{} inside blockage{}
 };
 
 /// 5.228 (F-class): erosion / corrosion HYDRAULIC feedback - the opt-in
@@ -2245,11 +2320,50 @@ private:
     // the local inclination when closure gravitySlip is on
     double driftOf(int cell) const
     {
+        // 5.410 (T3): a live layer section drifts by its OWN solved slip,
+        // which is a property of the local holdup; the declared wallis us /
+        // zuber vD constants (and their gravitySlip projection) stay the
+        // fallback everywhere else, so an unflagged case is token-for-token
+        // the historical drift.
+        if (stratActive_ && cell >= 0 && cell < n_ && stratLive_[cell])
+            return stratSlip_[cell];
         const double base = cfg_.closure.model == 0
                                 ? cfg_.closure.slipVelocity
                                 : cfg_.closure.driftVelocity;
         return cfg_.closure.gravitySlip ? base * sinT_[cell] : base;
     }
+    bool stratLiveAt(int cell) const
+    {
+        return stratActive_ && cell >= 0 && cell < n_ && stratLive_[cell];
+    }
+    // 5.410 (T3): solve the layer momentum pair for one section; false when no
+    // stratified solution exists and the caller must keep the existing closure
+    bool stratifiedSolve(int cell, double vM, double& us,
+                           double& grad) const;
+    // bore / roughness ownership the layer shares with cellFriction
+    double stratBore(int cell) const;
+    double stratRelRough(int cell) const;
+    void refreshStratified();
+    void hydratePlugStep(double dt);   // 5.411 (T4)
+public:
+    // 5.410 (T3): how many sections carry a live layer solution this
+    // step (0 when the closure is off or nowhere stratified)
+    int stratLiveCells() const { return stratLiveCells_; }
+    // 5.411 (T4): plug report fields. plugBudget is the section-mean of
+    // plug + alpha * hydrate, i.e. the conserved hydrate inventory the plug
+    // shuttles between its two forms.
+    bool plugOn() const { return cfg_.blockage.plug.on; }
+    double plugMax() const;
+    double plugVolume() const;   // mean area fraction over the line
+    double plugMaxShear() const; // Pa, the largest wall shear the plug saw
+    int plugFailingCount() const; // sections in the failure branch right now
+    double plugBudget() const;   // mean (plug + alpha * hydrate)
+    // the widest solved slip and the mean layer gradient of the last refresh,
+    // reported so a run can prove the closure is actually driving the solve
+    // rather than merely being parsed (5.410 / T3 checker group F)
+    double stratMaxSlip() const { return stratMaxSlip_; }
+    double stratMeanGrad() const { return stratMeanGrad_; }
+private:
     // closures with a transported slip state share the face-local flux
     // machinery (models 2 and 3 differ only in the slip ODE)
     bool slipClosure() const
@@ -2315,6 +2429,13 @@ private:
                                   // allocated only when sixEquation on
     std::vector<double> uL_;      // 5.229: cell liquid phase velocity (m/s)
     std::vector<double> slip_;    // dynamic closure: vG - vL per section
+    // 5.410 (T3): per-section stratified layer solution, refreshed at the top
+    // of every transport step from the current holdup field
+    std::vector<double> stratSlip_, stratGrad_;
+    std::vector<char> stratLive_;
+    bool stratActive_ = false;   // config on and the geometry usable at all
+    int stratLiveCells_ = 0;
+    double stratMaxSlip_ = 0, stratMeanGrad_ = 0;
     std::vector<double> waterSlip_; // 5.402: vW - vO per section (waterPhase)
     std::vector<double> sDotOld_; // last step's ds/dt, the lagged slip
                                   // inertia the mixture momentum feels
@@ -2340,6 +2461,11 @@ private:
     std::vector<double> dEff_;     // 5.98: effective wall-shear diameter;
                                    // D when feedback is off, D sqrt(1-w) when
                                    // on (area()/transport still use D)
+    std::vector<double> plug_;   // 5.411 (T4): bore area fraction occluded by
+                                 // a consolidated hydrate plug (0..maxFraction)
+    std::vector<double> plugShear_; // the wall shear the plug felt last step
+    std::vector<char> plugFailing_; // 5.411: per-section failure latch
+    std::vector<double> plugFailDepth_; // 5.411: occlusion when it burst
     std::vector<double> blockage_; // 5.227: hydrate deposition layer
                                    // thickness per section, m (blockage on);
                                    // d_eff loses 2 * blockage_

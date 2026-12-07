@@ -4346,7 +4346,7 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_benchmark_wasp.py
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/wasp10bar.tsv)
-set_tests_properties(verify.benchmarkWasp PROPERTIES TIMEOUT 240)
+set_tests_properties(verify.benchmarkWasp PROPERTIES TIMEOUT 900)
 
 # 5.405 (T5, §11): the named shut-in / start-up primitives on the transient
 # engine (line valve and source) and on the two-phase imposed inlet. The
@@ -4406,3 +4406,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPorousDarcy/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/meshes/prismChannel_22.msh)
 set_tests_properties(verify.porousCellZone PROPERTIES TIMEOUT 420)
+
+# 5.411 (T4, §11): plug-level hydrate blockage mechanics - the four-stage
+# sequence blockage / pressure build-up / shear failure / re-flow that the
+# 5.227 binary latch cannot express. The plug is an area occlusion that narrows
+# the bore (d_eff = D sqrt(1-phi)), borrows its volume from the slurry term in
+# one subtraction (so plug + alpha*hydrate is invariant), feels a one-step-lagged
+# throat shear, and fails with a depth band so it re-solidifies instead of
+# parking at the marginal size. Graded on: zero intrusion when the block is
+# absent or barely grows, bitwise budget invariance with sealed ends (no
+# advection), the four stages plus >=3 cycles in one trace, maxFraction as both a
+# geometric cap and a drag lever, releaseFraction as a quantitative switch, and
+# ten malformed declarations.
+add_test(
+    NAME verify.hydratePlug
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_hydrate_plug.py
+        $<TARGET_FILE:chflow-1d-twofluid>)
+set_tests_properties(verify.hydratePlug PROPERTIES TIMEOUT 900)

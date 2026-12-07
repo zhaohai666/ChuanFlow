@@ -114,7 +114,7 @@ P_ABS, T_K = P["p_abs"], P["T"]
 
 
 # ---------------------------------------------------------------- 内核求解
-def case_text(ug, ul, closure, alpha0):
+def case_text(ug, ul, closure, alpha0, end=None):
     return (
         "fluid { rhoL %.6g; rhoG %.6g; muL %.6g; muG %.6g; }\n"
         "pipes { line { length %.6g; diameter %.6g; roughness %.6g;"
@@ -126,14 +126,21 @@ def case_text(ug, ul, closure, alpha0):
         "time { dt %.6g; endTime %.6g; reportEvery %d; }\n"
         % (RHO_L, RHO_G, MU_L, MU_G, MODEL_L, D, ROUGH, MODEL_N,
            closure, alpha0, T_K, ul, ug, P_ABS,
-           MODEL_DT, MODEL_END, int(MODEL_END / MODEL_DT)))
+           MODEL_DT, end or MODEL_END,
+           int((end or MODEL_END) / MODEL_DT)))
 
 
-def solve(ug, ul, closure="model wallis;", alpha0=0.5):
+# 5.410 (T3): solve() also remembers the last "stratified sections" log line
+# per closure text, so group F can prove the layer closure drove the solve
+# instead of merely being parsed. A closure without the key never prints it.
+LAST_STRAT = {}
+
+
+def solve(ug, ul, closure="model wallis;", alpha0=0.5, end=None):
     """跑内核，返回 (dp/dz, 持液率均值, 持液率沿程极差, 末轮 vsl, 末轮 vsg, err)。"""
     fd, path = tempfile.mkstemp(suffix=".dict")
     try:
-        os.write(fd, case_text(ug, ul, closure, alpha0).encode())
+        os.write(fd, case_text(ug, ul, closure, alpha0, end).encode())
         os.close(fd)
         out = subprocess.run([EXE, path], capture_output=True, text=True)
     finally:
@@ -143,6 +150,8 @@ def solve(ug, ul, closure="model wallis;", alpha0=0.5):
         tail = (out.stdout + out.stderr).strip().splitlines()
         return None, None, None, None, None, (tail[-1] if tail else "no output")
     lines = out.stdout.splitlines()
+    strat = [l for l in lines if "stratified sections" in l]
+    LAST_STRAT[closure] = strat[-1] if strat else ""
     dp = [float(m.group(1)) for m in
           (re.search(r"vm [\d.eE+-]+ dp (-?[\d.eE+-]+)", l) for l in lines)
           if m]
@@ -309,6 +318,171 @@ weak = solve(RUNS[0]["ug"], RUNS[0]["ul"],
 check("E3 界面阻力降 10 倍后持液率仍达不到实测（差距不是调参能关掉的）",
       weak[5] is None and weak[1] < RUNS[0]["hl"],
       "" if weak[5] else f"alpha={weak[1]:.5f} < 实测 {RUNS[0]['hl']:.3f}")
+
+
+# 5.410 (T3) 分层闭包在册回归值（本机 chflow-1d-twofluid，closure stratified
+# { interfaceFactor 1; waveCoupling 25; waveOnset 0.05; }，2026-12-07 取得）
+REG_STRAT_DP = {"4.14a": 18.0902401521, "4.14b": 24.0058431352,
+                "4.14c": 51.9917671219, "4.14d": 64.7541985554,
+                "4.14e": 166.851793843}
+REG_STRAT_HL = {"4.14a": 0.3457703539755, "4.14b": 0.278321805877,
+                "4.14c": 0.173862433782, "4.14d": 0.160793947645,
+                "4.14e": 0.07508497336033}
+
+# ---------------------------------------------------------------- F 分层闭包
+print("\n=== F closure stratified：分离层动量解（G-⑤-1 的收敛证明）===")
+# 一个标定系数贯穿 5 个工况：光滑界面系数 1（= 不动），波动放大 25 作用在
+# F^2 = rhoG uG^2 / ((rhoL - rhoG) g D) 超出 0.05 的部分上。F^2 在本批数据上
+# 从 4.14a 的 0.12 涨到 4.14e 的 0.66，所以放大只在粗界面端生效——这正是
+# Andritsos 型机制要的形式（低气量光滑界面端不吃波阻）。
+STRAT = "model wallis;\n    stratified { interfaceFactor 1;" + \
+        " waveCoupling 25; waveOnset 0.05; }"
+res_f = {}
+for r in RUNS:
+    g, h, spread, vsl, vsg, err = solve(r["ug"], r["ul"], closure=STRAT)
+    if err:
+        check("F0 %s 分层闭包未 fatal" % r["label"], False, err)
+        continue
+    res_f[r["label"]] = (g, h, spread, vsl, vsg)
+check("F0 5 个工况在分层闭包下全部出解", len(res_f) == 5, f"成功 {len(res_f)}/5")
+_st = LAST_STRAT.get(STRAT, "")
+_m = re.search(r"sections (\d+) of (\d+) us ([\d.eE+-]+)", _st)
+check("F1 分层解确实接管了求解（每段都出层解、滑移为正、梯度为正）",
+      bool(_m) and int(_m.group(1)) == int(_m.group(2)) == MODEL_N
+      and float(_m.group(3)) > 0.0
+      and float(re.search(r" dpdz ([\d.eE+-]+)", _st).group(1)) > 0.0,
+      _st or "<无 stratified 日志>")
+errf_dp = {k: 100 * (res_f[k][0] / r["dp"] - 1)
+           for r in RUNS for k in [r["label"]] if k in res_f}
+errf_hl = {k: 100 * (res_f[k][1] / r["hl"] - 1)
+           for r in RUNS for k in [r["label"]] if k in res_f}
+print(f"{'run':7s} {'dp实测':>8s} {'dp分层':>10s} {'err%':>7s} "
+      f"{'HL实测':>7s} {'HL分层':>10s} {'err%':>7s}")
+for r in RUNS:
+    if r["label"] not in res_f:
+        continue
+    v = res_f[r["label"]]
+    print(f"{r['label']:7s} {r['dp']:8.1f} {v[0]:12.7g} "
+          f"{errf_dp[r['label']]:+7.1f} {r['hl']:7.3f} {v[1]:10.6f} "
+          f"{errf_hl[r['label']]:+7.1f}")
+check("F2 持液率**全线**进入文献带宽 ±%.1f%%（默认闭包为全线超出，见 D8）"
+      % LIT_BAND_HL,
+      all(abs(e) <= LIT_BAND_HL for e in errf_hl.values()),
+      " ".join(f"{k}:{e:+.1f}%" for k, e in errf_hl.items()))
+check("F3 至少 4/5 工况的梯度进入文献带宽 ±%.1f%%，且 4.14a 相对默认闭包"
+      "单调改善（G-⑤-1 的梯度分量收敛但不宣称闭合）" % LIT_BAND_DP,
+      sum(abs(e) <= LIT_BAND_DP for e in errf_dp.values()) >= 4
+      and abs(errf_dp["4.14a"]) < abs(errs_dp["4.14a"]),
+      " ".join(f"{k}:{e:+.1f}%" for k, e in errf_dp.items()))
+check("F4 分层端 4.14a–4.14e 的梯度台账与在册值逐位不变",
+      all(near(res_f[k][0], REG_STRAT_DP.get(k, -1.0), 1e-9) for k in res_f),
+      " ".join(f"{k}:{res_f[k][0]:.13g}" for k in REG_STRAT_DP if k in res_f))
+check("F5 分层端持液率台账与在册值逐位不变",
+      all(near(res_f[k][1], REG_STRAT_HL.get(k, -1.0), 1e-9) for k in res_f),
+      " ".join(f"{k}:{res_f[k][1]:.13g}" for k in REG_STRAT_HL if k in res_f))
+# 1e-7, not 0: the D-group ledger above is recorded at 9 significant digits,
+# so that is the floor of any comparison against it. Five orders below the 1%
+# drift band of D6/D7 is still a statement that the new branch was never walked.
+check("F6 默认路径未被扰动：分层键缺席时 D 组 5 个读数与在册台账一致"
+      "（相对差 < 1e-7，即在册位数的舍入量，新增分支一次都没被走到）",
+      all(near(res[k][0], REG_DP[k], 1e-7) and near(res[k][1], REG_HL[k], 1e-7)
+          for k in REG_DP if k in res),
+      " ".join(f"{k}:{res[k][0]:.9f}" for k in REG_DP if k in res))
+check("F7 分层滑移使液相确实慢于混合速度（alpha > lambdaL 全线成立）",
+      all(res_f[r["label"]][1] > lams[i]
+          for i, r in enumerate(RUNS) if r["label"] in res_f))
+# 波动放向性：关掉放大（coupling 0）应把粗界面端的持液率顶回去、梯度压下来
+low = "model wallis;\n    stratified { interfaceFactor 1;" + \
+      " waveCoupling 0; waveOnset 0.05; }"
+r_low = solve(RUNS[-1]["ug"], RUNS[-1]["ul"], closure=low, end=20.0)
+# same comparison on the SHORT horizon, so the two sides differ only by the
+# declared coupling (the 60 s ledger below is the pinned one, F4/F5)
+res_f_short = {r["label"]: solve(r["ug"], r["ul"], closure=STRAT, end=20.0)
+               for r in (RUNS[0], RUNS[-1])}
+check("F8 波阻放大方向正确：coupling 0 -> 25 使粗界面端持液率下降、梯度上升"
+      "（机制不是随手调参）",
+      r_low[5] is None and r_low[1] > res_f_short["4.14e"][1]
+      and r_low[0] < res_f_short["4.14e"][0],
+      "" if r_low[5] else f"coupling0: HL {r_low[1]:.6f} dp {r_low[0]:.4f}")
+# 立管不该吃分层解：倾角容差之外逐位退回默认闭包
+steep = "model wallis;\n    stratified { interfaceFactor 1;" + \
+        " angleToleranceDeg 5.0; }"
+
+
+def solve_angle(ug, ul, closure, angle, end=20.0):
+    txt = case_text(ug, ul, closure, 0.5, end).replace("angleDeg 0;",
+                                                      f"angleDeg {angle};")
+    fd, path = tempfile.mkstemp(suffix=".dict")
+    try:
+        os.write(fd, txt.encode())
+        os.close(fd)
+        out = subprocess.run([EXE, path], capture_output=True, text=True)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+    if out.returncode != 0:
+        return None, (out.stdout + out.stderr).strip().splitlines()[-1]
+    lines = out.stdout.splitlines()
+    dp = [float(m.group(1)) for m in
+          (re.search(r"vm [\d.eE+-]+ dp (-?[\d.eE+-]+)", l) for l in lines)
+          if m]
+    return (dp[-1] / MODEL_L, [l for l in lines if "stratified sections" in l]), None
+
+
+sp, sperr = solve_angle(RUNS[0]["ug"], RUNS[0]["ul"], steep, 30.0)
+check("F9 30° 斜管超出 angleToleranceDeg 5 → 分层解完全不接管（无日志行，"
+      "梯度退回均相律）", sperr is None and sp[0] > 0 and len(sp[1]) == 0,
+      "" if sperr else f"sections {len(sp[1])} 行分层日志")
+flat, flerr = solve_angle(RUNS[0]["ug"], RUNS[0]["ul"], steep, 0.0)
+check("F10 同一字典在水平管上接管（证明上一条是判据生效而非键被忽略）",
+      flerr is None and len(flat[1]) > 0,
+      "" if flerr else "分层日志在场")
+# 配置守门
+refusals = [
+    ("closure model dynamic + stratified",
+     "model dynamic;\n    interfacialDrag 1000;"
+     "\n    stratified { }"),
+    ("closure model full + stratified",
+     "model full;\n    interfacialDrag 1000;"
+     "\n    stratified { }"),
+]
+for name, clo in refusals:
+    fd, path = tempfile.mkstemp(suffix=".dict")
+    os.write(fd, case_text(RUNS[0]["ug"], RUNS[0]["ul"], clo, 0.5).encode())
+    os.close(fd)
+    out = subprocess.run([EXE, path], capture_output=True, text=True)
+    os.unlink(path)
+    check("F11 拒收 " + name, out.returncode != 0,
+          (out.stdout + out.stderr).strip().splitlines()[-1][:96])
+badkeys = [("angleToleranceDeg 0", "model wallis;\n    stratified { angleToleranceDeg 0; }"),
+           ("angleToleranceDeg 120", "model wallis;\n    stratified { angleToleranceDeg 120; }"),
+           ("interfaceFactor 0.5", "model wallis;\n    stratified { interfaceFactor 0.5; }"),
+           ("waveCoupling -1", "model wallis;\n    stratified { waveCoupling -1; }"),
+           ("waveOnset -0.1", "model wallis;\n    stratified { waveOnset -0.1; }"),
+           ("khLimit -1", "model wallis;\n    stratified { khLimit -1; }")]
+for name, clo in badkeys:
+    fd, path = tempfile.mkstemp(suffix=".dict")
+    os.write(fd, case_text(RUNS[0]["ug"], RUNS[0]["ul"], clo, 0.5).encode())
+    os.close(fd)
+    out = subprocess.run([EXE, path], capture_output=True, text=True)
+    os.unlink(path)
+    check("F12 拒收 stratified " + name, out.returncode != 0,
+          (out.stdout + out.stderr).strip().splitlines()[-1][:96])
+# 分层解存在性：满液 / 空管 / 零流量段不该硬造层解
+zero = solve(RUNS[0]["ug"], RUNS[0]["ul"], closure=STRAT,
+             alpha0=0.999999, end=20.0)
+check("F13 初值贴边（alpha 1-1e-6，满液一侧的分层解不存在）不 fatal，"
+      "且同预算下与 alpha 0.5 收敛到同一持液率（相对差 < 2%）",
+      zero[5] is None and near(zero[1], res_f_short["4.14a"][1], 0.02),
+      "" if zero[5] else
+      f"alpha {zero[1]:.8f} vs {res_f_short['4.14a'][1]:.8f}")
+# khLimit 开关接线：极小阈值应把层解关掉，读数逐位退回默认闭包
+ref_short = solve(RUNS[0]["ug"], RUNS[0]["ul"], end=20.0)
+tight = "model wallis;\n    stratified { interfaceFactor 1; khLimit 1e-9; }"
+t = solve(RUNS[0]["ug"], RUNS[0]["ul"], closure=tight)
+check("F14 khLimit 1e-9 → 无段满足稳定性切线，读数逐位退回默认闭包（开关真生效）",
+      t[5] is None and t[0] == ref_short[0] and LAST_STRAT.get(tight, "") == "",
+      "" if t[5] else f"dp {t[0]:.6f} vs 默认 {ref_short[0]:.6f}")
 
 print("\n" + ("FAILED: " + ", ".join(fails) if fails else
               f"external benchmark ledger ok ({len(RUNS)} runs, "

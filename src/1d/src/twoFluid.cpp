@@ -559,6 +559,10 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     // deposit refresh below already composes them (both steps are inert
     // when the blocks are undeclared).
     blockage_.assign(n_, 0.0);
+    plug_.assign(n_, 0.0);        // 5.411 (T4)
+    plugShear_.assign(n_, 0.0);   // 5.411 (T4)
+    plugFailing_.assign(n_, 0);   // 5.411 (T4)
+    plugFailDepth_.assign(n_, 0.0);   // 5.411 (T4)
     wear_.assign(n_, 0.0);
     // 5.272/5.273/5.275: the three new deposition layers start at zero; the
     // deposit refresh composes them exactly as the 5.227 layer.
@@ -679,7 +683,7 @@ double TwoFluidPipe::liquidFlux(double alpha, double s, int cell) const
 {
     if (slipClosure()) // dynamic/full: vL = vM - alpha_g s
         return s * alpha * alpha + (vM_ - s) * alpha;
-    if (cell >= 0 && cfg_.closure.gravitySlip)
+    if (cell >= 0 && (cfg_.closure.gravitySlip || stratLiveAt(cell)))
     {
         // gravity-projected drift at the section (shut-in-safe variant)
         const double d = driftOf(cell);
@@ -697,13 +701,13 @@ double TwoFluidPipe::gasVelocity(double alpha, double s, int cell) const
 {
     if (cfg_.closure.model == 0)
     {
-        if (cell >= 0 && cfg_.closure.gravitySlip)
+        if (cell >= 0 && (cfg_.closure.gravitySlip || stratLiveAt(cell)))
             return vM_ + alpha * driftOf(cell);
         return vM_ + alpha * cfg_.closure.slipVelocity;
     }
     if (slipClosure()) // dynamic/full: vG = vM + alpha s
         return vM_ + alpha * s;
-    if (cell >= 0 && cfg_.closure.gravitySlip)
+    if (cell >= 0 && (cfg_.closure.gravitySlip || stratLiveAt(cell)))
         return cfg_.closure.c0 * vM_ + driftOf(cell);
     return cfg_.closure.c0 * vM_ + cfg_.closure.driftVelocity;
 }
@@ -731,7 +735,7 @@ double TwoFluidPipe::gasVolumeFlux(double alpha, double s, int cell) const
 {
     if (slipClosure()) // dynamic/full: G = (1 - alpha)(vM + alpha s)
         return vM_ + (s - vM_) * alpha - s * alpha * alpha;
-    if (cell >= 0 && cfg_.closure.gravitySlip)
+    if (cell >= 0 && (cfg_.closure.gravitySlip || stratLiveAt(cell)))
     {
         // gravity-projected drift at the section (shut-in-safe variant)
         const double d = driftOf(cell);
@@ -905,6 +909,188 @@ double TwoFluidPipe::liquidViscosityAt(int i) const
          * std::pow(cfg_.emulsion.muWater, phi);
 }
 
+// 5.410 (T3): separated-layer (stratified) closure for near-horizontal
+// sections. Opt-in through closure stratified{}; with the key absent every
+// function below is never called, so the standing suite is bit-for-bit.
+//
+// Geometry. A liquid area fraction a sits at the bottom of the circular bore as
+// a circular segment: the wetted central angle beta solves beta - sin beta =
+// 2 pi a on (0, 2 pi), giving A_L = a A, A_G = (1 - a) A, wetted arcs
+// S_L = beta D / 2 and S_G = (2 pi - beta) D / 2, and a flat interface whose
+// chord is S_i = D sin(beta / 2). The hydraulic diameters D_L = 4 A_L / S_L and
+// D_G = 4 A_G / S_G are what each layer's own friction law is priced on.
+//
+// Momentum. Both layers share ONE axial pressure gradient (the section is
+// horizontal, so there is no hydrostatic difference along x): the liquid is
+// pushed by that gradient and dragged forward by the interface shear while its
+// own wall shear resists; the gas is pushed by the same gradient and resisted
+// by BOTH its wall shear and the interface (it is the phase doing the dragging).
+// Requiring the two balances to agree on the gradient, subject to the
+// incompressible mixture constraint alpha uL + (1 - alpha) uG = vM, is ONE
+// scalar equation for uL. Its residual gl - gu is increasing in uL (a faster
+// liquid lifts the liquid-side gradient and, through a slower gas, lowers the
+// gas-side one), so a bracketed bisection converges to the bracket.
+// The solved pair then serves two purposes at once: uG - uL is the drift the
+// holdup equation transports with, and the common gradient is the wall loss -
+// which is why one solve moves the holdup AND the pressure drop together,
+// instead of one tuning knob per symptom.
+//
+// Regime. No root inside uL in [0, vM] means the liquid cannot be dragged to any
+// speed compatible with a slower gas: that section is not stratified and keeps
+// the existing closure. The same fallback covers an empty or a full section, a
+// zero mixture velocity, and a section steeper than the declared angle
+// tolerance. khLimit > 0 adds a Kelvin-Helmholtz-style cut on
+// F^2 = rhoG uG^2 / ((rhoL - rhoG) g D), the dimensionless group the classical
+// criterion is written with; the published criterion CURVE is deliberately not
+// reproduced (its tabulated constants cannot be verified under the same rule
+// tests/benchmarks/wasp10bar.tsv follows), so the cut is a declared indicator
+// and the regime call rests on the existence of the layer solution.
+double TwoFluidPipe::stratBore(int i) const
+{
+    // the same bore ownership cellFriction uses (5.98 / 5.227 / 5.272 family)
+    const bool fb = (cfg_.waxOn && cfg_.wax.feedback)
+                 || (cfg_.sandOn && cfg_.sand.feedback)
+                 || cfg_.blockageOn || cfg_.hydraulicFeedbackOn
+                 || cfg_.hydrateDepositOn || cfg_.waxDepositOn
+                 || cfg_.scaleDepositOn;
+    return fb ? dEff_[i] : diameter_;
+}
+
+double TwoFluidPipe::stratRelRough(int i) const
+{
+    const bool depositFb = (cfg_.waxOn && cfg_.wax.feedback)
+                        || (cfg_.sandOn && cfg_.sand.feedback);
+    return depositFb ? cfg_.wax.depositRoughness / stratBore(i) : relrough_[i];
+}
+
+bool TwoFluidPipe::stratifiedSolve(int i, double vM,
+                                   double& us, double& grad) const
+{
+    constexpr double pi = 3.14159265358979323846;
+    if (i < 0 || i >= n_ || !cfg_.closure.stratified) return false;
+    const double vm = std::abs(vM);
+    if (!(vm > 0.0)) return false;
+    if (std::abs(sinT_[i])
+        > std::sin(cfg_.closure.stratAngleDeg * pi / 180.0)) return false;
+    const double a = alpha_[i];
+    if (a < 1e-4 || a > 1.0 - 1e-4) return false;
+    const double d = stratBore(i);
+    if (!(d > 0.0)) return false;
+
+    // circular-segment geometry: beta - sin beta = 2 pi a on (0, 2 pi)
+    const double target = 2.0 * pi * a;
+    double lo = 0.0, hi = 2.0 * pi;
+    // 32 halvings put the arc on (0, 2 pi) inside 1.5e-9 rad, which is 14
+    // orders below the printed readings it feeds
+    for (int k = 0; k < 32; ++k)
+    {
+        const double mid = 0.5 * (lo + hi);
+        if (mid - std::sin(mid) < target) lo = mid; else hi = mid;
+    }
+    const double beta = 0.5 * (lo + hi);
+    const double area = 0.25 * pi * d * d;
+    const double al = a * area, ag = (1.0 - a) * area;
+    const double sl = 0.5 * beta * d, sg = 0.5 * (2.0 * pi - beta) * d;
+    const double si = d * std::sin(0.5 * beta);
+    const double dl = 4.0 * al / sl, dg = 4.0 * ag / sg;
+
+    const double rhol = liquidRhoCell(i), rhog = cellGasDensity(i);
+    const double mul = liquidViscosityAt(i), mug = cfg_.fluid.muG;
+    const double rr = stratRelRough(i);
+    const double ifac = cfg_.closure.stratInterfaceFactor;
+    const double waveC = cfg_.closure.stratWaveCoupling;
+    const double waveOn = cfg_.closure.stratWaveOnset;
+
+    // gradients the two layers demand for a trial liquid velocity
+    auto grads = [&](double ul, double& gl, double& gu) -> double
+    {
+        const double ug = (vm - a * ul) / (1.0 - a);
+        const double tl = churchillFriction(rhol * ul * dl / mul, rr)
+                        * 0.125 * rhol * ul * ul;
+        const double tg = churchillFriction(rhog * ug * dg / mug, rr)
+                        * 0.125 * rhog * ug * ug;
+        const double du = ug - ul;
+        // 5.410 (T3): the interface is smooth at the declared factor until the
+        // gas shear lifts waves off the layer; past the onset the same factor
+        // is amplified by F^2, the group the classical criterion is written in
+        double fac = ifac;
+        if (waveC > 0.0)
+        {
+            const double den = (rhol - rhog) * kGravity * d;
+            const double f2 = den > 0.0 ? rhog * ug * ug / den : 0.0;
+            const double over = f2 - waveOn;
+            if (over > 0.0) fac *= 1.0 + waveC * over;
+        }
+        const double ti = churchillFriction(rhog * std::abs(du) * d / mug, rr)
+                        * fac * 0.125 * rhog * du * du;
+        gl = (tl * sl - ti * si) / al;
+        gu = (tg * sg + ti * si) / ag;
+        return ug;
+    };
+
+    double gl = 0.0, gu = 0.0;
+    grads(0.0, gl, gu);
+    const double r0 = gl - gu;
+    grads(vm, gl, gu);
+    const double r1 = gl - gu;
+    // r0 must be negative (an undriven layer cannot balance a moving gas) and
+    // r1 positive (at no slip the liquid demands more gradient than the gas
+    // can supply); otherwise there is no stratified state at this holdup
+    if (!(r0 < 0.0) || !(r1 > 0.0)) return false;
+    double blo = 0.0, bhi = vm;
+    // 32 halvings bracket uL to 2.3e-10 of vM: the residual it leaves is
+    // three orders below the last printed digit of dpdz
+    for (int k = 0; k < 32; ++k)
+    {
+        const double mid = 0.5 * (blo + bhi);
+        grads(mid, gl, gu);
+        if (gl - gu > 0.0) bhi = mid; else blo = mid;
+    }
+    const double ul = 0.5 * (blo + bhi);
+    const double ug = grads(ul, gl, gu);
+    if (cfg_.closure.stratFLimit > 0.0)
+    {
+        const double den = (rhol - rhog) * kGravity * d;
+        const double f2 = den > 0.0 ? rhog * ug * ug / den
+                                    : std::numeric_limits<double>::infinity();
+        if (!(f2 <= cfg_.closure.stratFLimit)) return false;
+    }
+    us = ug - ul;
+    grad = 0.5 * (gl + gu);
+    return us >= 0.0 && grad > 0.0;
+}
+
+void TwoFluidPipe::refreshStratified()
+{
+    if (!cfg_.closure.stratified)
+    {
+        stratActive_ = false;
+        stratLiveCells_ = 0;
+        return;
+    }
+    if ((int)stratSlip_.size() != n_)
+    {
+        stratSlip_.assign(n_, 0.0);
+        stratGrad_.assign(n_, 0.0);
+        stratLive_.assign(n_, 0);
+    }
+    int live = 0;
+    double mx = 0.0, sum = 0.0;
+    for (int i = 0; i < n_; ++i)
+    {
+        double us = 0.0, gr = 0.0;
+        const bool ok = stratifiedSolve(i, vM_, us, gr);
+        stratLive_[i] = ok ? 1 : 0;
+        stratSlip_[i] = ok ? us : 0.0;
+        stratGrad_[i] = ok ? gr : 0.0;
+        if (ok) { ++live; mx = std::max(mx, us); sum += gr; }
+    }
+    stratLiveCells_ = live;
+    stratMaxSlip_ = live ? mx : 0.0;
+    stratMeanGrad_ = live ? sum / live : 0.0;
+    stratActive_ = live > 0;
+}
+
 double TwoFluidPipe::cellFriction(int i, double vM) const
 {
     // homogeneous Churchill law on mixture properties; |dp| per cell
@@ -913,6 +1099,16 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
     const double rho = mixtureRhoCell(i);
     const double v = std::abs(vM);
     if (v == 0) return 0.0;
+
+    // 5.410 (T3): a live layer section prices its wall loss on the two layer
+    // balances solved at this section's own holdup and this velocity, not on
+    // the mixture kinetic energy. Untouched when the closure is off (the flag
+    // is false for every standing case) or where no layer solution exists.
+    if (cfg_.closure.stratified)
+    {
+        double us = 0.0, gr = 0.0;
+        if (stratifiedSolve(i, vM, us, gr)) return gr * dxs_[i];
+    }
     // 5.98 (D2 increment 3): with feedback off, d == diameter_ and
     // rr == relrough_[i] EXACTLY, so every expression below is the old law
     // verbatim. With feedback on the deposit sets both the wall diameter and
@@ -1473,6 +1669,7 @@ double TwoFluidPipe::mixtureVelocityFromPhases() const
 
 void TwoFluidPipe::transportStep(double dt)
 {
+    if (cfg_.closure.stratified) refreshStratified();   // 5.410 (T3)
     double qa = 0, qb = 0, qc = 0;
     if (!slipClosure()) fluxCoeffs(qa, qb, qc);
 
@@ -1493,6 +1690,18 @@ void TwoFluidPipe::transportStep(double dt)
     // shared unprojected coefficients above stay bit-for-bit.
     auto faceDrift = [&](int j) -> double
     {
+        // 5.410 (T3): over a layer face the drift is the solved slip of the
+        // live sections around it; a face with no live section falls through
+        // to the historical projection below.
+        if (cfg_.closure.stratified)
+        {
+            const int l = j == 0 ? 0 : j - 1;
+            const int r = j == n_ ? n_ - 1 : j;
+            const bool pl = stratLiveAt(l), pr = stratLiveAt(r);
+            if (pl && pr) return 0.5 * (stratSlip_[l] + stratSlip_[r]);
+            if (pl) return stratSlip_[l];
+            if (pr) return stratSlip_[r];
+        }
         const double sinFace =
             j == 0 ? sinT_[0]
                    : (j == n_ ? sinT_[n_ - 1]
@@ -1518,7 +1727,8 @@ void TwoFluidPipe::transportStep(double dt)
             fqc = vM_ * (1.0 - cfg_.closure.c0) - d;
         }
     };
-    const bool faceLocal = !slipClosure() && cfg_.closure.gravitySlip;
+    const bool faceLocal = !slipClosure()
+                    && (cfg_.closure.gravitySlip || stratActive_);
 
     // CFL guard for the explicit Godunov transport (monotone under
     // dt * max|F'| / dx <= 1; F' is monotone so the extremes sit at 0 and 1;
@@ -2343,7 +2553,12 @@ void TwoFluidPipe::refreshDepositDiameter(double dt)
     if (!waxFb && !sandFb && !cfg_.blockageOn && !cfg_.hydraulicFeedbackOn
         && !layerFb)
         return;
+    // (cfg_.blockageOn already gates the 5.411 plug: plug{} lives inside it)
     if (cfg_.blockageOn) hydrateBlockageStep(dt);
+    // 5.411 (T4): the plug rides the same owner as the 5.227 layer because it
+    // consumes the same dEff_ channel - the area occlusion simply adds to the
+    // deposit term below instead of subtracting a thickness from the bore.
+    if (cfg_.blockageOn && cfg_.blockage.plug.on) hydratePlugStep(dt);
     if (cfg_.hydrateDepositOn) hydrateDepositStep(dt);
     if (cfg_.waxDepositOn) waxDepositStep(dt);
     if (cfg_.scaleDepositOn) scaleDepositStep(dt);
@@ -2352,7 +2567,8 @@ void TwoFluidPipe::refreshDepositDiameter(double dt)
         const double w = (cfg_.waxOn ? wax_[i] : 0.0)
             + (cfg_.asphalteneOn ? asph_[i] : 0.0)
             + (cfg_.scaleOn ? scale_[i] : 0.0)
-            + (sandFb ? bed_[i] : 0.0);
+            + (sandFb ? bed_[i] : 0.0)
+            + (cfg_.blockageOn && cfg_.blockage.plug.on ? plug_[i] : 0.0);
         dEff_[i] = diameter_ * std::sqrt(std::max(1.0 - w, 1e-12));
         const double layer = (cfg_.blockageOn ? blockage_[i] : 0.0)
             + (cfg_.hydrateDepositOn ? hydDep_[i] : 0.0)
@@ -2373,6 +2589,112 @@ void TwoFluidPipe::refreshDepositDiameter(double dt)
 // fraction the line plugs (vM = 0 on the spot and held by momentumSolve
 // for every step the bridge stands); dissociation back below the limit
 // releases it.
+// 5.411 (T4): plug-level hydrate blockage. See TwoFluidPlug in the header for
+// the lifecycle; the implementation notes that matter are:
+//
+//   * The plug exchanges volume ONLY with the transported slurry term
+//     alpha * hydrate of the same section, and the exchange is one subtraction
+//     applied to both fields, so plug + alpha * hydrate is invariant to the
+//     rounding of the clamp. That is what the checker reads as the budget.
+//   * The deciding shear is evaluated on the CURRENT narrowed bore and the
+//     area-corrected velocity, both lagged one step (they come from
+//     dEff_/plug_ as the previous refresh left them). Lagging is what keeps the
+//     relaxation stable: an implicit treatment would need the friction
+//     derivative through the plug law.
+//   * Growth saturates at maxFraction and erosion at zero; neither branch can
+//     create or destroy mass, so with the hydrate kinetics switched off the
+//     section budgets sit still unless the flow moves them.
+void TwoFluidPipe::hydratePlugStep(double dt)
+{
+    if (dt <= 0) return;
+    const TwoFluidPlug& pg = cfg_.blockage.plug;
+    const TwoFluidFluid& f = cfg_.fluid;
+    for (int i = 0; i < n_; ++i)
+    {
+        // wall shear the throat feels: narrowed bore, area-corrected velocity
+        const double phi = plug_[i];
+        const double open = std::max(1.0 - phi, 1e-9);
+        const double d = std::max(diameter_ * std::sqrt(open), 1e-12);
+        const double v = std::abs(vM_) / open;
+        const double rho = mixtureRhoCell(i);
+        const double mu = alpha_[i] * liquidViscosityAt(i)
+                        + (1.0 - alpha_[i]) * f.muG;
+        const double tau = v > 0.0 && rho > 0.0
+            ? churchillFriction(rho * v * d / mu, relrough_[i])
+              * 0.125 * rho * v * v
+            : 0.0;
+        plugShear_[i] = tau;
+        const double ratio = tau / pg.criticalShear;
+        // 5.411: the failure latch with a depth band. Consolidation runs at the
+        // declared rate while the plug holds (it does NOT taper off as the
+        // threshold is approached - that is what parked the plug at exactly the
+        // marginal size); once the throat shear reaches criticalShear the plug
+        // lets go at shearBreak and keeps letting go until its occlusion has
+        // fallen to releaseFraction of the depth it had at the burst, which is
+        // the re-solidification condition.
+        if (!plugFailing_[i] && ratio >= 1.0) {
+            plugFailing_[i] = 1;
+            plugFailDepth_[i] = phi;
+        } else if (plugFailing_[i] && phi <= pg.releaseFraction * plugFailDepth_[i]) {
+            plugFailing_[i] = 0;
+            plugFailDepth_[i] = 0.0;
+        }
+        // the slurry inventory of the section (volume fraction of the bore)
+        double hy = std::max(alpha_[i] * hydrate_[i], 0.0);
+        double dphi = 0.0;
+        if (plugFailing_[i]) dphi = -pg.shearBreak * phi * dt;
+        else dphi = pg.cohesionGrowth * hy * (1.0 - phi) * dt;
+        // one subtraction feeds both sides: whatever the plug gains the slurry
+        // loses, and the clamp only trims the transfer, never the sum
+        if (dphi > 0.0) dphi = std::min(std::min(dphi, hy), pg.maxFraction - phi);
+        else if (dphi < 0.0) dphi = -std::min(-dphi, phi);
+        else continue;
+        const double newPhi = phi + dphi;
+        if (newPhi < 0.0 || newPhi > 1.0) continue;   // never taken, guards
+        hy -= dphi;
+        plug_[i] = newPhi;
+        hydrate_[i] = alpha_[i] > 1e-12 ? hy / alpha_[i] : 0.0;
+        if (alpha_[i] <= 1e-12 && dphi < 0.0) hydrate_[i] = 0.0;
+    }
+}
+
+double TwoFluidPipe::plugMax() const
+{
+    double m = 0.0;
+    for (int i = 0; i < n_; ++i) m = std::max(m, plug_[i]);
+    return m;
+}
+
+double TwoFluidPipe::plugVolume() const
+{
+    if (n_ <= 0) return 0.0;
+    double sum = 0.0;
+    for (int i = 0; i < n_; ++i) sum += plug_[i];
+    return sum / n_;
+}
+
+double TwoFluidPipe::plugMaxShear() const
+{
+    double m = 0.0;
+    for (int i = 0; i < n_; ++i) m = std::max(m, plugShear_[i]);
+    return m;
+}
+
+int TwoFluidPipe::plugFailingCount() const
+{
+    int k = 0;
+    for (int i = 0; i < n_; ++i) if (plugFailing_[i]) ++k;
+    return k;
+}
+
+double TwoFluidPipe::plugBudget() const
+{
+    if (n_ <= 0) return 0.0;
+    double sum = 0.0;
+    for (int i = 0; i < n_; ++i) sum += plug_[i] + alpha_[i] * hydrate_[i];
+    return sum / n_;
+}
+
 void TwoFluidPipe::hydrateBlockageStep(double dt)
 {
     if (dt <= 0) return;
@@ -4153,6 +4475,48 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 " closures (wallis/zuber); the dynamic/full closures"
                 " already drive the slip from buoyancy");
 
+    // 5.410 (T3): separated-layer closure (opt-in). It replaces the algebraic
+    // drift AND the homogeneous wall loss on the sections where a layer
+    // solution exists, so it belongs to the algebraic closures for the same
+    // reason gravitySlip does: models 2 and 3 already transport a slip state,
+    // and a third slip would have to be reconciled with it.
+    if (cd.has("stratified"))
+    {
+        const Dictionary& sd = cd.getDict("stratified");
+        c.closure.stratified = true;
+        c.closure.stratAngleDeg = sd.getScalarOr("angleToleranceDeg", 15.0);
+        c.closure.stratInterfaceFactor = sd.getScalarOr("interfaceFactor", 1.0);
+        c.closure.stratWaveCoupling = sd.getScalarOr("waveCoupling", 0.0);
+        c.closure.stratWaveOnset = sd.getScalarOr("waveOnset", 0.0);
+        c.closure.stratFLimit = sd.getScalarOr("khLimit", 0.0);
+        if (c.closure.stratWaveCoupling < 0.0)
+            cfFatal("twoFluid: closure stratified waveCoupling must be >= 0"
+                    " (0 keeps the interface at its declared constant factor)");
+        if (c.closure.stratWaveOnset < 0.0)
+            cfFatal("twoFluid: closure stratified waveOnset must be >= 0"
+                    " (it is a threshold on F^2, a non-negative group)");
+        if (c.closure.stratWaveCoupling > 0.0 && !(c.fluid.rhoL > c.fluid.rhoG))
+            cfFatal("twoFluid: closure stratified waveCoupling prices waves on"
+                    " the density difference (rhoL - rhoG); a fluid where the"
+                    " liquid is not heavier than the gas has no such group");
+        if (!(c.closure.stratAngleDeg > 0.0 && c.closure.stratAngleDeg <= 90.0))
+            cfFatal("twoFluid: closure stratified angleToleranceDeg must be in"
+                    " (0, 90]: it is the inclination band the layer solution is"
+                    " allowed to claim");
+        if (!(c.closure.stratInterfaceFactor >= 1.0))
+            cfFatal("twoFluid: closure stratified interfaceFactor must be"
+                    " >= 1: the value 1 is the smooth interface, and a smaller"
+                    " one would price the interface shear below its own"
+                    " smooth-wall estimate, which the model has no basis for");
+        if (c.closure.stratFLimit < 0.0)
+            cfFatal("twoFluid: closure stratified khLimit must be >= 0"
+                    " (0 disables the stability cut)");
+        if (c.closure.model == 2 || c.closure.model == 3)
+            cfFatal("twoFluid: closure stratified belongs to the algebraic"
+                    " closures (wallis/zuber); the dynamic/full closures"
+                    " already transport a slip state");
+    }
+
     if (!caseDict.has("initial"))
         cfFatal("twoFluid: case has no initial{} block");
     const Dictionary& id = caseDict.getDict("initial");
@@ -4909,7 +5273,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     {
         const Dictionary& bk = caseDict.getDict("blockage");
         static const char* kBlockageKeys[] = {
-            "packingFraction", "depositionRate", "erosionRate"};
+            "packingFraction", "depositionRate", "erosionRate",
+            "plug"};   // 5.411: plug{} is the blockage owner's plug lifecycle
         for (const std::string& k : bk.keys())
         {
             bool known = false;
@@ -4917,7 +5282,57 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 if (k == w) { known = true; break; }
             if (!known)
                 cfFatal("twoFluid: blockage declares unknown key '" + k
-                        + "' (packingFraction, depositionRate, erosionRate)");
+                        + "' (packingFraction, depositionRate, erosionRate, plug)");
+        }
+        // 5.411 (T4): plug{} - the shear-controlled plug lifecycle. Every key
+        // is read loudly; a plug without a critical shear has no failure
+        // condition and would only ever grow, which is the 5.227 latch the
+        // plug exists to replace.
+        if (bk.has("plug"))
+        {
+            const Dictionary& pd = bk.getDict("plug");
+            static const char* kPlugKeys[] = {
+                "criticalShear", "cohesionGrowth", "shearBreak",
+                "maxFraction", "releaseFraction"};
+            for (const std::string& k : pd.keys())
+            {
+                bool known = false;
+                for (const char* w : kPlugKeys)
+                    if (k == w) { known = true; break; }
+                if (!known)
+                    cfFatal("twoFluid: blockage plug declares unknown key '"
+                            + k + "' (criticalShear, cohesionGrowth,"
+                            " shearBreak, maxFraction, releaseFraction)");
+            }
+            c.blockage.plug.on = true;
+            c.blockage.plug.criticalShear = pd.getScalarOr("criticalShear", 0.0);
+            c.blockage.plug.cohesionGrowth = pd.getScalarOr("cohesionGrowth", 0.0);
+            c.blockage.plug.shearBreak = pd.getScalarOr("shearBreak", 0.0);
+            c.blockage.plug.maxFraction = pd.getScalarOr("maxFraction", 0.95);
+            c.blockage.plug.releaseFraction
+                = pd.getScalarOr("releaseFraction", 0.5);
+            if (!(c.blockage.plug.releaseFraction > 0.0
+                  && c.blockage.plug.releaseFraction < 1.0))
+                cfFatal("twoFluid: blockage plug releaseFraction must sit in"
+                        " (0, 1): it is how deep the burst is allowed to eat"
+                        " into the occlusion the plug had when it let go, and a"
+                        " value >= 1 means the plug never re-solidifies");
+            if (!(c.blockage.plug.criticalShear > 0.0))
+                cfFatal("twoFluid: blockage plug needs a positive criticalShear"
+                        " (Pa): it is the only condition that can fail the plug,"
+                        " without it the occlusion grows monotonically");
+            if (!(c.blockage.plug.cohesionGrowth > 0.0))
+                cfFatal("twoFluid: blockage plug needs a positive"
+                        " cohesionGrowth (1/s per unit slurry hydrate fraction)");
+            if (!(c.blockage.plug.shearBreak > 0.0))
+                cfFatal("twoFluid: blockage plug needs a positive shearBreak"
+                        " (1/s per unit excess shear): declaring a plug that"
+                        " cannot fail is the 5.227 latch, not a plug");
+            if (!(c.blockage.plug.maxFraction > 0.0
+                  && c.blockage.plug.maxFraction < 1.0))
+                cfFatal("twoFluid: blockage plug maxFraction must sit inside"
+                        " (0, 1): at 1 the bore closes and the section has no"
+                        " velocity to price shear with");
         }
         if (!c.hydrateOn)
             cfFatal("twoFluid: blockage{} charges the hydrate fraction to the"

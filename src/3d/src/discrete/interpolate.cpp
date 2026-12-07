@@ -42,8 +42,11 @@ Field<Vector> makeFaceSkewVectors(const polyMesh& mesh, const Field<scalar>& own
         const auto& co = mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
         // 5.401 (N2): a periodic face measures skewness against the
         // neighbour's IMAGE, the copy of it that sits across this face.
-        const Vector cn = mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]
-                        + mesh.periodicImage(f);
+        // 5.414 (T11): through the image map, not a bare offset - a rotational
+        // connection carries no translation at all, so adding periodicImage() here
+        // would measure skewness against the neighbour cell where it sits rather
+        // than where this face sees it.
+        const Vector cn = mesh.imageForward(f, mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]);
         const scalar neighbourWeight = 1.0 - ownerWeights[u];
         skew[u] = mesh.faceCentres()[u] - (co + neighbourWeight * (cn - co));
     });

@@ -1,4 +1,5 @@
 #include "cf/fvm/PolyMesh.h"
+#include <functional>
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,7 @@ polyMesh::polyMesh(Field<Vector> points,
 {
     for (const label o : owner_) nCells_ = std::max(nCells_, o + 1);
     faceImage_.assign(static_cast<std::size_t>(nFaces()), Vector::zero());
+    faceRot_.assign(static_cast<std::size_t>(nFaces()), PeriodicRotation());
 
     cells_.resize(static_cast<std::size_t>(nCells_));
     for (label f = 0; f < nFaces(); ++f)
@@ -180,7 +182,7 @@ void polyMesh::calcGeometry() const
             // boundary; the estimate that orients the normal must see the
             // neighbour's IMAGE, i.e. the face pulled back by the translation.
             est[static_cast<std::size_t>(nb)]
-                += faceCentres_[static_cast<std::size_t>(f)] - faceImage_[static_cast<std::size_t>(f)];
+                += imageBack(f, faceCentres_[static_cast<std::size_t>(f)]);
             ++cnt[static_cast<std::size_t>(nb)];
         }
     }
@@ -207,7 +209,7 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            d = est[static_cast<std::size_t>(nb)] + faceImage_[static_cast<std::size_t>(f)]
+            d = imageForward(f, est[static_cast<std::size_t>(nb)])
                 - est[static_cast<std::size_t>(o)];
         }
         else
@@ -240,17 +242,25 @@ void polyMesh::calcGeometry() const
         // moment -- which is exactly what a periodic neighbour needs: its share
         // of this face is the ring carried back onto its own side of the box,
         // not the ring the owner sees. 5.401 (N2).
-        const Vector shiftN = faceImage_[static_cast<std::size_t>(f)];
-        auto fanOf = [&](const Vector& shift, scalar& fv, Vector& fm, Vector& raw)
+        const bool shifted = faceImage_[static_cast<std::size_t>(f)].x != 0.0
+            || faceImage_[static_cast<std::size_t>(f)].y != 0.0
+            || faceImage_[static_cast<std::size_t>(f)].z != 0.0
+            || hasPeriodicRotation(f);
+        // The neighbour's share of this face is the ring as the neighbour sees
+        // it. For a translation that is a subtraction of a constant; for a
+        // rotation it is a rigid turn about the cyclic axis, which is not a
+        // constant shift at all - hence a map instead of a vector.
+        auto fanOf = [&](const std::function<Vector(const Vector&)>& back,
+                         scalar& fv, Vector& fm, Vector& raw)
         {
             fv = 0;
             fm = Vector::zero();
             raw = Vector::zero();
-            const Vector w0 = points_[static_cast<std::size_t>(verts[0])] - shift;
+            const Vector w0 = back(points_[static_cast<std::size_t>(verts[0])]);
             for (std::size_t i = 1; i + 1 < verts.size(); ++i)
             {
-                const Vector pi = points_[verts[i]] - shift;
-                const Vector pj = points_[verts[i + 1]] - shift;
+                const Vector pi = back(points_[verts[i]]);
+                const Vector pj = back(points_[verts[i + 1]]);
                 const Vector a = pi - w0;
                 const Vector b = pj - w0;
                 const scalar tV = dot(w0, cross(a, b)) / 6.0;
@@ -262,7 +272,7 @@ void polyMesh::calcGeometry() const
         scalar fv = 0;
         Vector fm = Vector::zero();
         Vector raw = Vector::zero();
-        fanOf(Vector::zero(), fv, fm, raw);
+        fanOf([](const Vector& p) { return p; }, fv, fm, raw);
         // fan orientation may agree or disagree with the oriented normal;
         // match sign against dot(rawNormal, Sf)
         const scalar s = dot(raw, sf_[static_cast<std::size_t>(f)]) >= 0 ? 1.0 : -1.0;
@@ -272,12 +282,12 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            if (shiftN.x != 0.0 || shiftN.y != 0.0 || shiftN.z != 0.0)
+            if (shifted)
             {
                 scalar fvN = 0;
                 Vector fmN = Vector::zero();
                 Vector rawN = Vector::zero();
-                fanOf(shiftN, fvN, fmN, rawN);
+                fanOf([&](const Vector& p) { return imageBack(f, p); }, fvN, fmN, rawN);
                 const scalar sN = dot(rawN, sf_[static_cast<std::size_t>(f)]) >= 0 ? 1.0 : -1.0;
                 cellVolumes_[static_cast<std::size_t>(nb)] -= sN * fvN;
                 moment[static_cast<std::size_t>(nb)] -= fmN * sN;
@@ -310,8 +320,7 @@ void polyMesh::calcGeometry() const
         if (f < nInternalFaces())
         {
             const label nb = neighbour_[static_cast<std::size_t>(f)];
-            distVec_[static_cast<std::size_t>(f)] = cellCentres_[static_cast<std::size_t>(nb)]
-                + faceImage_[static_cast<std::size_t>(f)]
+            distVec_[static_cast<std::size_t>(f)] = imageForward(f, cellCentres_[static_cast<std::size_t>(nb)])
                 - cellCentres_[static_cast<std::size_t>(o)];
         }
         else
@@ -376,7 +385,8 @@ void polyMesh::applyPeriodicImage(label face, const Vector& offset)
         cfFatal("polyMesh: periodic image of zero length at face "
                 + std::to_string(face));
     }
-    if (faceImage_[u].x != 0.0 || faceImage_[u].y != 0.0 || faceImage_[u].z != 0.0)
+    if (faceImage_[u].x != 0.0 || faceImage_[u].y != 0.0 || faceImage_[u].z != 0.0
+        || faceRot_[u].angle != 0)
     {
         cfFatal("polyMesh: face " + std::to_string(face) + " is already periodic");
     }
@@ -393,6 +403,83 @@ void polyMesh::setPeriodicImage(label face, const Vector& offset)
 const Vector& polyMesh::periodicImage(label face) const
 {
     return faceImage_[static_cast<std::size_t>(face)];
+}
+
+namespace
+{
+/// Right-handed rotation of p by `angle` about the line through `centre` in
+/// direction `axis` (Rodrigues). An isometry, which is what lets the cyclic
+/// connection be validated by comparing areas at all.
+Vector rotateAbout(const Vector& p, const Vector& axis, const Vector& centre, scalar angle)
+{
+    const scalar n = mag(axis);
+    if (n == 0) return p;
+    const Vector k = axis / n;
+    const Vector v = p - centre;
+    const scalar c = std::cos(angle), sn = std::sin(angle);
+    return centre + v * c + cross(k, v) * sn + k * (dot(k, v) * (1 - c));
+}
+} // namespace
+
+void polyMesh::setPeriodicRotation(label face, const Vector& axis,
+                                   const Vector& centre, scalar angleRad)
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    if (face < 0 || face >= nFaces())
+    {
+        cfFatal("polyMesh: periodic rotation on out-of-range face " + std::to_string(face));
+    }
+    if (face < nInternalFaces() && neighbour_[u] == owner_[u])
+    {
+        cfFatal("polyMesh: periodic rotation connects a cell to itself at face "
+                + std::to_string(face));
+    }
+    if (face >= nInternalFaces())
+    {
+        cfFatal("polyMesh: periodic rotation on boundary face " + std::to_string(face)
+                + ": a periodic connection is an internal face whose neighbour is reached"
+                  " through the transform");
+    }
+    if (mag(axis) <= 0)
+    {
+        cfFatal("polyMesh: periodic rotation at face " + std::to_string(face)
+                + " has a zero axis");
+    }
+    if (angleRad == 0)
+    {
+        cfFatal("polyMesh: periodic rotation at face " + std::to_string(face)
+                + " has a zero angle: use a translational periodic connection for that");
+    }
+    if (faceImage_[u].x != 0.0 || faceImage_[u].y != 0.0 || faceImage_[u].z != 0.0
+        || faceRot_[u].angle != 0)
+    {
+        cfFatal("polyMesh: face " + std::to_string(face) + " is already periodic");
+    }
+    faceRot_[u] = PeriodicRotation{axis, centre, angleRad};
+    ++nPeriodic_;
+    ++nPeriodicRot_;
+    geomCalculated_ = false;
+}
+
+Vector polyMesh::imageForward(label face, const Vector& p) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    if (faceRot_[u].angle != 0) return rotateAbout(p, faceRot_[u].axis, faceRot_[u].centre, faceRot_[u].angle);
+    return p + faceImage_[u];
+}
+
+Vector polyMesh::imageBack(label face, const Vector& p) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    if (faceRot_[u].angle != 0) return rotateAbout(p, faceRot_[u].axis, faceRot_[u].centre, -faceRot_[u].angle);
+    return p - faceImage_[u];
+}
+
+Vector polyMesh::imageVector(label face, const Vector& v) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    if (faceRot_[u].angle != 0) return rotateAbout(v, faceRot_[u].axis, Vector::zero(), faceRot_[u].angle);
+    return v;
 }
 
 void polyMesh::movePoints(const Field<Vector>& newPoints)

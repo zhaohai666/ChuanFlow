@@ -116,6 +116,57 @@ public:
     const Vector& periodicImage(label face) const;
     label nPeriodicFaces() const { return nPeriodic_; }
 
+    // ------------------------------------------------------------------
+    // Rotational periodicity (5.414, T11). The 5.401 connection carries a face
+    // to its neighbour by a translation; a sector mesh needs a rigid ROTATION:
+    // the cut at x = 0.5 of a square duct quadrant is the same interface as the
+    // cut at y = 0.5 once the domain is turned 90 degrees about the duct axis.
+    // The neighbour cell is an ordinary cell of this mesh, and what the
+    // connection supplies is the image of its geometry as seen from this face,
+    // exactly as with the translation - so the four places that build a
+    // neighbour-side quantity (the face-centre orientation estimate, the
+    // owner-neighbour line, the neighbour's share of the divergence volume and
+    // first moment, and the skewness/diffusion distances) are the whole
+    // surface area of the change. A rotation is an isometry, so the paired faces
+    // must have equal areas and the map must be a bijection; the loader checks
+    // both and refuses anything else rather than quietly averaging a mismatch.
+    //
+    // angle is radians, right-handed about `axis` through `centre`. A face is
+    // either translated or rotated, never both: mixing them would make
+    // imageForward/imageBack ambiguous.
+    //
+    // This must be set from a mesh that actually has a curved interface - a wedge
+    // or annular sector, read through the polyMesh/gmsh path. It cannot be declared
+    // on a box: two parallel faces of a box cannot be joined by a rotation at all,
+    // because a rotation about any axis keeps the distance to that axis, so the
+    // neighbour cell it produces lies inside the domain instead of across the face
+    // (a 180-degree turn maps the far cell to x = axis - d, which is between the
+    // faces whenever the axis is between them, and the 90-degree quadrant pairing
+    // has the corner cell's two cut faces pointing at each other). That is why the
+    // block loader has no cyclic keyword, and why the caller of this function is
+    // expected to be a patch-level coupling rather than a side-level one.
+    // ------------------------------------------------------------------
+    struct PeriodicRotation
+    {
+        Vector axis = Vector::zero();
+        Vector centre = Vector::zero();
+        scalar angle = 0;
+    };
+    void setPeriodicRotation(label face, const Vector& axis,
+                             const Vector& centre, scalar angleRad);
+    bool hasPeriodicRotation(label face) const
+    {
+        return faceRot_[static_cast<std::size_t>(face)].angle != 0;
+    }
+    label nPeriodicRotations() const { return nPeriodicRot_; }
+    /// position of p as seen from the owner side of this periodic face
+    Vector imageForward(label face, const Vector& p) const;
+    /// position of p (given on the owner side) pulled back to the neighbour side
+    Vector imageBack(label face, const Vector& p) const;
+    /// rotate a free vector (not a point) into the image frame: the same turn,
+    /// without the centre term, which is what a velocity or a flux normal needs.
+    Vector imageVector(label face, const Vector& v) const;
+
 private:
     // validation + bookkeeping shared by the constructor and the setter
     void applyPeriodicImage(label face, const Vector& offset);
@@ -130,7 +181,9 @@ private:
     std::vector<std::vector<label>> cells_;
     Field<label> facePatchMap_;
     Field<Vector> faceImage_;
+    std::vector<PeriodicRotation> faceRot_;
     label nPeriodic_ = 0;
+    label nPeriodicRot_ = 0;
 
     mutable bool geomCalculated_ = false;
     mutable Field<scalar> cellVolumes_;

@@ -49,8 +49,10 @@ Field<scalar> harmonicFaceGamma(const polyMesh& mesh, const Field<scalar>& gamma
             // distances; across a periodic connection the far centre must be
             // taken at its image, or the neighbour side of the face looks a
             // whole domain wide away and the face gamma collapses.
-            const Vector cN = mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]
-                            + mesh.periodicImage(f);
+            // 5.414 (T11): same reason as the interpolator - the harmonic face
+            // diffusion needs the neighbour's half-distance measured to its image,
+            // which for a rotational connection is a turn, not a shift.
+            const Vector cN = mesh.imageForward(f, mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]);
             const Vector& cf = mesh.faceCentres()[u];
             const scalar dP = mag(cf - cP), dN = mag(cN - cf);
             const scalar tot = dP + dN;

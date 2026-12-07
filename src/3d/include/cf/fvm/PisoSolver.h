@@ -2,6 +2,7 @@
 
 #include "cf/fvm/EddyViscosity.h"
 #include "cf/fvm/EnergyCoupling.h"
+#include "cf/fvm/PorousZone.h"
 #include "cf/fvm/FvMatrix.h"
 
 namespace cf
@@ -28,6 +29,10 @@ struct PisoControls
     /// continuity is closed (faces), and a force that reaches only one of the
     /// two leaves the other to accelerate the fluid.
     const Field<Vector>* cellForce = nullptr;
+
+    /// 5.407 (T7): an optional Darcy-Forchheimer zone (see PorousZone.h), the
+    /// same hook and the same lag SIMPLE applies. Null leaves the row unchanged.
+    const IPorousResistance* porous = nullptr;
 
     /// Optional per-cell 1/rho multiplying the momentum response rAU, so the
     /// pressure correction (and the flux built from rAUf) sees the mixture

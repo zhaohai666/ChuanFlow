@@ -59,6 +59,18 @@ public:
     // ------------------------------------------------------------------
     const Field<scalar>& cellVolumes() const;
     const Field<Vector>& cellCentres() const;
+
+    // ------------------------------------------------------------------
+    // 5.406 (T6, §11): optional per-cell region names.
+    // ------------------------------------------------------------------
+    // A mesh reader that knows which body each cell belongs to (gmsh answers
+    // this with a dim-3 physical group) sets one name per cell; everything else
+    // leaves it empty. Nothing in the discretisation reads it -- it exists so a
+    // case can name a zone instead of re-deriving it from coordinates, which is
+    // the difference between a model that travels with the mesh and a box that
+    // has to be re-measured by hand every time the grid is refined.
+    void setCellRegions(std::vector<std::string> names) { cellRegions_ = std::move(names); }
+    const std::vector<std::string>& cellRegions() const { return cellRegions_; }
     const Field<Vector>& faceCentres() const;
     /// Signed area vector, owner -> neighbour (outward for boundary faces).
     const Field<Vector>& faceSf() const;
@@ -123,6 +135,8 @@ private:
     mutable bool geomCalculated_ = false;
     mutable Field<scalar> cellVolumes_;
     mutable Field<Vector> cellCentres_;
+    std::vector<std::string> cellRegions_; // 5.406 (T6): empty when the mesh
+    // reader knows nothing about bodies
     mutable Field<Vector> faceCentres_;
     mutable Field<Vector> sf_;
     mutable Field<scalar> magSf_;

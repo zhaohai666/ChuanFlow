@@ -10,6 +10,7 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/SimpleSolver.h"
+#include "cf/fvm/PorousZone.h"
 #include "cf/fvm/VtkWriter.h"
 
 #include "caseEnergy.h"
@@ -108,6 +109,11 @@ int main(int argc, char** argv)
             app::makeEnergy(caseDict, mesh, phi, nu, schemes, turb.get());
 
         SimpleControls ctl;
+
+        // 5.407 (T7): the Darcy-Forchheimer zones. Outlives the solve because
+        // the controls only carry a pointer; declared or not, a case without a
+        // `porous` block never hands one over.
+        PorousZone porous;
         // p_rgh mode: the dict's uniform force is the hydrostatic gravity that
         // p_rgh = p - force.x absorbs exactly; see pisoFoamApp.
         Vector grav = Vector::zero();
@@ -128,6 +134,19 @@ int main(int argc, char** argv)
             {
                 const auto f = sd.getScalarList("force");
                 ctl.bodyForce = Vector{f[0], f[1], f[2]};
+            }
+        }
+        if (caseDict.has("porous"))
+        {
+            porous = PorousZone::fromDict(mesh, caseDict.getDict("porous"));
+            ctl.porous = &porous;
+            for (std::size_t z = 0; z < porous.nZones(); ++z)
+            {
+                const PorousZone::Zone& zz = porous.zone(z);
+                log::info("porous ", zz.name, " cells ", zz.cells.size(),
+                          " permeability ", num(zz.invK > 0 ? 1.0 / zz.invK : 0.0),
+                          " inertialResistance ", num(zz.inertial),
+                          " volume ", num(porous.zoneVolume(static_cast<label>(z), mesh)));
             }
         }
         if (pRgh)

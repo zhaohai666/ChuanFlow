@@ -1,0 +1,63 @@
+// 5.407 (T7) / 5.406 (T6): a Darcy-Forchheimer slab in a straight duct.
+//
+// The steady path is kept as a REGRESSION pin, not as the verification:
+// SIMPLE stalls at a fixed point 0.033663 (84% of the closed form 0.04)
+// with the continuity residual frozen at 8.04e-3 whatever the iteration
+// count, and relaxP 0.7 diverges. That is a property of the existing
+// pressure-velocity coupling against a volumetric sink, and T7 leaves it
+// open on purpose -- see README 5.407.
+//
+// The duct is one cell thick in y and z and those faces are `symmetry`, so
+// there is no wall shear and the velocity is plug: the closed-form drop across
+// a zone of thickness L, velocity u and permeability K, nu * L * u / K, needs
+// no reference run to subtract. 80 cells -> L = 16 dx = 0.2 exactly.
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (80 1 1);
+
+    xmin  { name left;   type inlet;    }
+    xmax  { name right;  type outlet;   }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.0e-5;
+
+patches
+{
+    left  { U (0.1 0 0); UType fixedValue;  pType zeroGradient; }
+    right { UType zeroGradient; p 0;        pType fixedValue;   }
+}
+
+initial { U (0.1 0 0); }
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 400;
+    continuityTol 1e-9;
+    pcorrTol      1e-8;
+    momentumTol   1e-10;
+    relaxU        0.9;
+    relaxP        0.4;
+}
+
+porous
+{
+    bed
+    {
+        box (0.4 0 0  0.6 0.1 0.1);
+        permeability 5.0e-6;
+    }
+}

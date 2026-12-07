@@ -11,6 +11,7 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/PisoSolver.h"
+#include "cf/fvm/PorousZone.h"
 #include "cf/fvm/VtkWriter.h"
 
 #include "caseEnergy.h"
@@ -173,6 +174,11 @@ int main(int argc, char** argv)
                                           ? "backward (2nd order)" : "Euler (1st order)");
 
         PisoControls ctl;
+
+        // 5.407 (T7): the Darcy-Forchheimer zones. Outlives the solve because
+        // the controls only carry a pointer; declared or not, a case without a
+        // `porous` block never hands one over.
+        PorousZone porous;
         scalar endTime = 1.0;
         int reportEvery = 10;
         // p_rgh mode: the dict's uniform force is the hydrostatic gravity that
@@ -204,6 +210,19 @@ int main(int argc, char** argv)
         else
         {
             cfFatal("piso: case needs a piso { dt; endTime; ... } block");
+        }
+        if (caseDict.has("porous"))
+        {
+            porous = PorousZone::fromDict(mesh, caseDict.getDict("porous"));
+            ctl.porous = &porous;
+            for (std::size_t z = 0; z < porous.nZones(); ++z)
+            {
+                const PorousZone::Zone& zz = porous.zone(z);
+                log::info("porous ", zz.name, " cells ", zz.cells.size(),
+                          " permeability ", num(zz.invK > 0 ? 1.0 / zz.invK : 0.0),
+                          " inertialResistance ", num(zz.inertial),
+                          " volume ", num(porous.zoneVolume(static_cast<label>(z), mesh)));
+            }
         }
         if (pRgh)
         {
@@ -329,6 +348,9 @@ int main(int argc, char** argv)
                       " backflow (", num(backflow.x), " ", num(backflow.y), " ",
                       num(backflow.z), ")");
         }
+        // 5.407 (T7): SIMPLE prints the pressure span and a porous-zone anchor
+        // is a pressure span -- the drop across the slab IS the answer.
+        log::info("p range: ", num(p.min()), " .. ", num(p.max()));
         log::info("piso done: steps ", step, " endTime ", num(t),
                   " maxCorrectors ", maxCorrectors,
                   " worstContinuity ", num(worstContinuity));

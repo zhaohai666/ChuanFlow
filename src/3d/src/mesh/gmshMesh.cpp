@@ -190,7 +190,8 @@ Section findSection(const std::vector<std::string>& lines, const std::string& na
     return Section();
 }
 
-void readPhysicalNames(const Section& sec, std::map<long, std::string>& surfaceNames)
+void readPhysicalNames(const Section& sec, std::map<long, std::string>& surfaceNames,
+                       std::map<long, std::string>& volumeNames)
 {
     if (!sec.found()) return;
     const long n = toInt(sec.take()[0], "$PhysicalNames");
@@ -204,7 +205,11 @@ void readPhysicalNames(const Section& sec, std::map<long, std::string>& surfaceN
         for (std::size_t k = 2; k < t.size(); ++k) name += t[k];
         name.erase(std::remove(name.begin(), name.end(), '"'), name.end());
         if (name.empty()) cfFatal("gmsh: physical group " + std::to_string(tag) + " has no name");
+        // 5.406 (T6): dim 2 names a boundary (a patch), dim 3 names a BODY (a
+        // cell region). Only the surfaces were read before, so a mesh that said
+        // "packed bed" could not be asked which cells that was.
         if (dim == 2) surfaceNames[tag] = name;
+        else if (dim == 3) volumeNames[tag] = name;
     }
 }
 
@@ -558,7 +563,9 @@ polyMesh GmshMesh::fromFile(const std::string& path,
     }
 
     std::map<long, std::string> physicalNames;
-    readPhysicalNames(findSection(lines, "PhysicalNames", path, false), physicalNames);
+    std::map<long, std::string> volumeNames; // 5.406 (T6): the dim-3 groups
+    readPhysicalNames(findSection(lines, "PhysicalNames", path, false),
+                      physicalNames, volumeNames);
 
     MeshData data;
     std::map<long, label> tagIndex;
@@ -755,6 +762,30 @@ polyMesh GmshMesh::fromFile(const std::string& path,
 
     polyMesh mesh(std::move(points), std::move(faces), std::move(owner),
                   std::move(neighbour), std::move(meshPatches));
+
+    // 5.406 (T6): hand the body names to the mesh, in cell order (the cell
+    // index is the volume-element index, see the face-recovery loop above). An
+    // ungrouped cell gets an empty name, which the cellSet builder treats as
+    // "not in any region" rather than as a name of its own.
+    {
+        std::vector<std::string> regions(data.volumes.size());
+        std::map<std::string, label> counted;
+        for (std::size_t i = 0; i < data.volumes.size(); ++i)
+        {
+            const auto it = volumeNames.find(data.volumes[i].physical);
+            if (it != volumeNames.end() && data.volumes[i].physical != 0)
+            {
+                regions[i] = it->second;
+                ++counted[it->second];
+            }
+        }
+        if (!counted.empty())
+        {
+            mesh.setCellRegions(std::move(regions));
+            for (const auto& kv : counted)
+                log::info("gmsh: cell region ", kv.first, " cells ", kv.second);
+        }
+    }
 
     scalar volume = 0;
     for (const scalar v : mesh.cellVolumes()) volume += v;

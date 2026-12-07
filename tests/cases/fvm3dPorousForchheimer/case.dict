@@ -1,0 +1,59 @@
+// 5.407 (T7) / 5.406 (T6): a Darcy-Forchheimer slab in a straight duct.
+//
+// The inertial term alone: C * L * u^2 = 20 * 0.2 * 0.01 = 0.04, and the
+// checker repeats the run at u = 0.2 to pin the square law.
+//
+// The duct is one cell thick in y and z and those faces are `symmetry`, so
+// there is no wall shear and the velocity is plug: the closed-form drop across
+// a zone of thickness L, velocity u and permeability K, nu * L * u / K, needs
+// no reference run to subtract. 80 cells -> L = 16 dx = 0.2 exactly.
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (80 1 1);
+
+    xmin  { name left;   type inlet;    }
+    xmax  { name right;  type outlet;   }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.0e-5;
+
+patches
+{
+    left  { U (0.1 0 0); UType fixedValue;  pType zeroGradient; }
+    right { UType zeroGradient; p 0;        pType fixedValue;   }
+}
+
+initial { U (0.1 0 0); }
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt            0.05;
+    endTime       2.0;
+    correctors    2;
+    continuityTol 1e-9;
+    pcorrTol      1e-8;
+    reportEvery   50;
+}
+
+porous
+{
+    screen
+    {
+        box (0.4 0 0  0.6 0.1 0.1);
+        inertialResistance 20;
+    }
+}

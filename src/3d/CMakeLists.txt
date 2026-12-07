@@ -8,6 +8,7 @@ add_library(cf3d STATIC
     src/mesh/polyMesh.cpp
     src/mesh/blockMesh.cpp
     src/mesh/gmshMesh.cpp
+    src/mesh/cellSet.cpp
     src/mesh/meshLoader.cpp
     src/mesh/openFoamMesh.cpp
     src/parallel/domainDecomposition.cpp
@@ -29,6 +30,7 @@ add_library(cf3d STATIC
     src/solvers/pressureCorrection.cpp
     src/solvers/compressibleFlow.cpp
     src/solvers/simpleSolver.cpp
+    src/solvers/porousZone.cpp
     src/solvers/generalizedNewtonian.cpp
     src/solvers/pisoSolver.cpp
     src/solvers/energySolver.cpp

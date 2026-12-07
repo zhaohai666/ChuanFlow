@@ -3,6 +3,7 @@
 #include "cf/common/Vector.h"
 #include "cf/fvm/EddyViscosity.h"
 #include "cf/fvm/EnergyCoupling.h"
+#include "cf/fvm/PorousZone.h"
 #include "cf/fvm/FvMatrix.h"
 
 namespace cf
@@ -44,6 +45,12 @@ struct SimpleControls
     /// see the same force the pressure balances. A null pointer takes the
     /// original expression unchanged (bit for bit).
     const Field<Vector>* cellForce = nullptr;
+
+    /// 5.407 (T7): an optional Darcy-Forchheimer zone (see PorousZone.h). Null
+    /// -- every case that has ever run -- leaves the momentum row untouched, bit
+    /// for bit. With it the row takes V*(nu/K + C|u|) on its own diagonal from
+    /// the velocity of the sweep being assembled.
+    const IPorousResistance* porous = nullptr;
 
     /// A physical time step for the momentum equation. Zero -- every case that
     /// has ever asked for a steady solve -- leaves the equation exactly as it

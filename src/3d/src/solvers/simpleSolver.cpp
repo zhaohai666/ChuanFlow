@@ -105,9 +105,22 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
             if (ctl.cellForce) force = force + (*ctl.cellForce)[u];
             const Vector rhs =
                 vol[u] * (force + (buoy ? (*buoy)[u] : Vector::zero()) - gradPn[u]);
+            // 5.407 (T7): the porous sink, added to the diagonal the row is
+            // about to be solved with. The coefficient uses the velocity of the
+            // sweep being assembled -- the lag is one sweep, which is what keeps
+            // the linear part implicit and the quadratic part monotone.
+            scalar pd = 0;
+            if (ctl.porous)
+            {
+                scalar ik = 0, ic = 0;
+                ctl.porous->resistance(c, ik, ic);
+                if (ik != 0 || ic != 0)
+                    pd = nu * ik + ic * mag(U.internalField()[u]);
+            }
             for (int comp = 0; comp < 3; ++comp)
             {
                 UEqn.addRhs(c, comp, rhs[comp]);
+                if (pd != 0) UEqn.addDiag(c, comp, vol[u] * pd);
             }
         }
 

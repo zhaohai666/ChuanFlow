@@ -1,0 +1,63 @@
+// 5.406 (T6): the zone named by the MESH, not by a box or an id list.
+//
+// prismChannel_22.msh carries a dim-3 physical group, `3 200 "fluid"`, on 20
+// prisms. Before this increment the reader took dim 2 names only (patches), so
+// a file that said "this body is the fluid" could not be asked which cells that
+// was and every region-dependent model had to re-derive it from coordinates.
+//
+// The four walls are symmetry here -- not because a prism channel has no walls,
+// but so the velocity is plug and the closed form nu * L * u / K over the whole
+// L = 1 m of the channel is the answer rather than something a reference run
+// has to subtract.
+mesh
+{
+    format gmsh;
+    file "../../meshes/prismChannel_22.msh";
+
+    patches
+    {
+        inlet   { type inlet;    }
+        outlet  { type outlet;   }
+        wall_y0 { type symmetry; }
+        wall_x1 { type symmetry; }
+        wall_y1 { type symmetry; }
+        wall_x0 { type symmetry; }
+    }
+}
+
+nu 1.0e-5;
+
+patches
+{
+    inlet  { U (0 0 0.1); UType fixedValue;  pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;        pType fixedValue;   }
+}
+
+initial { U (0 0 0.1); }
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt            0.05;
+    endTime       2.0;
+    correctors    2;
+    continuityTol 1e-9;
+    pcorrTol      1e-8;
+    reportEvery   50;
+}
+
+porous
+{
+    bed
+    {
+        region fluid;
+        permeability 1.0e-7;
+    }
+}

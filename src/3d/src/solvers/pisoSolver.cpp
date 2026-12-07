@@ -115,9 +115,20 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             ctl.bodyForce + (ctl.cellForce ? (*ctl.cellForce)[u] : Vector::zero())
                           + (buoy ? (*buoy)[u] : Vector::zero());
         const Vector rhs = vol[u] * (force - gradP[u]);
+        // 5.407 (T7): the porous sink on the diagonal, the same one-sweep lag
+        // SIMPLE uses (see simpleSolver.cpp).
+        scalar pd = 0;
+        if (ctl.porous)
+        {
+            scalar ik = 0, ic = 0;
+            ctl.porous->resistance(c, ik, ic);
+            if (ik != 0 || ic != 0)
+                pd = nu * ik + ic * mag(U.internalField()[u]);
+        }
         for (int comp = 0; comp < 3; ++comp)
         {
             UEqn.addRhs(c, comp, rhs[comp]);
+            if (pd != 0) UEqn.addDiag(c, comp, vol[u] * pd);
         }
     }
     UEqn.solve(fvMatrix::Controls{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors});

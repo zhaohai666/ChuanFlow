@@ -4362,3 +4362,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>
         $<TARGET_FILE:chflow-1d-twofluid>)
 set_tests_properties(verify.shutInPrimitives PROPERTIES TIMEOUT 300)
+
+# 5.406 / 5.407 (T6 + T7, §11): body sets and the Darcy-Forchheimer law. The mesh
+# can now name a body (a gmsh dim-3 physical group reaches every cell), a zone can
+# be named by box / id list / region and must mean the same cells each time, and
+# the sink is graded against the closed form nu*L*u/K and C*L*u^2 on the transient
+# path -- plus the resolution trend, the u^2 law, and fourteen ways a zone cannot
+# be declared. The steady path is pinned at its stall, not praised.
+add_test(
+    NAME verify.porousCellZone
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_porous_cellzone.py
+        $<TARGET_FILE:chflow-piso-foam>
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPisoPorous/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPorousForchheimer/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPorousCells/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPorousRegion/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dPorousDarcy/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/meshes/prismChannel_22.msh)
+set_tests_properties(verify.porousCellZone PROPERTIES TIMEOUT 420)

@@ -968,6 +968,34 @@ add_test(
         $<TARGET_FILE:cfUserCorrDemo>
         $<TARGET_FILE:cfUserCorrBroken>)
 
+# ---- the USER device plug-in surface ----
+# Three demo shared objects, all compiled as pure C against the one public
+# ABI header: the working pump (quadratic lift, gas-lock refusal), a library
+# that reports a foreign ABI version, and a library whose ABI is incomplete
+# (no cf_device_evaluate). The kernel must load the first and refuse the
+# other two at parse time, loudly.
+enable_language(C)
+add_library(cfDemoPumpDemo MODULE plugins/demoPump.c)
+target_include_directories(cfDemoPumpDemo PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/1d/include)
+set_target_properties(cfDemoPumpDemo PROPERTIES PREFIX "" SUFFIX ".so")
+add_library(cfDemoPumpBadAbi MODULE plugins/demoPumpBadAbi.c)
+set_target_properties(cfDemoPumpBadAbi PROPERTIES PREFIX "" SUFFIX ".so")
+add_library(cfDemoPumpBroken MODULE plugins/demoPumpBroken.c)
+target_include_directories(cfDemoPumpBroken PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/1d/include)
+set_target_properties(cfDemoPumpBroken PROPERTIES PREFIX "" SUFFIX ".so")
+
+add_test(
+    NAME verify.userDevice
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_user_device.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/userDevice/case.dict
+        $<TARGET_FILE:cfDemoPumpDemo>
+        $<TARGET_FILE:cfDemoPumpBadAbi>
+        $<TARGET_FILE:cfDemoPumpBroken>)
+
 # 5.271: Griffith-Wallis (1961) bubble / slug / mist composite.
 add_test(
     NAME verify.steadyGriffithWallis
@@ -3386,7 +3414,8 @@ if(CHFLOW_GUI_CARGO AND CHFLOW_GUI_NODE)
             ${PROJECT_SOURCE_DIR}/gui/tests/frontend.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/dictBlocks.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/olgaSearch.test.mjs
-            ${PROJECT_SOURCE_DIR}/gui/tests/pipeSubBlocks.test.mjs)
+            ${PROJECT_SOURCE_DIR}/gui/tests/pipeSubBlocks.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/resultsExport.test.mjs)
     # first offline resolution walks the full cached dependency tree
     set_tests_properties(gui.unit gui.build PROPERTIES TIMEOUT 900)
 

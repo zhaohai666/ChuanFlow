@@ -599,6 +599,12 @@
             <p id="monitorLegend" class="hint"></p>
           </div>
           <div id="btab-curves" class="btab-page">
+            <div class="canvas-toolbar">
+              <span class="hint">结果导出（节点 / 管段 / 瞬态表，按当前单位制换算）：</span>
+              <button id="exportSteadyCsvBtn">导出 CSV</button>
+              <button id="exportResultsJsonBtn">导出 JSON</button>
+              <button id="exportReportMdBtn">导出报告</button>
+            </div>
             <div class="curves-grid">
               <div><h3>节点压力</h3><div id="nodeChart" class="chart-box"></div></div>
               <div><h3>管道流量 Q</h3><div id="pipeChart" class="chart-box"></div></div>

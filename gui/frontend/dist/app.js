@@ -66,6 +66,9 @@ import {
   createMonitorState, feedMonitor, monitorDrawCommands,
 } from './monitor.js';
 import {
+  resultsCsv, resultsJson, buildReport, downloadText,
+} from './resultsExport.js';
+import {
   FA_BLOCKS, FA_BLOCK_NAMES, parseFlowAssurance, applyFlowAssurance,
   parseSlugEvents, parsePurgePhases,
 } from './flowAssurance.js';
@@ -2690,6 +2693,57 @@ $('reportExportBtn').addEventListener('click', async () => {
   } catch (e) {
     setStatus(`report CSV 导出失败：${e}`, 'error');
   }
+});
+
+// ---------------------------------------------------------------------------
+// result-table export: steady / transient nodes & pipes -> CSV, JSON and a
+// Markdown report, all in the active display unit system. Tauri saves via the
+// write_text_file command; a plain browser falls back to a Blob download.
+// ---------------------------------------------------------------------------
+
+function resultsPayload() {
+  return {
+    caseName: state.loadedTemplate || '未命名工程',
+    unitSystem: state.units,
+    model: state.model,
+    steady: state.steady,
+    transient: state.transient,
+    coupled: state.coupled,
+  };
+}
+
+async function saveResultText(suffix, mime, content, label) {
+  if (!content) {
+    setStatus(`尚无${label}：先运行求解后再导出。`, 'error');
+    appendLog(`[export] 尚无${label}，请先运行求解。`);
+    return;
+  }
+  const name = `chflow_gui_results_${++uidTimer}.${suffix}`;
+  const path = `/tmp/${name}`;
+  try {
+    await invoke('write_text_file', { path, content });
+    setStatus(`${label}已导出：${path}`, 'ok');
+    appendLog(`[export] ${label} -> ${path}`);
+  } catch (e) {
+    try {
+      downloadText(name, content, mime);
+      setStatus(`${label}已下载到浏览器下载目录：${name}`, 'ok');
+      appendLog(`[export] ${label} -> 浏览器下载 ${name}（write_text_file 不可用：${e}）`);
+    } catch (e2) {
+      setStatus(`${label}导出失败: ${e}`, 'error');
+      appendLog(`[export] ${label}导出失败: ${e}`);
+    }
+  }
+}
+
+$('exportSteadyCsvBtn').addEventListener('click', () => {
+  saveResultText('csv', 'text/csv', resultsCsv(resultsPayload()), '结果表 CSV');
+});
+$('exportResultsJsonBtn').addEventListener('click', () => {
+  saveResultText('json', 'application/json', resultsJson(resultsPayload()), '结果 JSON');
+});
+$('exportReportMdBtn').addEventListener('click', () => {
+  saveResultText('md', 'text/markdown', buildReport(resultsPayload()), '结果报告');
 });
 
 $('loadVtuBtn').addEventListener('click', loadVtu);

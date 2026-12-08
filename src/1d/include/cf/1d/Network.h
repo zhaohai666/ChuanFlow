@@ -10,6 +10,7 @@
 #include "cf/common/Rheology.h"
 #include "cf/pvt/BlackOil.h"
 #include "cf/1d/UserCorrelation.h"
+#include "cf/1d/UserDevice.h"
 
 namespace cf
 {
@@ -660,6 +661,16 @@ struct NetworkPipe
     double pigGapArea = 0;         // m2, bypass annulus (0 = sealed piston)
     double pigCd = 0.61;           // discharge coefficient of the gap
     bool pigStuck = false;         // the piston holds; flow goes through the gap
+
+    // The user device plug-in: one series machine declared per pipe by a
+    // `device{ library "..."; init "..."; }` block. The library is dlopen()ed
+    // and its instance created at PARSE time (cf/1d/UserDevice.h); `device`
+    // is the resolved, ready-to-price handle. deviceOn false (no block)
+    // leaves every row bit-identical: the rate laws never call the plug-in.
+    bool deviceOn = false;
+    std::string deviceLibrary;
+    std::string deviceInit;
+    const CfDeviceInstance* device = nullptr;
 
     // Power-law rheology (Metzner & Reed 1955): when `flowIndex` > 0 the
     // pipe's fluid is tau = K gdot^n instead of Newtonian, and the single
@@ -1419,6 +1430,12 @@ struct PipeFlowResult
                             // closes on dpTotal)
     double pigUpstreamDensity = 0; // kg/m3, the mixture density the stuck
                             // pig's gap was priced on (0 on every other row)
+    double dpDevice = 0;    // Pa, the user device's net series resistance
+                            // (dpDrop - dpRise, negative when the machine
+                            // lifts; 0 on every pipe without one, so the
+                            // friction + pig + device account closes on dp)
+    double deviceShaftPower = 0;   // W as the plug-in reported it (0 else)
+    double deviceTemperatureRise = 0; // K as the plug-in reported it (0 else)
     double velocity = 0;    // m/s, signed from -> to
     double flowRate = 0;    // m3/s
     double reynolds = 0;

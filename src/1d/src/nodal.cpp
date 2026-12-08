@@ -445,6 +445,10 @@ void parseWell(const Dictionary& wd, const std::string& who, WellLift& well)
                 "correlationLibrary: the correlation family and its user "
                 "plug-in (5.269, 5.270) are steady-network pipe declarations; "
                 "the VLP well marches with the Beggs-Brill holdup law");
+    if (wd.has("device"))
+        cfFatal("nodal: " + who + "well declares device: the user machine "
+                "plug-in is a steady-network pipe declaration; the VLP well "
+                "marches its bare tubing and prices no series machine");
     // 5.144 (G6): same reason. The passive temperature march is a network
     // pipe declaration; the VLP march is isothermal and reads none of the
     // thermal keys.

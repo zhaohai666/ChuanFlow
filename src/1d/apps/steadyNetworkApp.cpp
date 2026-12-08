@@ -1418,6 +1418,13 @@ int main(int argc, char** argv)
             // booked on the pipe it rides. Printed on every pig pipe so the
             // zero of a dead line is a statement, not a missing token.
             if (pipe.pigOn) line += " dpPig " + num(f.dpPig);
+            // The user device's own net series resistance (negative when
+            // the machine lifts) and its reported shaft power, booked on
+            // the pipe it rides. Printed on every device pipe so the zero
+            // of a dead line is a statement, not a missing token.
+            if (pipe.deviceOn)
+                line += " dpDevice " + num(f.dpDevice)
+                      + " devPower " + num(f.deviceShaftPower);
             // 5.191: the PCP's own rise, on the machine that priced it.
             if (f.dpPcp != 0) line += " dpPcp " + num(f.dpPcp);
             // 5.192: the jet pump's own rise, plus its own readout line --

@@ -1379,6 +1379,34 @@ label OneDNetwork::addPipe(const NetworkPipe& pipe)
         cfFatal("network: pipe '" + p.name + "' declares a flow-pattern map "
                 "on a single-phase network: a map produces the regime a "
                 "two-phase holdup dispatches on; this pipe has no regime");
+    // The user device is a SERIES machine on a marched bore. A point
+    // element (lift valve, rod plunger, separator) has no bore to carry
+    // one, and an unresolvable library was already refused at parse; the
+    // pointer check keeps the invariant local to addPipe.
+    if (p.deviceOn)
+    {
+        if (pipeIsLiftValve(p) || pipeIsRodPump(p) || pipeIsSeparator(p))
+            cfFatal("network: pipe '" + p.name
+                    + "' declares a device on a point element: the user "
+                      "machine is a series element on a pipe bore, not a "
+                      "valve, plunger or separator row");
+        if (!p.device)
+            cfFatal("network: pipe '" + p.name
+                    + "' declares a device whose library '" + p.deviceLibrary
+                    + "' was never loaded: a declared machine must be "
+                      "resolved at parse time");
+        // The device ABI promises an absolute inlet state (pressure,
+        // temperature, phase split). Only the marched rows carry one: the
+        // constant-property law sees a bare pressure difference and would
+        // have to invent the numbers the plug-in is handed, so the
+        // declaration is refused rather than half-priced.
+        if (!hasBlackOil && !hasPvtFluid)
+            cfFatal("network: pipe '" + p.name
+                    + "' declares a device on a constant-property network: "
+                      "the user machine is priced on the marched inlet state "
+                      "(blackoil or pvt fluid); this fill's row law has no "
+                      "absolute state to hand it");
+    }
     // 5.144 (G6): the steady thermal march is a MARCHED-pipe declaration -
     // black-oil or pvt-table. A constant-property single-phase pipe is
     // priced by an algebraic law with no march to carry a temperature, and
@@ -2469,11 +2497,14 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                         continue;
                     }
                     // the row's model drop includes the pig's series share
-                    // (0 on every plain row, bit for bit): the march prices
-                    // friction + gravity, the pig prices its seal or gap
+                    // and the user device's net resistance (both 0 on every
+                    // plain row, bit for bit): the march prices friction +
+                    // gravity, the pig prices its seal or gap, the device
+                    // prices its curve
                     const double dpModel = (fr.flowRate >= 0.0
                         ? pf - fr.marchOutletPressure
-                        : fr.marchOutletPressure - pt) + fr.dpPig;
+                        : fr.marchOutletPressure - pt)
+                        + fr.dpPig + fr.dpDevice;
                     R[nFree + j] = ((pf - pt) - dpModel) / pScale;
                     const label a = unk[static_cast<std::size_t>(
                         master[static_cast<std::size_t>(pipe.from)])];
@@ -2899,6 +2930,64 @@ solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
 namespace
 {
 
+/// The user device state a black-oil row hands its machine: the inlet face
+/// is the high-pressure end the march started from, the phase volumes are
+/// the stream's own in-situ split at that pressure (the same Vazquez-Beggs
+/// state the march weighs its holdup with), and the mass rate is the
+/// march's invariant statement, signed by the flow direction.
+CfDeviceState blackOilDeviceState(const pvt::BlackOilFluid& fluid,
+                                  const BeggsBrillMarchOut& m, double q,
+                                  bool forward, double pUp, double pLow,
+                                  double temperature)
+{
+    CfDeviceState st{};
+    const pvt::BlackOilState bs = pvt::evaluateBlackOil(fluid, pUp);
+    const double wor =
+        (fluid.waterCut > 0.0 && fluid.waterCut < 1.0)
+            ? fluid.waterCut / (1.0 - fluid.waterCut)
+            : 0.0;
+    st.qOil = q * bs.bo;
+    st.qWater = q * wor;
+    st.qGas = q * bs.freeGas * bs.bg;
+    st.qTotal = st.qOil + st.qWater + st.qGas;
+    st.rhoOil = bs.rhoOil;
+    st.rhoGas = bs.rhoGas;
+    st.rhoWater = bs.rhoWater;
+    st.rhoMix = st.qTotal > 0.0
+                    ? (st.qOil * bs.rhoOil + st.qWater * bs.rhoWater
+                       + st.qGas * bs.rhoGas) / st.qTotal
+                    : bs.rhoOil;
+    st.massRate = m.massRate * (forward ? 1.0 : -1.0);
+    st.pInPa = pUp;
+    st.pOutPa = pLow;
+    st.temperature = temperature;
+    st.phaseFlags = (bs.freeGas > 0.0 ? 1 : 0) | 2
+                  | (fluid.waterCut > 0.0 ? 4 : 0);
+    st.direction = forward ? 1 : -1;
+    return st;
+}
+
+/// The user device state a pvt-table (single-phase, tabulated or
+/// compositional) row hands its machine: one stream, booked at the entry
+/// density the march itself weighs with, reported on the liquid slot of
+/// the phase split (the ABI's phase flags say it is the only phase).
+CfDeviceState pvtDeviceState(const PvtFluid& fluid, double rhoEntry,
+                             double q, bool forward, double pUp, double pLow)
+{
+    CfDeviceState st{};
+    st.qOil = q;
+    st.qTotal = q;
+    st.rhoOil = rhoEntry;
+    st.rhoMix = rhoEntry;
+    st.massRate = rhoEntry * q * (forward ? 1.0 : -1.0);
+    st.pInPa = pUp;
+    st.pOutPa = pLow;
+    st.temperature = fluid.temperature;
+    st.phaseFlags = 2;
+    st.direction = forward ? 1 : -1;
+    return st;
+}
+
 /// Largest root of g(q) = march(pUp, q).pOutlet - pLow via Illinois. The
 /// BB gradient is U-shaped in q - holdup relief lowers the required drop
 /// before friction raises it - so g can vanish several times and the
@@ -2912,7 +3001,8 @@ double twoPhaseRateForDrop(const NetworkPipe& pipe,
                            double pLow, double sinFlow, bool& choked,
                            const Rheology& liquidRheology,
                            const std::function<double(double)>* sigmaOfP = nullptr,
-                           double pigConst = 0.0, double pigC = 0.0)
+                           double pigConst = 0.0, double pigC = 0.0,
+                           double dpDevice = 0.0)
 {
     choked = false;
     const double area = pipeArea(pipe);
@@ -2934,8 +3024,13 @@ double twoPhaseRateForDrop(const NetworkPipe& pipe,
         // the rate (the stuck gap's orifice law). Both are monotone in q, so
         // the bracketed root below is the same solve as the plain row -- no
         // outer iteration, and the published drop closes the row exactly.
-        // pigConst = pigC = 0 on every pipe without one, bit for bit.
-        const double pTarget = pLow + pigConst + pigC * q * q;
+        // The user device's net series resistance rides the same fold as a
+        // CONSTANT: its curve is arbitrary, so the row solve iterates it
+        // between pricings (see solvePipeFlowTwoPhase) rather than folding
+        // it into the bracket analytically.
+        // pigConst = pigC = dpDevice = 0 on every pipe without one, bit
+        // for bit.
+        const double pTarget = pLow + pigConst + pigC * q * q + dpDevice;
         // choked marches return the floor shortfall: continuous with the
         // unchoked branch (there pOutlet -> pFloor) and correctly scaled
         // for the secant, unlike a fixed sentinel
@@ -3086,91 +3181,14 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
             if (a > 0.0) pigConst = pipe.pigFrictionForce / a;
         }
     }
-    if (forced)
-    {
-        // 5.243: the mixed (flow-driven) assembly hands the rate in directly.
-        // The reverse solve below is ill-conditioned wherever the line is
-        // short and the rate small (the over-pressure that buys one source
-        // rate can be micro-pascals); a GIVEN rate has no such knee.
-        forward = forcedRate >= 0.0;
-        q = std::abs(forcedRate);
-    }
-    else if (dp >= 0.0)
-    {
-        q = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
-                                liquidRheology, sigmaOfP, pigConst, pigC);
-    }
-    else
-    {
-        // A pressure difference alone cannot express a downhill
-        // gravity-driven line. Price both directions once and let the
-        // direction with the larger feasible rate carry the pipe; the old
-        // high-to-low choice survives whenever the pressure head wins.
-        bool chokedF = false, chokedB = false;
-        const double qF = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo,
-                                              sinFwd, chokedF,
-                                              liquidRheology, sigmaOfP,
-                                              pigConst, pigC);
-        const double qB = twoPhaseRateForDrop(pipe, fluid, pTo, pFrom,
-                                              -sinFwd, chokedB,
-                                              liquidRheology, sigmaOfP,
-                                              pigConst, pigC);
-        forward = qF > qB;
-        if (forward)
-        {
-            q = qF;
-            choked = chokedF;
-        }
-        else
-        {
-            q = qB;
-            choked = chokedB;
-        }
-    }
-    pUp = forward ? pFrom : pTo;
-    pLow = forward ? pTo : pFrom;
-    sinFlow = forward ? sinFwd : -sinFwd;
-    const double dpPig = pigConst + pigC * q * q;
-
-    // 5.144 (G6): the PASSIVE thermal march rides the pressure profile the
-    // hydraulics above already produced. Nothing declared -> null pointer ->
-    // the isothermal march, bit for bit. The rate solve (g above) is NOT
-    // handed the thermal: T never feeds dp, so threading it through the
-    // secant would be pure overhead with no number to show for it.
-    SteadyThermal th;
-    const SteadyThermal* pth = nullptr;
+    // The user device's net series resistance (dpDrop - dpRise) rides the
+    // row law as a constant offset, iterated to a fixed point between
+    // pricings: an arbitrary machine curve cannot be folded into the
+    // bracketed root solve the way the pig's quadratic can, but a frozen
+    // constant can, and the damped iteration below lands on the one rate
+    // where the row and the machine agree on each other. A pipe without a
+    // device prices the row exactly once, with the offset 0, bit for bit.
     std::vector<HeatExchangerSpec> hxSpecs;
-    if (pipe.thermalOn())
-    {
-        // 5.400 (G6f): the march enters at the temperature of the node its
-        // flow came FROM. Uncoupled, both ends are 0 and the datum stands.
-        th.temperatureIn = (forward ? pipe.thermalFromTemperature
-                                    : pipe.thermalToTemperature) > 0.0
-                               ? (forward ? pipe.thermalFromTemperature
-                                          : pipe.thermalToTemperature)
-                               : fluid.temperature;
-        if (pipe.thermalFromTemperature > 0.0 || pipe.thermalToTemperature > 0.0)
-            out.marchInletTemperature = th.temperatureIn;
-        th.jouleThomson = pipe.jouleThomson;
-        th.wallHeatTransfer = pipe.wallHeatTransfer;
-        th.segmentU = pipe.wallHeatTransferSegments.empty()
-                          ? nullptr
-                          : &pipe.wallHeatTransferSegments;
-        th.wallModel = pipe.wallModel;
-        th.wallTemperature = pipe.wallTemperature;
-        th.surfaceTemperature = pipe.surfaceTemperature;
-        th.geothermalGradient = pipe.geothermalGradient;
-        th.heatCapacity = pipe.heatCapacity;
-        // 5.189: an EOS-derived coefficient needs a composition, and the
-        // black-oil fluid does not carry one (the parser refuses this at
-        // read time; the guard here keeps the invariant local to the march).
-        if (pipe.jouleThomsonFromEos)
-            cfFatal("steadyNetwork: black-oil march cannot price jouleThomson "
-                    "from the EOS: no composition");
-        if (pipe.heatExchangerOn())
-            th.exchangers = &hxSpecs;
-        pth = &th;
-    }
     for (std::size_t i = 0; i < pipe.hxPosition.size(); ++i)
     {
         HeatExchangerSpec s;
@@ -3185,11 +3203,151 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     }
     const std::vector<double> segSinVec =
         pipe.surveyOn ? surveySegSinOf(pipe, 24) : std::vector<double>();
-    const BeggsBrillMarchOut m = marchBeggsBrillPipe(
-        fluid, q, pUp, pipe.length, pipeBore(pipe), pipe.roughness, sinFlow,
-        24, liquidRheology, pipe.flowPattern, sigmaOfP, pipe.correlation,
-        pth, pipe.hbGriffith, pipe.surveyOn ? &segSinVec : nullptr,
-        pipe.variant, pipe.userHoldup, pipe.flowPatternMap);
+    SteadyThermal th;
+    const SteadyThermal* pth = nullptr;
+    double dpPig = 0.0;
+    BeggsBrillMarchOut m;
+
+    auto priceRow = [&](double dpDev)
+    {
+        choked = false;
+        if (forced)
+        {
+            // 5.243: the mixed (flow-driven) assembly hands the rate in
+            // directly. The reverse solve below is ill-conditioned wherever
+            // the line is short and the rate small (the over-pressure that
+            // buys one source rate can be micro-pascals); a GIVEN rate has
+            // no such knee.
+            forward = forcedRate >= 0.0;
+            q = std::abs(forcedRate);
+        }
+        else if (dp >= 0.0)
+        {
+            q = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
+                                    liquidRheology, sigmaOfP, pigConst, pigC,
+                                    dpDev);
+        }
+        else
+        {
+            // A pressure difference alone cannot express a downhill
+            // gravity-driven line. Price both directions once and let the
+            // direction with the larger feasible rate carry the pipe; the
+            // old high-to-low choice survives whenever the pressure head
+            // wins.
+            bool chokedF = false, chokedB = false;
+            const double qF = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo,
+                                                  sinFwd, chokedF,
+                                                  liquidRheology, sigmaOfP,
+                                                  pigConst, pigC, dpDev);
+            const double qB = twoPhaseRateForDrop(pipe, fluid, pTo, pFrom,
+                                                  -sinFwd, chokedB,
+                                                  liquidRheology, sigmaOfP,
+                                                  pigConst, pigC, dpDev);
+            forward = qF > qB;
+            if (forward)
+            {
+                q = qF;
+                choked = chokedF;
+            }
+            else
+            {
+                q = qB;
+                choked = chokedB;
+            }
+        }
+        pUp = forward ? pFrom : pTo;
+        pLow = forward ? pTo : pFrom;
+        sinFlow = forward ? sinFwd : -sinFwd;
+        dpPig = pigConst + pigC * q * q;
+
+        // 5.144 (G6): the PASSIVE thermal march rides the pressure profile
+        // the hydraulics above already produced. Nothing declared -> null
+        // pointer -> the isothermal march, bit for bit. The rate solve (g
+        // above) is NOT handed the thermal: T never feeds dp, so threading
+        // it through the secant would be pure overhead with no number to
+        // show for it.
+        pth = nullptr;
+        if (pipe.thermalOn())
+        {
+            // 5.400 (G6f): the march enters at the temperature of the node
+            // its flow came FROM. Uncoupled, both ends are 0 and the datum
+            // stands.
+            th.temperatureIn = (forward ? pipe.thermalFromTemperature
+                                        : pipe.thermalToTemperature) > 0.0
+                                   ? (forward ? pipe.thermalFromTemperature
+                                              : pipe.thermalToTemperature)
+                                   : fluid.temperature;
+            if (pipe.thermalFromTemperature > 0.0 || pipe.thermalToTemperature > 0.0)
+                out.marchInletTemperature = th.temperatureIn;
+            th.jouleThomson = pipe.jouleThomson;
+            th.wallHeatTransfer = pipe.wallHeatTransfer;
+            th.segmentU = pipe.wallHeatTransferSegments.empty()
+                              ? nullptr
+                              : &pipe.wallHeatTransferSegments;
+            th.wallModel = pipe.wallModel;
+            th.wallTemperature = pipe.wallTemperature;
+            th.surfaceTemperature = pipe.surfaceTemperature;
+            th.geothermalGradient = pipe.geothermalGradient;
+            th.heatCapacity = pipe.heatCapacity;
+            // 5.189: an EOS-derived coefficient needs a composition, and
+            // the black-oil fluid does not carry one (the parser refuses
+            // this at read time; the guard here keeps the invariant local
+            // to the march).
+            if (pipe.jouleThomsonFromEos)
+                cfFatal("steadyNetwork: black-oil march cannot price "
+                        "jouleThomson from the EOS: no composition");
+            if (pipe.heatExchangerOn())
+                th.exchangers = &hxSpecs;
+            pth = &th;
+        }
+        m = marchBeggsBrillPipe(
+            fluid, q, pUp, pipe.length, pipeBore(pipe), pipe.roughness,
+            sinFlow, 24, liquidRheology, pipe.flowPattern, sigmaOfP,
+            pipe.correlation, pth, pipe.hbGriffith,
+            pipe.surveyOn ? &segSinVec : nullptr, pipe.variant,
+            pipe.userHoldup, pipe.flowPatternMap);
+    };
+
+    double dpDevice = 0.0;
+    CfDeviceOut dev{};
+    priceRow(0.0);
+    if (pipe.deviceOn)
+    {
+        // Adaptive fixed point: a straight step converges at the loop gain
+        // (fast for a shallow curve on a stiff line); the half-step only
+        // engages when successive answers alternate across the freeze, i.e.
+        // when the machine curve is steeper than the line's conductance.
+        double dpFreeze = 0.0, prevDelta = 0.0;
+        bool closed = false;
+        for (int it = 0; it < 80; ++it)
+        {
+            const CfDeviceState st = blackOilDeviceState(
+                fluid, m, q, forward, pUp, pLow,
+                pipe.thermalOn() ? th.temperatureIn : fluid.temperature);
+            dev = cfUserDeviceEvaluate(pipe.device, st);
+            const double answer = dev.dpDrop - dev.dpRise;
+            const double delta = answer - dpFreeze;
+            if (std::abs(delta) <= 1e-9 * std::max(std::abs(dp), 1.0))
+            {
+                dpDevice = answer;
+                closed = true;
+                break;
+            }
+            dpFreeze += (prevDelta != 0.0 && delta * prevDelta < 0.0)
+                            ? 0.5 * delta
+                            : delta;
+            prevDelta = delta;
+            priceRow(dpFreeze);
+        }
+        if (!closed)
+            cfFatal("steadyNetwork: pipe '" + pipe.name
+                    + "' user device found no operating point with this "
+                      "line: the machine curve and the row law did not close "
+                      "after 80 iterations (last offset "
+                    + std::to_string(dpFreeze) + " Pa)");
+        out.deviceShaftPower = dev.shaftPower;
+        out.deviceTemperatureRise = dev.temperatureRise;
+    }
     out.flowRate = forward ? q : -q;
     out.velocity = m.vmOutlet * (forward ? 1.0 : -1.0);
     out.holdup = m.holdupOutlet;
@@ -3208,11 +3366,13 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     out.temperature = m.temperature; // 5.144 (G6): 0 unless thermal declared
     out.frictionFactor = m.fTpOutlet;
     out.choked = choked || !m.ok;
-    // gravity is inside the BB gradient; the pig's series drop is booked out
-    // so the row closes on dpTotal = dpFriction + dpPig (dpPig 0 on every
-    // plain row, where this is the original statement bit for bit)
-    out.dpFriction = dp - dpPig;
+    // gravity is inside the BB gradient; the pig's series drop and the user
+    // device's net resistance are booked out so the row closes on
+    // dpTotal = dpFriction + dpPig + dpDevice (both 0 on every plain row,
+    // where this is the original statement bit for bit)
+    out.dpFriction = dp - dpPig - dpDevice;
     out.dpPig = dpPig;
+    out.dpDevice = dpDevice;
     // the published density is the published march's own inlet value (the
     // no-slip mixture density is rate-independent, so it equals the value
     // the folded law was priced on)
@@ -3252,9 +3412,12 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     if (q > 0.0)
     {
         bool ch2 = false;
+        // the device's converged offset stays FROZEN across the probe: the
+        // slope reported is the row law's own at the machine's operating
+        // point, not the fixed point's
         const double qDeep = twoPhaseRateForDrop(
             pipe, fluid, pUp, std::max(pLow - h, 1.0), sinFlow, ch2,
-            liquidRheology, sigmaOfP, pigConst, pigC);
+            liquidRheology, sigmaOfP, pigConst, pigC, dpDevice);
         c = (qDeep - q) / h;
     }
     if (!(c > 0.0))
@@ -3272,15 +3435,16 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
                                 pipe.surveyOn ? &segSinVec : nullptr,
                                 pipe.variant, pipe.userHoldup,
                                 pipe.flowPatternMap);
-        const double deficit = pLow + pigConst - dead.pOutlet; // missing pressure
+        const double deficit =
+            pLow + pigConst + dpDevice - dead.pOutlet; // missing pressure
         if (deficit > 0.0)
         {
             bool ch2 = false;
             const double probeLow = std::max(dead.pOutlet - 0.01 * pUp, 1.0);
             const double qProbe = twoPhaseRateForDrop(
                 pipe, fluid, pUp, probeLow, sinFlow, ch2,
-                liquidRheology, sigmaOfP, pigConst, pigC);
-            c = qProbe / std::max(pLow + pigConst - probeLow, 1.0);
+                liquidRheology, sigmaOfP, pigConst, pigC, dpDevice);
+            c = qProbe / std::max(pLow + pigConst + dpDevice - probeLow, 1.0);
         }
         if (!(c > 0.0)) c = 1e-6; // keep the network Jacobian nonsingular
     }
@@ -4127,7 +4291,8 @@ PvtMarchOut marchPvtPipe(const NetworkPipe& pipe, const PvtFluid& fluid,
 double pvtRateForDrop(const NetworkPipe& pipe, const PvtFluid& fluid,
                       double pUp, double pLow, double sinFlow, bool& choked,
                       bool boostUp = false,
-                      const SteadyThermal* thermal = nullptr)
+                      const SteadyThermal* thermal = nullptr,
+                      double dpDevice = 0.0)
 {
     choked = false;
     const double pFloor = std::max(0.02 * pUp, 1000.0);
@@ -4136,12 +4301,14 @@ double pvtRateForDrop(const NetworkPipe& pipe, const PvtFluid& fluid,
     // Forward flow (boostUp) starts the march at pUp * PR(q); reverse flow
     // lands on pLow * PR(q) -- the same statement, pFrom * PR, seen from the
     // end the flow enters. A bare pipe reads PR == 1 and both ends stay the
-    // numbers they were, bit for bit.
+    // numbers they were, bit for bit. The user device's net series
+    // resistance is folded in as a frozen constant (the row iterates it to
+    // a fixed point); 0 on every pipe without one, bit for bit.
     auto g = [&](double q)
     {
         const double pr = compressorRatioOf(pipe, q);
         const double start = boostUp ? pUp * pr : 0.0;
-        const double target = boostUp ? pLow : pLow * pr;
+        const double target = (boostUp ? pLow : pLow * pr) + dpDevice;
         const PvtMarchOut m =
             marchPvtPipe(pipe, fluid, q, pUp, sinFlow, 24, nullptr, thermal,
                          start);
@@ -4378,33 +4545,84 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     bool boostUp = false;
     bool choked = false;
     double q = 0.0;
-    if (pFrom * pr0 >= pTo)
+
+    // The user device's net series resistance rides this row the same way
+    // it rides the black-oil one: as a frozen constant in the rate solve,
+    // iterated to a fixed point between pricings. The direction test reads
+    // the frozen offset too, so a machine that lifts past the far node
+    // flips the line to the direction it actually pushes. dpDevice 0 (no
+    // declaration) leaves every branch the original statement, bit for bit.
+    double dpDevice = 0.0;
+    CfDeviceOut dev{};
+    auto priceRate = [&](double dpDev)
     {
-        forward = true;
-        boostUp = pipe.compressorRatio > 0.0;
-        q = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
-                           boostUp, pthF);
-    }
-    else
-    {
-        bool chokedF = false, chokedB = false;
-        const bool boostF = pipe.compressorRatio > 0.0;
-        const double qF = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd,
-                                         chokedF, boostF, pthF);
-        const double qB = pvtRateForDrop(pipe, fluid, pTo, pFrom, -sinFwd,
-                                         chokedB, false, pthB);
-        forward = qF > qB;
-        if (forward)
+        choked = false;
+        if (pFrom * pr0 - dpDev >= pTo)
         {
-            q = qF;
-            choked = chokedF;
-            boostUp = boostF;
+            forward = true;
+            boostUp = pipe.compressorRatio > 0.0;
+            q = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
+                               boostUp, pthF, dpDev);
         }
         else
         {
-            q = qB;
-            choked = chokedB;
+            bool chokedF = false, chokedB = false;
+            const bool boostF = pipe.compressorRatio > 0.0;
+            const double qF = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd,
+                                             chokedF, boostF, pthF, dpDev);
+            const double qB = pvtRateForDrop(pipe, fluid, pTo, pFrom, -sinFwd,
+                                             chokedB, false, pthB, dpDev);
+            forward = qF > qB;
+            if (forward)
+            {
+                q = qF;
+                choked = chokedF;
+                boostUp = boostF;
+            }
+            else
+            {
+                q = qB;
+                choked = chokedB;
+            }
         }
+    };
+    priceRate(0.0);
+    if (pipe.deviceOn)
+    {
+        // adaptive fixed point, same rule as the black-oil row above
+        double dpFreeze = 0.0, prevDelta = 0.0;
+        bool closed = false;
+        for (int it = 0; it < 80; ++it)
+        {
+            const double pUpI = forward ? pFrom : pTo;
+            const double pLowI = forward ? pTo : pFrom;
+            const double rhoI = pvtEntryDensity(
+                pipe, fluid, pUpI, forward ? pthF : pthB);
+            const CfDeviceState st = pvtDeviceState(fluid, rhoI, q, forward,
+                                                    pUpI, pLowI);
+            dev = cfUserDeviceEvaluate(pipe.device, st);
+            const double answer = dev.dpDrop - dev.dpRise;
+            const double delta = answer - dpFreeze;
+            if (std::abs(delta) <= 1e-9 * std::max(std::abs(dp), 1.0))
+            {
+                dpDevice = answer;
+                closed = true;
+                break;
+            }
+            dpFreeze += (prevDelta != 0.0 && delta * prevDelta < 0.0)
+                            ? 0.5 * delta
+                            : delta;
+            prevDelta = delta;
+            priceRate(dpFreeze);
+        }
+        if (!closed)
+            cfFatal("steadyNetwork: pipe '" + pipe.name
+                    + "' user device found no operating point with this "
+                      "line: the machine curve and the row law did not close "
+                      "after 80 iterations (last offset "
+                    + std::to_string(dpFreeze) + " Pa)");
+        out.deviceShaftPower = dev.shaftPower;
+        out.deviceTemperatureRise = dev.temperatureRise;
     }
     // 5.400 (G6f): the direction the pipe actually landed on owns the march,
     // so it owns the inlet temperature too.
@@ -4479,7 +4697,12 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     out.reynolds = m.reynolds;
     out.frictionFactor = m.friction;
     out.choked = choked || !m.ok;
-    out.dpFriction = dp; // gravity and the property variation are in the march
+    // gravity and the property variation are in the march; the user
+    // device's net series resistance is booked out so the row closes on
+    // dp = dpFriction + dpDevice (dpDevice 0 on every plain row, where
+    // this is the original statement bit for bit)
+    out.dpFriction = dp - dpDevice;
+    out.dpDevice = dpDevice;
     // 5.194: with the feedback switch the row's own entry density is the one at
     // (pUp, T_in), the same state the march booked its mass at, so a machine
     // cannot be priced at a density the pipe never sees. Without the switch
@@ -4532,9 +4755,10 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     if (q > 0.0)
     {
         bool ch2 = false;
+        // the device's converged offset stays FROZEN across the probe
         const double qDeep = pvtRateForDrop(
             pipe, fluid, pUp, std::max(pLow - h, 1.0), sinFlow, ch2, boostUp,
-            pth);
+            pth, dpDevice);
         c = (qDeep - q) / h;
     }
     if (!(c > 0.0))
@@ -4545,14 +4769,16 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
         const PvtMarchOut dead = marchPvtPipe(
             pipe, fluid, 0.0, pUp, sinFlow, 24, nullptr, pth,
             boostUp ? pUp * pr0 : 0.0);
-        const double deficit = (boostUp ? pLow : pLow * pr0) - dead.pOutlet;
+        const double deficit =
+            (boostUp ? pLow : pLow * pr0) + dpDevice - dead.pOutlet;
         if (deficit > 0.0)
         {
             bool ch2 = false;
             const double probeLow = std::max(dead.pOutlet - 0.01 * pUp, 1.0);
             const double qProbe = pvtRateForDrop(
-                pipe, fluid, pUp, probeLow, sinFlow, ch2, boostUp, pth);
-            c = qProbe / std::max(pLow - probeLow, 1.0);
+                pipe, fluid, pUp, probeLow, sinFlow, ch2, boostUp, pth,
+                dpDevice);
+            c = qProbe / std::max(pLow + dpDevice - probeLow, 1.0);
         }
         if (!(c > 0.0)) c = 1e-6; // keep the network Jacobian nonsingular
     }
@@ -4572,6 +4798,52 @@ void rejectAnalysisKeys(const Dictionary& d,
     for (const std::string& k : d.keys())
         if (std::find(allowed.begin(), allowed.end(), k) == allowed.end())
             cfFatal("steadyNetwork: " + who + " unknown key '" + k + "'");
+}
+
+/// Serialize a dictionary subtree to a JSON string. The user device `init`
+/// may be written as a quoted string (passed to the plug-in untouched) or
+/// as a nested block, which the kernel renders into this canonical JSON
+/// before handing it to cf_device_create. Numbers print at round-trip
+/// precision so a plug-in reading them sees the case's own values.
+std::string dictNodeToJson(const Dictionary& d)
+{
+    std::string s = "{";
+    bool first = true;
+    for (const std::string& k : d.keys())
+    {
+        const Dictionary::Node& n = d.find(k);
+        if (!first) s += ",";
+        first = false;
+        s += "\"" + k + "\":";
+        switch (n.kind)
+        {
+            case Dictionary::Kind::scalar: {
+                char buf[40];
+                std::snprintf(buf, sizeof buf, "%.17g", n.scalar);
+                s += buf;
+                break;
+            }
+            case Dictionary::Kind::word:
+                s += "\"" + n.word + "\"";
+                break;
+            case Dictionary::Kind::list: {
+                s += "[";
+                for (std::size_t i = 0; i < n.numbers.size(); ++i)
+                {
+                    if (i) s += ",";
+                    char buf[40];
+                    std::snprintf(buf, sizeof buf, "%.17g", n.numbers[i]);
+                    s += buf;
+                }
+                s += "]";
+                break;
+            }
+            case Dictionary::Kind::block:
+                s += dictNodeToJson(*n.block);
+                break;
+        }
+    }
+    return s + "}";
 }
 } // namespace
 
@@ -5517,6 +5789,37 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                     "correlation " + correlationName(p.correlation)
                     + " without correlationLibrary: a user correlation is "
                       "named by its words AND priced by its library");
+        // The user device plug-in: one series machine declared per pipe.
+        // `device { library "path"; init "..." | { ... }; }`. The library is
+        // dlopen()ed and its instance CREATED HERE, at parse time, so a
+        // broken plug-in is a loud refusal, never a silent zero on the row.
+        // `init` reaches cf_device_create untouched as a quoted string, or
+        // rendered as canonical JSON when it is written as a nested block.
+        p.deviceOn = false;
+        p.deviceLibrary.clear();
+        p.deviceInit.clear();
+        p.device = nullptr;
+        if (pd.has("device"))
+        {
+            const Dictionary& dd = pd.getDict("device");
+            rejectAnalysisKeys(dd, {"library", "init"},
+                               "pipe '" + name + "' device{}:");
+            if (!dd.has("library"))
+                cfFatal("steadyNetwork: pipe '" + name
+                        + "' declares device{} without a library: the "
+                          "machine is priced by its shared object, the "
+                          "block only names it");
+            p.deviceLibrary = dd.getWord("library");
+            if (dd.has("init"))
+            {
+                const Dictionary::Node& in = dd.find("init");
+                p.deviceInit = in.kind == Dictionary::Kind::block
+                                   ? dictNodeToJson(*in.block)
+                                   : in.word;
+            }
+            p.deviceOn = true;
+            p.device = cfUserDeviceLoad(p.deviceLibrary, p.deviceInit);
+        }
         // 2026-11-25: opt-in Griffith bubble/mist branches for the classic
         // Hagedorn-Brown vertical method. Only legal with the hagedornBrown
         // holdup law - a different correlation has no Griffith chart to

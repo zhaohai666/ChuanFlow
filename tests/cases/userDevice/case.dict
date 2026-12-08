@@ -1,0 +1,13 @@
+// The USER device plug-in on a steady black-oil network. The library path
+// is substituted at test time by the checker (the grammar accepts any
+// quoted string; the kernel dlopen()s it, checks the ABI version, creates
+// the instance at parse time, and prices the row's series machine). The
+// demo pump lifts dp = a - b q^2 and refuses q above qmax.
+fluid { blackoil { gasGravity 0.75; oilDensity 850; gor 80; waterCut 0; temperature 340; surfaceTension 0.025; } }
+nodes { W {}; Outlet { pressure 4.0e6; } }
+pipes {
+  P { from W; to Outlet; length 1200; diameter 0.08; roughness 4.6e-5; elevation 60;
+      device { library "DEMO_PATH"; init "a 1.0e6 b 5.0e9 qmax 0.05"; } }
+}
+sources { well { node W; rate 0.003; } }
+solve { maxIter 100; tol 1e-10; }

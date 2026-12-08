@@ -3609,6 +3609,11 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                     "family and its user plug-in (5.269, 5.270) are "
                     "steady-network black-oil declarations; the transient row "
                     "has no holdup block to vary or price");
+        if (pd.has("device"))
+            cfFatal("transient: pipe '" + name + "' declares device: the "
+                    "user machine plug-in is a steady-network declaration; "
+                    "the transient row advances its own state and prices no "
+                    "series machine from a shared object");
         // 5.144 (G6): the steady thermal march is a marched-network pipe
         // declaration. The transient row advances its own energy state (and
         // the two-fluid row's thermal is a nested thermal{} block, not

@@ -24,6 +24,7 @@ add_library(cf1d STATIC
     src/twoFluid.cpp
     src/nodal.cpp
     src/userCorrelation.cpp
+    src/userDevice.cpp
     src/nodeAnalysis.cpp
     ${CF1D_STEADY_SRCS}
     ${CF1D_TRANSIENT_SRCS}

@@ -23,6 +23,38 @@ polyMesh::polyMesh(Field<Vector> points,
       patches_(std::move(patches))
 {
     for (const label o : owner_) nCells_ = std::max(nCells_, o + 1);
+
+    // Topology invariants, checked once here because every index below (and
+    // every stencil in the discretisation) is a raw std::vector subscript with
+    // no bounds check of its own. The OpenFOAM reader already enforces the same
+    // set (openFoamMesh.cpp), but a mesh can also arrive from blockMesh, gmsh
+    // or the AMR rebuild, so the kernel refuses an inconsistent topology itself
+    // instead of walking off the end of cells_ / facePatchMap_.
+    if (owner_.size() != faces_.size())
+    {
+        cfFatal("polyMesh: owner list has " + std::to_string(owner_.size())
+                + " entries but the mesh has " + std::to_string(nFaces()) + " faces");
+    }
+    if (neighbour_.size() > faces_.size())
+    {
+        cfFatal("polyMesh: neighbour list has " + std::to_string(neighbour_.size())
+                + " entries, more than the " + std::to_string(nFaces()) + " faces");
+    }
+    for (const label o : owner_)
+    {
+        if (o < 0) cfFatal("polyMesh: negative owner index " + std::to_string(o));
+    }
+    for (label f = 0; f < nInternalFaces(); ++f)
+    {
+        const label nb = neighbour_[static_cast<std::size_t>(f)];
+        if (nb < 0 || nb >= nCells_)
+        {
+            cfFatal("polyMesh: neighbour " + std::to_string(nb) + " of face "
+                    + std::to_string(f) + " is outside the " + std::to_string(nCells_)
+                    + " cells");
+        }
+    }
+
     faceImage_.assign(static_cast<std::size_t>(nFaces()), Vector::zero());
     faceRot_.assign(static_cast<std::size_t>(nFaces()), PeriodicRotation());
 
@@ -42,6 +74,12 @@ polyMesh::polyMesh(Field<Vector> points,
     for (label i = 0; i < nPatches(); ++i)
     {
         const Patch& p = patches_[static_cast<std::size_t>(i)];
+        if (p.start < 0 || p.size < 0 || p.start + p.size > nFaces())
+        {
+            cfFatal("polyMesh: patch '" + p.name + "' spans faces ["
+                    + std::to_string(p.start) + ", " + std::to_string(p.start + p.size)
+                    + ") but the mesh has " + std::to_string(nFaces()) + " faces");
+        }
         for (label f = p.start; f < p.start + p.size; ++f)
         {
             if (f < nInternalFaces())
@@ -93,7 +131,9 @@ std::vector<std::string> polyMesh::patchNames() const
 void polyMesh::calcGeometry() const
 {
     if (geomCalculated_) return;
-    geomCalculated_ = true;
+    // The flag is raised only once every array below is complete: cfFatal
+    // throws, and a mesh left marked "calculated" with half-filled caches would
+    // hand the next accessor a short array that the stencils then index past.
 
     const label nF = nFaces();
 
@@ -103,6 +143,20 @@ void polyMesh::calcGeometry() const
     for (label f = 0; f < nF; ++f)
     {
         const auto& verts = faces_[static_cast<std::size_t>(f)];
+        if (verts.size() < 3)
+        {
+            cfFatal("polyMesh: face " + std::to_string(f) + " has only "
+                    + std::to_string(verts.size()) + " vertices");
+        }
+        for (const label v : verts)
+        {
+            if (v < 0 || v >= nPoints())
+            {
+                cfFatal("polyMesh: face " + std::to_string(f) + " references point "
+                        + std::to_string(v) + " but the mesh has "
+                        + std::to_string(nPoints()) + " points");
+            }
+        }
         const Vector& v0 = points_[static_cast<std::size_t>(verts[0])];
 
         Vector n = Vector::zero();
@@ -334,6 +388,8 @@ void polyMesh::calcGeometry() const
         }
         invDist_[static_cast<std::size_t>(f)] = 1.0 / d;
     }
+
+    geomCalculated_ = true;
 }
 
 const Field<scalar>& polyMesh::cellVolumes() const { calcGeometry(); return cellVolumes_; }
@@ -344,6 +400,7 @@ const Field<scalar>& polyMesh::faceAreas() const { calcGeometry(); return magSf_
 
 Vector polyMesh::minX() const
 {
+    if (points_.empty()) cfFatal("polyMesh: minX of a mesh with no points");
     Vector m = points_[0];
     for (const Vector& p : points_)
     {
@@ -356,6 +413,7 @@ Vector polyMesh::minX() const
 
 Vector polyMesh::maxX() const
 {
+    if (points_.empty()) cfFatal("polyMesh: maxX of a mesh with no points");
     Vector m = points_[0];
     for (const Vector& p : points_)
     {
@@ -402,6 +460,11 @@ void polyMesh::setPeriodicImage(label face, const Vector& offset)
 
 const Vector& polyMesh::periodicImage(label face) const
 {
+    if (face < 0 || face >= nFaces())
+    {
+        cfFatal("polyMesh: periodic image of face " + std::to_string(face)
+                + ", the mesh has " + std::to_string(nFaces()) + " faces");
+    }
     return faceImage_[static_cast<std::size_t>(face)];
 }
 
@@ -463,6 +526,11 @@ void polyMesh::setPeriodicRotation(label face, const Vector& axis,
 
 Vector polyMesh::imageForward(label face, const Vector& p) const
 {
+    if (face < 0 || face >= nFaces())
+    {
+        cfFatal("polyMesh: periodic image of face " + std::to_string(face)
+                + ", the mesh has " + std::to_string(nFaces()) + " faces");
+    }
     const std::size_t u = static_cast<std::size_t>(face);
     if (faceRot_[u].angle != 0) return rotateAbout(p, faceRot_[u].axis, faceRot_[u].centre, faceRot_[u].angle);
     return p + faceImage_[u];
@@ -470,6 +538,11 @@ Vector polyMesh::imageForward(label face, const Vector& p) const
 
 Vector polyMesh::imageBack(label face, const Vector& p) const
 {
+    if (face < 0 || face >= nFaces())
+    {
+        cfFatal("polyMesh: periodic image of face " + std::to_string(face)
+                + ", the mesh has " + std::to_string(nFaces()) + " faces");
+    }
     const std::size_t u = static_cast<std::size_t>(face);
     if (faceRot_[u].angle != 0) return rotateAbout(p, faceRot_[u].axis, faceRot_[u].centre, -faceRot_[u].angle);
     return p - faceImage_[u];
@@ -477,6 +550,11 @@ Vector polyMesh::imageBack(label face, const Vector& p) const
 
 Vector polyMesh::imageVector(label face, const Vector& v) const
 {
+    if (face < 0 || face >= nFaces())
+    {
+        cfFatal("polyMesh: periodic image of face " + std::to_string(face)
+                + ", the mesh has " + std::to_string(nFaces()) + " faces");
+    }
     const std::size_t u = static_cast<std::size_t>(face);
     if (faceRot_[u].angle != 0) return rotateAbout(v, faceRot_[u].axis, Vector::zero(), faceRot_[u].angle);
     return v;

@@ -156,6 +156,7 @@ public:
                              const Vector& centre, scalar angleRad);
     bool hasPeriodicRotation(label face) const
     {
+        if (face < 0 || face >= nFaces()) return false;
         return faceRot_[static_cast<std::size_t>(face)].angle != 0;
     }
     label nPeriodicRotations() const { return nPeriodicRot_; }

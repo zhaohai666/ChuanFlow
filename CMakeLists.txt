@@ -28,6 +28,19 @@ if(NOT MSVC)
     endif()
 endif()
 
+# AddressSanitizer build (W1: the polyMesh/blockMesh memory defect). OFF by
+# default, so every shipped number stays bit-identical. A sanitizer build is a
+# separate tree (build-asan): on macOS an ASan-instrumented shared module cannot
+# be loaded by an uninstrumented interpreter unless the runtime is inserted
+# first, and SIP strips DYLD_* from protected shells -- so the python.* binding
+# tests are expected to be excluded there, and the coverage comes from the
+# apps and the unit/verify binaries, which carry the runtime in their own image.
+option(CHFLOW_SANITIZE "Build with AddressSanitizer (and frame pointers)" OFF)
+if(CHFLOW_SANITIZE)
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address)
+endif()
+
 enable_testing()
 
 # Eigen sparse linear solver backend (README M6 / A11). Eigen is header-only

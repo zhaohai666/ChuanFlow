@@ -36,9 +36,15 @@ FaceKey makeKey(const std::vector<label>& v)
 namespace
 {
 /// side index -> declared (name, type), order xmin xmax ymin ymax zmin zmax
+///
+/// The table must be rebuilt on every call: it holds addresses into the
+/// caller's `s`, so a function-local static would freeze the pointers of the
+/// FIRST caller and hand every later call a dangling reference into a
+/// `BlockSides` that has long been destroyed (AddressSanitizer: SEGV reading
+/// freed side names inside BlockMesh::create).
 const std::pair<std::string, std::string>& sideOf(const BlockSides& s, int i)
 {
-    static const std::pair<std::string, std::string>* tab[6]
+    const std::pair<std::string, std::string>* tab[6]
         = {&s.xmin, &s.xmax, &s.ymin, &s.ymax, &s.zmin, &s.zmax};
     return *tab[i];
 }

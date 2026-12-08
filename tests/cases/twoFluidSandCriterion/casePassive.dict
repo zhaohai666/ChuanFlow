@@ -4,7 +4,14 @@ fluid { rhoL 1000; rhoG 1.2; muL 0.001; muG 1.2e-5; }
 
 pipe { length 100; diameter 0.1; roughness 1.0e-5; angleDeg 0; sections 10; }
 
-closure { model wallis; slipVelocity 0.0; }
+closure
+{
+ model wallis; slipVelocity 0.0;
+    // 5.415: written against the pre-5.415 default closure; the layer
+    // closure is now the default on near-horizontal sections, so the
+    // case opts out explicitly.
+    stratified off;
+}
 
 initial { alpha 0.5; }
 

@@ -77,7 +77,11 @@ def run(text, tag):
 # 验塞子的力学生命周期。τ(φ=0) 实测 5.203 Pa，所以临界取 7 Pa：约 φ=0.19 起爆。
 CASE = """fluid {{ rhoL 900; rhoG 60; muL 0.05; muG 1e-5; gasR 400; cL 2000; cG 2200; }}
 pipes {{ line {{ length 100; diameter 0.05; roughness 0; angleDeg 0; sections 10; }} }}
-closure {{ model wallis; }}
+closure {{ model wallis;
+           // 5.415: the plug anchors were taken on the pre-5.415 default
+           // closure; the layer closure is now the default on
+           // near-horizontal sections, so this template opts out.
+           stratified off; }}
 thermal {{ wallHeatTransfer 10; ambient 285; }}
 hydrate {{ curveA 35.2; curveB -5684; growthRate 0; dissociationRate 0;
            gasContent 122; latentHeat 4.2e8; initial 0.9; }}

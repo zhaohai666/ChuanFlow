@@ -313,6 +313,17 @@ struct TwoFluidClosure
                                         // F^2 = rhoG uG^2 / ((rhoL - rhoG) g D);
                                         // 0 = no cut (regime left to the
                                         // existence of the layer solution)
+    // 5.415 (W2): the wall-friction law the LIQUID layer is priced with.
+    //   0 = churchill -- the closed-duct law on the layer hydraulic diameter
+    //       4 A_L / S_L, i.e. the interface treated as a second wall. This is
+    //       the standing behaviour and stays the default.
+    //   1 = film -- the free-surface film law on the layer THICKNESS
+    //       delta = A_L / S_L: laminar tau = 3 mu u / delta, turbulent
+    //       tau/rho u^2 = 0.0225 (nu / (u delta))^(1/4), taken as the larger of
+    //       the two. A stratified layer has a free surface, not a second wall,
+    //       and the closed-duct law prices its wall shear above the film
+    //       correlation by ~20% at the WASP 4.14a state (see README 5.415).
+    int stratLiquidFriction = 0;
     bool gravitySlip = false;  // shut-in-safe algebraic variant (opt-in):
                                // project the wallis/zuber drift by the local
                                // inclination (us * sinT, zero on horizontal)

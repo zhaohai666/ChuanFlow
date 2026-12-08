@@ -1005,8 +1005,30 @@ bool TwoFluidPipe::stratifiedSolve(int i, double vM,
     auto grads = [&](double ul, double& gl, double& gu) -> double
     {
         const double ug = (vm - a * ul) / (1.0 - a);
-        const double tl = churchillFriction(rhol * ul * dl / mul, rr)
-                        * 0.125 * rhol * ul * ul;
+        // 5.415 (W2): the liquid layer is a film with a FREE SURFACE, not a
+        // second wall. The closed-duct law on the layer hydraulic diameter is
+        // kept as the default (liquidFriction churchill); the film law prices
+        // the same wall on the layer thickness instead, which is ~20% lower at
+        // the WASP 4.14a state and is what lets that run's gradient enter the
+        // published correlation band.
+        double fl = 0.0;
+        if (cfg_.closure.stratLiquidFriction == 1)
+        {
+            const double delta = al / sl;
+            const double reD = rhol * ul * delta / mul;
+            if (reD > 0.0)
+            {
+                // laminar film: tau = 3 mu u / delta  ->  f = 24 / Re_delta
+                // turbulent film: tau / (rho u^2) = 0.0225 (nu / (u delta))^(1/4)
+                //                 ->  f = 0.18 Re_delta^(-1/4)
+                fl = std::max(24.0 / reD, 0.18 * std::pow(reD, -0.25));
+            }
+        }
+        else
+        {
+            fl = churchillFriction(rhol * ul * dl / mul, rr);
+        }
+        const double tl = fl * 0.125 * rhol * ul * ul;
         const double tg = churchillFriction(rhog * ug * dg / mug, rr)
                         * 0.125 * rhog * ug * ug;
         const double du = ug - ul;
@@ -4480,41 +4502,97 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     // solution exists, so it belongs to the algebraic closures for the same
     // reason gravitySlip does: models 2 and 3 already transport a slip state,
     // and a third slip would have to be reconciled with it.
+    // 5.415 (W2): the layer closure is now the DEFAULT on near-horizontal
+    // sections of the algebraic closures, because the standing default (zero
+    // slip on a horizontal pipe, so alpha == lambdaL) is not a model of
+    // stratified flow -- it is the absence of one, and it is what put every
+    // WASP holdup 74-80% below the measurement (5.404, group E). Three forms:
+    //
+    //   stratified off;              -> the old path, bit for bit
+    //   stratified { ... }           -> the layer closure with the declared keys
+    //   (key absent)                 -> the layer closure with the calibrated
+    //                                    defaults, on the algebraic closures
+    //
+    // The auto form never refuses: a fluid whose liquid is not heavier than its
+    // gas, or a dynamic/full closure that already transports its own slip, keeps
+    // the old path silently instead of turning a default into a fatal.
+    bool stratDeclared = false;
+    bool stratOff = false;
     if (cd.has("stratified"))
     {
-        const Dictionary& sd = cd.getDict("stratified");
+        const Dictionary::Node& node = cd.find("stratified");
+        if (node.kind == Dictionary::Kind::word)
+        {
+            if (node.word == "off") stratOff = true;
+            else if (node.word == "auto") stratDeclared = false;
+            else
+                cfFatal("twoFluid: closure stratified must be a block, 'off' or"
+                        " 'auto', got '" + node.word + "'");
+        }
+        else if (node.kind != Dictionary::Kind::block)
+        {
+            cfFatal("twoFluid: closure stratified must be a block, 'off' or 'auto'");
+        }
+        else
+        {
+            const Dictionary& sd = cd.getDict("stratified");
+            c.closure.stratified = true;
+            stratDeclared = true;
+            c.closure.stratAngleDeg = sd.getScalarOr("angleToleranceDeg", 15.0);
+            c.closure.stratInterfaceFactor = sd.getScalarOr("interfaceFactor", 1.0);
+            c.closure.stratWaveCoupling = sd.getScalarOr("waveCoupling", 0.0);
+            c.closure.stratWaveOnset = sd.getScalarOr("waveOnset", 0.0);
+            c.closure.stratFLimit = sd.getScalarOr("khLimit", 0.0);
+            const std::string lf = sd.getWordOr("liquidFriction", "churchill");
+            if (lf == "churchill") c.closure.stratLiquidFriction = 0;
+            else if (lf == "film") c.closure.stratLiquidFriction = 1;
+            else
+                cfFatal("twoFluid: closure stratified liquidFriction must be"
+                        " churchill or film, got '" + lf + "'");
+            if (c.closure.stratWaveCoupling < 0.0)
+                cfFatal("twoFluid: closure stratified waveCoupling must be >= 0"
+                        " (0 keeps the interface at its declared constant factor)");
+            if (c.closure.stratWaveOnset < 0.0)
+                cfFatal("twoFluid: closure stratified waveOnset must be >= 0"
+                        " (it is a threshold on F^2, a non-negative group)");
+            if (c.closure.stratWaveCoupling > 0.0 && !(c.fluid.rhoL > c.fluid.rhoG))
+                cfFatal("twoFluid: closure stratified waveCoupling prices waves on"
+                        " the density difference (rhoL - rhoG); a fluid where the"
+                        " liquid is not heavier than the gas has no such group");
+            if (!(c.closure.stratAngleDeg > 0.0 && c.closure.stratAngleDeg <= 90.0))
+                cfFatal("twoFluid: closure stratified angleToleranceDeg must be in"
+                        " (0, 90]: it is the inclination band the layer solution is"
+                        " allowed to claim");
+            if (!(c.closure.stratInterfaceFactor >= 1.0))
+                cfFatal("twoFluid: closure stratified interfaceFactor must be"
+                        " >= 1: the value 1 is the smooth interface, and a smaller"
+                        " one would price the interface shear below its own"
+                        " smooth-wall estimate, which the model has no basis for");
+            if (c.closure.stratFLimit < 0.0)
+                cfFatal("twoFluid: closure stratified khLimit must be >= 0"
+                        " (0 disables the stability cut)");
+            if (c.closure.model == 2 || c.closure.model == 3)
+                cfFatal("twoFluid: closure stratified belongs to the algebraic"
+                        " closures (wallis/zuber); the dynamic/full closures"
+                        " already transport a slip state");
+        }
+    }
+
+    // The auto form: no key at all, an algebraic closure, and a liquid heavier
+    // than its gas. The numbers are the ones calibrated against the WASP 10
+    // bar(g) runs (5.415): the film law on the liquid layer plus the Andritsos
+    // wave amplification with its onset re-set after the friction law changed.
+    if (!stratDeclared && !stratOff
+        && (c.closure.model == 0 || c.closure.model == 1)
+        && c.fluid.rhoL > c.fluid.rhoG)
+    {
         c.closure.stratified = true;
-        c.closure.stratAngleDeg = sd.getScalarOr("angleToleranceDeg", 15.0);
-        c.closure.stratInterfaceFactor = sd.getScalarOr("interfaceFactor", 1.0);
-        c.closure.stratWaveCoupling = sd.getScalarOr("waveCoupling", 0.0);
-        c.closure.stratWaveOnset = sd.getScalarOr("waveOnset", 0.0);
-        c.closure.stratFLimit = sd.getScalarOr("khLimit", 0.0);
-        if (c.closure.stratWaveCoupling < 0.0)
-            cfFatal("twoFluid: closure stratified waveCoupling must be >= 0"
-                    " (0 keeps the interface at its declared constant factor)");
-        if (c.closure.stratWaveOnset < 0.0)
-            cfFatal("twoFluid: closure stratified waveOnset must be >= 0"
-                    " (it is a threshold on F^2, a non-negative group)");
-        if (c.closure.stratWaveCoupling > 0.0 && !(c.fluid.rhoL > c.fluid.rhoG))
-            cfFatal("twoFluid: closure stratified waveCoupling prices waves on"
-                    " the density difference (rhoL - rhoG); a fluid where the"
-                    " liquid is not heavier than the gas has no such group");
-        if (!(c.closure.stratAngleDeg > 0.0 && c.closure.stratAngleDeg <= 90.0))
-            cfFatal("twoFluid: closure stratified angleToleranceDeg must be in"
-                    " (0, 90]: it is the inclination band the layer solution is"
-                    " allowed to claim");
-        if (!(c.closure.stratInterfaceFactor >= 1.0))
-            cfFatal("twoFluid: closure stratified interfaceFactor must be"
-                    " >= 1: the value 1 is the smooth interface, and a smaller"
-                    " one would price the interface shear below its own"
-                    " smooth-wall estimate, which the model has no basis for");
-        if (c.closure.stratFLimit < 0.0)
-            cfFatal("twoFluid: closure stratified khLimit must be >= 0"
-                    " (0 disables the stability cut)");
-        if (c.closure.model == 2 || c.closure.model == 3)
-            cfFatal("twoFluid: closure stratified belongs to the algebraic"
-                    " closures (wallis/zuber); the dynamic/full closures"
-                    " already transport a slip state");
+        c.closure.stratAngleDeg = 15.0;
+        c.closure.stratInterfaceFactor = 1.0;
+        c.closure.stratWaveCoupling = 25.0;
+        c.closure.stratWaveOnset = 0.07;
+        c.closure.stratFLimit = 0.0;
+        c.closure.stratLiquidFriction = 1;
     }
 
     if (!caseDict.has("initial"))

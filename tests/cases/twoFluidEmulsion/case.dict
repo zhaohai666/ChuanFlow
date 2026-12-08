@@ -28,6 +28,11 @@ emulsion
 
 closure
 {
+    // 5.415: this case was written against the pre-5.415 default closure
+    // (zero slip on a horizontal pipe). The layer closure is now the default
+    // on near-horizontal sections, so the case opts out explicitly to keep
+    // every registered reading in its checker meaning exactly what it did.
+    stratified off;
     model wallis;
     slipVelocity 0.3;
 }

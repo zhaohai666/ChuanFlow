@@ -19,6 +19,10 @@ pipe
 
 closure
 {
+    // 5.415: written against the pre-5.415 default closure; the layer
+    // closure is now the default on near-horizontal sections, so the
+    // case opts out explicitly.
+    stratified off;
     model wallis;
     slipVelocity 0;
 }

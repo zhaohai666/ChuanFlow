@@ -11,6 +11,7 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/PisoSolver.h"
+#include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PorousZone.h"
 #include "cf/fvm/WedgeSource.h"
 #include "FluidProperties.h"
@@ -188,6 +189,9 @@ int main(int argc, char** argv)
                                           ? "backward (2nd order)" : "Euler (1st order)");
 
         PisoControls ctl;
+        // 5.418 (W4): the AMG setup cache outlives every step, so an
+        // unchanged pressure operator is set up once for the whole run.
+        AmgSetupCache amgCache;
 
         // 5.407 (T7): the Darcy-Forchheimer zones. Outlives the solve because
         // the controls only carry a pointer; declared or not, a case without a
@@ -213,6 +217,11 @@ int main(int argc, char** argv)
             ctl.linearMaxIter = static_cast<int>(sd.getScalarOr("linearMaxIter", ctl.linearMaxIter));
             ctl.nonOrthCorrectors =
                 static_cast<int>(sd.getScalarOr("nonOrthCorrectors", ctl.nonOrthCorrectors));
+            // 5.418 (W4): opt-in pressure linear solver; unknown words die
+            // here at parse time, before any assembly.
+            ctl.linearSolver = sd.getWordOr("linearSolver", "");
+            checkLinearSolverWord(ctl.linearSolver, "piso");
+            if (ctl.linearSolver == "amg") ctl.amgCache = &amgCache;
             loadDualTime(sd, ctl);   // 5.413 (T9): absent block -> the plain step
             reportEvery = static_cast<int>(sd.getScalarOr("reportEvery", reportEvery));
             pRgh = sd.getWordOr("pRgh", "false") == "true";
@@ -364,6 +373,10 @@ int main(int argc, char** argv)
                 }
             }
         }
+
+        if (ctl.linearSolver == "amg")
+            log::info("amg: setups total ", amgCache.setups,
+                      " reuses ", amgCache.reuses);
 
         // final profile on the first x-column: the checker compares it against
         // the analytic parabola

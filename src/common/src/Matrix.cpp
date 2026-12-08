@@ -153,15 +153,28 @@ std::vector<double> SparseMatrix::diagonal() const
 SolverReport solveCG(const SparseMatrix& A, const Field<double>& b,
                      Field<double>& x, double tol, int maxIter)
 {
+    return solveCGPreconditioned(A, b, x, tol, maxIter, nullptr);
+}
+
+SolverReport solveCGPreconditioned(const SparseMatrix& A, const Field<double>& b,
+                                   Field<double>& x, double tol, int maxIter,
+                                   const Preconditioner* precond)
+{
     const label n = A.size();
     std::vector<double> xx(x.begin(), x.end());
-    const auto diag = A.diagonal();
 
-    std::vector<double> invD(static_cast<std::size_t>(n));
-    for (label i = 0; i < n; ++i)
+    // nullptr keeps the original diagonal path operation for operation; a
+    // preconditioner replaces only the two z-updates below.
+    std::vector<double> invD;
+    if (!precond)
     {
-        const double d = diag[static_cast<std::size_t>(i)];
-        invD[static_cast<std::size_t>(i)] = (std::abs(d) > 1e-300) ? 1.0 / d : 1.0;
+        const auto diag = A.diagonal();
+        invD.resize(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i)
+        {
+            const double d = diag[static_cast<std::size_t>(i)];
+            invD[static_cast<std::size_t>(i)] = (std::abs(d) > 1e-300) ? 1.0 / d : 1.0;
+        }
     }
 
     std::vector<double> Ax(static_cast<std::size_t>(n), 0.0), r(static_cast<std::size_t>(n));
@@ -180,7 +193,8 @@ SolverReport solveCG(const SparseMatrix& A, const Field<double>& b,
     }
 
     std::vector<double> z(static_cast<std::size_t>(n)), p(static_cast<std::size_t>(n)), Ap(static_cast<std::size_t>(n));
-    for (label i = 0; i < n; ++i) z[static_cast<std::size_t>(i)] = invD[static_cast<std::size_t>(i)] * r[static_cast<std::size_t>(i)];
+    if (precond) precond->apply(r, z);
+    else for (label i = 0; i < n; ++i) z[static_cast<std::size_t>(i)] = invD[static_cast<std::size_t>(i)] * r[static_cast<std::size_t>(i)];
     p = z;
     double rz = dot(r, z);
 
@@ -206,7 +220,8 @@ SolverReport solveCG(const SparseMatrix& A, const Field<double>& b,
             rep.converged = true;
             break;
         }
-        for (label i = 0; i < n; ++i) z[static_cast<std::size_t>(i)] = invD[static_cast<std::size_t>(i)] * r[static_cast<std::size_t>(i)];
+        if (precond) precond->apply(r, z);
+        else for (label i = 0; i < n; ++i) z[static_cast<std::size_t>(i)] = invD[static_cast<std::size_t>(i)] * r[static_cast<std::size_t>(i)];
         const double rzNew = dot(r, z);
         const double beta = rzNew / rz;
         rz = rzNew;

@@ -65,6 +65,14 @@ struct PisoControls
     scalar linearTol = 1e-8;
     int linearMaxIter = 2000;
     int nonOrthCorrectors = 2;
+    /// 5.418 (W4): opt-in linear solver for the PRESSURE Poisson equation
+    /// only; empty keeps every existing step bit for bit. See SimpleControls.
+    std::string linearSolver;
+    /// 5.418 (W4): optional cross-step AMG setup cache owned by the caller
+    /// (the app). Null -- every existing caller -- leaves the step function
+    /// with a cache local to the step, still reused across its pressure
+    /// correctors. Only consulted when linearSolver is `amg`.
+    AmgSetupCache* amgCache = nullptr;
     Vector bodyForce = Vector::zero(); // acceleration (m/s2), i.e. -grad(p)/rho
 
     /// Optional per-cell acceleration (m/s2) added to `bodyForce`, null for

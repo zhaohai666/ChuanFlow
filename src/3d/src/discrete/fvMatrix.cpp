@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
+#include "cf/fvm/AmgPreconditioner.h"
 
 namespace cf
 {
@@ -72,6 +74,14 @@ void fvMatrix::registerCorrector(
 
 SolverReport fvMatrix::solve(const Controls& ctl)
 {
+    // 5.418 (W4): opt-in vocabulary; empty keeps the silent native path.
+    checkLinearSolverWord(ctl.linearSolver, "fvMatrix '" + name_ + "'");
+    const bool amg = ctl.linearSolver == "amg";
+    const bool reportLinear = !ctl.linearSolver.empty();
+    if (amg && !preferCG_)
+        cfFatal("fvMatrix '" + name_ + "': linearSolver amg needs the symmetric"
+                " CG branch, but the equation is marked non-symmetric");
+
     baseRhs_ = rhs_;
 
     std::vector<double> diagVec;
@@ -84,6 +94,23 @@ SolverReport fvMatrix::solve(const Controls& ctl)
     }
 
     const int passes = correctors_.empty() ? 1 : std::max(1, ctl.nonOrth + 1);
+
+    // 5.418 (W4): one AMG hierarchy per component, built on first use and
+    // REUSED across the non-orthogonal correction passes -- the passes only
+    // re-assemble the rhs, the matrix is fixed, so the setup is paid once.
+    // With an external cache (scalar pressure equations) an unchanged CSR
+    // also reuses the hierarchy across sweeps/steps. The setup count is
+    // printed below as the evidence of that reuse.
+    std::vector<std::unique_ptr<AmgPreconditioner>> amgOwned;
+    std::vector<const AmgPreconditioner*> amgPtr;
+    std::vector<int> amgSetups;
+    if (amg)
+    {
+        amgOwned.resize(static_cast<std::size_t>(unknown_.nComp));
+        amgPtr.assign(static_cast<std::size_t>(unknown_.nComp), nullptr);
+        amgSetups.assign(static_cast<std::size_t>(unknown_.nComp), 0);
+    }
+
     SolverReport last;
     for (int pass = 0; pass < passes; ++pass)
     {
@@ -97,15 +124,72 @@ SolverReport fvMatrix::solve(const Controls& ctl)
             SolverReport rep;
             if (preferCG_)
             {
-                rep = solveCG(matrices_[static_cast<std::size_t>(comp)],
-                              rhs_[static_cast<std::size_t>(comp)],
-                              x_[static_cast<std::size_t>(comp)], ctl.tol, ctl.maxIter);
+                if (amg)
+                {
+                    const std::size_t cu = static_cast<std::size_t>(comp);
+                    if (!amgPtr[cu])
+                    {
+                        const bool cacheable = ctl.amgCache && unknown_.nComp == 1;
+                        if (cacheable && ctl.amgCache->matches(matrices_[cu]))
+                        {
+                            amgPtr[cu] = ctl.amgCache->prec.get();
+                            ++ctl.amgCache->reuses;
+                        }
+                        else
+                        {
+                            auto built = std::make_unique<AmgPreconditioner>(matrices_[cu]);
+                            ++amgSetups[cu];
+                            if (cacheable)
+                            {
+                                ctl.amgCache->store(matrices_[cu], std::move(built));
+                                amgPtr[cu] = ctl.amgCache->prec.get();
+                            }
+                            else
+                            {
+                                amgOwned[cu] = std::move(built);
+                                amgPtr[cu] = amgOwned[cu].get();
+                            }
+                        }
+                    }
+                    rep = solveCGPreconditioned(matrices_[cu], rhs_[cu], x_[cu],
+                                                ctl.tol, ctl.maxIter, amgPtr[cu]);
+                    if (!rep.converged)
+                    {
+                        // honest fallback: the SAME system from the SAME
+                        // start with the native diagonal preconditioner.
+                        // Both iteration counts are printed; the diagonal
+                        // result is taken when it converged or got closer.
+                        Field<scalar> xDiag = xOld;
+                        const SolverReport drep =
+                            solveCG(matrices_[cu], rhs_[cu], xDiag, ctl.tol, ctl.maxIter);
+                        log::info("amg: iterations ", rep.iterations,
+                                  " (diagonal ", drep.iterations, ") fallback");
+                        if (drep.converged || drep.finalResidual < rep.finalResidual)
+                        {
+                            x_[cu] = xDiag;
+                            rep = drep;
+                        }
+                    }
+                }
+                else
+                {
+                    rep = solveCG(matrices_[static_cast<std::size_t>(comp)],
+                                  rhs_[static_cast<std::size_t>(comp)],
+                                  x_[static_cast<std::size_t>(comp)], ctl.tol, ctl.maxIter);
+                }
             }
             else
             {
                 rep = solveBiCGStab(matrices_[static_cast<std::size_t>(comp)],
                                     rhs_[static_cast<std::size_t>(comp)],
                                     x_[static_cast<std::size_t>(comp)], ctl.tol, ctl.maxIter);
+            }
+            if (reportLinear)
+            {
+                log::info(ctl.linearSolver, ": pass ", pass + 1, "/", passes,
+                          " comp ", comp, " iterations ", rep.iterations,
+                          " residual ", rep.finalResidual,
+                          rep.converged ? " converged" : " NOT-converged");
             }
             if (finalPass && schemes_.relaxation < 1.0)
             {
@@ -117,6 +201,18 @@ SolverReport fvMatrix::solve(const Controls& ctl)
                 }
             }
             last = rep;
+        }
+    }
+
+    if (amg)
+    {
+        for (int comp = 0; comp < unknown_.nComp; ++comp)
+        {
+            const std::size_t cu = static_cast<std::size_t>(comp);
+            log::info("amg: comp ", comp, " setups ", amgSetups[cu],
+                      " levels ", amgPtr[cu]->levels(),
+                      " coarsest ", amgPtr[cu]->coarsestSize(),
+                      " passes ", passes);
         }
     }
 

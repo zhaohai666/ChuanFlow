@@ -62,10 +62,31 @@ struct SolverReport
     bool converged = false;
 };
 
+/// 5.418 (W4): minimal preconditioner hook, z = M^-1 r. Implementations must
+/// be symmetric positive definite for the CG branch (an asymmetric M breaks
+/// the pAp > 0 guard). The interface lives here so cf_common's CG can accept
+/// a preconditioner built elsewhere (the 3D kernel's aggregation AMG) without
+/// cf_common growing any dependency of its own.
+class Preconditioner
+{
+public:
+    virtual ~Preconditioner() = default;
+    virtual void apply(const std::vector<double>& r, std::vector<double>& z) const = 0;
+};
+
 /// Symmetric part: diagonal-preconditioned CG (stands in for OpenFOAM's DICG).
 /// Falls back to unpreconditioned directions where the diagonal is unusable.
 SolverReport solveCG(const SparseMatrix& A, const Field<double>& b,
                      Field<double>& x, double tol, int maxIter);
+
+/// 5.418 (W4): CG with an explicit preconditioner. `precond == nullptr` is
+/// the original solveCG path operation for operation (bit-identical); with a
+/// preconditioner the two z-updates call M^-1 instead of the inverse diagonal.
+/// SolverReport keeps its existing meaning: iterations / residuals of THIS
+/// solve, so existing checkers read it unchanged.
+SolverReport solveCGPreconditioned(const SparseMatrix& A, const Field<double>& b,
+                                   Field<double>& x, double tol, int maxIter,
+                                   const Preconditioner* precond);
 
 /// Non-symmetric: diagonal-preconditioned BiCGStab (stands in for PBiCG).
 SolverReport solveBiCGStab(const SparseMatrix& A, const Field<double>& b,

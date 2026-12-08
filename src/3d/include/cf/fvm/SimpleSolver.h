@@ -32,6 +32,12 @@ struct SimpleControls
     scalar linearTol = 1e-7;
     int linearMaxIter = 2000;
     int nonOrthCorrectors = 2;
+    /// 5.418 (W4): opt-in linear solver for the PRESSURE Poisson equation
+    /// only (the momentum equation keeps its native path). Empty -- every
+    /// case that has ever run -- is bit for bit the old solve. `amg` is the
+    /// aggregation-AMG-preconditioned CG, `diagonal` the native solve with
+    /// the iteration report on; unknown words are refused at parse time.
+    std::string linearSolver;
     scalar relaxU = 0.7;
     scalar relaxP = 0.3;
     scalar pRelaxStart = 0; // startup pressure-relaxation floor: the coupling

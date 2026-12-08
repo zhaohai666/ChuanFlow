@@ -139,6 +139,13 @@ int main(int argc, char** argv)
             ctl.pRelaxStart = sd.getScalarOr("pRelaxStart", ctl.pRelaxStart);
             ctl.nonOrthCorrectors = static_cast<int>(sd.getScalarOr("nonOrthCorrectors", ctl.nonOrthCorrectors));
             ctl.momentumTol = sd.getScalarOr("momentumTol", ctl.momentumTol);
+            // 5.418 (W4): the opt-in pressure linear solver, plus the same
+            // optional linear tolerances the piso app has always read.
+            // Absent keys keep the defaults every existing case ran with.
+            ctl.linearTol = sd.getScalarOr("linearTol", ctl.linearTol);
+            ctl.linearMaxIter = static_cast<int>(sd.getScalarOr("linearMaxIter", ctl.linearMaxIter));
+            ctl.linearSolver = sd.getWordOr("linearSolver", "");
+            checkLinearSolverWord(ctl.linearSolver, "simple");
             // 5.417 (W4): `pressureFreePredictor yes` removes the deferred
             // pressure response from the predictor flux (see SimpleSolver.h).
             ctl.pressureFreePredictor =

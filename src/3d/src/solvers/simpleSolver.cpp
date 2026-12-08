@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "cf/common/Log.h"
+#include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PressureCorrection.h"
 
 namespace cf
@@ -62,6 +63,12 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
                     " silence, so declare one of the two");
         nuFace = nuFaceForMomentum(mesh, *ctl.props);
     }
+
+    // 5.418 (W4): one AMG setup cache for the whole sweep loop. The pressure
+    // CSR of a constant-coefficient laminar run is bit-identical sweep to
+    // sweep, so the hierarchy is built once and reused; any operator change
+    // fails the entry-for-entry comparison and pays a fresh setup.
+    AmgSetupCache amgCache;
 
     for (int iter = 1; iter <= ctl.maxIterations; ++iter)
     {
@@ -331,7 +338,12 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         {
             pEqn.addRhs(c, 0, -divPhi[static_cast<std::size_t>(c)]);
         }
-        const SolverReport pRep = pEqn.solve(mctl);
+        // 5.418 (W4): the opt-in linear solver reaches the PRESSURE Poisson
+        // equation only; the momentum solve above keeps the native path.
+        fvMatrix::Controls pctl = mctl;
+        pctl.linearSolver = ctl.linearSolver;
+        if (ctl.linearSolver == "amg") pctl.amgCache = &amgCache;
+        const SolverReport pRep = pEqn.solve(pctl);
         if (!pRep.converged) log::warn("SIMPLE: pressure solve did not converge");
         const Field<scalar> pFullNew = pEqn.solution()[0];
         for (label c = 0; c < nC; ++c)
@@ -449,6 +461,10 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         contLag2 = contLag1;
         contLag1 = contErr;
     }
+
+    if (ctl.linearSolver == "amg")
+        log::info("amg: setups total ", amgCache.setups,
+                  " reuses ", amgCache.reuses);
 
     return result;
 }

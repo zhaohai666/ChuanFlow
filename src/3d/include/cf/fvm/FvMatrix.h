@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "cf/common/Dictionary.h"
+#include "cf/common/Error.h"
 #include "cf/common/Matrix.h"
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/PolyMesh.h"
@@ -57,6 +58,20 @@ struct Schemes
     }
 };
 
+/// 5.418 (W4): the single source of truth for the opt-in linear-solver
+/// vocabulary (fvMatrix::Controls::linearSolver). Apps call this at parse
+/// time so an unknown word is refused before any assembly; fvMatrix::solve
+/// calls it again for callers that build Controls by hand.
+inline void checkLinearSolverWord(const std::string& w, const std::string& where)
+{
+    if (!w.empty() && w != "amg" && w != "diagonal")
+        cfFatal(where + ": unknown linearSolver '" + w + "' (expected amg|diagonal)");
+}
+
+/// 5.418 (W4): defined in AmgPreconditioner.h; a solver loop may hand one
+/// to the pressure solves so an unchanged CSR reuses its AMG hierarchy.
+struct AmgSetupCache;
+
 /// Multi-component implicit matrix: A x = b assembled face by face.
 /// The role of OpenFOAM's fvMatrix/lduMatrix, on a COO->CSR backend.
 class fvMatrix
@@ -90,6 +105,19 @@ public:
         scalar tol = 1e-7;
         int maxIter = 2000;
         int nonOrth = 2;
+        /// 5.418 (W4): opt-in linear-solver vocabulary for the CG branch.
+        /// Empty -- every case that has ever run -- is the silent native
+        /// path, bit for bit. `diagonal` is the SAME native solve with the
+        /// per-pass iteration report switched on (the reference arm);
+        /// `amg` replaces the diagonal preconditioner with the aggregation
+        /// AMG V-cycle (AmgPreconditioner.h) and reports setups/iterations.
+        /// Unknown words are refused at parse time by the apps and again
+        /// here, so a typo can never silently pick a solver.
+        std::string linearSolver;
+        /// 5.418 (W4): optional cross-sweep setup cache (scalar equations
+        /// only). Null -- the default -- builds the hierarchy per solve()
+        /// and still reuses it across the non-orthogonal passes.
+        AmgSetupCache* amgCache = nullptr;
     };
 
     /// Assemble and solve; writes the result into `solution` (per comp) and

@@ -6,6 +6,7 @@
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
+#include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PressureCorrection.h"
 
 namespace cf
@@ -85,6 +86,12 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     const label nC = mesh.nCells();
     const auto& vol = mesh.cellVolumes();
     PisoStepResult res;
+
+    // 5.418 (W4): AMG setup cache -- the caller's when one is handed over
+    // (reuse across steps), else local to this step (reuse across the
+    // pressure correctors, whose matrix is the same operator).
+    AmgSetupCache amgLocal;
+    AmgSetupCache* amgCache = ctl.amgCache ? ctl.amgCache : &amgLocal;
 
     if (ctl.dt <= 0) cfFatal("PISO: non-positive time step");
 
@@ -430,8 +437,11 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             pEqn.addRhs(c, 0, rhs);
         }
         const Field<scalar> pBefore = p.internalField();
-        const SolverReport pRep =
-            pEqn.solve(fvMatrix::Controls{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors});
+        // 5.418 (W4): opt-in linear solver on the pressure Poisson only.
+        fvMatrix::Controls pctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
+        pctl.linearSolver = ctl.linearSolver;
+        if (ctl.linearSolver == "amg") pctl.amgCache = amgCache;
+        const SolverReport pRep = pEqn.solve(pctl);
         if (!pRep.converged) log::warn("PISO: pressure solve did not converge");
         p.internalField() = pEqn.solution()[0];
 
@@ -513,6 +523,10 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // The temperature rides the flux the step closed on, so the buoyancy the
     // next step is forced with is the one this step's motion produced.
     if (energy) energy->correctEnergy(ctl.dt);
+
+    if (ctl.linearSolver == "amg")
+        log::info("amg: step setups total ", amgCache->setups,
+                  " reuses ", amgCache->reuses);
 
     return res;
 }

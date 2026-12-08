@@ -16,6 +16,7 @@ add_library(cf3d STATIC
     src/parallel/backend.cpp
     src/fields/volFields.cpp
     src/discrete/fvMatrix.cpp
+    src/discrete/amgPreconditioner.cpp
     src/discrete/interpolate.cpp
     src/discrete/divScheme.cpp
     src/discrete/laplacianScheme.cpp

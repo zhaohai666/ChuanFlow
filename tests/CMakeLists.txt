@@ -4587,3 +4587,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePrismDiffusionN16/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePrismDiffusionOffN16/case.dict)
 set_tests_properties(verify.wedgeDiffusion PROPERTIES TIMEOUT 300)
+
+# 5.418 (W4, §11): the opt-in aggregation AMG on the pressure Poisson. The
+# undeclared path is pinned to main by a stdout sha256; a declared `diagonal`
+# is the native solve with reports on (byte-identical once the report lines
+# are stripped); the AMG arm must reach the same solution with significantly
+# fewer iterations on a 15360-cell channel (a single PISO projection to 1e-8,
+# a steady SIMPLE run to the outer-tolerance floor), reuse one setup across
+# the non-orthogonal passes, refuse unknown words at parse time, and report a
+# capped fallback with both real iteration counts.
+add_test(
+    NAME verify.linearAmg
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_linear_amg.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleChannel/case.dict)
+set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 600)

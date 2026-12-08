@@ -1,0 +1,45 @@
+// 5.415 (T11): the false-axisymmetric twin of wedgePrismDiffusionN16 -- the
+// same prism wedge without the axisymmetric block. The slab Laplacian alone
+// gives the linear ramp, not the logarithmic line-source profile, and the
+// checker demands that difference is visible.
+mesh
+{
+    format gmsh;
+    file "../../meshes/wedgeAnnulus_16.msh";
+
+    patches
+    {
+        xmin { type symmetry; }
+        xmax { type symmetry; }
+        ymin { type symmetry; }
+        ymax { type symmetry; }
+        zmin { type symmetry; }
+        zmax { type symmetry; }
+    }
+}
+
+velocity    (0 0 0);
+diffusivity 1.0;
+initialValue 0;
+
+patches
+{
+    xmin { type fixedValue; value 0; }
+    xmax { type fixedValue; value 1; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian linear;
+    grad      corrected;
+}
+
+solverTol    1e-12;
+solverMaxIter 5000;
+
+output
+{
+    vtk out_wedge_diffusion.vtu;
+}

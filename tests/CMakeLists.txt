@@ -1044,6 +1044,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyScaleProfile)
 
+# Steady flow assurance (T1): the wax{} deposition profile, the sand{}
+# equilibrium bed and the network pigging{} block. The checker re-derives the
+# linear precipitation ramp and the plated-annulus mass from the printed
+# temperature, inverts the circular-segment bed area by bisection and
+# self-proves A_free * vc = u * A_eff, prices both pig modes from the printed
+# state, closes dpTotal = dpFriction + dpPig on the row, grades the feedback
+# direction twins and the refusals.
+add_test(
+    NAME verify.steadyNetworkFlowAssurance
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_flow_assurance.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkFlowAssurance)
+
 # 5.160 (P21): the steady diameter optimization and the gas-lift budget
 # allocation. Both blocks are pure app-layer reports: the diameter search
 # re-runs the network solve per combination (the checker re-runs it too and
@@ -3538,6 +3552,19 @@ add_test(
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtMcAlpha/case.dict)
 
+# Section 11 (medium gap): Twu (1995) three-parameter alpha for the PR and
+# the SRK family (one shared twuAlpha1995 source; undeclared components stay
+# bitwise on the Soave-type arm), plus declarative per-component volume
+# translation (shiftC, or the Peneloux zra estimate) applied at the density
+# read-out with the flash VLE lines proven bitwise invariant. alpha(Tr=1)==1
+# bitwise, the Thern-L deviation direction, and bad declarations refused.
+add_test(
+    NAME verify.pvtTwuAlpha
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_twu_alpha.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtTwuAlpha/case.dict)
+
 # Sutton (1985) pseudo-criticals + Wichert-Aziz (1972) sour correction +
 # Lee-Gonzalez-Eakin (1966) gas viscosity; sweet twin is the identity,
 # zero-gravity and A+B>1 refusals.
@@ -3695,6 +3722,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadySensitivity/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyMultiCase/case.dict)
 
+# Section 11 batch-run gap close-out: multiCase failure isolation + the
+# cross-case comparison table. The checker re-derives every case against the
+# solver itself, proves the NONCONVERGED case neither aborts the batch nor
+# pollutes the table, pins the sensitivity -> multiCase degenerate identity
+# token-for-token, and grades the case-name / override-path refusals.
+add_test(
+    NAME verify.steadyNetworkMulticase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_network_multicase.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetworkMulticase/case.dict)
+
 # Batch-9 (LLE): the isoactivity two-liquid split. The checker verifies the
 # converged state by the defining equations (equal x_i gamma_i across phases,
 # feed balance, closure) and pins the NRTL gamma with an independent Python
@@ -3820,16 +3859,27 @@ add_test(
 # 5.315 (D7): black-oil table generation 3 (src/pvt/src/blackOilGen3.cpp)
 # ElSharkawy(1994/2001 族) Rs/泡点/Bob/死油/饱和黏度、Hossain 死油/饱和/三项
 # 活油黏度、Bergman 活油黏度、Kartoatmodjo 死油黏度、Egbogah 死油黏度、
-# Labedi 泡点/死油黏度全表逐格独立重推(1e-12);Rs<->pb 精确互反往返 1e-9、
-# Rs(p) 单调不减、饱和黏度低于死油、活油黏度不低于饱和值;剥掉
-# blackOilGen3 块的 caseTwin 逐字节不变;非正压力、rsBubble<=0、API<=1
-# 响亮拒收。
+# Labedi 泡点/死油黏度、Vazquez-Beggs 泡点、Beggs-Robinson 死油/饱和黏度、
+# Khan 活油黏度、Kouzel 活油黏度、De Ghetto(Joghetti) 活油黏度全表逐格独立
+# 重推(1e-12);Rs<->pb 精确互反往返 1e-9、VB Rs<->pb 发表精度互反 1e-3、
+# Kouzel 发表算例锚点 1.57473、Rs(p) 单调不减、饱和黏度低于死油、活油黏度
+# 不低于饱和值;剥掉 blackOilGen3 块的 caseTwin 逐字节不变;非正压力、
+# rsBubble<=0、API<=1 响亮拒收。
 add_test(
     NAME verify.pvtBlackOilGen3
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen3.py
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen3/case.dict)
+
+# 5.315 追加: API 28 中质油 case, 覆盖 ElSharkawy/Vazquez-Beggs 的 API<=30
+# 分支与 De Ghetto(Joghetti) 22.3<API<=31.1 活跃带, 同一 checker。
+add_test(
+    NAME verify.pvtBlackOilGen3Medium
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen3.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen3Medium/case.dict)
 
 # 5.316 (批2): NRTL/UNIQUAC/WILSON 活度系数族 (src/pvt/src/activityModels.cpp)
 # 三模型逐点 lnGammaC/lnGammaR/lnGamma/gamma 按公开定义式独立重推(1e-12)、
@@ -4454,3 +4504,43 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_dual_time.py
         $<TARGET_FILE:chflow-piso-foam>)
 set_tests_properties(verify.dualTime PROPERTIES TIMEOUT 900)
+
+# 5.415 (T11) - axisymmetric wedge source: the unit test grades the case-block
+# parsing, the prism wedge geometry through the gmsh reader, and the per-cell
+# assembly against closed forms that are exact on solid-body rotation, a free
+# vortex's radial balance, uniform swirl, and linear/quadratic scalars. The two
+# verify cases grade the solvers: the thin-sector loop must reach the
+# Hagen-Poiseuille pipe parabola (its source-off twin stays on the plane-channel
+# profile, a factor 2 away) on a monotone refinement ladder, and the annular
+# wedge must reach the cylindrical log-law of diffusion (its source-off twins
+# stay on the linear ramp) — the ladder on orthogonal cells, the prism wedge
+# cells graded on the on/off gap.
+add_executable(wedge_source_tests unit/wedgeSourceTests.cpp)
+target_link_libraries(wedge_source_tests PRIVATE cf3d)
+target_compile_definitions(wedge_source_tests PRIVATE
+    CF_MESH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/meshes")
+add_test(NAME wedgeSource.unit COMMAND wedge_source_tests)
+
+add_test(
+    NAME verify.wedgePoiseuille
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_wedge_poiseuille.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePoiseuilleN8/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePoiseuilleN16/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePoiseuilleN32/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePoiseuilleOffN16/case.dict)
+set_tests_properties(verify.wedgePoiseuille PROPERTIES TIMEOUT 900)
+
+add_test(
+    NAME verify.wedgeDiffusion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_wedge_diffusion.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgeBlockDiffusionN8/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgeBlockDiffusionN16/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgeBlockDiffusionN32/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgeBlockDiffusionOffN16/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePrismDiffusionN16/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wedgePrismDiffusionOffN16/case.dict)
+set_tests_properties(verify.wedgeDiffusion PROPERTIES TIMEOUT 300)

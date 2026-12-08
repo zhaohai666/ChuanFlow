@@ -410,7 +410,11 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         fvm::laplacianFace(pEqn, rAUf, schemes.laplacian, -1);
         for (label c = 0; c < nC; ++c)
         {
-            pEqn.addRhs(c, 0, -divPhi[static_cast<std::size_t>(c)]);
+            scalar rhs = -divPhi[static_cast<std::size_t>(c)];
+            // 5.415 (T11): the axisymmetric projection target div(u) = -u_r/r
+            // arrives as an extensive cell source; null keeps the row as it was.
+            if (ctl.continuitySource) rhs += (*ctl.continuitySource)[static_cast<std::size_t>(c)];
+            pEqn.addRhs(c, 0, rhs);
         }
         const Field<scalar> pBefore = p.internalField();
         const SolverReport pRep =

@@ -1,0 +1,43 @@
+// 5.415 (T11): the false-axisymmetric twin of wedgeBlockDiffusionN16: the
+// same sector without the axisymmetric block: the Cartesian ramp, not the
+// log law, and the checker demands that gap is visible.
+block
+{
+    min   (0.02 -0.005 0);
+    max   (0.10 0.005 0.005);
+    cells (16 1 1);
+
+    xmin  { name inner; type symmetry; }
+    xmax  { name outer; type symmetry; }
+    ymin  { name w0;    type symmetry; }
+    ymax  { name w1;    type symmetry; }
+    zmin  { name f0;    type symmetry; }
+    zmax  { name f1;    type symmetry; }
+}
+
+velocity    (0 0 0);
+diffusivity 1.0;
+initialValue 0;
+
+patches
+{
+    inner { type fixedValue; value 0; }
+    outer { type fixedValue; value 1; }
+}
+
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+solverTol    1e-12;
+solverMaxIter 5000;
+
+output
+{
+    vtk out_wedge_diffusion.vtu;
+}

@@ -1,0 +1,54 @@
+// 5.415 (T11): steady axisymmetric diffusion in a thin wedge sector, fine
+// rung of the convergence ladder. With T=0 at r1 and T=1 at r2 and no
+// advection, the cylindrical Laplacian (1/r) d/dr (r dT/dr) has the
+// logarithmic line-source solution T(r) = ln(r/r1)/ln(r2/r1) (Ferziger &
+// Peric, ch. 4); the slab geometry alone gives the Cartesian operator whose
+// answer is the linear ramp, so the wedge source's (1/r) dT/dr term — added
+// to the matrix, implicit in the unknown — is what turns the ramp into the
+// log law. The checker grades the profile against the log law on the ladder.
+block
+{
+    min   (0.02 -0.005 0);
+    max   (0.10 0.005 0.005);
+    cells (32 1 1);
+
+    xmin  { name inner; type symmetry; }
+    xmax  { name outer; type symmetry; }
+    ymin  { name w0;    type symmetry; }
+    ymax  { name w1;    type symmetry; }
+    zmin  { name f0;    type symmetry; }
+    zmax  { name f1;    type symmetry; }
+}
+
+velocity    (0 0 0);
+diffusivity 1.0;
+initialValue 0;
+
+patches
+{
+    inner { type fixedValue; value 0; }
+    outer { type fixedValue; value 1; }
+}
+
+axisymmetric
+{
+    on     true;
+    origin (0 0 0);
+    axis   (0 0 1);
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+solverTol    1e-12;
+solverMaxIter 5000;
+
+output
+{
+    vtk out_wedge_diffusion.vtu;
+}

@@ -70,11 +70,29 @@ scalar prKappa(scalar omega)
          + 0.016666 * omega * omega * omega;
 }
 
+bool twuAlpha1995(const Component& c, scalar T, scalar& alpha,
+                  scalar& dAlphaDT)
+{
+    if (c.twuAlpha.size() != 3) return false;
+    // Twu, Coon & Cunningham (1995), Fluid Phase Equilibria 105:49, in the
+    // published exponential-polynomial form ln alpha = L(1-Tr) + M(1-Tr^2)
+    // + K(1-Tr^3). The factored (1-Tr)(L + M(1+Tr) + K(1+Tr+Tr^2)) is used
+    // for alpha so that alpha(Tr=1) = exp(0) = 1 is exact, not a cancellation
+    // of three separately-rounded terms.
+    const scalar Tr = T / c.Tc;
+    const scalar L = c.twuAlpha[0], M = c.twuAlpha[1], K = c.twuAlpha[2];
+    const scalar F = (1.0 - Tr) * (L + M * (1.0 + Tr) + K * (1.0 + Tr + Tr * Tr));
+    alpha = std::exp(F);
+    dAlphaDT = -alpha * (L + Tr * (2.0 * M + 3.0 * K * Tr)) / c.Tc;
+    return true;
+}
+
 void prAlphaDerivative(const Component& c, scalar T,
                        scalar& alpha, scalar& dAlphaDT)
 {
     if (!(T > 0.0) || !(c.Tc > 0.0))
         cfFatal("pvt: alpha function needs positive T and Tc");
+    if (twuAlpha1995(c, T, alpha, dAlphaDT)) return;
     const scalar sqrtTr = std::sqrt(T / c.Tc);
     if (c.mcAlpha.size() == 3)
     {

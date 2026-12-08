@@ -68,9 +68,11 @@ scalar prKappa(scalar omega);
 
 /// alpha(T) and its exact derivative for one component -- the SINGLE source
 /// shared by mixtureParameters (a(T)), prDaDT (the enthalpy departure) and
-/// the prAlpha echo, so the three can never disagree. Without declared
-/// Mathias-Copeman coefficients the PR76/PR78 kappa branch is evaluated in
-/// the historical operation order (bit-identical to the pre-MC kernel).
+/// the prAlpha echo, so the three can never disagree. A declared Twu (1995)
+/// triple (Component::twuAlpha) takes the published exponential form (see
+/// twuAlpha1995). Without declared Mathias-Copeman coefficients the
+/// PR76/PR78 kappa branch is evaluated in the historical operation order
+/// (bit-identical to the pre-MC kernel).
 /// With c1/c2/c3 declared (Component::mcAlpha) the published Mathias-Copeman
 /// (1983, Fluid Phase Equilib. 13:91) extrapolation replaces it:
 ///   Tr <= 1: alpha = [1 + c1 u + c2 u^2 + c3 u^3]^2,  u = 1 - sqrt(Tr)
@@ -78,6 +80,18 @@ scalar prKappa(scalar omega);
 /// (Multiflash anchor: cubiceos::MathiasCopemanpGenericExtrapolation).
 void prAlphaDerivative(const Component& c, scalar T,
                        scalar& alpha, scalar& dAlphaDT);
+
+/// Twu (1995) three-parameter alpha, the SINGLE source for both the PR and
+/// the SRK family (Twu, Coon & Cunningham, Fluid Phase Equilibria 105:49):
+///   ln alpha = L (1-Tr) + M (1-Tr^2) + K (1-Tr^3)
+///            = (1-Tr) (L + M (1+Tr) + K (1+Tr+Tr^2))
+///   dalpha/dT = -alpha (L + 2 M Tr + 3 K Tr^2) / Tc
+/// alpha(Tr=1) = 1 exactly (exp of zero), and the form is smooth and positive
+/// for every Tr > 0, so there is no separate supercritical arm. Returns false
+/// when the component declares no twuAlpha, leaving the caller's Soave-type
+/// arm untouched and bit-identical.
+bool twuAlpha1995(const Component& c, scalar T, scalar& alpha,
+                  scalar& dAlphaDT);
 
 /// a_i(T), b_i and the mixture parameters for mix.components()/fractions().
 PengRobinsonParams mixtureParameters(const Mixture& mix, scalar T, scalar p);

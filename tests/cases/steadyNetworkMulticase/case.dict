@@ -1,0 +1,47 @@
+// Section 11 batch-run surface: MULTICASE with failure isolation and a
+// cross-case comparison table. The base gathering net (W1, W2 -> M -> Outlet)
+// is the steadyMultiCase twin; the batch declares four cases -- `base` (no
+// override), `hiW1` (node pressure), `stuck` (a 0.5 mm flowline that the
+// pressure Newton cannot close at this tolerance) and `bigP2` (pipe diameter,
+// declared AFTER the failing case).
+//
+// solve.tol 1e-16 is the isolation lever: this linear-bore network lands on
+// a bit-exact zero residual, so the base solve and the three sane cases
+// converge, while `stuck` plateaus above the tolerance and reports NOT
+// converged -- a genuine non-convergence, not a thrown solve. The batch must
+// mark it NONCONVERGED, keep its table row, and still solve `bigP2`.
+//
+// The checker (tests/check_steady_network_multicase.py) re-derives every
+// converged case independently (override edited into the network block,
+// multiCase stripped, base solve re-run), pins the table against the per-case
+// lines, proves the failed case's isolation, and grades the refusals.
+fluid { rho 850; mu 0.1; }
+
+nodes {
+    W1 { pressure 2000000; }
+    W2 { pressure 2000000; }
+    M {};
+    Outlet { pressure 1000000; }
+}
+
+pipes {
+    P1 { from W1; to M; length 1200; diameter 0.05; roughness 0; elevation 6; }
+    P2 { from W2; to M; length 1200; diameter 0.05; roughness 0; elevation 6; }
+    P3 { from M;  to Outlet; length 900; diameter 0.05; roughness 0; elevation 0; }
+}
+
+solve { maxIter 100; tol 1e-16; }
+
+multiCase {
+    cases {
+        base  {};
+        hiW1  { nodes { W1 { pressure 2400000; } }; };
+        stuck { pipes { P3 { diameter 0.0005; } }; };
+        bigP2 { pipes { P2 { diameter 0.075; } }; };
+    }
+    responses {
+        manifoldP { target node; name M; field pressure; }
+        lineQ     { target pipe; name P1; field flow; }
+        flowDp    { target pipe; name P3; field dp; }
+    }
+}

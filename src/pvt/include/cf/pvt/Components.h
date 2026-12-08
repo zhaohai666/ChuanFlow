@@ -31,6 +31,24 @@ struct Component
     // to the historical kernel. Multiflash carries exactly this extrapolation
     // (cubiceos::MathiasCopemanpGenericExtrapolation,the vendor PVT model).
     std::vector<scalar> mcAlpha;
+    // Twu (1995) three-parameter alpha coefficients (L, M, K). Empty == the
+    // Soave-type arm (PR76/PR78 kappa for PR, Soave m for SRK), so every
+    // undeclared component is bit-identical to the historical kernel. The
+    // published form is ln alpha = L(1-Tr) + M(1-Tr^2) + K(1-Tr^3); it is
+    // shared by the PR and the SRK family (Twu, Coon & Cunningham, Fluid
+    // Phase Equilibria 105 (1995) 49). Mutually exclusive with mcAlpha.
+    std::vector<scalar> twuAlpha;
+    // Peneloux-type volume translation shift c_i (m3/mol), applied to the
+    // READ-OUT molar volume only: v' = v - sum_i x_i c_i. The EOS pressure,
+    // fugacities and flash stay untouched, so the translation cannot move
+    // the VLE solution (Peneloux et al., Fluid Phase Equilibria 13 (1982)
+    // 99). 0 == undeclared, bit-identical to before. Declared directly, or
+    // derived from zra below; the two are mutually exclusive.
+    scalar shiftC = 0;
+    // Rackett compressibility Z_RA for the Peneloux (1982) estimate
+    // c_i = 0.40768 (R Tc_i / Pc_i) (0.29441 - Z_RA,i). 0 == undeclared;
+    // when present it replaces shiftC at parse time.
+    scalar zra = 0;
 };
 
 Component methane();

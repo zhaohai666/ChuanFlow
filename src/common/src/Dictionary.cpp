@@ -1,5 +1,6 @@
 #include "cf/common/Dictionary.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -138,7 +139,9 @@ private:
             case TokType::lbrace:
             {
                 node.kind = Dictionary::Kind::block;
-                node.block = std::make_shared<Dictionary>(parseBlockBody());
+                std::vector<std::string> dups;
+                node.block = std::make_shared<Dictionary>(parseBlockBody(&dups));
+                node.words = std::move(dups);
                 break;
             }
             case TokType::lparen:
@@ -174,6 +177,13 @@ private:
         expectSemi();
     }
 
+    // A block node carries the names of its re-declared child keys in its
+    // words slot (a block's words/numbers are otherwise always empty), so a
+    // strict reader can refuse redeclaration while the store keeps the last
+    // value. This lives in the parser, not the Dictionary object: growing the
+    // Dictionary layout is a hard no -- a past +24-byte member here tipped the
+    // python.ale/vof bindings into deterministic bad_alloc.
+    //
     // Parses entries until the closing '}' of a block. An anonymous block
     //    { t 0.0; k 0.0; }
     // is a key-less entry (an event point, a table row): it is stored under a
@@ -183,7 +193,7 @@ private:
     // order they were written. Before anonymous blocks were accepted this
     // token sequence was a fatal "expected block key", so no existing
     // declaration parses differently.
-    Dictionary parseBlockBody()
+    Dictionary parseBlockBody(std::vector<std::string>* dupKeys = nullptr)
     {
         Dictionary block;
         int anonymous = 0;
@@ -198,7 +208,9 @@ private:
                 // the lbrace is already consumed: parse the body directly
                 Dictionary::Node node;
                 node.kind = Dictionary::Kind::block;
-                node.block = std::make_shared<Dictionary>(parseBlockBody());
+                std::vector<std::string> dups;
+                node.block = std::make_shared<Dictionary>(parseBlockBody(&dups));
+                node.words = std::move(dups);
                 block.insert("{" + std::to_string(anonymous++),
                              std::move(node));
                 continue;
@@ -206,6 +218,12 @@ private:
             if (key.type != TokType::word)
             {
                 cfFatal("dictionary: expected block key, got '" + key.text + "'");
+            }
+            if (dupKeys != nullptr && block.has(key.text)
+                && std::find(dupKeys->begin(), dupKeys->end(), key.text)
+                       == dupKeys->end())
+            {
+                dupKeys->push_back(key.text);
             }
             parseEntry(block, key.text);
         }

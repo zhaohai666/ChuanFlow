@@ -51,24 +51,60 @@ bool pipeIsRodPump(const NetworkPipe& p) { return p.rodPlungerDiameter > 0; }
 // 5.231 (H3): the separator{} block itself is the switch.
 bool pipeIsSeparator(const NetworkPipe& p) { return p.separatorOn; }
 
+/// The bore the hydraulics price. 0 override (every case that does not run
+/// the flow-assurance fixed point) is the declared diameter, bit for bit; a
+/// positive override is the wax- or sand-reduced circular bore. A circular
+/// bore is a hard precondition of the override (the parser refuses wax{}/
+/// sand{} on an annulus or duct), so only the circular branch reads it.
+double pipeBore(const NetworkPipe& p)
+{
+    return p.boreOverride > 0.0 ? p.boreOverride : p.diameter;
+}
+
 double pipeArea(const NetworkPipe& p)
 {
     if (pipeIsRect(p)) return p.diameter * p.ductHeight;
     if (pipeIsAnnulus(p))
         return 0.25 * M_PI * (p.diameter * p.diameter
                               - p.annulusInner * p.annulusInner);
-    return 0.25 * M_PI * p.diameter * p.diameter;
+    const double d = pipeBore(p);
+    return 0.25 * M_PI * d * d;
 }
 
 /// Hydraulic diameter 4A/P: for a concentric annulus exactly dOuter - dInner,
 /// for a rectangle 2WH/(W+H), for a circle the diameter itself. The Reynolds
 /// number, the relative roughness and the Darcy conversion L/Dh all read this
 /// -- which is why a circular pipe never moves (Dh == diameter, bit for bit).
+/// With a flow-assurance bore override the circle's Dh is the override (the
+/// reduced bore stays fully wetted, so 4A/P = D_eff exactly).
 double pipeHydraulicDiameter(const NetworkPipe& p)
 {
     if (pipeIsRect(p))
         return 2.0 * p.diameter * p.ductHeight / (p.diameter + p.ductHeight);
-    return pipeIsAnnulus(p) ? p.diameter - p.annulusInner : p.diameter;
+    return pipeIsAnnulus(p) ? p.diameter - p.annulusInner : pipeBore(p);
+}
+
+/// The steady flow-assurance pig's series pressure drop (Pa, positive,
+/// always opposing the flow) at an in-situ volumetric rate magnitude q.
+/// Moving: the pig travels with the stream, so steady state costs only the
+/// seal friction against the wall, dp = F / A_pipe. Stuck: the piston holds
+/// and the whole flow bypasses it through the gap; the incompressible
+/// orifice law dp = rho q^2 / (2 Cd^2 A_gap^2) prices it, with rho the
+/// mixture density the march carries at the pig's upstream station (for a
+/// constant-property fill, the fluid's own density). q = 0 gives dp = 0.
+/// A pipe without a pig answers 0, so every existing row is bit-identical.
+double pigDropPa(const NetworkPipe& pipe, double q, double rho)
+{
+    if (!pipe.pigOn) return 0.0;
+    const double aq = std::abs(q);
+    if (pipe.pigStuck)
+    {
+        if (!(pipe.pigGapArea > 0.0) || !(aq > 0.0)) return 0.0;
+        const double c = pipe.pigCd * pipe.pigGapArea;
+        return rho * aq * aq / (2.0 * c * c);
+    }
+    const double a = pipeArea(pipe);
+    return a > 0.0 ? pipe.pigFrictionForce / a : 0.0;
 }
 
 /// A number quoted in a fatal message, the way the user would write it: a
@@ -470,7 +506,8 @@ double laminarConductance(const NetworkPipe& p, const FluidProperties& fluid)
 {
     if (pipeIsRect(p)) return rectLaminarConductance(p, fluid);
     if (pipeIsAnnulus(p)) return annulusLaminarConductance(p, fluid);
-    return M_PI * std::pow(p.diameter, 4) / (128.0 * fluid.mu * p.length);
+    const double d = pipeBore(p);
+    return M_PI * std::pow(d, 4) / (128.0 * fluid.mu * p.length);
 }
 
 /// Piecewise-linear table lookup clamped at both ends (NaN/p <= 0 takes the
@@ -908,7 +945,7 @@ double pipeFrictionReport(const NetworkPipe& pipe, const FluidProperties& fluid,
             : annulusLaminarConstant(pipe);
         return churchillAnnulusFriction(reynolds, pipe.roughness / dh, cLam);
     }
-    return churchillFriction(reynolds, pipe.roughness / pipe.diameter);
+    return churchillFriction(reynolds, pipe.roughness / pipeBore(pipe));
 }
 
 /// Pipe + equipment law Q(dpTotal): dpTotal = rho g dz + loss(q) - rho g H(q).
@@ -929,7 +966,10 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     auto g = [&](double x) // residual along the chosen branch, |q| = x >= 0
     {
         const double s = forward ? 1.0 : -1.0;
-        return s * pipeLossAt(pipe, fluid, x)
+        // the pig's series drop rides the branch sign: it always opposes the
+        // flow it is priced on (0 on every pipe without one)
+        return s * (pipeLossAt(pipe, fluid, x)
+                    + pigDropPa(pipe, x, fluid.rho))
              + fluid.rho * kGravity * pipe.elevation
              - fluid.rho * kGravity * machineHeadOf(pipe, x, fluid.rho)
             - dpTotal;
@@ -1130,8 +1170,9 @@ double pipeFrictionPa(const NetworkPipe& pipe, const FluidProperties& fluid,
                                                   cLam);
         return (f * pipe.length / dh) * fluid.rho * v * v / 2.0;
     }
-    const double f = churchillFriction(re, pipe.roughness / pipe.diameter);
-    return (f * pipe.length / pipe.diameter) * fluid.rho * v * v / 2.0;
+    const double d = pipeBore(pipe);
+    const double f = churchillFriction(re, pipe.roughness / d);
+    return (f * pipe.length / d) * fluid.rho * v * v / 2.0;
 }
 
 /// Where a yielded pipe sits against the published laminar-turbulent locus.
@@ -1691,7 +1732,18 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     const RawFlow r = equipmentFlow(pipe, fluid, dpTotal, Hq);
     out.name = pipe.name;
     out.dpTotal = dpTotal;
-    out.dpFriction = dpTotal - fluid.rho * kGravity * pipe.elevation;
+    // The pig's series drop is booked on the rate this row actually carries,
+    // and taken OUT of the friction account so the row closes:
+    // dpTotal = rho g dz + dpFriction + dpPig (dpPig 0 on every plain row,
+    // where this line is the original statement bit for bit).
+    if (pipe.pigOn)
+    {
+        out.dpPig = pigDropPa(pipe, std::abs(r.velocity) * pipeArea(pipe),
+                              fluid.rho);
+        out.pigUpstreamDensity = fluid.rho;
+    }
+    out.dpFriction = dpTotal - fluid.rho * kGravity * pipe.elevation
+                   - out.dpPig;
     out.dpValve = pipe.valveK * fluid.rho * std::abs(r.velocity) * r.velocity
                 / 2.0;
     out.dpPump = -fluid.rho * kGravity * Hq;
@@ -2416,9 +2468,12 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                         R[nFree + j] = 1.0;
                         continue;
                     }
-                    const double dpModel = fr.flowRate >= 0.0
+                    // the row's model drop includes the pig's series share
+                    // (0 on every plain row, bit for bit): the march prices
+                    // friction + gravity, the pig prices its seal or gap
+                    const double dpModel = (fr.flowRate >= 0.0
                         ? pf - fr.marchOutletPressure
-                        : fr.marchOutletPressure - pt;
+                        : fr.marchOutletPressure - pt) + fr.dpPig;
                     R[nFree + j] = ((pf - pt) - dpModel) / pScale;
                     const label a = unk[static_cast<std::size_t>(
                         master[static_cast<std::size_t>(pipe.from)])];
@@ -2856,10 +2911,11 @@ double twoPhaseRateForDrop(const NetworkPipe& pipe,
                            const pvt::BlackOilFluid& fluid, double pUp,
                            double pLow, double sinFlow, bool& choked,
                            const Rheology& liquidRheology,
-                           const std::function<double(double)>* sigmaOfP = nullptr)
+                           const std::function<double(double)>* sigmaOfP = nullptr,
+                           double pigConst = 0.0, double pigC = 0.0)
 {
     choked = false;
-    const double area = 0.25 * M_PI * pipe.diameter * pipe.diameter;
+    const double area = pipeArea(pipe);
     const double pFloor = std::max(0.02 * pUp, 1000.0);
     // 5.193 (G9): a surveyed pipe prices its gravity segment by segment; the
     // undeclared pipe hands nullptr and keeps the single slope, bit for bit.
@@ -2869,14 +2925,21 @@ double twoPhaseRateForDrop(const NetworkPipe& pipe,
     auto g = [&](double q)
     {
         const BeggsBrillMarchOut m = marchBeggsBrillPipe(
-            fluid, q, pUp, pipe.length, pipe.diameter, pipe.roughness,
+            fluid, q, pUp, pipe.length, pipeBore(pipe), pipe.roughness,
             sinFlow, 24, liquidRheology, pipe.flowPattern, sigmaOfP,
             pipe.correlation, nullptr, pipe.hbGriffith, segSin, pipe.variant,
             pipe.userHoldup, pipe.flowPatternMap);
+        // the pig's series drop is folded into the target the march has to
+        // reach: a constant seal friction (moving) plus a term quadratic in
+        // the rate (the stuck gap's orifice law). Both are monotone in q, so
+        // the bracketed root below is the same solve as the plain row -- no
+        // outer iteration, and the published drop closes the row exactly.
+        // pigConst = pigC = 0 on every pipe without one, bit for bit.
+        const double pTarget = pLow + pigConst + pigC * q * q;
         // choked marches return the floor shortfall: continuous with the
         // unchoked branch (there pOutlet -> pFloor) and correctly scaled
         // for the secant, unlike a fixed sentinel
-        return m.ok ? m.pOutlet - pLow : pFloor - pLow;
+        return m.ok ? m.pOutlet - pTarget : pFloor - pTarget;
     };
 
     // climb the rate axis until a negative sample sits above a positive
@@ -2977,7 +3040,52 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     bool forward = dp >= 0.0; // flow from -> to when pFrom is higher
     bool choked = false;
     double q = 0.0;
+    double pUp = pFrom, pLow = pTo, sinFlow = sinFwd;
     const bool forced = std::isfinite(forcedRate);
+
+    // The pig's series drop rides the rate law itself: the march is solved
+    // to reach pLow + pigConst + pigC q^2, so the seal friction (constant,
+    // moving mode) and the stuck gap's orifice law (quadratic in the rate)
+    // are folded into the same bracketed root solve -- no outer iteration,
+    // and the published drop closes dpTotal = march drop + dpPig exactly.
+    // The density the gap is booked at is the march's own upstream no-slip
+    // mixture density: the inlet state is rate-independent, so one zero-rate
+    // column march at the high-pressure end prices it once per row call.
+    // A pipe without a pig runs the original branch with both terms 0.
+    double pigConst = 0.0, pigC = 0.0, pigRhoUp = 0.0;
+    if (pipe.pigOn)
+    {
+        // The density the gap is booked at is the no-slip mixture density
+        // the flowing march carries at its inlet -- a property of the inlet
+        // state that a zero-rate march cannot see (it has no phase ratio to
+        // weigh), so it is priced from the plain row solve first.
+        const bool fwd0 = dp >= 0.0;
+        const double pHigh0 = fwd0 ? pFrom : pTo;
+        const double sin0 = fwd0 ? sinFwd : -sinFwd;
+        bool ch0 = false;
+        const double q0 = twoPhaseRateForDrop(pipe, fluid, pHigh0,
+                                              fwd0 ? pTo : pFrom, sin0, ch0,
+                                              liquidRheology, sigmaOfP);
+        std::vector<double> segSin0;
+        if (pipe.surveyOn) segSin0 = surveySegSinOf(pipe, 24);
+        const BeggsBrillMarchOut pm0 = marchBeggsBrillPipe(
+            fluid, q0, pHigh0, pipe.length, pipeBore(pipe), pipe.roughness,
+            sin0, 24, liquidRheology, pipe.flowPattern, sigmaOfP,
+            pipe.correlation, nullptr, pipe.hbGriffith,
+            pipe.surveyOn ? &segSin0 : nullptr, pipe.variant,
+            pipe.userHoldup, pipe.flowPatternMap);
+        pigRhoUp = pm0.segRhoM.empty() ? 0.0 : pm0.segRhoM[0];
+        if (pipe.pigStuck)
+        {
+            const double c = pipe.pigCd * pipe.pigGapArea;
+            if (c > 0.0) pigC = pigRhoUp / (2.0 * c * c);
+        }
+        else
+        {
+            const double a = pipeArea(pipe);
+            if (a > 0.0) pigConst = pipe.pigFrictionForce / a;
+        }
+    }
     if (forced)
     {
         // 5.243: the mixed (flow-driven) assembly hands the rate in directly.
@@ -2990,7 +3098,7 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     else if (dp >= 0.0)
     {
         q = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
-                                liquidRheology, sigmaOfP);
+                                liquidRheology, sigmaOfP, pigConst, pigC);
     }
     else
     {
@@ -3001,10 +3109,12 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         bool chokedF = false, chokedB = false;
         const double qF = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo,
                                               sinFwd, chokedF,
-                                              liquidRheology, sigmaOfP);
+                                              liquidRheology, sigmaOfP,
+                                              pigConst, pigC);
         const double qB = twoPhaseRateForDrop(pipe, fluid, pTo, pFrom,
                                               -sinFwd, chokedB,
-                                              liquidRheology, sigmaOfP);
+                                              liquidRheology, sigmaOfP,
+                                              pigConst, pigC);
         forward = qF > qB;
         if (forward)
         {
@@ -3017,9 +3127,10 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
             choked = chokedB;
         }
     }
-    const double pUp = forward ? pFrom : pTo;
-    const double pLow = forward ? pTo : pFrom;
-    const double sinFlow = forward ? sinFwd : -sinFwd;
+    pUp = forward ? pFrom : pTo;
+    pLow = forward ? pTo : pFrom;
+    sinFlow = forward ? sinFwd : -sinFwd;
+    const double dpPig = pigConst + pigC * q * q;
 
     // 5.144 (G6): the PASSIVE thermal march rides the pressure profile the
     // hydraulics above already produced. Nothing declared -> null pointer ->
@@ -3075,7 +3186,7 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     const std::vector<double> segSinVec =
         pipe.surveyOn ? surveySegSinOf(pipe, 24) : std::vector<double>();
     const BeggsBrillMarchOut m = marchBeggsBrillPipe(
-        fluid, q, pUp, pipe.length, pipe.diameter, pipe.roughness, sinFlow,
+        fluid, q, pUp, pipe.length, pipeBore(pipe), pipe.roughness, sinFlow,
         24, liquidRheology, pipe.flowPattern, sigmaOfP, pipe.correlation,
         pth, pipe.hbGriffith, pipe.surveyOn ? &segSinVec : nullptr,
         pipe.variant, pipe.userHoldup, pipe.flowPatternMap);
@@ -3097,7 +3208,16 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     out.temperature = m.temperature; // 5.144 (G6): 0 unless thermal declared
     out.frictionFactor = m.fTpOutlet;
     out.choked = choked || !m.ok;
-    out.dpFriction = dp; // gravity is inside the BB gradient
+    // gravity is inside the BB gradient; the pig's series drop is booked out
+    // so the row closes on dpTotal = dpFriction + dpPig (dpPig 0 on every
+    // plain row, where this is the original statement bit for bit)
+    out.dpFriction = dp - dpPig;
+    out.dpPig = dpPig;
+    // the published density is the published march's own inlet value (the
+    // no-slip mixture density is rate-independent, so it equals the value
+    // the folded law was priced on)
+    out.pigUpstreamDensity =
+        pipe.pigOn ? (m.segRhoM.empty() ? 0.0 : m.segRhoM[0]) : 0.0;
     // 5.158 / 5.159: the final march's per-segment readout profile, copied
     // after every hydraulic number above is set. The slug and risk reports
     // read it back; nothing on this function's answers does.
@@ -3134,7 +3254,7 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         bool ch2 = false;
         const double qDeep = twoPhaseRateForDrop(
             pipe, fluid, pUp, std::max(pLow - h, 1.0), sinFlow, ch2,
-            liquidRheology, sigmaOfP);
+            liquidRheology, sigmaOfP, pigConst, pigC);
         c = (qDeep - q) / h;
     }
     if (!(c > 0.0))
@@ -3145,22 +3265,22 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         const std::vector<double> segSinVec =
             pipe.surveyOn ? surveySegSinOf(pipe, 24) : std::vector<double>();
         const BeggsBrillMarchOut dead =
-            marchBeggsBrillPipe(fluid, 0.0, pUp, pipe.length, pipe.diameter,
+            marchBeggsBrillPipe(fluid, 0.0, pUp, pipe.length, pipeBore(pipe),
                                 pipe.roughness, sinFlow, 24,
                                 liquidRheology, pipe.flowPattern, sigmaOfP,
                                 pipe.correlation, nullptr, pipe.hbGriffith,
                                 pipe.surveyOn ? &segSinVec : nullptr,
                                 pipe.variant, pipe.userHoldup,
                                 pipe.flowPatternMap);
-        const double deficit = pLow - dead.pOutlet; // missing pressure
+        const double deficit = pLow + pigConst - dead.pOutlet; // missing pressure
         if (deficit > 0.0)
         {
             bool ch2 = false;
             const double probeLow = std::max(dead.pOutlet - 0.01 * pUp, 1.0);
             const double qProbe = twoPhaseRateForDrop(
                 pipe, fluid, pUp, probeLow, sinFlow, ch2,
-                liquidRheology, sigmaOfP);
-            c = qProbe / std::max(pLow - probeLow, 1.0);
+                liquidRheology, sigmaOfP, pigConst, pigC);
+            c = qProbe / std::max(pLow + pigConst - probeLow, 1.0);
         }
         if (!(c > 0.0)) c = 1e-6; // keep the network Jacobian nonsingular
     }
@@ -3383,6 +3503,235 @@ ScaleProfileReadout scaleProfileReadoutOf(const NetworkPipe& pipe,
         if (delta > worst) { worst = delta; r.worstSeg = i; }
     }
     return r;
+}
+
+// Steady flow assurance: the WAX profile, the steady-network counterpart of
+// the transient waxDeposit{} layer. Same published linear precipitation ramp
+// between the wax appearance temperature and the declared full-deposition
+// floor, read on the solved march instead of relaxed to over time:
+//   f_i = clamp((WAT - T_i) / (WAT - floorK), 0, 1)
+//   delta_i = deltaMax * f_i
+//   kg/m = waxDensity * pi * delta_i * (D - delta_i)   (plated annulus)
+// The temperature is the march's own segment temperature where the pipe
+// carried thermal physics; where it did not, the readout prices the linear
+// interpolation between the inlet and outlet stream temperatures on the same
+// segment-inlet grid (constant on an isothermal line) -- the declared basis,
+// stated here because it decides the profile. The layer is a report; it
+// charges the hydraulics only through the outer fixed point when the case
+// asked for feedback.
+WaxProfileReadout waxReadoutOf(const NetworkPipe& pipe,
+                               const PipeFlowResult& flow,
+                               double inletTK, double outletTK)
+{
+    WaxProfileReadout r;
+    r.pipeName = pipe.name;
+    if (!pipe.waxDeclared) return r;
+    const int n = static_cast<int>(flow.marchSegPressure.size());
+    if (n < 1) return r;
+    r.on = true;
+
+    const double d = pipe.diameter; // the deposit plates the declared bore
+    const double ds = pipe.length / n;
+    const double span = pipe.waxAppearanceK - pipe.waxFloorK; // > 0 by parse
+    const bool haveT =
+        static_cast<int>(flow.marchSegTemperature.size()) == n;
+    r.x.resize(n); r.t.resize(n); r.f.resize(n);
+    r.delta.resize(n); r.kgPerM.resize(n);
+    double worst = -1.0;
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const std::size_t k = static_cast<std::size_t>(i);
+        const double x = i * ds;
+        double t;
+        if (haveT && flow.marchSegTemperature[k] > 0.0)
+            t = flow.marchSegTemperature[k];
+        else
+            t = inletTK + (outletTK - inletTK) * (x / pipe.length);
+        double f = (pipe.waxAppearanceK - t) / span;
+        if (f < 0.0) f = 0.0;
+        if (f > 1.0) f = 1.0;
+        const double delta = pipe.waxDeltaMax * f;
+        const double kgPerM = pipe.waxDensity * M_PI * delta * (d - delta);
+        r.x[k] = x; r.t[k] = t; r.f[k] = f;
+        r.delta[k] = delta; r.kgPerM[k] = kgPerM;
+        r.totalMass += kgPerM * ds;
+        sum += delta;
+        if (delta > worst) { worst = delta; r.worstSeg = i; }
+    }
+    r.deltaAvg = sum / n;
+    r.effectiveBore = d - 2.0 * r.deltaAvg; // the bore this layer implies
+    return r;
+}
+
+// Steady flow assurance: the SAND equilibrium bed. The published suspension
+// criterion is self-limiting: at or above the critical velocity the bed is
+// exactly zero; below it the bed grows until the remaining free channel
+// carries the section's own in-situ flux at exactly vc,
+//   Q_i = u_i * A_eff   (the flux the march priced, bore-independent)
+//   A_free_i = Q_i / vc,  bed area = A_nom - A_free_i
+// inverted for the bed height on the circular-segment area
+//   A_seg(h) = R^2 acos((R - h)/R) - (R - h) sqrt(2 R h - h^2),  R = D/2
+// by bisection to 1e-12 of the bore (A_seg is strictly increasing on
+// [0, D], from 0 to the full circle, so the root is unique). The bed
+// geometry is priced on the declared bore -- the pipe is the pipe -- and the
+// pipe-level equivalent bore sqrt(4 mean(A_free) / pi) preserves the free
+// channel's area, hence the velocity that dominates the gradient; the
+// wetted-perimeter form of Dh = 4A/P is the second-order correction this
+// pipe-level equivalent leaves to the per-segment march.
+SandProfileReadout sandReadoutOf(const NetworkPipe& pipe,
+                                 const PipeFlowResult& flow)
+{
+    SandProfileReadout r;
+    r.pipeName = pipe.name;
+    if (!pipe.sandDeclared) return r;
+    const int n = static_cast<int>(flow.marchSegVm.size());
+    if (n < 1) return r;
+    r.on = true;
+
+    const double d = pipe.diameter;
+    const double rr = 0.5 * d;
+    const double aNom = 0.25 * M_PI * d * d;
+    const double aEff = pipeArea(pipe); // the bore the march priced
+    const double vc = pipe.sandCriticalVelocity;
+    const double ds = pipe.length / n;
+    r.x.resize(n); r.u.resize(n); r.h.resize(n); r.area.resize(n);
+    auto segArea = [rr](double h)
+    {
+        if (h <= 0.0) return 0.0;
+        if (h >= 2.0 * rr) return M_PI * rr * rr;
+        const double c = rr - h;
+        return rr * rr * std::acos(c / rr) - c * std::sqrt(2.0 * rr * h - h * h);
+    };
+    double freeSum = 0.0;
+    double worst = -1.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const std::size_t k = static_cast<std::size_t>(i);
+        const double u = flow.marchSegVm[k];
+        double h = 0.0;
+        if (u < vc)
+        {
+            double aFree = u * aEff / vc; // = Q_i / vc
+            if (aFree > aNom) aFree = aNom;
+            if (!(aFree > 0.0)) aFree = 0.0;
+            const double target = aNom - aFree;
+            double lo = 0.0, hi = d;
+            for (int it = 0; it < 200; ++it)
+            {
+                const double mid = 0.5 * (lo + hi);
+                if (segArea(mid) > target) hi = mid; else lo = mid;
+                if (hi - lo <= 1e-12 * d) break;
+            }
+            h = 0.5 * (lo + hi);
+        }
+        const double bed = segArea(h);
+        r.x[k] = i * ds; r.u[k] = u; r.h[k] = h; r.area[k] = bed;
+        freeSum += aNom - bed;
+        if (h > worst) { worst = h; r.worstSeg = (h > 0.0 ? i : -1); }
+    }
+    r.freeAreaAvg = freeSum / n;
+    r.effectiveBore = std::sqrt(4.0 * r.freeAreaAvg / M_PI);
+    r.pricedBore = pipeBore(pipe); // the bore the velocity was read on
+    if (pipe.sandFraction > 0.0)
+        r.sandMassRate = pipe.sandFraction * std::abs(flow.massRate);
+    return r;
+}
+
+// Steady flow assurance: the outer fixed point around the untouched network
+// solve -- the same wrapper idiom as the coupled-thermal report. Each pass
+// solves the network, re-reads every declared pipe's equilibrium layer off
+// the solved profile, and hands the reduced bore back to the next pass. The
+// stop gate is the largest relative move of a pass (wax: |delta delta| /
+// deltaMax; sand: |delta bore| / D) under 1e-6, or 30 passes. The published
+// readouts and the hydraulic result belong to the last pass, so the printed
+// profiles, the bores and the pipe lines are one and the same solve.
+SteadyFlowAssuranceReport
+solveSteadyNetworkFlowAssurance(const OneDNetwork& net,
+                                const SteadyControls& ctl)
+{
+    SteadyFlowAssuranceReport rep;
+    if (net.thermalCoupling.on)
+        cfFatal("steadyNetwork: flow assurance with thermalCoupling: this "
+                "fixed point wraps the hydraulic solve and the coupling "
+                "wraps it too; two outer loops each moving the state the "
+                "other prices on is not this increment's scope");
+
+    bool anyFeedback = false;
+    for (const NetworkPipe& p : net.pipes)
+        if ((p.waxDeclared && p.waxFeedback) || p.sandDeclared)
+            anyFeedback = true;
+
+    OneDNetwork work = net;
+    for (NetworkPipe& p : work.pipes) p.boreOverride = 0.0;
+
+    const double datumT = net.hasBlackOil ? net.blackOil.temperature
+                          : net.hasPvtFluid ? net.pvtFluid.temperature : 0.0;
+    SteadyControls seeded = ctl;
+    rep.wax.resize(work.pipes.size());
+    rep.sand.resize(work.pipes.size());
+
+    int passes = 0;
+    double move = 0.0;
+    bool converged = false;
+    for (; passes < 30; )
+    {
+        ++passes;
+        rep.hydraulic = solveSteadyNetwork(work, seeded);
+        move = 0.0;
+        for (std::size_t k = 0; k < work.pipes.size(); ++k)
+        {
+            const NetworkPipe& pipe = work.pipes[k];
+            PipeFlowResult& flow = rep.hydraulic.pipeFlows[k];
+            if (pipe.waxDeclared)
+            {
+                const double tOut = flow.temperature > 0.0
+                                      ? flow.temperature : datumT;
+                rep.wax[k] = waxReadoutOf(pipe, flow, datumT, tOut);
+            }
+            if (pipe.sandDeclared)
+            {
+                rep.sand[k] = sandReadoutOf(pipe, flow);
+            }
+        }
+        if (!anyFeedback) { converged = true; break; }
+        // Apply the new bores for the next pass. The wax layer is priced on
+        // the temperature profile, which the rate (and hence the bore)
+        // barely moves: the straight update is already a contraction and
+        // lands in two passes. The sand bed feeds back harder -- the reduced
+        // bore raises the velocity that erodes the bed it just grew -- so it
+        // advances under half relaxation to stay inside the flow-pattern
+        // map's smooth stretches. The reported move is the bore the loop
+        // actually applied: for the wax that is 2 * delta delta, so
+        // |delta bore| / (2 deltaMax) is the task's |delta delta| / deltaMax
+        // gate; for the sand it is |delta bore| / D. Then seed the Newton
+        // from this pass so only the moved pipes have to travel.
+        for (std::size_t k = 0; k < work.pipes.size(); ++k)
+        {
+            NetworkPipe& pipe = work.pipes[k];
+            const double cur = pipe.boreOverride > 0.0 ? pipe.boreOverride
+                                                       : pipe.diameter;
+            double applied = cur;
+            if (pipe.waxDeclared && pipe.waxFeedback)
+                applied = rep.wax[k].effectiveBore;
+            else if (pipe.sandDeclared)
+                applied = cur + 0.5 * (rep.sand[k].effectiveBore - cur);
+            else
+                continue;
+            const double rel = std::abs(applied - cur)
+                             / (pipe.waxDeclared ? 2.0 * pipe.waxDeltaMax
+                                                 : pipe.diameter);
+            if (rel > move) move = rel;
+            pipe.boreOverride =
+                (applied > 0.0 && applied < pipe.diameter) ? applied : 0.0;
+        }
+        if (move < rep.tolerance) { converged = true; break; }
+        seeded.pressureSeed = rep.hydraulic.nodePressure;
+    }
+    rep.iterations = passes > 0 ? passes : 1;
+    rep.maxMove = move;
+    rep.converged = converged;
+    return rep;
 }
 
 // D10/D7 (§5.121): the opaque live-flash state owned by a PvtFluid. Kept out
@@ -6477,6 +6826,144 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                 }
             }
         }
+        // Steady flow assurance: the WAX deposition profile block. Same
+        // march precondition as scaleReport{} (the drive is read on the
+        // march's own per-segment state), and a circular bore: the layer
+        // geometry is the plated annulus pi delta (D - delta). The ramp is
+        // the published linear precipitation between the wax appearance
+        // temperature and the full-deposition floor, so floorK < WAT is a
+        // hard precondition: the span divides the drive.
+        if (pd.has("wax"))
+        {
+            const Dictionary& wx = pd.getDict("wax");
+            static const char* kWaxKeys[] = {
+                "appearanceTemperature", "floorTemperature", "deltaMax",
+                "density", "feedback"};
+            for (const std::string& k : wx.keys())
+            {
+                bool known = false;
+                for (const char* w : kWaxKeys)
+                    if (k == w) { known = true; break; }
+                if (!known)
+                    cfFatal("steadyNetwork: pipe '" + name + "' wax declares "
+                            "unknown key '" + k + "': the profile reads the "
+                            "appearance and floor temperatures, deltaMax, "
+                            "density and the optional feedback switch");
+            }
+            if (!net.hasBlackOil)
+                cfFatal("steadyNetwork: pipe '" + name + "' declares wax on a "
+                        "network without a black-oil march: the deposition "
+                        "drive is read on the march's own per-segment "
+                        "temperature and a single-phase pipe has none");
+            if (pipeIsAnnulus(p) || pipeIsRect(p))
+                cfFatal("steadyNetwork: pipe '" + name + "' declares wax on a "
+                        "non-circular bore: the layer prices pi delta "
+                        "(D - delta) between the bore and the plated-down bore");
+            p.waxDeclared = true;
+            if (!wx.has("appearanceTemperature") || !wx.has("floorTemperature"))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax needs both "
+                        "appearanceTemperature and floorTemperature (K): the "
+                        "linear ramp between them is the deposition drive");
+            p.waxAppearanceK = wx.getScalar("appearanceTemperature");
+            p.waxFloorK = wx.getScalar("floorTemperature");
+            if (!(p.waxAppearanceK > 0.0) || !(p.waxFloorK > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax temperatures "
+                        "are kelvin: both must be positive");
+            if (!(p.waxFloorK < p.waxAppearanceK))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax floor "
+                        "temperature at or above the appearance temperature: "
+                        "the oil cannot be fully depleted before it starts to "
+                        "precipitate, and the ramp divides by their difference");
+            if (!wx.has("deltaMax"))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax needs a "
+                        "deltaMax (m): it saturates the layer");
+            p.waxDeltaMax = wx.getScalar("deltaMax");
+            if (!(p.waxDeltaMax > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax deltaMax must "
+                        "be positive");
+            if (!(p.waxDeltaMax < 0.5 * p.diameter))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax deltaMax >= "
+                        "bore radius: the saturated layer would plate the "
+                        "bore shut");
+            if (!wx.has("density"))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax needs a "
+                        "density (kg/m3): it turns the layer volume into mass");
+            p.waxDensity = wx.getScalar("density");
+            if (!(p.waxDensity > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' wax density must "
+                        "be positive");
+            if (wx.has("feedback"))
+            {
+                const std::string fb = wx.getWord("feedback");
+                if (fb == "true") p.waxFeedback = true;
+                else if (fb == "false") p.waxFeedback = false;
+                else
+                    cfFatal("steadyNetwork: pipe '" + name + "' wax feedback "
+                            "wants true or false, got '" + fb + "'");
+            }
+        }
+        // Steady flow assurance: the SAND equilibrium bed block. Same march
+        // and bore preconditions as wax{}: the bed is read on the march's own
+        // per-segment velocity, and the circular-segment inversion needs a
+        // circle. The critical velocity is a suspension threshold: positive,
+        // and the bed it prices always charges the hydraulics (the free
+        // channel is the bore the next pass marches).
+        if (pd.has("sand"))
+        {
+            const Dictionary& sd = pd.getDict("sand");
+            static const char* kSandKeys[] = {
+                "criticalVelocity", "density", "fraction"};
+            for (const std::string& k : sd.keys())
+            {
+                bool known = false;
+                for (const char* w : kSandKeys)
+                    if (k == w) { known = true; break; }
+                if (!known)
+                    cfFatal("steadyNetwork: pipe '" + name + "' sand declares "
+                            "unknown key '" + k + "': the bed reads the "
+                            "critical velocity, the grain density and the "
+                            "optional produced-sand fraction");
+            }
+            if (!net.hasBlackOil)
+                cfFatal("steadyNetwork: pipe '" + name + "' declares sand on a "
+                        "network without a black-oil march: the suspension "
+                        "criterion is read on the march's own per-segment "
+                        "velocity and a single-phase pipe has none");
+            if (pipeIsAnnulus(p) || pipeIsRect(p))
+                cfFatal("steadyNetwork: pipe '" + name + "' declares sand on a "
+                        "non-circular bore: the equilibrium bed inverts the "
+                        "circular-segment area");
+            p.sandDeclared = true;
+            if (!sd.has("criticalVelocity"))
+                cfFatal("steadyNetwork: pipe '" + name + "' sand needs a "
+                        "criticalVelocity (m/s): it is the suspension "
+                        "threshold the bed height is solved against");
+            p.sandCriticalVelocity = sd.getScalar("criticalVelocity");
+            if (!(p.sandCriticalVelocity > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' sand "
+                        "criticalVelocity must be positive: a threshold of "
+                        "zero suspends everything and states no bed");
+            if (!sd.has("density"))
+                cfFatal("steadyNetwork: pipe '" + name + "' sand needs a "
+                        "density (kg/m3): it turns the bed volume into mass");
+            p.sandDensity = sd.getScalar("density");
+            if (!(p.sandDensity > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' sand density must "
+                        "be positive");
+            if (sd.has("fraction"))
+            {
+                p.sandFraction = sd.getScalar("fraction");
+                if (!(p.sandFraction >= 0.0 && p.sandFraction <= 1.0))
+                    cfFatal("steadyNetwork: pipe '" + name + "' sand fraction "
+                            "is outside [0,1]: it is the produced-sand share "
+                            "of the stream mass rate");
+            }
+        }
+        if (p.waxDeclared && p.sandDeclared)
+            cfFatal("steadyNetwork: pipe '" + name + "' declares both wax and "
+                    "sand: one bore carries one reduction statement, and "
+                    "stacking a symmetric layer with an asymmetric bed is not "
+                    "this increment's scope");
         // 5.231 (H3): the separator row. The `separator{}` block is the switch,
         // read last so every machine and wall key above is already in `p` and
         // the scope refusals see the whole declaration. Every rejection the
@@ -6622,6 +7109,112 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                         "rate and only a plain circular bore carries one");
         }
         net.addPipe(p);
+    }
+
+    // Steady flow assurance: the pigging block. One pig rides one named pipe
+    // at a declared chainage; the declaration is validated here and mirrored
+    // onto that pipe, so the row laws price its series drop without the
+    // network in scope. A pig is a bore-rider: the pipe must exist, have a
+    // length and a circular bore, and be a plain pipe rather than a point
+    // element (a separator or machine row has no bore for the pig to ride).
+    // The two modes each need their own statement: a moving pig is a seal
+    // friction, a stuck pig is a bypass gap -- at least one of the two must
+    // be declared, and a stuck pig with no gap seals the bore.
+    if (caseDict.has("pigging"))
+    {
+        const Dictionary& pg = caseDict.getDict("pigging");
+        static const char* kPigKeys[] = {
+            "pipe", "chainage", "frictionForce", "gapArea", "cd", "stuck"};
+        for (const std::string& k : pg.keys())
+        {
+            bool known = false;
+            for (const char* w : kPigKeys)
+                if (k == w) { known = true; break; }
+            if (!known)
+                cfFatal("steadyNetwork: pigging declares unknown key '" + k
+                        + "': the block reads the pipe, chainage, seal "
+                          "friction, gap area, discharge coefficient and the "
+                          "stuck switch");
+        }
+        if (net.hasPvtFluid && !net.hasBlackOil)
+            cfFatal("steadyNetwork: pigging on a tabulated-PVT network: this "
+                    "increment prices the pig's series drop on the black-oil "
+                    "and constant-property rows, where the march carries the "
+                    "density the gap is booked at");
+        net.pigging.on = true;
+        if (!pg.has("pipe"))
+            cfFatal("steadyNetwork: pigging needs a pipe: the pig rides one "
+                    "named bore, it does not float in the network");
+        net.pigging.pipeName = pg.getWord("pipe");
+        label pigIdx = -1;
+        for (std::size_t k = 0; k < net.pipes.size(); ++k)
+            if (net.pipes[k].name == net.pigging.pipeName)
+                { pigIdx = static_cast<label>(k); break; }
+        if (pigIdx < 0)
+            cfFatal("steadyNetwork: pigging pipe '" + net.pigging.pipeName
+                    + "' is not in the network");
+        NetworkPipe& pig = net.pipes[static_cast<std::size_t>(pigIdx)];
+        if (pig.separatorOn || pig.pumpHead > 0 || pig.pcpOn || pig.jetOn
+            || pig.rodPlungerDiameter > 0 || pig.liftDomePressure > 0)
+            cfFatal("steadyNetwork: pigging on '" + pig.name + "': a pig "
+                    "rides a pipe bore, not a machine or separator row");
+        if (pipeIsAnnulus(pig) || pipeIsRect(pig))
+            cfFatal("steadyNetwork: pigging on '" + pig.name + "' with a "
+                    "non-circular bore: the pig seals against a circle, and "
+                    "its gap is an annulus around one");
+        if (!(pig.length > 0.0))
+            cfFatal("steadyNetwork: pigging on '" + pig.name + "' with no "
+                    "length: a point element has no chainage to sit at");
+        net.pigging.chainage = pg.getScalarOr("chainage", 0.0);
+        if (!(net.pigging.chainage >= 0.0)
+            || !(net.pigging.chainage < pig.length))
+            cfFatal("steadyNetwork: pigging chainage "
+                    + std::to_string(net.pigging.chainage) + " m is outside "
+                    "[0, " + std::to_string(pig.length) + ") on pipe '"
+                    + pig.name + "': the pig sits inside the bore");
+        net.pigging.frictionForce = pg.getScalarOr("frictionForce", 0.0);
+        if (!(net.pigging.frictionForce >= 0.0))
+            cfFatal("steadyNetwork: pigging frictionForce is negative: seal "
+                    "friction resists the motion, it cannot drive the pig");
+        net.pigging.gapArea = pg.getScalarOr("gapArea", 0.0);
+        if (!(net.pigging.gapArea >= 0.0))
+            cfFatal("steadyNetwork: pigging gapArea is negative: it is an "
+                    "area");
+        if (net.pigging.gapArea >= pipeArea(pig))
+            cfFatal("steadyNetwork: pigging gapArea "
+                    + std::to_string(net.pigging.gapArea) + " m2 is not below "
+                    "the bore area of pipe '" + pig.name + "': the bypass "
+                    "annulus is smaller than the bore it goes around, or the "
+                    "pig is not there");
+        net.pigging.cd = pg.getScalarOr("cd", 0.61);
+        if (!(net.pigging.cd > 0.0))
+            cfFatal("steadyNetwork: pigging cd must be positive: it is the "
+                    "discharge coefficient of the gap, and the orifice law "
+                    "divides by it");
+        if (pg.has("stuck"))
+        {
+            const std::string st = pg.getWord("stuck");
+            if (st == "true") net.pigging.stuck = true;
+            else if (st == "false") net.pigging.stuck = false;
+            else
+                cfFatal("steadyNetwork: pigging stuck wants true or false, "
+                        "got '" + st + "'");
+        }
+        if (!(net.pigging.frictionForce > 0.0)
+            && !(net.pigging.gapArea > 0.0))
+            cfFatal("steadyNetwork: pigging declares neither a seal friction "
+                    "nor a bypass gap: a pig that resists nothing and leaks "
+                    "everything is not in the line");
+        if (net.pigging.stuck && !(net.pigging.gapArea > 0.0))
+            cfFatal("steadyNetwork: pigging is stuck with no gap area: the "
+                    "sealed piston in a bore it cannot pass shuts the pipe; "
+                    "declare the annulus the flow bypasses it through");
+        pig.pigOn = true;
+        pig.pigChainage = net.pigging.chainage;
+        pig.pigFrictionForce = net.pigging.frictionForce;
+        pig.pigGapArea = net.pigging.gapArea;
+        pig.pigCd = net.pigging.cd;
+        pig.pigStuck = net.pigging.stuck;
     }
 
     if (caseDict.has("sources"))

@@ -62,6 +62,69 @@ Mixture loadComposition(const Dictionary& compDict)
                         cfFatal("pvt: custom component '" + key
                                 + "' mcAlpha coefficients must be finite");
             }
+            // Optional Twu (1995) arm: twuAlpha (L M K). Absent == the
+            // Soave-type arm, bit-identical to before. The two declared
+            // alpha extensions are mutually exclusive: the kernel would
+            // otherwise have to pick, silently, which alpha it priced.
+            if (cd.has("twuAlpha"))
+            {
+                if (!c.mcAlpha.empty())
+                    cfFatal("pvt: custom component '" + key
+                            + "' declares both mcAlpha and twuAlpha; pick one"
+                              " alpha extension");
+                c.twuAlpha = cd.getScalarList("twuAlpha");
+                if (c.twuAlpha.size() != 3)
+                    cfFatal("pvt: custom component '" + key
+                            + "' twuAlpha needs exactly (L M K)");
+                for (const scalar v : c.twuAlpha)
+                    if (!std::isfinite(v))
+                        cfFatal("pvt: custom component '" + key
+                                + "' twuAlpha coefficients must be finite");
+            }
+            // Optional volume translation: shiftC <c> (m3/mol) declared
+            // directly, or zra <Z_RA> for the Peneloux (1982) estimate
+            //   c_i = 0.40768 (R Tc_i / Pc_i) (0.29441 - Z_RA,i).
+            // The two are mutually exclusive; absent both, shiftC stays 0
+            // and the read-out is bit-identical to before.
+            if (cd.has("shiftC") && cd.has("zra"))
+                cfFatal("pvt: custom component '" + key
+                        + "' declares both shiftC and zra; the Peneloux"
+                          " estimate replaces the declared c, pick one");
+            if (cd.has("shiftC"))
+            {
+                c.shiftC = cd.getScalar("shiftC");
+                if (!std::isfinite(c.shiftC))
+                    cfFatal("pvt: custom component '" + key
+                            + "' shiftC must be finite");
+            }
+            if (cd.has("zra"))
+            {
+                c.zra = cd.getScalar("zra");
+                if (!(c.zra > 0.0) || !std::isfinite(c.zra))
+                    cfFatal("pvt: custom component '" + key
+                            + "' zra must be positive and finite");
+                c.shiftC = 0.40768 * kGasConstant * c.Tc / c.Pc
+                         * (0.29441 - c.zra);
+            }
+            // Whitelist: a typo in a component block must be a loud error,
+            // not a silently ignored declaration (the alpha/shift arms above
+            // are all opt-in, so an unknown key can only mean a mistake).
+            for (const std::string& k : cd.keys())
+            {
+                static const char* const allowed[] = {
+                    "fraction", "Tc", "Pc", "omega", "molarMass",
+                    "criticalCompressibility", "mcAlpha", "twuAlpha",
+                    "shiftC", "zra" };
+                bool known = false;
+                for (const char* a : allowed)
+                    if (k == a) { known = true; break; }
+                if (!known)
+                    cfFatal("pvt: custom component '" + key
+                            + "' has an unknown entry '" + k
+                            + "' (allowed: fraction, Tc, Pc, omega, molarMass,"
+                              " criticalCompressibility, mcAlpha, twuAlpha,"
+                              " shiftC, zra)");
+            }
             mix.add(c, fraction);
             continue;
         }

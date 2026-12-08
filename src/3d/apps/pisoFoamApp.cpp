@@ -12,6 +12,7 @@
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/PisoSolver.h"
 #include "cf/fvm/PorousZone.h"
+#include "cf/fvm/WedgeSource.h"
 #include "FluidProperties.h"
 #include "cf/fvm/VtkWriter.h"
 
@@ -254,6 +255,23 @@ int main(int argc, char** argv)
                       ") into p_rgh = p - force.x");
         }
 
+        // 5.415 (T11): the axisymmetric wedge source. The geometric 1/r terms
+        // depend on the velocity they correct, so the app re-assembles them
+        // from the current field before every step -- the same per-step
+        // refresh the surface-tension force uses -- and hands them over on the
+        // momentum force and the pressure-equation source hooks. A case
+        // without the block never enters this branch.
+        const WedgeSource wedge = WedgeSource::fromDict(caseDict);
+        Field<Vector> wedgeForce;
+        Field<scalar> wedgeCont;
+        if (wedge.active())
+        {
+            log::info("axisymmetric wedge source: origin (", num(wedge.origin().x), " ",
+                      num(wedge.origin().y), " ", num(wedge.origin().z),
+                      ") axis (", num(wedge.axis().x), " ", num(wedge.axis().y), " ",
+                      num(wedge.axis().z), ")");
+        }
+
         phi.correctBoundaryFlux(U);
         app::seedInitialVelocity(caseDict, mesh, U, phi);
 
@@ -300,6 +318,13 @@ int main(int argc, char** argv)
             {
                 stepCtl.backflowPatch = outletPatch;
                 stepCtl.backflowVelocity = backflow;
+            }
+            if (wedge.active())
+            {
+                wedge.momentumForce(mesh, U, nu, schemes, wedgeForce);
+                wedge.continuitySource(mesh, U.internalField(), wedgeCont);
+                stepCtl.cellForce = &wedgeForce;
+                stepCtl.continuitySource = &wedgeCont;
             }
             res = solveTransientIncompressiblePiso(mesh, U, p, phi, nu, schemes, stepCtl,
                                                    turb.get(), energy.model.get());

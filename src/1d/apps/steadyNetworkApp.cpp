@@ -615,7 +615,11 @@ void runGasLiftAllocation(const Dictionary& gd, const Dictionary& caseDict,
 //               responses { ... } }
 //     batch run: each named case applies its scalar overrides to a clone of
 //     the base network, re-solves, and reports the responses (+ the delta
-//     against the first case).
+//     against the first converged case), then one cross-case comparison
+//     table (rows = cases, columns = the declared responses). A case that
+//     does not converge -- or whose solve throws outright -- is marked
+//     NONCONVERGED and the batch continues: failure isolation is the whole
+//     point of a batch run. Case names must be unique.
 //
 // Settable fields: nodes.pressure, pipes.{diameter,length,roughness},
 // fluid.{rho,mu}. Responses: node.pressure, pipe.{flow,dp}.
@@ -861,12 +865,24 @@ void runMultiCase(const Dictionary& md, const OneDNetwork& net,
     const Dictionary& cs = md.getDict("cases");
     if (cs.keys().empty())
         cfFatal("steadyNetwork: multiCase cases{} declares no case");
+    // Case names must be unique. The parser merges a redeclared key silently
+    // (last value wins), so without this check a batch would quietly drop a
+    // case; refuse loudly instead. The parser parks the redeclared child keys
+    // of a block in that block node's words slot (see Dictionary.cpp).
+    for (const std::string& dup : md.find("cases").words)
+        cfFatal("steadyNetwork: multiCase case name '" + dup
+                + "' declared twice");
     const std::vector<ResponseSpec> resp =
         parseResponses(md.getDict("responses"), "multiCase");
 
     log::info("multiCase cases ", cs.keys().size());
-    std::vector<double> baseVals;
-    bool first = true;
+
+    // Cross-case comparison table: one row per declared case (declaration
+    // order), one column per response label. A failed case keeps its row,
+    // marked NONCONVERGED, so the table always mirrors the declared batch.
+    std::vector<std::string> rowNames;
+    std::vector<std::vector<double>> rowVals; // empty row = NONCONVERGED
+    std::vector<double> baseVals;             // first converged case
     for (const std::string& cn : cs.keys())
     {
         const Dictionary::Node& cnd = cs.find(cn);
@@ -911,10 +927,36 @@ void runMultiCase(const Dictionary& md, const OneDNetwork& net,
                 }
             }
         }
-        const SteadyNetworkResult r2 = solveSteadyNetwork(trial, ctl);
+
+        // Failure isolation is the core value of a batch run: one case that
+        // does not converge -- or whose solve throws outright on an override
+        // the kernel cannot price (a singular Newton matrix, e.g.) -- must
+        // not abort the cases declared after it. It is marked NONCONVERGED,
+        // carries no response numbers (they would be meaningless), and the
+        // batch moves on. Grammar errors (unknown path, bad value range)
+        // throw OUTSIDE this try: they are declaration bugs and still kill
+        // the run.
+        bool ok = false;
+        SteadyNetworkResult r2;
+        try
+        {
+            r2 = solveSteadyNetwork(trial, ctl);
+            ok = r2.converged;
+        }
+        catch (const std::exception&)
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            log::info("multiCase case " + cn + " NONCONVERGED");
+            rowNames.push_back(cn);
+            rowVals.emplace_back();
+            continue;
+        }
+
         std::vector<double> vals;
-        std::string line = "multiCase case " + cn + " converged "
-            + (r2.converged ? "1" : "0");
+        std::string line = "multiCase case " + cn + " converged 1";
         for (const ResponseSpec& rr : resp)
         {
             const double v = readResponse(r2, trial, rr, "multiCase");
@@ -922,7 +964,10 @@ void runMultiCase(const Dictionary& md, const OneDNetwork& net,
             line += " " + rr.label + " " + num(v);
         }
         log::info(line);
-        if (first) { baseVals = vals; first = false; }
+        rowNames.push_back(cn);
+        rowVals.push_back(vals);
+        if (baseVals.empty())
+            baseVals = vals;
         else
         {
             std::string dl = "multiCase delta " + cn;
@@ -931,6 +976,25 @@ void runMultiCase(const Dictionary& md, const OneDNetwork& net,
             log::info(dl);
         }
     }
+
+    std::string hdr = "multiCase table columns";
+    for (const ResponseSpec& rr : resp) hdr += " " + rr.label;
+    log::info(hdr);
+    int nConv = 0;
+    for (std::size_t i = 0; i < rowNames.size(); ++i)
+    {
+        std::string rl = "multiCase table row " + rowNames[i];
+        if (rowVals[i].empty()) rl += " NONCONVERGED";
+        else
+        {
+            ++nConv;
+            for (const double v : rowVals[i]) rl += " " + num(v);
+        }
+        log::info(rl);
+    }
+    log::info("multiCase table summary cases ", rowNames.size(),
+              " converged ", nConv, " nonconverged ",
+              static_cast<int>(rowNames.size()) - nConv);
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,9 +1209,24 @@ int main(int argc, char** argv)
         // 5.400 (G6f): with the coupling block the steady answer is a fixed
         // point of the pressure and temperature fields; without it the solve is
         // the one every existing case ran.
+        // Steady flow assurance: with any wax/sand declaration or a pig the
+        // answer is the fixed point of the outer layer loop (the pig needs no
+        // loop of its own -- the row laws price it inside every solve -- but
+        // the report is one solve, so it rides the same wrapper). Without any
+        // of them the solve is byte-identical to the one every existing case
+        // ran.
         SteadyThermalCoupledReport coupleRep;
+        SteadyFlowAssuranceReport faRep;
+        bool faOn = net.pigging.on;
+        for (const NetworkPipe& p : net.pipes)
+            if (p.waxDeclared || p.sandDeclared) faOn = true;
         SteadyNetworkResult res;
-        if (net.thermalCoupling.on)
+        if (faOn)
+        {
+            faRep = solveSteadyNetworkFlowAssurance(net, ctl);
+            res = faRep.hydraulic;
+        }
+        else if (net.thermalCoupling.on)
         {
             coupleRep = solveSteadyNetworkCoupledThermal(net, ctl);
             res = coupleRep.hydraulic;
@@ -1335,6 +1414,10 @@ int main(int argc, char** argv)
                 line += " sigmaOutlet " + num17(f.sigmaOutlet);
             if (f.dpValve != 0) line += " dpValve " + num(f.dpValve);
             if (f.dpPump != 0) line += " dpPump " + num(f.dpPump);
+            // Steady flow assurance: the pig's own share of this row's drop,
+            // booked on the pipe it rides. Printed on every pig pipe so the
+            // zero of a dead line is a statement, not a missing token.
+            if (pipe.pigOn) line += " dpPig " + num(f.dpPig);
             // 5.191: the PCP's own rise, on the machine that priced it.
             if (f.dpPcp != 0) line += " dpPcp " + num(f.dpPcp);
             // 5.192: the jet pump's own rise, plus its own readout line --
@@ -1560,6 +1643,45 @@ int main(int argc, char** argv)
                           " totalMass ", num(sp.totalMass), " segs ",
                           sp.x.size());
             }
+            // Steady flow assurance: the WAX profile lines, on a pipe that
+            // declared wax{} only. One row per march segment plus a summary;
+            // every column is re-derivable from the printed T, the case's
+            // declared ramp and the bore alone.
+            if (faOn && pipe.waxDeclared)
+            {
+                const WaxProfileReadout& wr = faRep.wax[pi];
+                for (std::size_t k = 0; k < wr.x.size(); ++k)
+                    log::info("waxProf ", f.name, " seg ", k, " x ",
+                              num(wr.x[k]), " T ", num(wr.t[k]), " f ",
+                              num(wr.f[k]), " delta ", num(wr.delta[k]),
+                              " kgPerM ", num(wr.kgPerM[k]));
+                log::info("waxProf ", f.name, " worst ", wr.worstSeg,
+                          " totalMass ", num(wr.totalMass), " segs ",
+                          wr.x.size(), " deltaAvg ", num(wr.deltaAvg),
+                          " bore ", num(wr.effectiveBore), " feedback ",
+                          pipe.waxFeedback ? "on" : "off");
+            }
+            // Steady flow assurance: the SAND bed profile lines, on a pipe
+            // that declared sand{} only. The printed u is the march's own
+            // segment velocity, so the bed height, the free area and the
+            // equivalent bore are all re-derivable from it and the case.
+            if (faOn && pipe.sandDeclared)
+            {
+                const SandProfileReadout& sr = faRep.sand[pi];
+                for (std::size_t k = 0; k < sr.x.size(); ++k)
+                    log::info("sandProf ", f.name, " seg ", k, " x ",
+                              num(sr.x[k]), " u ", num(sr.u[k]), " h ",
+                              num(sr.h[k]), " area ", num(sr.area[k]));
+                log::info("sandProf ", f.name, " worst ", sr.worstSeg,
+                          " segs ", sr.x.size(), " freeAreaAvg ",
+                          num(sr.freeAreaAvg), " bore ",
+                          num(sr.effectiveBore), " priced ",
+                          num(sr.pricedBore), " sandRate ",
+                          num(sr.sandMassRate), " fraction ",
+                          num(pipe.sandFraction), " vc ",
+                          num(pipe.sandCriticalVelocity), " rho ",
+                          num(pipe.sandDensity));
+            }
             // 5.188 (G6b): the per-segment P/T profile of a thermal pipe, read
             // off the march that produced the pipe line above. One point per
             // segment inlet (x measured from the pipe inlet); the pipe line's
@@ -1615,6 +1737,69 @@ int main(int argc, char** argv)
             else for (const std::string& s : slugRiskPipes) line += " " + s;
             log::info(line);
         }
+
+        // Steady flow assurance: the pig summary. The pressures either side
+        // of the pig are read off the march that priced the row: the black-
+        // oil line's own per-segment pressure profile interpolated at the
+        // pig's chainage (flow coordinates), the constant-property line's
+        // uniform drop. p2 = p1 - dp is the identity the checker closes, and
+        // dpTotal = dpFriction + dpPig (+ rho g dz on the single-phase row)
+        // closes the row.
+        if (net.pigging.on)
+        {
+            const std::size_t pk =
+                pipePosOf(net, net.pigging.pipeName, "pigging{}:");
+            const NetworkPipe& pig = net.pipes[pk];
+            const PipeFlowResult& f = res.pipeFlows[pk];
+            const double s = net.pigging.chainage;
+            const bool forward = f.flowRate >= 0.0;
+            const double sf = forward ? s : pig.length - s;
+            const double pUpNode = forward
+                ? res.nodePressure[static_cast<std::size_t>(pig.from)]
+                : res.nodePressure[static_cast<std::size_t>(pig.to)];
+            double p1;
+            if (net.hasBlackOil && !f.marchSegPressure.empty())
+            {
+                const int n = static_cast<int>(f.marchSegPressure.size());
+                const double ds = pig.length / n;
+                int k = static_cast<int>(sf / ds);
+                if (k > n - 1) k = n - 1;
+                if (k < 0) k = 0;
+                const double frac = (sf - k * ds) / ds;
+                const double pNext = k + 1 < n
+                    ? f.marchSegPressure[static_cast<std::size_t>(k + 1)]
+                    : f.marchOutletPressure;
+                p1 = f.marchSegPressure[static_cast<std::size_t>(k)]
+                   + frac * (pNext - f.marchSegPressure[
+                                    static_cast<std::size_t>(k)]);
+            }
+            else
+            {
+                p1 = pUpNode - (f.dpTotal - f.dpPig) * (sf / pig.length);
+            }
+            const double p2 = p1 - f.dpPig;
+            const double pigV = net.pigging.stuck ? 0.0
+                                                  : std::abs(f.velocity);
+            log::info("pig ", pig.name, " mode ",
+                      net.pigging.stuck ? "stuck" : "moving",
+                      " x ", num(s), " v ", num(pigV), " dp ", num(f.dpPig),
+                      " p1 ", num(p1), " p2 ", num(p2), " rho ",
+                      num(f.pigUpstreamDensity), " q ",
+                      num(std::abs(f.flowRate)), " gap ",
+                      num(net.pigging.gapArea), " force ",
+                      num(net.pigging.frictionForce), " cd ",
+                      num(net.pigging.cd), " area ",
+                      num(0.25 * 3.14159265358979323846 * pig.diameter
+                          * pig.diameter));
+        }
+        // Steady flow assurance: the outer fixed point's bookkeeping. Printed
+        // whenever any flow-assurance block is declared, so the report says
+        // how many solves the layers cost and how far the last one moved.
+        if (faOn)
+            log::info("flowAssurance iterations ", faRep.iterations,
+                      " maxMove ", num17(faRep.maxMove), " tolerance ",
+                      num17(faRep.tolerance), " converged ",
+                      faRep.converged ? "yes" : "no");
 
         log::info("steady solved: iterations=", res.iterations,
                   " residual=", num(res.relativeResidual),

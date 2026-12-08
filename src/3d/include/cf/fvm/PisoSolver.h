@@ -95,6 +95,14 @@ struct PisoControls
     /// leaves it at) keeps the step byte-for-byte the unit-density projection.
     const Field<scalar>* cellInvRho = nullptr;
 
+    /// 5.415 (T11): per-cell EXTENSIVE source added to the right-hand side of
+    /// the pressure equation, the projection target div(u) = source/V. The
+    /// axisymmetric wedge needs it because the constraint in cylindrical
+    /// components is div(u) = -u_r/r, not div(u) = 0 (Ferziger & Peric, ch. 4);
+    /// WedgeSource::continuitySource assembles it. Null -- every case that has
+    /// ever run -- leaves the Poisson right-hand side exactly as it is.
+    const Field<scalar>* continuitySource = nullptr;
+
     /// 5.401 (N1): second-order backward differencing in time. When the case
     /// asks for `schemes { ddt backward; }` the momentum needs three time
     /// levels, so the caller supplies the level BEFORE `U` at the start of the

@@ -1,0 +1,110 @@
+// Steady flow assurance: wax deposition, an equilibrium sand bed and a
+// stuck pig on one small gathering network.
+//
+//   W  --P1--> M  --P2--> Outlet (4.0e6 Pa fixed)
+//   W2 --P3--> M
+//
+// P1 carries the passive thermal march (wall relaxation toward 300 K) and a
+// wax{} layer whose linear precipitation ramp between the 350 K appearance
+// temperature and the 325 K floor is read on the march's own temperature
+// profile; waxFeedback closes the bore and the outer fixed point re-solves.
+// P2 carries the sand{} equilibrium bed: the march velocity is below the
+// declared 0.85 m/s suspension threshold, so a bed forms until the remaining
+// free channel carries the section's in-situ flux at exactly vc. P3 carries
+// the pigging{} block: a stuck piston whose whole flow bypasses through the
+// declared gap annulus. Physics checks live in
+// tests/check_steady_network_flow_assurance.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.75;
+        oilDensity     850;
+        gor            300;   // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal feed
+        surfaceTension 0.025; // N/m
+    }
+}
+
+nodes
+{
+    W {};
+    W2 {};
+    M {};
+    Outlet { pressure 4.0e6; }
+}
+
+pipes
+{
+    //  W --(3000 m, cooling to a 300 K wall)--> M
+    P1
+    {
+        from W;
+        to M;
+        length 3000;
+        diameter 0.2;
+        roughness 4.6e-5;
+        elevation 0;
+        wallHeatTransfer 8.0;   // W/(m K), passive march
+        wallTemperature  300;   // K, constant wall
+        heatCapacity     2000;  // J/(kg K)
+        wax
+        {
+            appearanceTemperature 350;  // K, WAT: above the feed, so the
+                                        // inlet segment already deposits
+            floorTemperature      325;  // K, full-deposition floor
+            deltaMax            0.008;  // m, saturable layer
+            density              900;   // kg/m3, solid wax
+            feedback             true;  // the layer charges the bore
+        }
+    }
+    //  M --(4000 m, 2 deg uphill)--> Outlet
+    P2
+    {
+        from M;
+        to Outlet;
+        length 4000;
+        diameter 0.2;
+        roughness 4.6e-5;
+        elevation 140;
+        sand
+        {
+            criticalVelocity 0.85;  // m/s, suspension threshold
+            density       2650;     // kg/m3, quartz grain
+            fraction      0.01;     // produced-sand mass fraction
+        }
+    }
+    //  W2 --(1000 m)--> M, the pig's pipe
+    P3
+    {
+        from W2;
+        to M;
+        length 1000;
+        diameter 0.15;
+        roughness 4.6e-5;
+        elevation 0;
+    }
+}
+
+pigging
+{
+    pipe          P3;
+    chainage      400;    // m from W2
+    frictionForce 3000;   // N, seal friction (the moving-mode twin uses it)
+    gapArea       2.0e-4; // m2, bypass annulus
+    cd            0.61;
+    stuck         true;
+}
+
+sources
+{
+    well  { node W;  rate 0.002; }
+    well2 { node W2; rate 0.001; }
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-10;
+}

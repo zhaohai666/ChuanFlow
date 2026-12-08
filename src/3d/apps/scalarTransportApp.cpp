@@ -8,6 +8,7 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/VtkWriter.h"
+#include "cf/fvm/WedgeSource.h"
 
 using namespace cf;
 
@@ -87,6 +88,23 @@ int main(int argc, char** argv)
         }
         fvm::div(eqn, phi.values(), schemes.div);
         fvm::laplacian(eqn, D, schemes.laplacian, -1);
+
+        // 5.415 (T11): the axisymmetric diffusion correction. The slab geometry
+        // of a thin sector gives the Cartesian Laplacian; the cylindrical one
+        // is that plus (1/r) dphi/dr (Ferziger & Peric, ch. 4). The term is
+        // assembled into the matrix, implicit in the unknown: an explicit
+        // source here is a first derivative over r competing with the matrix's
+        // second derivative, and its fixed-point iteration amplifies the
+        // coarsest mode on a thin annulus (measured: 600 corrector passes
+        // diverge by 1e22 on the wedgePrismDiffusion mesh).
+        const WedgeSource wedge = WedgeSource::fromDict(caseDict);
+        if (wedge.active())
+        {
+            wedge.addScalarDiffusion(eqn, viewOf(T), D);
+            log::info("scalarTransport: axisymmetric wedge source on, origin (",
+                      wedge.origin().x, " ", wedge.origin().y, " ", wedge.origin().z,
+                      ") axis (", wedge.axis().x, " ", wedge.axis().y, " ", wedge.axis().z, ")");
+        }
 
         fvMatrix::Controls ctl;
         ctl.tol = caseDict.getScalarOr("solverTol", 1e-8);

@@ -1,0 +1,48 @@
+// 5.415 (T11): the false-axisymmetric twin of wedgePoiseuilleN16 -- every
+// number identical except the axisymmetric block. Without the 1/r diffusion
+// term the thin sector mesh is just a plane channel, and its answer
+// u = f/(2 nu)(R^2 - r^2) misses the Hagen-Poiseuille peak by a factor 2.
+// The checker demands that error is present: a case whose source-off twin
+// already had the right answer would grade nothing.
+block
+{
+    min   (0 -0.00625 0);
+    max   (0.1 0.00625 0.2);
+    cells (16 1 2);
+
+    xmin  { name axis;   type symmetry; }
+    xmax  { name wall;   type wall; }
+    ymin  { name wedge0; type symmetry; }
+    ymax  { name wedge1; type symmetry; }
+    zmin  { name back;   type periodic; }
+    zmax  { name front;  type periodic; }
+}
+
+nu 0.01;
+
+patches
+{
+    wall { U (0 0 0); }
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.0018;
+    endTime     2.0;
+    correctors  2;
+    reportEvery 250;
+    force       (0 0 0.01);
+}
+
+output
+{
+    vtk out_wedge_poiseuille.vtu;
+}

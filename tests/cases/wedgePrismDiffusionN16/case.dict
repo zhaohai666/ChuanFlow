@@ -1,0 +1,66 @@
+// 5.415 (T11): steady axisymmetric diffusion on a thin wedge of PRISM cells
+// (gmsh type 6), r in [0.02, 0.10], one cell thick in the sector direction.
+//
+// With Dirichlet T on the two radial faces and no advection, the cylindrical
+// Laplacian (1/r) d/dr (r dT/dr) has the logarithmic solution
+//
+//     T(r) = ln(r / r1) / ln(r2 / r1)
+//
+// the classic line-source profile (Ferziger & Peric, ch. 4). The slab mesh
+// alone gives the Cartesian operator, whose answer is the LINEAR ramp; the
+// wedge source adds the missing (1/r) dT/dr. This case proves the source
+// rides the prism (wedge-cell) geometry: the checker demands the on-run moves
+// the profile decisively toward the log law and the off-run does not. The
+// convergence ORDER is graded on the block ladder instead — splitting the
+// rectangle into two triangles leaves the x-faces 27 deg off the cell-centre
+// chain, and at that skew the deferred correction of the corrected scheme
+// overshoots (it violates the maximum principle on this mesh), so the prism
+// case runs the linear scheme and is graded on the on/off gap.
+mesh
+{
+    format gmsh;
+    file "../../meshes/wedgeAnnulus_16.msh";
+
+    patches
+    {
+        xmin { type symmetry; }
+        xmax { type symmetry; }
+        ymin { type symmetry; }
+        ymax { type symmetry; }
+        zmin { type symmetry; }
+        zmax { type symmetry; }
+    }
+}
+
+velocity    (0 0 0);
+diffusivity 1.0;
+initialValue 0;
+
+patches
+{
+    xmin { type fixedValue; value 0; }
+    xmax { type fixedValue; value 1; }
+}
+
+axisymmetric
+{
+    on     true;
+    origin (0 0 0);
+    axis   (0 0 1);
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian linear;
+    grad      corrected;
+}
+
+solverTol    1e-12;
+solverMaxIter 5000;
+
+output
+{
+    vtk out_wedge_diffusion.vtu;
+}

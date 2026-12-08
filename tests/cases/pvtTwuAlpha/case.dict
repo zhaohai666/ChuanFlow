@@ -1,0 +1,33 @@
+# Section 11 (medium-priority gap): Twu (1995) three-parameter alpha for the
+# PR and SRK family, plus declarative per-component volume translation.
+#
+#   light  propane constants; twuAlpha (L 0 0) with L the Thern et al. (2006)
+#          correlation 0.48508 + 1.55171 w - 0.20065 w^2 at omega 0.1523, so
+#          the checker can pin the deviation DIRECTION against the Soave arm
+#          it replaces; the shift comes from the Peneloux zra estimate.
+#   heavy  n-Heptane constants; a full non-trivial (L M K) triple exercising
+#          all three published terms, with an explicit shiftC.
+#   plain  methane constants, NO declarations: the fallback witness -- its
+#          alpha must stay bitwise the PR76/Soave arm in both EOS echoes.
+#
+# The prAlpha/srkAlpha echoes report the ACTUAL per-component alpha/a/dadT
+# the kernels priced, plus the companion twu coefficient lines. The flash
+# reports the TRANSLATED density (v' = v - sum x_i c_i) while beta/x/y stay
+# the unshifted VLE solution: the checker proves invariance bitwise against a
+# twin with the shift declarations stripped.
+composition {
+    light { fraction 0.45; Tc 369.834; Pc 4.2477e6; omega 0.1523;
+            molarMass 0.044097;
+            twuAlpha (0.7167513 0.0 0.0);
+            zra 0.2763; }
+    heavy { fraction 0.50; Tc 540.2; Pc 2.736e6; omega 0.349;
+            molarMass 0.100204;
+            twuAlpha (0.7500 0.1500 0.0500);
+            shiftC 3.0e-5; }
+    plain { fraction 0.05; Tc 190.564; Pc 4.5992e6; omega 0.0115;
+            molarMass 0.016043; }
+}
+temperature 320.0;
+pressures (0.4e6 0.8e6 1.5e6);
+prAlpha { temperature 320.0; }
+srkAlpha { temperature 320.0; }

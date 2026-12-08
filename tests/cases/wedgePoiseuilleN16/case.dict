@@ -1,0 +1,65 @@
+// 5.415 (T11): axisymmetric Hagen-Poiseuille on a thin wedge-sector mesh.
+//
+// The domain is a sector one cell thick in y, closed on itself in z by a
+// translational period: no inlet, no outlet, nothing but the wall at x=R, the
+// axis at x=0 and the two wedge planes. A uniform axial body force in such a
+// loop reaches the steady balance force = viscous wall friction, and the
+// profile that balance has is the question this case asks. Without the
+// geometric source the slab mesh solves the PLANE problem, u = f/(2 nu)
+// (R^2 - r^2) -- the false-axisymmetric answer. With the 1/r diffusion term
+// of the wedge source the same mesh solves the PIPE problem,
+//
+//     u_z(r) = f / (4 nu) * (R^2 - r^2),      R = 0.1, f = 0.01, nu = 0.01
+//
+// whose peak f R^2 / (4 nu) = 2.5e-3 the checker grades against the analytic
+// parabola on a refinement ladder (Ferziger & Peric, ch. 4: the cylindrical
+// diffusion operator gains the (1/r) du/dr term the Cartesian one lacks).
+block
+{
+    min   (0 -0.00625 0);
+    max   (0.1 0.00625 0.2);
+    cells (16 1 2);
+
+    xmin  { name axis;   type symmetry; }
+    xmax  { name wall;   type wall; }
+    ymin  { name wedge0; type symmetry; }
+    ymax  { name wedge1; type symmetry; }
+    zmin  { name back;   type periodic; }
+    zmax  { name front;  type periodic; }
+}
+
+nu 0.01;
+
+patches
+{
+    wall { U (0 0 0); }
+}
+
+axisymmetric
+{
+    on     true;
+    origin (0 0 0);
+    axis   (0 0 1);
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          0.0018;
+    endTime     2.0;
+    correctors  2;
+    reportEvery 250;
+    force       (0 0 0.01);
+}
+
+output
+{
+    vtk out_wedge_poiseuille.vtu;
+}

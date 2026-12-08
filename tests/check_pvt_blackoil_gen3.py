@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """5.315 (D7): independent verification of black-oil table generation 3.
 
-blackOilGen3{} builds a table from the vendor's black-oil generation arms; every cell is
-re-derived here with math.log10/pow/exp at 1e-12:
+blackOilGen3{} builds a table from published black-oil correlation arms;
+every cell is re-derived here with math.log10/pow/exp at 1e-12:
 
   ElSharkawy Rs (API>30):  Rs = gg^0.04439 p^0.94776 API^1.1394 10^(0.0008392 T-2.188)
   ElSharkawy Rs (API<=30): Rs = gg p^1.18026 10^(0.4636 API/T - 1.2179)
@@ -18,12 +18,26 @@ re-derived here with math.log10/pow/exp at 1e-12:
   Egbogah muod:            10^(10^e)-1, e=389.45/(131.5+API)-1.7095+(138.585/(131.5+API)-1.2943)log10(max(T-32,1)*5/9)
   Labedi pb:               21.38 [(Rs/gg)^0.83 10^(0.00091 T-0.0125 API)]^0.9653
   Labedi muod:             1.6749428760264382e9 / (API^4.7013 T^0.6739)
+  Vazquez-Beggs pb:        a1 (Rs/gg)^a2 exp(a3 API/(T+459.67)); API<=30: 20.7880/0.9143/-23.5202,
+                           API>30: 29.7818/0.8425/-20.1609 (JPT 32:968, 1980)
+  Vazquez-Beggs Rs:        C1 gg p^C2 exp(C3 API/(T+459.67)); API<=30: 0.0362/1.0937/25.724,
+                           API>30: 0.0178/1.187/23.931 (inverse-pair anchor vs. the pb arm)
+  Beggs-Robinson muod:     10^(10^(3.0324-0.02023 API) T^-1.163) - 1  (SPE 4696, 1975)
+  Beggs-Robinson muos:     10.715 (Rs+100)^-0.515 muod^(5.44 (Rs+150)^-0.338)
+  Khan muou:               muos exp[9.6e-5 (p-pb)]  (Khan et al. 1987)
+  Kouzel muou:             muos exp[(5.50318e-5+3.77163e-5 muos^0.278)(p-pb)]  (Kouzel 1965)
+  De Ghetto muou:          API<=10: muos + 10^-2.19 muod^1.055 pb^0.3132 / 10^(0.0099 API) (p/pb-1)
+                           22.3<API<=31.1: muos + 10^-3.8055 muod^1.4131 pb^0.6957 / 10^(0.00288 API) (p/pb-1)
+                           inert (== muos) in the suspect 10-22.3 band and above API 31.1
 
-Physical anchors: the ElSharkawy Rs<->pb round-trip; Rs(p) monotone
-non-decreasing (clamped at the declared bubble GOR above pb); Bob > 1;
-saturated viscosity below dead oil; undersaturated viscosity equal to the
-saturated value at/below pb and strictly above it beyond. The block is
-opt-in (twin byte-identical); out-of-domain inputs are refused loudly.
+Physical anchors: the ElSharkawy Rs<->pb round-trip; the Vazquez-Beggs
+Rs<->pb inverse pair at the published rounded precision; the Kouzel
+published implementation example (muob=1.5 cp, p-pb=500 psi -> 1.57473 cp);
+Rs(p) monotone non-decreasing (clamped at the declared bubble GOR above
+pb); Bob > 1; saturated viscosity below dead oil; undersaturated viscosity
+equal to the saturated value at/below pb and strictly above it beyond (for
+the active bands). The block is opt-in (twin byte-identical); out-of-domain
+inputs are refused loudly.
 
 usage: check_pvt_blackoil_gen3.py <pvtExe> <caseDict>
 """
@@ -167,27 +181,102 @@ def lab_muod():
     return 1.6749428760264382e9 / (api ** 4.7013 * TF ** 0.6739)
 
 
+def vb_rs(p):
+    tr = TF + 459.67
+    if api > 30.0:
+        return 0.0178 * gg * p ** 1.187 * math.exp(23.931 * api / tr)
+    return 0.0362 * gg * p ** 1.0937 * math.exp(25.724 * api / tr)
+
+
+def vb_pb(rs):
+    tr = TF + 459.67
+    if api > 30.0:
+        return 29.7818 * (rs / gg) ** 0.8425 * math.exp(-20.1609 * api / tr)
+    return 20.7880 * (rs / gg) ** 0.9143 * math.exp(-23.5202 * api / tr)
+
+
+def br_muod():
+    x = 10.0 ** (3.0324 - 0.02023 * api) * TF ** -1.163
+    return 10.0 ** x - 1.0
+
+
+def br_muos(rs, muod):
+    a = 10.715 * (rs + 100.0) ** -0.515
+    b = 5.44 * (rs + 150.0) ** -0.338
+    return a * muod ** b
+
+
+def khan_muou(muos, p, pb):
+    if p <= pb:
+        return muos
+    return muos * math.exp(9.6e-5 * (p - pb))
+
+
+def kouzel_muou(muos, p, pb):
+    if p <= pb:
+        return muos
+    alpha = 5.50318e-5 + 3.77163e-5 * muos ** 0.278
+    return muos * math.exp(alpha * (p - pb))
+
+
+def joghetti_band():
+    if api <= 10.0:
+        return "xheavy"
+    if api <= 22.3:
+        return "inert-suspect"
+    if api <= 31.1:
+        return "medium"
+    return "inert-above"
+
+
+def joghetti_muou(muod, muos, p, pb):
+    if p <= pb:
+        return muos
+    band = joghetti_band()
+    if band not in ("xheavy", "medium"):
+        return muos
+    ratio = p / pb - 1.0
+    if band == "xheavy":
+        return (muos + 10.0 ** -2.19 * muod ** 1.055 * pb ** 0.3132
+                / 10.0 ** (0.0099 * api) * ratio)
+    return (muos + 10.0 ** -3.8055 * muod ** 1.4131 * pb ** 0.6957
+            / 10.0 ** (0.00288 * api) * ratio)
+
+
 pb = es_pb(rsb)
-m = re.search(r"blackOilGen3 pbESPsia ([-+0-9.eE]+) pbLabediPsia ([-+0-9.eE]+)", out)
+m = re.search(r"blackOilGen3 pbESPsia ([-+0-9.eE]+) pbLabediPsia ([-+0-9.eE]+)"
+              r" pbVazquezBeggsPsia ([-+0-9.eE]+)", out)
 check("elsharkawy pb (1e-12)", m and near(float(m.group(1)), pb),
       f"{m.group(1) if m else None} vs {pb!r}")
 check("labedi pb (1e-12)", m and near(float(m.group(2)), lab_pb(rsb)),
       f"{m.group(2) if m else None} vs {lab_pb(rsb)!r}")
+pb_vb = vb_pb(rsb)
+check("vazquez-beggs pb (1e-12)", m and near(float(m.group(3)), pb_vb),
+      f"{m.group(3) if m else None} vs {pb_vb!r}")
+# published inverse pair: pb(rsVB(p)) recovers p to the printed precision
+check("VB Rs<->pb inverse pair (1e-3)",
+      m and abs(vb_pb(vb_rs(2000.0)) - 2000.0) <= 2.0
+      and abs(vb_pb(vb_rs(4000.0)) - 4000.0) <= 4.0)
 
 rows = [(float(a), float(b), float(c), float(d), float(e), float(f),
-         float(g), float(h), float(i), float(j), float(k), float(l))
-        for a, b, c, d, e, f, g, h, i, j, k, l in re.findall(
+         float(g), float(h), float(i), float(j), float(k), float(l),
+         float(mm), float(n), float(o), float(pp), float(q))
+        for a, b, c, d, e, f, g, h, i, j, k, l, mm, n, o, pp, q in re.findall(
     r"blackOilGen3 row p ([-+0-9.eE]+) rsES ([-+0-9.eE]+) boES ([-+0-9.eE]+)"
     r" muodES ([-+0-9.eE]+) muosES ([-+0-9.eE]+) muodHossain ([-+0-9.eE]+)"
     r" muosHossain ([-+0-9.eE]+) muouHossain ([-+0-9.eE]+) muouBergman"
     r" ([-+0-9.eE]+) muodKartoatmodjo ([-+0-9.eE]+) muodEgbogah"
-    r" ([-+0-9.eE]+) muodLabedi ([-+0-9.eE]+)", out)]
+    r" ([-+0-9.eE]+) muodLabedi ([-+0-9.eE]+) muodBeggsRobinson"
+    r" ([-+0-9.eE]+) muosBeggsRobinson ([-+0-9.eE]+) muouKhan"
+    r" ([-+0-9.eE]+) muouKouzel ([-+0-9.eE]+) muouJoghetti ([-+0-9.eE]+)", out)]
 check("row count matches pressures", len(rows) == len(plist))
 
-muod_es, muod_h = es_muod(), hoss_muod()
-prev_rs = None
+muod_es, muod_h, muod_br = es_muod(), hoss_muod(), br_muod()
+prev_rs = prev_muos_br = None
+prev_khan = prev_kouzel = prev_jogh = None
+prev_p = None
 for (p, rs, bo, md_es, ms_es, md_h, ms_h, mu_h, mu_b,
-     md_k, md_eg, md_l) in rows:
+     md_k, md_eg, md_l, md_br, ms_br, mu_kh, mu_kz, mu_jg) in rows:
     rs_want = es_rs(p) if p <= pb else rsb
     check(f"row p={p} rsES (1e-12)", near(rs, rs_want), f"{rs!r} vs {rs_want!r}")
     check(f"row p={p} boES (1e-12)", near(bo, es_bob(rs_want)))
@@ -200,9 +289,35 @@ for (p, rs, bo, md_es, ms_es, md_h, ms_h, mu_h, mu_b,
     check(f"row p={p} muodKartoatmodjo (1e-12)", near(md_k, kart_muod()))
     check(f"row p={p} muodEgbogah (1e-12)", near(md_eg, egbo_muod()))
     check(f"row p={p} muodLabedi (1e-12)", near(md_l, lab_muod()))
+    check(f"row p={p} muodBeggsRobinson (1e-12)", near(md_br, muod_br))
+    check(f"row p={p} muosBeggsRobinson (1e-12)",
+          near(ms_br, br_muos(rs_want, muod_br)))
+    check(f"row p={p} muouKhan (1e-12)", near(mu_kh, khan_muou(ms_es, p, pb)))
+    check(f"row p={p} muouKouzel (1e-12)", near(mu_kz, kouzel_muou(ms_es, p, pb)))
+    check(f"row p={p} muouJoghetti (1e-12)",
+          near(mu_jg, joghetti_muou(md_es, ms_es, p, pb)))
     if prev_rs is not None:
         check(f"row p={p} Rs monotone non-decreasing", rs >= prev_rs)
-    prev_rs = rs
+        check(f"row p={p} BR muos monotone non-increasing",
+              ms_br <= prev_muos_br)
+        if p <= pb:
+            # below pb the undersaturated arms are the saturated row value,
+            # which falls with p as more gas stays in solution
+            check(f"row p={p} Khan muou non-increasing below pb",
+                  mu_kh <= prev_khan)
+            check(f"row p={p} Kouzel muou non-increasing below pb",
+                  mu_kz <= prev_kouzel)
+            check(f"row p={p} Joghetti muou non-increasing below pb",
+                  mu_jg <= prev_jogh)
+        if prev_p is not None and prev_p > pb:
+            check(f"row p={p} Khan muou increasing above pb", mu_kh > prev_khan)
+            check(f"row p={p} Kouzel muou increasing above pb",
+                  mu_kz > prev_kouzel)
+            check(f"row p={p} Joghetti muou non-decreasing above pb",
+                  mu_jg >= prev_jogh)
+    prev_rs, prev_muos_br = rs, ms_br
+    prev_khan, prev_kouzel, prev_jogh = mu_kh, mu_kz, mu_jg
+    prev_p = p
     # inverse round-trip: pb(rsES(p)) recovers p below the bubble point
     if p <= pb:
         check(f"row p={p} ES Rs<->pb round-trip (1e-9)",
@@ -210,15 +325,31 @@ for (p, rs, bo, md_es, ms_es, md_h, ms_h, mu_h, mu_b,
     check(f"row p={p} boES > 1", bo > 1.0)
     check(f"row p={p} ES muos < muod", ms_es < md_es)
     check(f"row p={p} Hossain muos < muod", ms_h < md_h)
-    check(f"row p={p} muou >= muos", mu_h >= ms_h and mu_b >= ms_es)
+    check(f"row p={p} BR muos < muod", ms_br < md_br)
+    check(f"row p={p} muou >= muos",
+          mu_h >= ms_h and mu_b >= ms_es and mu_kh >= ms_es
+          and mu_kz >= ms_es and mu_jg >= ms_es)
     if p > pb:
         check(f"row p={p} muou strictly above muos beyond pb",
-              mu_h > ms_h and mu_b > ms_es)
+              mu_h > ms_h and mu_b > ms_es and mu_kh > ms_es
+              and mu_kz > ms_es)
+        if joghetti_band() in ("xheavy", "medium"):
+            check(f"row p={p} Joghetti strictly above muos beyond pb",
+                  mu_jg > ms_es)
+        else:
+            check(f"row p={p} Joghetti inert band equals muos",
+                  near(mu_jg, ms_es))
 
 check("dead oils positive and distinct",
-      len({muod_es, muod_h, kart_muod(), egbo_muod(), lab_muod()}) == 5
+      len({muod_es, muod_h, kart_muod(), egbo_muod(), lab_muod(), muod_br}) == 6
       and all(v > 0 for v in (muod_es, muod_h, kart_muod(), egbo_muod(),
-                              lab_muod())))
+                              lab_muod(), muod_br)))
+
+# published implementation anchor for the Kouzel exponent correlation:
+# muob=1.5 cp, p-pb=500 psi -> 1.57473 cp
+check("Kouzel published example anchor (1e-4)",
+      abs(kouzel_muou(1.5, 3000.0, 2500.0) - 1.57473) <= 1.57473 * 1e-4,
+      f"{kouzel_muou(1.5, 3000.0, 2500.0)!r}")
 
 # --- gated twin ---
 twin_src = strip_block(src, "blackOilGen3")
@@ -231,21 +362,30 @@ base_lines = [l for l in out.splitlines() if "blackOilGen3" not in l]
 check("twin byte-identical elsewhere", base_lines == out2.splitlines())
 
 # --- loud rejections ---
-bad = src.replace("pressures (500.0", "pressures (-500.0")
+block_m = re.search(r"(?m)^\s*blackOilGen3\s*\{[^}]*\}", src)
+block = block_m.group(0)
+
+
+def with_block(mod):
+    return src[:block_m.start()] + mod + src[block_m.end():]
+
+
+bad = with_block(re.sub(r"(pressures\s*\(\s*)([0-9][0-9.]*)",
+                        r"\g<1>-\g<2>", block, count=1))
 with open("/tmp/_cf_bog3_bad1.dict", "w") as fh:
     fh.write(bad)
 rc3, err3 = run("/tmp/_cf_bog3_bad1.dict")
 check("reject non-positive pressure", rc3 != 0 and "positive" in err3,
       err3[-100:])
 
-bad = src.replace("rsBubble 800.0;", "rsBubble 0.0;")
+bad = with_block(re.sub(r"(rsBubble\s+)[0-9][0-9.]*", r"\g<1>0.0", block))
 with open("/tmp/_cf_bog3_bad2.dict", "w") as fh:
     fh.write(bad)
 rc4, err4 = run("/tmp/_cf_bog3_bad2.dict")
 check("reject non-positive rsBubble", rc4 != 0 and "positive" in err4,
       err4[-100:])
 
-bad = src.replace("api 35.0;", "api 1.0;")
+bad = with_block(re.sub(r"(api\s+)[0-9][0-9.]*", r"\g<1>1.0", block))
 with open("/tmp/_cf_bog3_bad3.dict", "w") as fh:
     fh.write(bad)
 rc5, err5 = run("/tmp/_cf_bog3_bad3.dict")

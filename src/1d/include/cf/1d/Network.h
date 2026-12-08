@@ -597,6 +597,70 @@ struct NetworkPipe
     double scaleDeltaMax = 0;           // m, saturable layer thickness (> 0)
     double scaleDepositDensity = 0;     // kg/m3, CaCO3 solid (> 0)
 
+    // Steady flow assurance: the WAX{} deposition profile, the steady-network
+    // counterpart of the transient waxDeposit{} layer. The deposition drive is
+    // the published linear wax-precipitation ramp between the wax appearance
+    // temperature (WAT, the cloud point at which crystals first appear) and a
+    // declared floor temperature at which the oil is fully depleted:
+    //     f(x) = clamp((WAT - T(x)) / (WAT - floorK), 0, 1)
+    //     delta(x) = deltaMax * f(x)
+    // read on the solved temperature profile of the pipe (the black-oil
+    // march's per-segment temperature when the pipe carries thermal physics;
+    // otherwise a linear interpolation between the inlet and outlet stream
+    // temperatures, which is constant on an isothermal line). The deposit
+    // mass per unit bore length is the same plated annulus as the scale
+    // report: waxDensity * pi * delta * (D - delta), so a circular bore is a
+    // hard precondition. With waxFeedback the equilibrium layer also charges
+    // the hydraulics: the pipe-level effective bore D - 2 * mean(delta)
+    // enters the march through `boreOverride`, and the outer fixed point
+    // (solveSteadyNetworkFlowAssurance) iterates solve -> layer -> bore until
+    // the layer stops moving. Absent, every field below is inert.
+    bool waxDeclared = false;
+    double waxAppearanceK = 0;   // K, wax appearance temperature (WAT)
+    double waxFloorK = 0;        // K, full-deposition temperature (< WAT)
+    double waxDeltaMax = 0;      // m, saturable layer thickness (0 < . < D/2)
+    double waxDensity = 0;       // kg/m3, solid wax (> 0)
+    bool waxFeedback = false;    // the layer charges the hydraulics
+
+    // Steady flow assurance: the SAND{} equilibrium bed. The published
+    // suspension criterion says a bed exists only where the flow is slower
+    // than the critical velocity vc: at or above it the bed is exactly zero;
+    // below it the bed grows until the remaining free channel carries the
+    // section's own in-situ flux at exactly vc,
+    //     A_free(h) = A - segmentArea(h),  u_free = Q / A_free(h) = vc
+    // inverted for the bed height h by bisection on the circular-segment area
+    // (a self-limiting equilibrium: the bed that forms is the bed the flow
+    // can just still erode away). The bed always charges the hydraulics: the
+    // pipe-level equivalent bore sqrt(4 * mean(A_free) / pi) preserves the
+    // free-channel area, hence the velocity that dominates the gradient; the
+    // wetted-perimeter form of Dh = 4A/P is the second-order correction this
+    // pipe-level equivalent leaves to the per-segment march. Absent, inert.
+    bool sandDeclared = false;
+    double sandCriticalVelocity = 0; // m/s, suspension threshold (> 0)
+    double sandDensity = 0;          // kg/m3, sand grain (> 0)
+    double sandFraction = 0;         // produced-sand mass fraction [0,1],
+                                     // 0 = undeclared (report only)
+
+    // The effective circular bore the hydraulics price, metres. 0 (the
+    // default, and every case that does not run the flow-assurance fixed
+    // point) means "no override": pipeArea, pipeHydraulicDiameter and the
+    // circular relative roughness read the declared diameter and every
+    // existing number is bit for bit. Set by the flow-assurance wrapper to
+    // the wax- or sand-reduced bore; a circular bore is a hard precondition,
+    // so the override never touches the annulus or duct branches.
+    double boreOverride = 0;
+
+    // The network-level pigging{} block is mirrored onto the pipe it rides,
+    // so the row laws price the pig's series drop without the network in
+    // scope. pigOn false (no block, or another pipe's pig) leaves every
+    // field inert and every row bit-identical.
+    bool pigOn = false;
+    double pigChainage = 0;        // m from the `from` node, [0, length)
+    double pigFrictionForce = 0;   // N, seal friction against the wall (>= 0)
+    double pigGapArea = 0;         // m2, bypass annulus (0 = sealed piston)
+    double pigCd = 0.61;           // discharge coefficient of the gap
+    bool pigStuck = false;         // the piston holds; flow goes through the gap
+
     // Power-law rheology (Metzner & Reed 1955): when `flowIndex` > 0 the
     // pipe's fluid is tau = K gdot^n instead of Newtonian, and the single
     // change to the Darcy-Weisbach law is the Reynolds number in the
@@ -1014,6 +1078,29 @@ struct NodeAnalyses
     GasLiftOptAnalysis gasLiftOpt;
 };
 
+/// The steady-network pigging block: one pig riding one pipe at a declared
+/// chainage. Two modes. Moving (stuck false): the pig travels with the flow,
+/// so in steady state the only thing it costs is the seal friction against
+/// the wall, a series pressure drop dp = frictionForce / A_pipe opposing the
+/// flow, and the report reads its velocity off the pipe's own flow velocity.
+/// Stuck (stuck true): the piston holds at its chainage and the whole flow
+/// bypasses it through the declared annular gap; the incompressible orifice
+/// law prices the drop, dp = rho * q^2 / (2 * Cd^2 * A_gap^2) with rho the
+/// upstream mixture density the march carries at the pig's station (q = 0
+/// gives dp = 0). The block is parsed and validated in loadNetworkFromDict
+/// and mirrored onto the pipe it names, so the row laws price it without the
+/// network in scope. Absent, every field is inert and no line is printed.
+struct SteadyPigging
+{
+    bool on = false;
+    std::string pipeName;       // the pipe the pig rides
+    double chainage = 0;        // m from the pipe's `from` node, [0, length)
+    double frictionForce = 0;   // N, seal friction (>= 0)
+    double gapArea = 0;         // m2, bypass annulus (0 = sealed), < A_pipe
+    double cd = 0.61;           // gap discharge coefficient (> 0)
+    bool stuck = false;         // the piston holds
+};
+
 /// Steady single-phase node-model pipeline network (the M1 "SteadySolver"
 /// core): unknowns are node pressures, each pipe carries a flow-rate/pressure
 /// drop relation with Darcy-Weisbach friction (Churchill all-regime friction
@@ -1071,6 +1158,8 @@ public:
     std::vector<double> nodeTemperatureFixed;
     // 5.400 (G6f): the pressure-temperature coupling control. Off by default.
     SteadyThermalCoupling thermalCoupling;
+    SteadyPigging pigging; // steady flow assurance: one pig, one pipe; off by
+                           // default
     NodeAnalyses analyses; // 5.284-5.289 opt-in; all off by default
     FluidProperties fluid;
     std::vector<NetworkPipe> pipes;
@@ -1262,6 +1351,58 @@ struct ScaleProfileReadout
     double totalMass = 0;        // kg, sum(kg/m * ds)
 };
 
+/// The steady flow-assurance WAX profile of one pipe (see waxReadoutOf).
+/// One row per march segment: x is the segment inlet arc position, T the
+/// temperature the readout priced the drive on (the march's own segment
+/// temperature on a thermal pipe, else the linear inlet-outlet interpolation),
+/// f = clamp((WAT - T)/(WAT - floorK), 0, 1) the deposition fraction, delta
+/// the equilibrium layer deltaMax * f, and kgPerM the plated-annulus mass
+/// waxDensity * pi * delta * (D - delta). `deltaAvg` is the mean layer the
+/// pipe-level equivalent bore D - 2 * deltaAvg is built from (reported
+/// always; it charges the hydraulics only when waxFeedback is on).
+/// `effectiveBore` is the bore this layer implies. Empty result on every
+/// undeclared pipe.
+struct WaxProfileReadout
+{
+    std::string pipeName;
+    bool on = false;
+    std::vector<double> x;      // m, segment inlet along the bore
+    std::vector<double> t;      // K, temperature the drive was priced on
+    std::vector<double> f;      // deposition fraction [0, 1]
+    std::vector<double> delta;  // m, equilibrium layer thickness
+    std::vector<double> kgPerM; // kg/m, deposit mass per unit bore length
+    int worstSeg = -1;
+    double totalMass = 0;       // kg, sum(kg/m * ds)
+    double deltaAvg = 0;        // m, mean layer (the feedback's bore charge)
+    double effectiveBore = 0;   // m, the bore this layer implies
+};
+
+/// The steady flow-assurance SAND equilibrium bed of one pipe (see
+/// sandReadoutOf). One row per march segment: x the segment inlet arc
+/// position, u the march's in-situ mixture velocity there, h the bed height
+/// solving A_free(h) = Q_segment / vc on the circular segment (0 where u is
+/// at or above the critical velocity), and area the bed cross-section. The
+/// bed always charges the hydraulics through the pipe-level equivalent bore
+/// `effectiveBore` = sqrt(4 * mean(A_free) / pi); `sandMassRate` is the
+/// declared sandFraction times the pipe's mass rate (0 when undeclared).
+/// Empty result on every undeclared pipe.
+struct SandProfileReadout
+{
+    std::string pipeName;
+    bool on = false;
+    std::vector<double> x;    // m, segment inlet along the bore
+    std::vector<double> u;    // m/s, in-situ mixture velocity
+    std::vector<double> h;    // m, equilibrium bed height
+    std::vector<double> area; // m2, bed cross-section
+    int worstSeg = -1;
+    double freeAreaAvg = 0;   // m2, mean free-channel area
+    double effectiveBore = 0; // m, the bore this bed implies
+    double pricedBore = 0;    // m, the bore the march priced this bed on
+    double sandMassRate = 0;  // kg/s, sandFraction * |massRate|
+};
+
+
+
 struct PipeFlowResult
 {
     std::string name;
@@ -1272,6 +1413,12 @@ struct PipeFlowResult
     double dpValve = 0;     // valve loss, K rho |v| v / 2 (opposes the flow)
     double dpPump = 0;      // pump contribution, -rho*g*H(q): negative when
                             // the pump adds head in the from -> to direction
+    double dpPig = 0;       // the pig's series drop, Pa (>= 0, opposes the
+                            // flow; 0 on every pipe without one, so the
+                            // friction + pig + static head account still
+                            // closes on dpTotal)
+    double pigUpstreamDensity = 0; // kg/m3, the mixture density the stuck
+                            // pig's gap was priced on (0 on every other row)
     double velocity = 0;    // m/s, signed from -> to
     double flowRate = 0;    // m3/s
     double reynolds = 0;
@@ -1451,6 +1598,24 @@ struct SteadyNetworkResult
     std::vector<double> pipeOutletTemperature;
 };
 
+/// The steady flow-assurance fixed point: the hydraulic result of the last
+/// outer iteration, the per-pipe wax/sand readouts priced on it, and the
+/// bookkeeping of the iteration itself. `iterations` counts the network
+/// solves (1 = nothing fed back, the plain solve), `maxMove` is the largest
+/// relative move of the last pass (|delta delta| / deltaMax for a wax
+/// feedback layer, |delta bore| / D for a sand bed), and `tolerance` is the
+/// stop gate. Empty readout vectors on every pipe that declared nothing.
+struct SteadyFlowAssuranceReport
+{
+    SteadyNetworkResult hydraulic;
+    std::vector<WaxProfileReadout> wax;   // one per pipe, on = declared
+    std::vector<SandProfileReadout> sand; // one per pipe, on = declared
+    int iterations = 0;
+    double maxMove = 0;
+    double tolerance = 1e-6;
+    bool converged = false;
+};
+
 /// Churchill (1977) explicit all-regime friction factor. Re must be > 0;
 /// returns the laminar limit 64/Re for Re -> 0.
 double churchillFriction(double reynolds, double relativeRoughness);
@@ -1535,6 +1700,40 @@ struct SteadyThermalCoupledReport
 SteadyThermalCoupledReport
 solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
                                  const SteadyControls& ctl);
+
+/// Steady flow assurance: the wax/sand fixed point around the network solve,
+/// the same outer-loop idiom as the coupled-thermal report above -- the
+/// kernel solve is untouched. Each pass solves the network, re-reads every
+/// declared pipe's equilibrium layer (wax with waxFeedback, sand always) off
+/// the solved profile, and hands the reduced bore back to the next pass
+/// through `NetworkPipe::boreOverride`. The loop stops when the largest
+/// relative layer move of a pass falls under 1e-6 or 30 passes have run, and
+/// reports the count and the final move. A pipe with wax declared but no
+/// feedback, and the pig (which the row laws price inside every solve), do
+/// not move the bore and cost no extra pass. The returned hydraulic result is
+/// the state of the last pass, so the printed pipe lines, the layer profiles
+/// and the pig's series drop all belong to one and the same solve.
+SteadyFlowAssuranceReport
+solveSteadyNetworkFlowAssurance(const OneDNetwork& net,
+                                const SteadyControls& ctl);
+
+/// The steady flow-assurance WAX profile of one pipe. Reads the pipe's
+/// declared wax{} block and the solved march's temperature profile from
+/// `flow.marchSegTemperature`; where the march carried no temperature, the
+/// drive is priced on the linear interpolation between `inletTK` and
+/// `outletTK` (constant on an isothermal line). Empty result on every
+/// undeclared pipe.
+WaxProfileReadout waxReadoutOf(const NetworkPipe& pipe,
+                               const PipeFlowResult& flow,
+                               double inletTK, double outletTK);
+
+/// The steady flow-assurance SAND equilibrium bed of one pipe. Reads the
+/// pipe's declared sand{} block and the solved march's velocity profile from
+/// `flow.marchSegVm`; the bed height inverts the circular-segment area to
+/// carry the section's in-situ flux at exactly the critical velocity. Empty
+/// result on every undeclared pipe.
+SandProfileReadout sandReadoutOf(const NetworkPipe& pipe,
+                                 const PipeFlowResult& flow);
 
 /// Beggs-Brill pipe law Q(dpTotal) with absolute end pressures (the black-oil
 /// PVT needs the pressure level, not just the difference): flow runs from the

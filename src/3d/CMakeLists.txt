@@ -34,6 +34,7 @@ add_library(cf3d STATIC
     src/solvers/properties.cpp
     src/solvers/generalizedNewtonian.cpp
     src/solvers/pisoSolver.cpp
+    src/solvers/wedgeSource.cpp
     src/solvers/energySolver.cpp
     src/dpm/dpm.cpp
     src/dpm/radiation.cpp

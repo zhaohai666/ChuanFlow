@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "cf/common/Error.h"
+#include "cf/pvt/BlackOil.h"
 
 namespace cf::pvt
 {
@@ -145,6 +146,61 @@ double labediDeadOilViscosityCp(double api, double TF)
            / (std::pow(api, 4.7013) * std::pow(TF, 0.6739));
 }
 
+double vazquezBeggsBubblePointPsia(double api, double gasGravity,
+                                   double rsScfStb, double TF)
+{
+    if (!(api > 0.0) || !(gasGravity > 0.0) || !(rsScfStb > 0.0)
+        || !(TF > 0.0))
+        cfFatal("pvt: vazquezBeggsBubblePointPsia needs positive inputs");
+    const double tr = TF + 459.67;
+    if (api > 30.0)
+        return 29.7818 * std::pow(rsScfStb / gasGravity, 0.8425)
+               * std::exp(-20.1609 * api / tr);
+    return 20.7880 * std::pow(rsScfStb / gasGravity, 0.9143)
+           * std::exp(-23.5202 * api / tr);
+}
+
+double khanUndersaturatedViscosityCp(double muosCp, double pPsia,
+                                     double pbPsia)
+{
+    if (!(muosCp > 0.0) || !(pPsia > 0.0) || !(pbPsia > 0.0))
+        cfFatal("pvt: khanUndersaturatedViscosityCp needs positive inputs");
+    if (pPsia <= pbPsia) return muosCp;
+    return muosCp * std::exp(9.6e-5 * (pPsia - pbPsia));
+}
+
+double kouzelUndersaturatedViscosityCp(double muosCp, double pPsia,
+                                       double pbPsia)
+{
+    if (!(muosCp > 0.0) || !(pPsia > 0.0) || !(pbPsia > 0.0))
+        cfFatal("pvt: kouzelUndersaturatedViscosityCp needs positive inputs");
+    if (pPsia <= pbPsia) return muosCp;
+    const double alpha = 5.50318e-5 + 3.77163e-5 * std::pow(muosCp, 0.278);
+    return muosCp * std::exp(alpha * (pPsia - pbPsia));
+}
+
+double joghettiUndersaturatedViscosityCp(double api, double muodCp,
+                                         double muosCp, double pPsia,
+                                         double pbPsia)
+{
+    if (!(api > 0.0) || !(muodCp > 0.0) || !(muosCp > 0.0)
+        || !(pPsia > 0.0) || !(pbPsia > 0.0))
+        cfFatal("pvt: joghettiUndersaturatedViscosityCp needs positive inputs");
+    if (pPsia <= pbPsia) return muosCp;
+    const double ratio = pPsia / pbPsia - 1.0;
+    if (api <= 10.0)
+        return muosCp + std::pow(10.0, -2.19) * std::pow(muodCp, 1.055)
+               * std::pow(pbPsia, 0.3132)
+               / std::pow(10.0, 0.0099 * api) * ratio;
+    if (api > 22.3 && api <= 31.1)
+        return muosCp + std::pow(10.0, -3.8055) * std::pow(muodCp, 1.4131)
+               * std::pow(pbPsia, 0.6957)
+               / std::pow(10.0, 0.00288 * api) * ratio;
+    // 10 < API <= 22.3 (suspect published intercept) and API > 31.1 (no
+    // published branch): inert, the saturated reference is returned.
+    return muosCp;
+}
+
 BlackOilTable3 blackOilTableGen3(double gasGravity, double api, double TF,
                                  double rsBubbleScfStb,
                                  const std::vector<double>& pressuresPsia)
@@ -157,15 +213,19 @@ BlackOilTable3 blackOilTableGen3(double gasGravity, double api, double TF,
                                                   rsBubbleScfStb, TF);
     const double pbLab = labediBubblePointPsia(api, gasGravity,
                                                rsBubbleScfStb, TF);
+    const double pbVB = vazquezBeggsBubblePointPsia(api, gasGravity,
+                                                    rsBubbleScfStb, TF);
     const double muodES = elSharkawyDeadOilViscosityCp(api, TF);
     const double muodHoss = hossainDeadOilViscosityCp(api, TF);
     const double muodKart = kartoatmodjoDeadOilViscosityCp(api, TF);
     const double muodEgb = egbogahDeadOilViscosityCp(api, TF);
     const double muodLab = labediDeadOilViscosityCp(api, TF);
+    const double muodBR = beggsRobinsonDeadOilCp(api, TF);
 
     BlackOilTable3 table;
     table.pbESPsia = pbES;
     table.pbLabediPsia = pbLab;
+    table.pbVazquezBeggsPsia = pbVB;
     for (const double p : pressuresPsia)
     {
         if (!(p > 0.0)) cfFatal("pvt: blackOilTableGen3 pressures must be positive");
@@ -184,6 +244,13 @@ BlackOilTable3 blackOilTableGen3(double gasGravity, double api, double TF,
         row.muodKartoatmodjo = muodKart;
         row.muodEgbogah = muodEgb;
         row.muodLabedi = muodLab;
+        row.muodBeggsRobinson = muodBR;
+        row.muosBeggsRobinson = beggsRobinsonLiveOilCp(muodBR, row.rsES);
+        row.muouKhan = khanUndersaturatedViscosityCp(row.muosES, p, pbES);
+        row.muouKouzel = kouzelUndersaturatedViscosityCp(row.muosES, p, pbES);
+        row.muouJoghetti = joghettiUndersaturatedViscosityCp(api, muodES,
+                                                             row.muosES,
+                                                             p, pbES);
         table.rows.push_back(row);
     }
     return table;

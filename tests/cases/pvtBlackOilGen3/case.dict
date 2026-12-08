@@ -1,9 +1,11 @@
 // 5.315 (D7): black-oil table generation, family 3. blackOilGen3{ } builds a
 // saturated/undersaturated table over a declared pressure grid from the
 // ElSharkawy Rs/pb/BoB/VOD/VOS, Hossain VOD/VOS/VOU, Bergman VOU,
-// Kartoatmodjo VOD, Egbogah VOD and Labedi PB/VOD arms of the vendor's
-// black-oil generation model. The checker re-derives every cell at 1e-12
-// and pins the ElSharkawy Rs<->pb inverse round-trip.
+// Kartoatmodjo VOD, Egbogah VOD, Labedi PB/VOD, Vazquez-Beggs PB,
+// Beggs-Robinson VOD/VOS, Khan VOU, Kouzel VOU and De Ghetto (Joghetti) VOU
+// published arms. At API 35 the De Ghetto arm is inert (no published
+// branch above API 31.1). The checker re-derives every cell at 1e-12 and
+// pins the ElSharkawy Rs<->pb inverse round-trip.
 composition { methane 0.5; propane 0.5; }
 temperature 300.0;
 pressures (4.0e6);

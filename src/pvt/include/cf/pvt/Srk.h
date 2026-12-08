@@ -13,6 +13,9 @@ namespace cf::pvt
 ///   p = RT/(v - b) - a(T) / (v (v + b))
 /// with a_i = 0.42747 (R Tc)^2/Pc * alpha(T), b_i = 0.08664 R Tc/Pc and
 ///   alpha = (1 + m (1 - sqrt(T/Tc)))^2,  m = 0.480 + 1.574 w - 0.176 w^2.
+/// A component may declare the Twu (1995) three-parameter alpha instead
+/// (Component::twuAlpha, twuAlpha1995 in PengRobinson.h); undeclared
+/// components keep the Soave arm bit-identical.
 /// SRK's own critical compressibility is Zc = 1/3 (its cubic is
 /// Z^3 - Z^2 + (A - B - B^2) Z - A B = 0), which is what the unit tests anchor
 /// against the EOS definition instead of against a fitted table.
@@ -32,6 +35,8 @@ struct SrkParams
     std::vector<scalar> bI;
     std::vector<std::vector<scalar>> aIJ; // symmetric cross terms
     std::vector<scalar> daIdT;    // per component, Pa m6/(mol2 K)
+    std::vector<scalar> alphaI;   // per-component alpha(T), the arm actually
+                                  // used (Soave m, or Twu 1995 when declared)
     scalar daMixdT = 0;           // Pa m6/(mol2 K)
     scalar A = 0;                 // dimensionless a p / (RT)^2
     scalar B = 0;                 // dimensionless b p / (RT)

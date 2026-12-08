@@ -64,23 +64,32 @@ SrkParams mixtureParametersSrk(const Mixture& mix, scalar T, scalar p)
     prm.aI.resize(n);
     prm.bI.resize(n);
     prm.daIdT.resize(n);
+    prm.alphaI.resize(n);
     prm.aIJ.assign(n, std::vector<scalar>(n, 0.0));
 
     const scalar RT = kGasConstant * T;
     for (std::size_t i = 0; i < n; ++i)
     {
         const scalar w = comps[i].acentric;
-        const scalar m = 0.480 + 1.574 * w - 0.176 * w * w;
-        const scalar Tr = T / comps[i].Tc;
-        const scalar sqTr = std::sqrt(Tr);
-        const scalar alpha = (1.0 + m * (1.0 - sqTr)) * (1.0 + m * (1.0 - sqTr));
         const scalar Rtc = kGasConstant * comps[i].Tc;
         const scalar a0 = kOmegaA * Rtc * Rtc / comps[i].Pc;
+        scalar alpha = 0.0, dAlphaDT = 0.0;
+        // §11: the Twu (1995) three-parameter arm, the SAME single source the
+        // PR path uses (twuAlpha1995). Undeclared components keep the Soave m
+        // below in its historical operation order, bit-identical to before.
+        if (!twuAlpha1995(comps[i], T, alpha, dAlphaDT))
+        {
+            const scalar m = 0.480 + 1.574 * w - 0.176 * w * w;
+            const scalar Tr = T / comps[i].Tc;
+            const scalar sqTr = std::sqrt(Tr);
+            alpha = (1.0 + m * (1.0 - sqTr)) * (1.0 + m * (1.0 - sqTr));
+            // d(alpha)/dT = -m (1 + m (1 - sqrt(T/Tc))) / sqrt(T Tc)
+            dAlphaDT = -m * (1.0 + m * (1.0 - sqTr)) / std::sqrt(T * comps[i].Tc);
+        }
         prm.aI[i] = a0 * alpha;
         prm.bI[i] = kOmegaB * Rtc / comps[i].Pc;
-        // d(alpha)/dT = -m (1 + m (1 - sqrt(T/Tc))) / sqrt(T Tc)
-        prm.daIdT[i] = a0 * (-m * (1.0 + m * (1.0 - sqTr))
-                             / std::sqrt(T * comps[i].Tc));
+        prm.alphaI[i] = alpha;
+        prm.daIdT[i] = a0 * dAlphaDT;
     }
 
     for (std::size_t i = 0; i < n; ++i)

@@ -22,6 +22,7 @@
 #include "cf/pvt/PvtCase.h"
 #include "cf/pvt/HydrateEquilibrium.h"
 #include "cf/pvt/PvtTable.h"
+#include "cf/pvt/Srk.h"
 #include "cf/pvt/SurfaceTension.h"
 #include "cf/pvt/ThermalConductivity.h"
 #include "cf/pvt/Unifac.h"
@@ -68,8 +69,47 @@ void reportOne(const FlashCase& c, double p, const Dictionary* viscosityDict,
               " beta ", num(r.vaporFraction), " single ", r.singlePhase ? 1 : 0,
               " iterations ", r.iterations,
               " converged ", r.converged ? 1 : 0, " residual ", num(r.residual));
-    log::info("pvt liquid rho ", num(r.liquidMassDensity), " M ", num(r.liquidMolarMass));
-    log::info("pvt vapour rho ", num(r.vapourMassDensity), " M ", num(r.vapourMolarMass));
+
+    // §11: declarative per-component volume translation. The read-out molar
+    // volume becomes v' = v - sum_i x_i c_i (phase composition x), so the
+    // reported density is the translated one; the flash itself (beta, x, y,
+    // K) and the fugacities are untouched, which is the published
+    // VLE-invariance of Peneloux-type translations. With no component
+    // declaring shiftC/zra the two rho lines are byte-identical to before.
+    const auto& comps = c.feed.components();
+    bool anyShift = false;
+    for (const Component& comp : comps)
+        if (comp.shiftC != 0.0) anyShift = true;
+    auto translatedRho = [&](const std::vector<scalar>& x, scalar M, scalar rho,
+                             scalar& cMix, scalar& vUnshifted)
+    {
+        cMix = 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i) cMix += x[i] * comps[i].shiftC;
+        vUnshifted = M / rho;
+        const scalar vShifted = vUnshifted - cMix;
+        if (!(vShifted > 0.0))
+            cfFatal("pvt: volume translation produced non-positive molar volume");
+        return M / vShifted;
+    };
+    if (anyShift)
+    {
+        scalar cL = 0.0, vL = 0.0, cV = 0.0, vV = 0.0;
+        const scalar rhoL = translatedRho(r.liquidComposition,
+                                         r.liquidMolarMass,
+                                         r.liquidMassDensity, cL, vL);
+        const scalar rhoV = translatedRho(r.vapourComposition,
+                                         r.vapourMolarMass,
+                                         r.vapourMassDensity, cV, vV);
+        log::info("pvt liquid rho ", num(rhoL), " M ", num(r.liquidMolarMass),
+                  " cMix ", num17(cL), " vEos ", num17(vL));
+        log::info("pvt vapour rho ", num(rhoV), " M ", num(r.vapourMolarMass),
+                  " cMix ", num17(cV), " vEos ", num17(vV));
+    }
+    else
+    {
+        log::info("pvt liquid rho ", num(r.liquidMassDensity), " M ", num(r.liquidMolarMass));
+        log::info("pvt vapour rho ", num(r.vapourMassDensity), " M ", num(r.vapourMolarMass));
+    }
     for (std::size_t i = 0; i < c.feed.size(); ++i)
     {
         log::info("pvt x ", c.feed.components()[i].name, " ", num(r.liquidComposition[i]));
@@ -195,6 +235,29 @@ int main(int argc, char** argv)
         log::info("pvt: ", c.feed.size(), " components, feed ", c.feed.describe(),
                   " molarMass ", num(c.feed.molarMass()));
 
+        // §11: provenance of the declarative volume translation: the EFFECTIVE
+        // per-component c (m3/mol), i.e. the declared shiftC or the Peneloux
+        // estimate derived from zra at parse time. Only echoed when at least
+        // one component declares a shift, so untouched cases stay byte-identical.
+        {
+            bool anyShift = false;
+            for (const Component& comp : c.feed.components())
+                if (comp.shiftC != 0.0) anyShift = true;
+            if (anyShift)
+                for (std::size_t i = 0; i < c.feed.size(); ++i)
+                {
+                    const Component& comp = c.feed.components()[i];
+                    if (comp.shiftC == 0.0) continue;
+                    if (comp.zra > 0.0)
+                        log::info("pvt shiftC comp ", comp.name,
+                                  " c ", num17(comp.shiftC),
+                                  " peneloux zra ", num17(comp.zra));
+                    else
+                        log::info("pvt shiftC comp ", comp.name,
+                                  " c ", num17(comp.shiftC), " declared");
+                }
+        }
+
         for (const double p : c.pressures) reportOne(c, p, viscosityDict, paraPtr);
 
         // 5.238: the alpha-function echo, gated on a `prAlpha{}` block. It
@@ -223,12 +286,51 @@ int main(int argc, char** argv)
                           " a ", num17(prm.aI[i]),
                           " b ", num17(prm.bI[i]),
                           " dadT ", num17(prDaDT(comps[i], tAlpha)),
-                          " mc ", comps[i].mcAlpha.size() == 3 ? 1 : 0);
+                          " mc ", comps[i].mcAlpha.size() == 3 ? 1 : 0,
+                          " twu ", comps[i].twuAlpha.size() == 3 ? 1 : 0);
                 if (comps[i].mcAlpha.size() == 3)
                     log::info("pvt prAlphaMc comp ", comps[i].name,
                               " c1 ", num17(comps[i].mcAlpha[0]),
                               " c2 ", num17(comps[i].mcAlpha[1]),
                               " c3 ", num17(comps[i].mcAlpha[2]));
+                if (comps[i].twuAlpha.size() == 3)
+                    log::info("pvt prAlphaTwu comp ", comps[i].name,
+                              " L ", num17(comps[i].twuAlpha[0]),
+                              " M ", num17(comps[i].twuAlpha[1]),
+                              " K ", num17(comps[i].twuAlpha[2]));
+            }
+        }
+
+        // §11: the SRK alpha echo, the twin of prAlpha for the Soave/Twu arm
+        // the SRK family (and PSRK/LCVM through mixtureParametersSrk) prices.
+        // Gated on `srkAlpha{}`; absent the block this report is untouched.
+        if (caseDict.has("srkAlpha"))
+        {
+            const Dictionary& sa = caseDict.getDict("srkAlpha");
+            const scalar tSrk = sa.getScalar("temperature");
+            if (!(tSrk > 0.0))
+                cfFatal("pvt: srkAlpha temperature must be positive");
+            const SrkParams prm =
+                mixtureParametersSrk(c.feed, tSrk, c.pressures.front());
+            const auto& comps = c.feed.components();
+            for (std::size_t i = 0; i < comps.size(); ++i)
+            {
+                const scalar w = comps[i].acentric;
+                const scalar mSoave = 0.480 + 1.574 * w - 0.176 * w * w;
+                log::info("pvt srkAlpha comp ", comps[i].name,
+                          " T ", num17(tSrk),
+                          " omega ", num17(w),
+                          " m ", num17(mSoave),
+                          " alpha ", num17(prm.alphaI[i]),
+                          " a ", num17(prm.aI[i]),
+                          " b ", num17(prm.bI[i]),
+                          " dadT ", num17(prm.daIdT[i]),
+                          " twu ", comps[i].twuAlpha.size() == 3 ? 1 : 0);
+                if (comps[i].twuAlpha.size() == 3)
+                    log::info("pvt srkAlphaTwu comp ", comps[i].name,
+                              " L ", num17(comps[i].twuAlpha[0]),
+                              " M ", num17(comps[i].twuAlpha[1]),
+                              " K ", num17(comps[i].twuAlpha[2]));
             }
         }
 
@@ -880,8 +982,9 @@ int main(int argc, char** argv)
         }
 
         // 5.315 (D7): black-oil table generation, family 3 (ElSharkawy /
-        // Hossain / Bergman / Kartoatmodjo / Egbogah / Labedi), gated on
-        // `blackOilGen3{}`.
+        // Hossain / Bergman / Kartoatmodjo / Egbogah / Labedi /
+        // Vazquez-Beggs / Beggs-Robinson / Khan / Kouzel / De Ghetto),
+        // gated on `blackOilGen3{}`.
         if (caseDict.has("blackOilGen3"))
         {
             const Dictionary& g3 = caseDict.getDict("blackOilGen3");
@@ -890,7 +993,8 @@ int main(int argc, char** argv)
                 g3.getScalar("temperatureF"), g3.getScalar("rsBubble"),
                 g3.getScalarList("pressures"));
             log::info("pvt blackOilGen3 pbESPsia ", num17(t.pbESPsia),
-                      " pbLabediPsia ", num17(t.pbLabediPsia));
+                      " pbLabediPsia ", num17(t.pbLabediPsia),
+                      " pbVazquezBeggsPsia ", num17(t.pbVazquezBeggsPsia));
             for (const BlackOilTable3Row& r : t.rows)
                 log::info("pvt blackOilGen3 row p ", num17(r.pPsia),
                           " rsES ", num17(r.rsES), " boES ", num17(r.boES),
@@ -902,7 +1006,12 @@ int main(int argc, char** argv)
                           " muouBergman ", num17(r.muouBergman),
                           " muodKartoatmodjo ", num17(r.muodKartoatmodjo),
                           " muodEgbogah ", num17(r.muodEgbogah),
-                          " muodLabedi ", num17(r.muodLabedi));
+                          " muodLabedi ", num17(r.muodLabedi),
+                          " muodBeggsRobinson ", num17(r.muodBeggsRobinson),
+                          " muosBeggsRobinson ", num17(r.muosBeggsRobinson),
+                          " muouKhan ", num17(r.muouKhan),
+                          " muouKouzel ", num17(r.muouKouzel),
+                          " muouJoghetti ", num17(r.muouJoghetti));
         }
 
         // 5.316: NRTL / UNIQUAC / WILSON local-composition activity models.

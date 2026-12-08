@@ -242,9 +242,14 @@ int main(int argc, char** argv)
         if (props)
         {
             ctl.props = props.get();
+            // 5.415 (W3): online by default -- the provider is re-asked at the
+            // start of every step, at the pressure (and temperature) the run
+            // has reached.
+            ctl.propsOnline = propertiesOnline(caseDict);
             log::info("piso: properties come from the fluid model '",
                       props->modelName(), "' for ", mesh.nCells(), " cells, nu "
-                      "mean ", num(props->nuCell()[0]));
+                      "mean ", num(props->nuCell()[0]), ", online ",
+                      ctl.propsOnline ? "yes" : "no");
         }
         if (pRgh)
         {
@@ -285,11 +290,17 @@ int main(int argc, char** argv)
         // built once both exist.
         app::CaseEnergy energy =
             app::makeEnergy(caseDict, mesh, phi, nu, schemes, turb.get());
+        // 5.415 (W3): the temperature the energy equation solves is what the
+        // fluid is asked about; a case with no energy equation asks about
+        // pressure alone, exactly as before.
+        if (ctl.props && energy.model) ctl.temperature = energy.model->temperatureField();
 
         scalar t = 0;
         int step = 0, maxCorrectors = 0, maxBackflow = 0, bdfSteps = 0;
         scalar worstContinuity = 0;
         PisoStepResult res;
+        long propsUpdates = 0;
+        label propsMovedLast = 0;
 
         // 5.401 (N1): the third time level BDF2 needs. `levelOld` is U as the
         // step being taken starts from (the solver reads it itself), so the
@@ -332,6 +343,8 @@ int main(int argc, char** argv)
             dtPrev = dt;
             t += dt;
             ++step;
+            propsUpdates += res.propsUpdates;
+            propsMovedLast = res.propsMoved;
             maxCorrectors = std::max(maxCorrectors, res.correctorsUsed);
             maxBackflow = std::max(maxBackflow, res.backflowFaces);
             worstContinuity = std::max(worstContinuity, res.continuityError);
@@ -443,6 +456,10 @@ int main(int argc, char** argv)
                       num((p.max() - p.min()) * (rlo > 0.0 ? rlo : 1.0)), " at rho ",
                       num(rlo));
         }
+        if (props)
+            log::info("properties online: updates ", propsUpdates,
+                      " moved ", propsMovedLast,
+                      ctl.propsOnline ? " (online)" : " (offline: one post-solve ask)");
         log::info("piso done: steps ", step, " endTime ", num(t),
                   " maxCorrectors ", maxCorrectors,
                   " worstContinuity ", num(worstContinuity));

@@ -226,6 +226,14 @@ private:
 ///   }
 std::unique_ptr<IProperties> loadProperties(const Dictionary& caseDict, label nCells);
 
+/// 5.415 (W3): whether the `properties { ... }` block asks for the ONLINE loop
+/// -- the provider re-asked about the state each sweep/step has reached instead
+/// of once after the solve. Declared as `online yes | no` inside the block;
+/// absent, a declared properties block is online, because a fluid model that
+/// never hears about the flow it is serving is the gap this increment closes.
+/// A case with no properties block has nothing to be online about.
+bool propertiesOnline(const Dictionary& caseDict);
+
 /// The log line both apps print, so the checker needs one parser:
 ///   properties: model liveFlash cells N rho lo .. hi nu lo .. hi
 ///               state T p beta rhoL rhoV muL muV

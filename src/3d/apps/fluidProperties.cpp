@@ -151,6 +151,16 @@ std::unique_ptr<IProperties> loadProperties(const Dictionary& caseDict, label nC
     return std::unique_ptr<IProperties>(std::move(props));
 }
 
+bool propertiesOnline(const Dictionary& caseDict)
+{
+    if (!caseDict.has("properties")) return false;
+    const Dictionary& pd = caseDict.getDict("properties");
+    const std::string w = pd.getWordOr("online", "yes");
+    if (w == "yes" || w == "on" || w == "true") return true;
+    if (w == "no" || w == "off" || w == "false") return false;
+    cfFatal("properties: online must be yes or no, got '" + w + "'");
+}
+
 std::string propertiesReading(const IProperties& props, label cellsUpdated)
 {
     scalar lo = 0.0, hi = 0.0;

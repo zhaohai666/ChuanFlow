@@ -139,6 +139,10 @@ int main(int argc, char** argv)
             ctl.pRelaxStart = sd.getScalarOr("pRelaxStart", ctl.pRelaxStart);
             ctl.nonOrthCorrectors = static_cast<int>(sd.getScalarOr("nonOrthCorrectors", ctl.nonOrthCorrectors));
             ctl.momentumTol = sd.getScalarOr("momentumTol", ctl.momentumTol);
+            // 5.417 (W4): `pressureFreePredictor yes` removes the deferred
+            // pressure response from the predictor flux (see SimpleSolver.h).
+            ctl.pressureFreePredictor =
+                sd.getWordOr("pressureFreePredictor", "no") == "yes";
             pRgh = sd.getWordOr("pRgh", "false") == "true";
             if (sd.has("force"))
             {
@@ -149,8 +153,13 @@ int main(int argc, char** argv)
         if (props)
         {
             ctl.props = props.get();
+            // 5.415 (W3): online by default -- the provider is re-asked every
+            // sweep at the pressure (and temperature) the sweep has reached.
+            ctl.propsOnline = propertiesOnline(caseDict);
+            ctl.temperature = energy.model ? energy.model->temperatureField() : nullptr;
             log::info("SIMPLE: properties come from the fluid model '",
-                      props->modelName(), "' for ", mesh.nCells(), " cells");
+                      props->modelName(), "' for ", mesh.nCells(), " cells, online ",
+                      ctl.propsOnline ? "yes" : "no");
         }
         if (caseDict.has("porous"))
         {
@@ -179,6 +188,10 @@ int main(int argc, char** argv)
                   " continuity=", res.finalContinuityError,
                   " momentum=", res.finalMomentumResidual,
                   res.converged ? " (converged)" : " (NOT converged)");
+        if (props)
+            log::info("properties online: updates ", res.propsUpdates,
+                      " moved ", res.propsMoved,
+                      ctl.propsOnline ? " (online)" : " (offline: one post-solve ask)");
 
         if (turb) app::logWallReport(*turb);
         if (energy.model) energy.logBalance();

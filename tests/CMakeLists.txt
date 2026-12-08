@@ -423,6 +423,20 @@ add_test(
         $<TARGET_FILE:chflow-3d-compressible>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
 
+# 5.416 (W4): second-order reconstruction on the same density-based kernel. The
+# first-order arm is held bit-identical to the standing Sod run, and the MUSCL
+# arm is graded against the exact Riemann solution: conservation and positivity
+# inherited from the two-cell clamp, a strictly smaller whole-field L1 on the
+# same mesh, a higher observed order under mesh doubling, the whole limiter
+# family, and two loud refusals.
+add_test(
+    NAME verify.compressibleMuscl
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_muscl.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
+set_tests_properties(verify.compressibleMuscl PROPERTIES TIMEOUT 900)
+
 # Compressible Navier-Stokes (5.129): opt-in Newtonian viscous stress (Stokes)
 # and Fourier heat flux on the HLLC kernel. The checker holds mass/momentum
 # conservation exact, re-derives T=p/(rho R) and c=sqrt(gamma p/rho) from the

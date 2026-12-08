@@ -65,6 +65,22 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
 
     for (int iter = 1; iter <= ctl.maxIterations; ++iter)
     {
+        // 5.415 (W3): the provider is re-asked at the state this sweep has
+        // reached, so the diffusion coefficient of the sweep being assembled is
+        // the viscosity the fluid has at the current pressure (and temperature,
+        // when the case solves one). The face field is rebuilt only when a cell
+        // actually moved past propsTol, which is also the honest count of how
+        // strongly the flow feeds back on its own properties.
+        if (ctl.props && ctl.propsOnline)
+        {
+            const label moved = ctl.props->update(
+                p.internalField(),
+                ctl.temperature ? *ctl.temperature : Field<scalar>(),
+                ctl.propsTol);
+            ++result.propsUpdates;
+            result.propsMoved = moved;
+            if (moved > 0) nuFace = nuFaceForMomentum(mesh, *ctl.props);
+        }
         if (turb) turb->correctTurbulence(0);
         const Field<Vector>* buoy = energy ? energy->buoyancyForce() : nullptr;
 
@@ -226,6 +242,20 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         // absorbs as a permanent forcing (measured: the outlet column of
         // the verification channel collapsed 27% in Ux under exactly that
         // forcing).
+        if (ctl.pressureFreePredictor)
+        {
+            // 5.417 (W4): take the deferred pressure response back out of the
+            // field the predictor flux is built from, so the only pressure
+            // term left in the flux is the rAUf snGrad(p) that correctFluxes
+            // subtracts. Internal cells only: a prescribed patch keeps its
+            // own flux, which carries no pressure response to remove.
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                HbyA.internalField()[u] =
+                    Hfree[u] + ctl.relaxU * rAUr[u] * gradPn[u];
+            }
+        }
         updatePhiInternal(mesh, HbyA, phi);
         phi.correctBoundaryFlux(HbyA);
 

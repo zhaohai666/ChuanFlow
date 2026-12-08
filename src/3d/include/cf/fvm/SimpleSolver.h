@@ -59,7 +59,21 @@ struct SimpleControls
     /// together with a turbulence model is refused: the turbulence face field
     /// already carries the laminar nu, so adding a second viscosity would be a
     /// silent doubling rather than a model.
-    const IProperties* props = nullptr;
+    IProperties* props = nullptr;
+
+    /// 5.415 (W3): the properties provider is re-asked about the state the
+    /// sweep has reached, ON EVERY OUTER ITERATION, instead of once after the
+    /// solve. `propsOnline` false -- every case that has ever run -- keeps the
+    /// single post-solve update the apps do themselves. With it on, the
+    /// momentum diffusion coefficient of the next sweep is the viscosity the
+    /// fluid has at the pressure (and, when `temperature` is supplied, the
+    /// temperature) of this one; `propsTol` is the relative change below which
+    /// the face field is not rebuilt.
+    bool propsOnline = false;
+    scalar propsTol = 1e-6;
+    /// Cell temperature [K] handed to the provider; null asks about pressure
+    /// alone, which is what every existing case means.
+    const Field<scalar>* temperature = nullptr;
 
     /// A physical time step for the momentum equation. Zero -- every case that
     /// has ever asked for a steady solve -- leaves the equation exactly as it
@@ -77,6 +91,23 @@ struct SimpleControls
     /// caller has to resolve.
     scalar dt = 0;
     const Field<Vector>* uTimeOld = nullptr;
+
+    /// 5.417 (W4): build the predictor flux from the PRESSURE-FREE response.
+    ///
+    /// The deferred split solves the momentum equation with -V grad(p^n) on its
+    /// right-hand side, so the solved field already carries the pressure
+    /// response rAU (force - grad p^n); `correctFluxes` then subtracts
+    /// rAUf snGrad(p) Sf a second time. On a streamwise-uniform flow with a
+    /// volumetric sink that double counting is exact and measurable: the flux
+    /// ends up (1 + rAUf pd) times the cell velocity, so continuity forces
+    /// U = phi / (1 + rAUf pd) and a Darcy slab reads 1/(1+rAUf pd) of its
+    /// closed form -- 0.0336631 instead of 0.04 on the 5.407 slab, where
+    /// rAUf pd = 0.2. Removing the deferred response from the predictor
+    /// (Hfree + relaxU rAU grad p^n) restores flux(HbyA) = flux(U).
+    ///
+    /// Off by default: it moves every case whose pressure gradient is a
+    /// measurable share of rAUf, and the standing suite is its witness.
+    bool pressureFreePredictor = false;
 };
 
 struct SimpleResult
@@ -85,6 +116,10 @@ struct SimpleResult
     scalar finalContinuityError = 0;
     scalar finalMomentumResidual = 0;
     bool converged = false;
+    /// 5.415 (W3): online property updates performed inside the sweep loop, and
+    /// the cell count the last one moved past `propsTol`.
+    long propsUpdates = 0;
+    label propsMoved = 0;
 };
 
 /// Steady incompressible pressure-velocity coupling with consistent momentum

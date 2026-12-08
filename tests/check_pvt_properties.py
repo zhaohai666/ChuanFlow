@@ -397,6 +397,55 @@ refuse(COUPLED, read(CASE_COUPLED_PVT).replace(
     "            temperature 300.0;", "            temperature 300.0;\n            flashMaxIter 0;"),
     "coupled-bad-maxiter", "flashMaxIter must be at least 1")
 
+# ------------------------------------------------------------------- H
+# 5.415 (W3): the ONLINE loop. Before this increment the provider was asked
+# twice per run -- once at load and once after the solve -- so the flow could
+# never feed back on the fluid it was carrying. The anchors below pin the
+# switch, the counters, and the honest statement about this state: at 4 MPa
+# with a ~1e-06 Pa dynamic spread the feedback is below the printed digits, so
+# the two arms agree to the digit. That agreement is the measurement, not a
+# claim that the loop is inert.
+print("H  online property loop")
+pc_text = read(CASE_PERCELL)
+
+
+def online_line(blob):
+    m = re.search(r"properties online: updates (\d+) moved (\d+) \((online|offline[^)]*)\)",
+                  blob)
+    return m.groups() if m else None
+
+
+blob_on = run(PISO, pc_text, "online-default")
+blob_off = run(PISO, pc_text.replace("perCell     yes;",
+                                     "perCell     yes;\n    online no;"),
+               "online-no")
+on = online_line(blob_on)
+off = online_line(blob_off)
+if not on or not off:
+    fail("H: no 'properties online' line (online %r, offline %r)" % (on, off))
+else:
+    if on[2] != "online" or int(on[0]) < 2:
+        fail("H1: a default properties block must be online and asked more than "
+             "once, got %r" % (on,))
+    else:
+        ok("H1: the default run is online -- %s updates inside the time loop, "
+           "last one moved %s cells" % (on[0], on[1]))
+    if not off[2].startswith("offline") or int(off[0]) != 0:
+        fail("H2: `online no` must leave the loop unentered, got %r" % (off,))
+    else:
+        ok("H2: `online no` never enters the loop (0 updates) -- the pre-5.415 path")
+    if endpoints(blob_on) != endpoints(blob_off):
+        fail("H3: online changed the pressure endpoints (%r vs %r) at a state whose"
+             " property spread is ~4e-15 relative -- that would mean the loop feeds"
+             " back more than this state can produce"
+             % (endpoints(blob_on), endpoints(blob_off)))
+    else:
+        ok("H3: online and offline agree to the printed digits here -- the feedback"
+           " this state can produce is below the last digit, and that is measured")
+refuse(PISO, pc_text.replace("perCell     yes;",
+                             "perCell     yes;\n    online maybe;"),
+       "online-bad-word", "online must be yes or no")
+
 print("")
 if FAILURES:
     print("FAILED: %d" % len(FAILURES))

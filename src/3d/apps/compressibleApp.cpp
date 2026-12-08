@@ -17,6 +17,7 @@
 #include "cf/common/Log.h"
 #include "cf/fvm/CompressibleFlow.h"
 #include "cf/fvm/MeshLoader.h"
+#include "cf/fvm/Reconstruction.h"
 #include "cf/fvm/VtkWriter.h"
 
 using namespace cf;
@@ -193,6 +194,29 @@ int main(int argc, char* argv[])
         const scalar endTime = timeD.getScalar("endTime");
         const int reportEvery = static_cast<int>(timeD.getScalar("reportEvery"));
 
+        // 5.416 (W4): second-order reconstruction, opt-in. Absent (every
+        // existing case) the Riemann problem is fed the cell values, which is
+        // the first-order Godunov path the standing checker mirrors cell by
+        // cell. `scheme muscl` extrapolates both sides of every internal face
+        // from the two cells that share it, through the kernel's own limited
+        // slope (`reconstruction::musclFaceValues`), which clamps each face
+        // value to the range of those two cells -- so the states the Riemann
+        // solver sees can never leave the interval the cells already occupy,
+        // and positivity is inherited rather than patched.
+        const bool muscl = caseDict.has("reconstruction")
+            && caseDict.getDict("reconstruction").getWordOr("scheme", "none") == "muscl";
+        if (caseDict.has("reconstruction"))
+        {
+            const std::string sc = caseDict.getDict("reconstruction").getWordOr("scheme", "none");
+            if (sc != "none" && sc != "muscl")
+                cfFatal("compressible: reconstruction scheme must be none or muscl,"
+                        " got '" + sc + "'");
+        }
+        const reconstruction::Limiter limiter = muscl
+            ? reconstruction::parseLimiter(
+                  caseDict.getDict("reconstruction").getWordOr("limiter", "minmod"))
+            : reconstruction::Limiter::Minmod;
+
         const std::string vtk = caseDict.has("output")
                                   ? caseDict.getDict("output").getWordOr("vtk", "")
                                   : "";
@@ -298,14 +322,85 @@ int main(int argc, char* argv[])
             std::vector<scalar> dm(n, 0.0), dE(n, 0.0);
             std::vector<Vector> dmom(n, Vector::zero());
 
+            // 5.416 (W4): the face states the Riemann solver is fed. First
+            // order takes the cell values; MUSCL extrapolates the upwind side
+            // with `phi` and the other side with `-phi`, then puts them back
+            // in owner/neighbour order. The mass flux that decides the upwind
+            // side is the first-order one, so the two arms agree on which cell
+            // is upwind and differ only in the reconstruction.
+            Field<scalar> rL, rR, pL, pR, uxL, uxR, uyL, uyR, uzL, uzR;
+            if (muscl)
+            {
+                Field<scalar> phiFace(static_cast<std::size_t>(mesh.nFaces()), 0.0);
+                for (label f = 0; f < nInt; ++f)
+                {
+                    const label o = owner[f], nn = neighbour[f];
+                    const Vector nHat = sf[f] / magSf[f];
+                    phiFace[static_cast<std::size_t>(f)] =
+                        0.5 * (rho[o] * dot(vel[o], nHat) + rho[nn] * dot(vel[nn], nHat))
+                        * magSf[f];
+                }
+                Field<scalar> rhoF(rho.begin(), rho.end());
+                Field<scalar> pF(p.begin(), p.end());
+                Field<scalar> uxF(static_cast<std::size_t>(n)), uyF(static_cast<std::size_t>(n)),
+                            uzF(static_cast<std::size_t>(n));
+                for (label i = 0; i < n; ++i)
+                {
+                    uxF[static_cast<std::size_t>(i)] = vel[i].x;
+                    uyF[static_cast<std::size_t>(i)] = vel[i].y;
+                    uzF[static_cast<std::size_t>(i)] = vel[i].z;
+                }
+                Field<scalar> phiNeg(phiFace.size(), 0.0);
+                for (std::size_t i = 0; i < phiFace.size(); ++i) phiNeg[i] = -phiFace[i];
+                const Field<scalar> rhoUp = reconstruction::musclFaceValues(mesh, rhoF, phiFace, limiter);
+                const Field<scalar> rhoDn = reconstruction::musclFaceValues(mesh, rhoF, phiNeg, limiter);
+                const Field<scalar> pUp = reconstruction::musclFaceValues(mesh, pF, phiFace, limiter);
+                const Field<scalar> pDn = reconstruction::musclFaceValues(mesh, pF, phiNeg, limiter);
+                const Field<scalar> uxUp = reconstruction::musclFaceValues(mesh, uxF, phiFace, limiter);
+                const Field<scalar> uxDn = reconstruction::musclFaceValues(mesh, uxF, phiNeg, limiter);
+                const Field<scalar> uyUp = reconstruction::musclFaceValues(mesh, uyF, phiFace, limiter);
+                const Field<scalar> uyDn = reconstruction::musclFaceValues(mesh, uyF, phiNeg, limiter);
+                const Field<scalar> uzUp = reconstruction::musclFaceValues(mesh, uzF, phiFace, limiter);
+                const Field<scalar> uzDn = reconstruction::musclFaceValues(mesh, uzF, phiNeg, limiter);
+                rL = rhoUp; rR = rhoDn; pL = pUp; pR = pDn;
+                uxL = uxUp; uxR = uxDn; uyL = uyUp; uyR = uyDn; uzL = uzUp; uzR = uzDn;
+            }
+
             for (label f = 0; f < nInt; ++f)
             {
                 const label o = owner[f], nn = neighbour[f];
                 const Vector nHat = sf[f] / magSf[f];
-                const Flux phi = hllc({rho[o], rho[o] * vel[o], energyV[o] / vol[o]},
-                                      p[o], vel[o], c[o],
-                                      {rho[nn], rho[nn] * vel[nn], energyV[nn] / vol[nn]},
-                                      p[nn], vel[nn], c[nn], nHat, gamma);
+                Flux phi;
+                if (!muscl)
+                {
+                    phi = hllc({rho[o], rho[o] * vel[o], energyV[o] / vol[o]},
+                               p[o], vel[o], c[o],
+                               {rho[nn], rho[nn] * vel[nn], energyV[nn] / vol[nn]},
+                               p[nn], vel[nn], c[nn], nHat, gamma);
+                }
+                else
+                {
+                    const std::size_t u = static_cast<std::size_t>(f);
+                    // owner side / neighbour side, in that order, whichever of
+                    // the two reconstructions belongs to which cell
+                    // same sign test musclFaceValues used to pick the upwind cell
+                    const bool ownerUp =
+                        0.5 * (rho[o] * dot(vel[o], nHat) + rho[nn] * dot(vel[nn], nHat))
+                        >= 0.0;
+                    const scalar ra = ownerUp ? rL[u] : rR[u];
+                    const scalar rb = ownerUp ? rR[u] : rL[u];
+                    const scalar pa = ownerUp ? pL[u] : pR[u];
+                    const scalar pb = ownerUp ? pR[u] : pL[u];
+                    const Vector va(ownerUp ? uxL[u] : uxR[u], ownerUp ? uyL[u] : uyR[u],
+                                    ownerUp ? uzL[u] : uzR[u]);
+                    const Vector vb(ownerUp ? uxR[u] : uxL[u], ownerUp ? uyR[u] : uyL[u],
+                                    ownerUp ? uzR[u] : uzL[u]);
+                    const scalar ca = std::sqrt(gamma * pa / ra);
+                    const scalar cb = std::sqrt(gamma * pb / rb);
+                    const State sa{ra, ra * va, pa / (gamma - 1.0) + 0.5 * ra * dot(va, va)};
+                    const State sb{rb, rb * vb, pb / (gamma - 1.0) + 0.5 * rb * dot(vb, vb)};
+                    phi = hllc(sa, pa, va, ca, sb, pb, vb, cb, nHat, gamma);
+                }
                 const Flux face{phi.mass * magSf[f], phi.mom * magSf[f], phi.energy * magSf[f]};
                 dm[o] -= face.mass;
                 dmom[o] -= face.mom;

@@ -89,6 +89,19 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     if (ctl.dt <= 0) cfFatal("PISO: non-positive time step");
 
     if (turb) turb->correctTurbulence(ctl.dt);
+    // 5.415 (W3): the provider is re-asked about the state this step starts
+    // from, before the momentum equation is assembled, so a transient run's
+    // viscosity follows its own pressure (and temperature, when supplied)
+    // instead of the state the case was loaded with.
+    if (ctl.props && ctl.propsOnline)
+    {
+        const label moved = ctl.props->update(
+            p.internalField(),
+            ctl.temperature ? *ctl.temperature : Field<scalar>(),
+            ctl.propsTol);
+        ++res.propsUpdates;
+        res.propsMoved = moved;
+    }
     const Field<scalar>* nuEffFace = turb ? &turb->nuEffFace() : nullptr;
     // 5.409 (T14): a properties provider takes the same slot the turbulence model
     // uses, because it is the same quantity -- the face viscosity of the momentum

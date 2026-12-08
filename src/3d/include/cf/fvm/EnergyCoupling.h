@@ -24,6 +24,13 @@ public:
     /// Boussinesq acceleration (m/s2) per cell from the last solved
     /// temperature, null when the case has no buoyancy.
     virtual const Field<Vector>* buoyancyForce() const = 0;
+
+    /// 5.415 (W3): the solved temperature field [K] per cell, null when the
+    /// model does not carry one. A properties provider asks the fluid about
+    /// (p, T); before this hook it was only ever asked about p, so a case that
+    /// solved an energy equation still flashed its fluid at the declared
+    /// temperature. The default keeps every existing model compiling.
+    virtual const Field<scalar>* temperatureField() const { return nullptr; }
 };
 
 } // namespace cf

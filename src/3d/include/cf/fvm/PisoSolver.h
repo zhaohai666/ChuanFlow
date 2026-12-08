@@ -87,7 +87,16 @@ struct PisoControls
     /// together with a turbulence model is refused: the turbulence face field
     /// already carries the laminar nu, so adding a second viscosity would be a
     /// silent doubling rather than a model.
-    const IProperties* props = nullptr;
+    IProperties* props = nullptr;
+
+    /// 5.415 (W3): re-ask the provider about the state of THIS step before the
+    /// momentum equation is assembled, so a transient run's viscosity follows
+    /// its own pressure (and temperature, when `temperature` is supplied)
+    /// instead of staying at the state the case was loaded with. False -- every
+    /// case that has ever run -- keeps the old single post-run update.
+    bool propsOnline = false;
+    scalar propsTol = 1e-6;
+    const Field<scalar>* temperature = nullptr;
 
     /// Optional per-cell 1/rho multiplying the momentum response rAU, so the
     /// pressure correction (and the flux built from rAUf) sees the mixture
@@ -150,6 +159,11 @@ struct PisoStepResult
     int innerIterations = 1;
     scalar dualDefect = 0.0;
     bool dualConverged = true;
+
+    /// 5.415 (W3): online property updates this step performed, and the cell
+    /// count the last one moved past `propsTol`.
+    long propsUpdates = 0;
+    label propsMoved = 0;
 };
 
 /// Transient incompressible pressure-velocity coupling (PISO) for

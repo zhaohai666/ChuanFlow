@@ -167,6 +167,9 @@ public:
 
     void correctEnergy(scalar dt) override;
     const Field<Vector>* buoyancyForce() const override;
+    /// 5.415 (W3): the temperature the energy equation actually solved, so a
+    /// properties provider can flash the fluid at the state the run reached.
+    const Field<scalar>* temperatureField() const override { return &t_.internalField(); }
 
     /// Thermal diffusivity [m2/s] per cell: molecular plus nut/Pr_t.
     Field<scalar> alphaCell() const;

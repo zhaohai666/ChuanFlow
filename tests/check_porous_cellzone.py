@@ -350,6 +350,62 @@ if not (0.80 <= ratio <= 0.90):
 else:
     ok("G3: SIMPLE reaches %.1f%% of the closed form and no further" % (100 * ratio))
 
+# ------------------------------------------------- I. the diagnosed stall
+# 5.417 (W4): G2/G3 pin the DEFAULT arm's stall at 84.2% of the closed form.
+# The mechanism is exact and measurable: the deferred split solves momentum
+# with -V grad(p^n) on its right-hand side, so the field the predictor flux is
+# built from already carries the pressure response rAU (force - grad p^n), and
+# correctFluxes then subtracts rAUf snGrad(p) Sf a second time. On a plug-flow
+# Darcy slab that makes the flux (1 + rAUf pd) times the cell velocity, so
+# continuity forces U = phi / (1 + rAUf pd) and the drop reads 1/(1+rAUf pd) of
+# its closed form -- with pd = nu/K = 2 and rAUf = 0.1 that is 1/1.2 = 83.3%,
+# against the 84.2% G2 pins.
+#
+# `pressureFreePredictor yes` takes the deferred response back out of the
+# predictor (Hfree + relaxU rAU grad p^n). It is OPT-IN: the default arm is
+# bit-for-bit the one G2 pins, which is what keeps every standing anchor in
+# this suite meaning what it did.
+CLOSED = NU * SLAB * U0 / 5.0e-6
+
+
+def simple_pf(text):
+    return text.replace("    relaxP        0.4;",
+                        "    relaxP        0.4;\n    pressureFreePredictor yes;")
+
+
+blob_pf = run(SIMPLE, simple_pf(read(CASE_SIMPLE)), "simple-darcy-pf", expect_zero=False)
+s_pf = span(blob_pf)
+if s_pf is None:
+    fail("I1: the pressure-free-predictor arm printed no pressure span")
+else:
+    ratio_pf = s_pf / CLOSED
+    if not (0.97 <= ratio_pf <= 1.02):
+        fail("I1: pressureFreePredictor should close the closed form to within 3%%"
+             " on this mesh, got %.4f (%.1f%%)" % (s_pf, 100 * ratio_pf))
+    else:
+        ok("I1: with the deferred response removed the same case reads %.7g = %.1f%%"
+           " of the closed form %.4g (the default arm is pinned at 84.2%% by G2)"
+           % (s_pf, 100 * ratio_pf, CLOSED))
+    if s_pf <= s_s:
+        fail("I2: the opt-in arm must beat the default arm's stall, got %r vs %r"
+             % (s_pf, s_s))
+    else:
+        ok("I2: and it is strictly closer to the closed form than the default arm")
+
+# the residual is a discretisation error at the porous interface, not a stall:
+# doubling the mesh has to move the opt-in arm further toward the closed form
+fine = read(CASE_SIMPLE).replace("cells (80 1 1);", "cells (160 1 1);")
+s_fine = span(run(SIMPLE, simple_pf(fine), "simple-darcy-pf-fine", expect_zero=False))
+if s_pf is not None and s_fine is not None:
+    ratio_fine = s_fine / CLOSED
+    if not (ratio_fine > ratio_pf and 0.985 <= ratio_fine <= 1.02):
+        fail("I3: doubling the mesh should carry the opt-in arm closer to the closed"
+             " form, got %.4f (%.2f%%) from %.4f (%.2f%%)"
+             % (s_fine, 100 * ratio_fine, s_pf, 100 * ratio_pf))
+    else:
+        ok("I3: mesh doubling moves it to %.2f%% -- the residual is interface"
+           " discretisation, not a fixed-point stall" % (100 * ratio_fine))
+
 # -------------------------------------------------------------- H. refusals
 d = read(CASE_DARCY)
 SEL = "box (0.4 0 0  0.6 0.1 0.1);"

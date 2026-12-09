@@ -1442,6 +1442,42 @@ void TwoFluidPipe::momentumSolve(double dt)
     vM_ = yieldCrossing(dt, u, dpDrive) ? 0.0 : u;
 }
 
+// 5.429 (T31): per-cell interfacial drag coefficient C (kg/m4). With no drag law
+// it is the constant `interfacialDrag` -- every standing case, bit for bit. With
+// `dragLaw schillerNaumann` it becomes the drag on a dispersion of inclusions of
+// `dropletDiameter`,
+//     C_i = (3/8) C_D(Re) rhoC alphaD / d_b,   Re = rhoC |du| d_b / muC,
+//     C_D = 24/Re (1 + 0.15 Re^0.687) for Re < 1000, else the Newtonian plateau
+//           0.44,
+// so the exchange rises with slip Reynolds number (Stokes-linear at low Re,
+// form-quadratic at high) and with the interfacial area concentration (disperse
+// volume fraction over droplet size) instead of one calibrated constant. The
+// continuous-phase density/viscosity default to the liquid when gas is disperse
+// (bubbly) and the gas when liquid is disperse (droplet/mist).
+double TwoFluidPipe::interfacialDragC(int i, double absSlip, double alphaGas) const
+{
+    const TwoFluidClosure& cl = cfg_.closure;
+    if (cl.dragLawModel == 0) return cl.interfacialDrag;
+    const TwoFluidFluid& f = cfg_.fluid;
+    const bool gasDisperse = cl.dragDispersePhase == 0;
+    const double rhoC = cl.dragRefDensity > 0.0
+        ? cl.dragRefDensity : (gasDisperse ? f.rhoL : cellGasDensity(i));
+    const double muC = cl.dragRefViscosity > 0.0
+        ? cl.dragRefViscosity : (gasDisperse ? liquidViscosityAt(i) : f.muG);
+    const double alphaD = gasDisperse ? alphaGas : (1.0 - alphaGas);
+    const double db = cl.dropletDiameter;
+    if (!(rhoC > 0.0) || !(muC > 0.0) || !(db > 0.0) || !(alphaD > 0.0))
+        return cl.interfacialDrag; // degenerate: fall to the constant secant, non-zero
+    const double re = rhoC * absSlip * db / muC;
+    const double cd = (cl.dragLawModel == 1)
+        ? (re <= 0.0 ? 0.0
+                     : (re < 1000.0 ? 24.0 / re * (1.0 + 0.15 * std::pow(re, 0.687))
+                                    : 0.44))
+        : 0.44;
+    const double c = 0.375 * cd * rhoC * alphaD / db;
+    return c > 0.0 ? c : cl.interfacialDrag;
+}
+
 void TwoFluidPipe::slipStep(double dt)
 {
     if (cfg_.closure.model == 3)
@@ -1491,7 +1527,7 @@ void TwoFluidPipe::slipStep(double dt)
             const double r = (mixtureRhoCell(i) - rhoG)
                            * (kGravity * sinT_[i] + aM)
                            - rhoG * conv;
-            const double rate = cfg_.closure.interfacialDrag
+            const double rate = interfacialDragC(i, std::abs(old[i]), ag)
                               * std::abs(old[i]) / (ag * a * rhoG);
             slip_[i] = (old[i] / dt + r / (a * rhoG))
                      / (1.0 / dt + rate);
@@ -1532,7 +1568,7 @@ void TwoFluidPipe::slipStep(double dt)
         const double drive = invRhoDiff
                            * (mixtureRhoCell(i) * aM + loss / dxs_[i]);
         const double d = 1.0 / (f.rhoL * a) + 1.0 / (rhoG * ag);
-        const double rate = cfg_.closure.interfacialDrag
+        const double rate = interfacialDragC(i, std::abs(old[i]), ag)
                           * std::abs(old[i]) * d / ks;
         slip_[i] = (old[i] / dt + drive / ks) / (1.0 / dt + rate);
         sDotOld_[i] = (slip_[i] - old[i]) / dt;
@@ -1608,7 +1644,6 @@ void TwoFluidPipe::waterSlipStep(double dt)
 void TwoFluidPipe::sixEquationMomentumSolve(double dt)
 {
     const TwoFluidFluid& f = cfg_.fluid;
-    const double C = cfg_.closure.interfacialDrag;
     const std::vector<double> p = cellPressure();
     std::vector<double> oldG = uG_, oldL = uL_;
     for (int i = 0; i < n_; ++i)
@@ -1656,7 +1691,8 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
         {
             const double mG = ag * rhoG / dt;
             const double mL = a * rhoL / dt;
-            const double K = C * std::abs(oldG[i] - oldL[i]);
+            const double K = interfacialDragC(i, std::abs(oldG[i] - oldL[i]), ag)
+                           * std::abs(oldG[i] - oldL[i]);
             const double bG = mG * oldG[i] - ag * (dpdx + rhoG * grav + rG);
             const double bL = mL * oldL[i] - a * (dpdx + rhoL * grav + rL);
             const double det = mG * mL + K * (mG + mL);
@@ -4483,6 +4519,33 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     c.closure.c0 = cd.getScalarOr("C0", 1.0);
     c.closure.driftVelocity = cd.getScalarOr("driftVelocity", 0.0);
     c.closure.interfacialDrag = cd.getScalarOr("interfacialDrag", 0.0);
+    // 5.429 (T31): optional Re/morphology-dependent interfacial drag law. Absent
+    // (every standing case) the constant `interfacialDrag` C is used bit for bit.
+    {
+        const std::string dl = cd.getWordOr("dragLaw", "none");
+        if (dl == "none") c.closure.dragLawModel = 0;
+        else if (dl == "schillerNaumann" || dl == "sn") c.closure.dragLawModel = 1;
+        else
+            cfFatal("twoFluid: closure dragLaw '" + dl + "' is not one of none /"
+                    " schillerNaumann -- a drag correlation that is not implemented"
+                      " must not be accepted, or the case reports a drag it did not"
+                        " solve");
+        c.closure.dropletDiameter = cd.getScalarOr("dropletDiameter", 0.0);
+        c.closure.dragRefDensity = cd.getScalarOr("dragRefDensity", 0.0);
+        c.closure.dragRefViscosity = cd.getScalarOr("dragRefViscosity", 0.0);
+        c.closure.dragDispersePhase =
+            (cd.getWordOr("dragDispersePhase", "gas") == "liquid") ? 1 : 0;
+        if (c.closure.dragLawModel != 0)
+        {
+            if (!(c.closure.dropletDiameter > 0.0))
+                cfFatal("twoFluid: closure dragLaw needs a positive dropletDiameter:"
+                        " the form-drag length sets both Re and the area"
+                          " concentration; without it there is no physical drag");
+            if (c.closure.dragRefDensity < 0.0 || c.closure.dragRefViscosity < 0.0)
+                cfFatal("twoFluid: closure dragRefDensity / dragRefViscosity must be"
+                        " non-negative (0 selects the continuous-phase property)");
+        }
+    }
     // shut-in-safe algebraic variant (opt-in): gravity-projected drift +
     // conservative receive-capacity thermal assembly. Default false keeps
     // the historical scheme bit-for-bit (all standing checkers).

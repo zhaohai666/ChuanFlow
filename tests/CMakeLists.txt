@@ -3464,6 +3464,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEquation/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSixEquation_tmp)
 
+# 5.429 (T31): Re/morphology-dependent interfacial drag (Schiller-Naumann) on the
+# dynamic slip closure. Proves the constant-C default is bit-exact, the law reaches
+# the momentum equation, is monotone in droplet diameter (area concentration), brackets
+# the constant across Re regimes, responds to continuous-phase viscosity, and refuses
+# an unknown law / a missing diameter.
+add_test(
+    NAME verify.dragLaw
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_drag_law.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDragLaw/case.dict)
+set_tests_properties(verify.dragLaw PROPERTIES TIMEOUT 600)
+
 # README M5: Tauri GUI (command-layer Rust unit tests, offline build, and the
 # DOM-free frontend pure-function tests). Only registered when cargo / node
 # exist, so a bare environment keeps every CTest green.

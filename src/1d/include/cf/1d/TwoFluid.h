@@ -277,6 +277,25 @@ struct TwoFluidClosure
     double interfacialDrag = 0;// dynamic/full: kg/m4, drag law
                                // sigma = C s |s| per unit volume;
                                // required > 0 for models 2 and 3
+    // 5.429 (T31): Re/morphology-dependent interfacial drag (opt-in). Off
+    // (`dragLawModel = 0`, every standing case) the gas/liquid slip and the
+    // six-equation momentum rows use the constant `interfacialDrag` C bit for
+    // bit -- an isotropic secant that has to be hand-calibrated per system. With
+    // a law declared, C is replaced per cell by a physical interfacial drag
+    // coefficient built from a dispersed-inclusion correlation,
+    //     C_i = (3/8) C_D(Re_i) rhoC alphaD_i / dropletDiameter   [kg/m4]
+    //     Re_i = rhoC |uG-uL| dropletDiameter / muC
+    // so the exchange rises with slip Reynolds number and with the interfacial
+    // area concentration (droplet size + disperse fraction), and is calibrated
+    // by geometry + phase properties instead of one number. `dragLawModel`:
+    //   0 none (constant C), 1 Schiller-Naumann (24/Re(1+0.15Re^0.687), turbulent
+    //   plateau 0.44). `dragDispersePhase` selects which phase is the disperse
+    //   (0 gas / 1 liquid) whose volume fraction drives the area concentration.
+    int dragLawModel = 0;
+    double dropletDiameter = 0;   // m, inclusion diameter (form-drag length)
+    double dragRefDensity = 0;    // kg/m3; 0 -> continuous-phase rho (L if gas disperse)
+    double dragRefViscosity = 0;  // Pa.s; 0 -> continuous-phase mu
+    int dragDispersePhase = 0;    // 0 gas (bubbly), 1 liquid (droplet/mist)
     // 5.410 (T3): separated-layer (stratified) closure for near-horizontal
     // sections. Opt-in; off leaves every standing case bit-for-bit. With it on,
     // the circular-segment geometry (area / wetted perimeter / interface chord
@@ -2407,6 +2426,12 @@ private:
     std::vector<double> cellWaterLayerHoldup() const;   // alpha * water
     double mixtureRhoCell(int i) const; // with the per-section gas density
     double cellGasDensity(int i) const; // guarded: constant rhoG when sealed
+    // 5.429 (T31): the per-cell interfacial drag coefficient C (kg/m4) so the
+    // momentum exchange is K = C_i |uG-uL| as before. With no drag law it is the
+    // constant `interfacialDrag` (bit-exact); with one it is the Schiller-Naumann
+    // dispersed-inclusion drag built from the slip Reynolds number and the
+    // interfacial area concentration (disperse fraction / droplet size).
+    double interfacialDragC(int i, double absSlip, double alphaGas) const;
     double ghostGasDensity(const TwoFluidBoundary& b) const;
 
     TwoFluidCase cfg_;

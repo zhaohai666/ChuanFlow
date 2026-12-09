@@ -1,0 +1,61 @@
+// 5.429 (T31): Re/morphology-dependent interfacial drag on the dynamic slip
+// closure. Same terminal-slip pipe as twoFluidDynamicSlipHoldup (vM = vsl + vsg
+// = 1 m/s, s*(alpha) = sqrt(drive / (C D))), but the drag coefficient C is no
+// longer the calibrated constant `interfacialDrag 500` -- a `dragLaw` replaces it
+// per cell with the Schiller-Naumann drag on a dispersion of `dropletDiameter`
+// inclusions,
+//     C_i = (3/8) C_D(Re) rhoC alphaD / d_b,  Re = rhoC |s| d_b / muC,
+//     C_D = 24/Re (1 + 0.15 Re^0.687)  (Re < 1000),  else 0.44.
+// Small bubbles (2 mm) have a huge interfacial area (alphaD/d_b), so the drag is
+// strong and the slip collapses toward no-slip (alpha -> lambdaL = vsl/vM = 0.4);
+// large inclusions (200 mm) have little area, so the drag weakens and the slip
+// rises ABOVE the constant-C value (into the Newtonian plateau). The checker
+// (check_drag_law.py) derives all arms from this file, proves the constant-C twin
+// is untouched, the morphology direction (monotone in d_b) and Re-regime, and the
+// two refusals.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+}
+
+pipe
+{
+    length 10;
+    diameter 0.02;
+    roughness 0;
+    angleDeg 0;
+    sections 40;
+}
+
+closure
+{
+    model dynamic;
+    interfacialDrag 500;
+    dragLaw schillerNaumann;
+    dropletDiameter 0.02;
+    dragRefDensity 1000;
+    dragRefViscosity 0.01;
+    dragDispersePhase gas;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0;
+}
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.4; vsg 0.6; }
+    outlet { type fixedPressure; p 0; }
+}
+
+time
+{
+    dt 0.05;
+    endTime 80;
+    reportEvery 400;
+}

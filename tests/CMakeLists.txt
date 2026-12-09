@@ -181,6 +181,17 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict
         advection 5e-2)
 
+# 5.427 (T30): second-order limited (TVD) convection family on the implicit Gauss div,
+# as a bounded deferred correction. Proves the two-point default is bit-identical, the
+# limiter family reaches ~2nd order with no overshoot, and an unknown scheme is refused.
+add_test(
+    NAME verify.limitedScheme
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_limitedScheme.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict)
+set_tests_properties(verify.limitedScheme PROPERTIES TIMEOUT 300)
+
 add_test(
     NAME verify.pureDiffusion
     COMMAND ${Python3_EXECUTABLE}

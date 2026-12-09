@@ -79,40 +79,62 @@ int main(int argc, char** argv)
         const Schemes schemes = loadSchemes(caseDict);
         const scalar D = caseDict.getScalar("diffusivity");
 
-        fvMatrix eqn(mesh, viewOf(T), "TEqn");
-        eqn.schemes() = schemes;
-        if (schemes.ddt == "Euler")
-        {
-            const scalar dt = caseDict.getScalar("deltaT");
-            fvm::ddt(eqn, T.internalField(), dt);
-        }
-        fvm::div(eqn, phi.values(), schemes.div);
-        fvm::laplacian(eqn, D, schemes.laplacian, -1);
-
-        // 5.415 (T11): the axisymmetric diffusion correction. The slab geometry
-        // of a thin sector gives the Cartesian Laplacian; the cylindrical one
-        // is that plus (1/r) dphi/dr (Ferziger & Peric, ch. 4). The term is
-        // assembled into the matrix, implicit in the unknown: an explicit
-        // source here is a first derivative over r competing with the matrix's
-        // second derivative, and its fixed-point iteration amplifies the
-        // coarsest mode on a thin annulus (measured: 600 corrector passes
-        // diverge by 1e22 on the wedgePrismDiffusion mesh).
         const WedgeSource wedge = WedgeSource::fromDict(caseDict);
         if (wedge.active())
-        {
-            wedge.addScalarDiffusion(eqn, viewOf(T), D);
             log::info("scalarTransport: axisymmetric wedge source on, origin (",
                       wedge.origin().x, " ", wedge.origin().y, " ", wedge.origin().z,
                       ") axis (", wedge.axis().x, " ", wedge.axis().y, " ", wedge.axis().z, ")");
-        }
 
         fvMatrix::Controls ctl;
         ctl.tol = caseDict.getScalarOr("solverTol", 1e-8);
         ctl.maxIter = static_cast<int>(caseDict.getScalarOr("solverMaxIter", 5000));
         ctl.nonOrth = 2;
-        const SolverReport rep = eqn.solve(ctl);
 
-        T.internalField() = eqn.solution()[0];
+        // 5.427 (T30): a limited convection scheme is a DEFERRED correction -- the
+        // anti-diffusive face value is explicit and must be re-evaluated against the
+        // solution it is refining. A single linear assembly would build it from the
+        // flat initial guess (zero correction = plain upwind), so a limited scheme
+        // iterates the assembly until the field stops moving. The two-point schemes
+        // (upwind/linear/blend) take exactly one assembly, so their result is bit
+        // for bit the pre-5.427 single solve.
+        const bool limitedDiv = schemes.div == "minmod" || schemes.div == "vanLeer"
+                             || schemes.div == "MC" || schemes.div == "superbee";
+        const int outerMax = limitedDiv
+            ? static_cast<int>(caseDict.getScalarOr("correctionIters", 50.0)) : 1;
+
+        SolverReport rep;
+        for (int outer = 0; outer < outerMax; ++outer)
+        {
+            fvMatrix eqn(mesh, viewOf(T), "TEqn");
+            eqn.schemes() = schemes;
+            if (schemes.ddt == "Euler")
+            {
+                const scalar dt = caseDict.getScalar("deltaT");
+                fvm::ddt(eqn, T.internalField(), dt);
+            }
+            fvm::div(eqn, phi.values(), schemes.div);
+            fvm::laplacian(eqn, D, schemes.laplacian, -1);
+            if (wedge.active())
+                wedge.addScalarDiffusion(eqn, viewOf(T), D);
+
+            const Field<scalar> tOld = T.internalField();
+            rep = eqn.solve(ctl);
+            T.internalField() = eqn.solution()[0];
+            if (!limitedDiv) break;
+
+            scalar dmax = 0;
+            for (std::size_t c = 0; c < T.internalField().size(); ++c)
+                dmax = std::max(dmax, std::abs(T.internalField()[c] - tOld[c]));
+            if (dmax <= caseDict.getScalarOr("correctionTol", 1e-10))
+            {
+                log::info("limited correction: settled after ", outer + 1,
+                          " assembly passes, dT ", dmax);
+                break;
+            }
+            if (outer + 1 == outerMax)
+                log::info("limited correction: NOT settled in ", outerMax,
+                          " passes, dT ", dmax);
+        }
 
         log::info("T solved: ", rep.iterations, " iters, residual ", rep.finalResidual,
                   (rep.converged ? " (converged)" : " (NOT converged)"));

@@ -2,20 +2,113 @@
 
 #include "cf/common/Error.h"
 #include "cf/fvm/FvMatrix.h"
+#include "cf/fvm/Reconstruction.h"
 
 namespace cf
 {
 namespace fvm
 {
 
+namespace
+{
+/// 5.427 (T30): is `scheme` one of the second-order limited convection words? The
+/// linear two-point family (upwind / linear / blend) is NOT limited; these are.
+bool isLimitedScheme(const std::string& s)
+{
+    return s == "minmod" || s == "vanLeer" || s == "MC" || s == "superbee";
+}
+} // namespace
+
 void div(fvMatrix& eqn, const Field<scalar>& phi, const std::string& scheme, int sign)
 {
     const polyMesh& mesh = eqn.mesh();
     const FieldView& T = eqn.unknown();
+
+    // 5.427 (T30): a limited high-resolution convection scheme, assembled as a
+    // BOUNDED deferred correction. The implicit matrix keeps the first-order
+    // upwind fluxes exactly (an M-matrix, monotone, no new diagonals), and the
+    // anti-diffusive part -- the MUSCL face-value excess over upwind -- is added
+    // to the right-hand side from the CURRENT iterate. Where the field is smooth
+    // the limiter returns phi(r)=1 and the face value becomes the linear midpoint
+    // T_U + (T_D-T_U)/2 -> second order; at an extremum or discontinuity the
+    // limiter drives phi to 0 and the scheme reverts to upwind -> bounded (no new
+    // over/undershoot). Every existing scheme word (upwind/linear/blend) skips
+    // this branch entirely and is assembled bit for bit as before.
+    if (isLimitedScheme(scheme))
+    {
+        const reconstruction::Limiter limiter = reconstruction::parseLimiter(scheme);
+        const std::string gradScheme = eqn.schemes().grad;
+        const auto& cc = mesh.cellCentres();
+        const auto& sf = mesh.faceSf();
+        const auto& own = mesh.owner();
+        const auto& nb = mesh.neighbour();
+        const label nInt = mesh.nInternalFaces();
+        eqn.markNonSymmetric();
+
+        for (int comp = 0; comp < T.nComp; ++comp)
+        {
+            // cell values + a Gauss gradient of the current iterate for this comp
+            Field<scalar> data(static_cast<std::size_t>(mesh.nCells()));
+            for (label c = 0; c < mesh.nCells(); ++c)
+                data[static_cast<std::size_t>(c)] = T.cell(c, comp);
+            const auto faceVal = makeFaceValueFn(mesh, T, comp);
+            const Field<Vector> grad =
+                fvc::grad(mesh, data, faceVal, gradScheme);
+
+            // implicit bounded base = first-order upwind (identical weights to the
+            // alpha=0 branch of the linear scheme below)
+            for (label f = 0; f < nInt; ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const label o = own[u], n = nb[u];
+                const scalar p = phi[u];
+                const scalar wPo = p >= 0 ? 1.0 : 0.0;
+                const scalar wNo = 1.0 - wPo;
+                const scalar fp = sign * p * wPo;
+                const scalar fn = sign * p * wNo;
+                eqn.addDiag(o, comp, fp);
+                eqn.addOffDiag(o, n, comp, fn);
+                eqn.addDiag(n, comp, -fn);
+                eqn.addOffDiag(n, o, comp, -fp);
+
+                // explicit anti-diffusive correction (deferred, from this iterate)
+                const label U = p >= 0 ? o : n;
+                const label D = p >= 0 ? n : o;
+                const scalar jump = data[static_cast<std::size_t>(D)]
+                                  - data[static_cast<std::size_t>(U)];
+                if (jump == 0.0) continue;
+                const Vector dUD = cc[static_cast<std::size_t>(D)]
+                                 - cc[static_cast<std::size_t>(U)];
+                const scalar gU = dot(grad[static_cast<std::size_t>(U)], dUD);
+                const scalar r = gU / jump;
+                const scalar theta = reconstruction::limiterPhi(r, limiter);
+                const scalar corr = p * 0.5 * theta * jump;
+                // the extra face flux moves from U to D, same direction as p; add to
+                // RHS consistently with the implicit owner(+)/neighbour(-) divergence
+                eqn.addRhs(o, comp, -sign * corr);
+                eqn.addRhs(n, comp,  sign * corr);
+            }
+            // boundary faces: first-order upwind of the BC value (no reconstruction
+            // beyond the domain); identical to the linear scheme's boundary term.
+            for (label f = nInt; f < mesh.nFaces(); ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const label o = own[u];
+                const scalar p = phi[u];
+                scalar cB = 0, kB = 0;
+                T.lin(f, comp, cB, kB);
+                eqn.addDiag(o, comp, sign * p * cB);
+                eqn.addRhs(o, comp, -sign * p * kB);
+            }
+        }
+        return;
+    }
+
     Field<scalar> ow = makeInternalOwnerWeights(mesh);
     eqn.markNonSymmetric();
 
     const scalar alpha = scheme == "blend" ? eqn.schemes().blendCoeff : (scheme == "linear" ? 1.0 : 0.0);
+
 
     for (label f = 0; f < mesh.nFaces(); ++f)
     {

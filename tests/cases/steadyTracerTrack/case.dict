@@ -1,0 +1,59 @@
+// 5.424 (T27): steady stream-property (tracer) transport. Two labelled wells merge
+// at a manifold and leave as one stream -- the steady analogue of the transient
+// flow-weighted node mixing, now implemented on the steady solver's CONVERGED flow
+// field as a post-solve readout.
+//
+//   W1 (T1=1, T2=0) --P1--> M --P3--> Outlet(fixed)
+//   W2 (T1=0, T2=1) --P2--> M
+//
+// P1 and P2 carry a labelled slug injected at their from-end (wellhead); P3 has no
+// injection, so it carries whatever the manifold mixes from the two arrivals. At M
+// the concentration is inflow-rate-weighted:
+//     c_M(T1) = |Q_P1|*1 + |Q_P2|*0 / (|Q_P1|+|Q_P2|)
+//     c_M(T2) = |Q_P1|*0 + |Q_P2|*1 / (|Q_P1|+|Q_P2|)
+// and P3 reports that same mixed value (a well-mixed stream does not change down a
+// pipe with no injection). The checker re-derives both from the REPORTED pipe flow
+// rates -- it does not trust the transport pass to book its own arithmetic.
+//
+// Outlet is a fixed-pressure node: fluid leaves there, so its concentration is a
+// boundary (reported as `bnd`), never a solved mix.
+fluid
+{
+    rho 850;
+    mu  0.1;
+}
+
+nodes
+{
+    W1 {};
+    W2 {};
+    M {};
+    Outlet { pressure 1.0e6; }
+}
+
+pipes
+{
+    P1 { from W1; to M;    length 1000; diameter 0.05; roughness 0; elevation 5;
+         tracerInjection { T1 1.0; T2 0.0; } }
+    P2 { from W2; to M;    length 1500; diameter 0.05; roughness 0; elevation 10;
+         tracerInjection { T1 0.0; T2 1.0; } }
+    P3 { from M;  to Outlet; length 800; diameter 0.05; roughness 0; elevation 0; }
+}
+
+sources
+{
+    well1 { node W1; rate 0.002; }
+    well2 { node W2; rate 0.001; }
+}
+
+tracers
+{
+    count 2;
+    names ( T1 T2 );
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-12;
+}

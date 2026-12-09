@@ -580,6 +580,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetwork/case.dict)
 
+# 5.424 (T27): steady stream-property (tracer) transport -- the flow-following,
+# junction flow-weighted mixing pass on the converged steady solution (post-Newton,
+# so a no-tracers case is byte-identical). The checker re-derives the manifold mix
+# from the reported pipe rates, proves no in-pipe drift, injection override, the
+# boundary node, tracer conservation, and the gated zero-declaration path.
+add_test(
+    NAME verify.steadyTracer
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_tracer.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyTracerTrack/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetwork/case.dict)
+
 # inline equipment on laminar single-phase pipes: the pipe law reduces to an
 # explicit quadratic (valve loss K, quadratic pump curve), so the checker
 # never iterates; the network mode is also a pump-head sign test

@@ -1615,6 +1615,40 @@ struct SteadyNetworkResult
     std::vector<double> pipeOutletTemperature;
 };
 
+/// 5.424 (T27): the steady stream-property (tracer) transport pass.
+///
+/// `tracers{}` + per-pipe `tracerInjection{}` have long been DECLARED on the steady
+/// network and even panel-wired (5.403), but the steady solver "reads none of it"
+/// (Network.h) -- only the transient march advected tracers. This closes the gap:
+/// given the CONVERGED flow field, propagate every labelled stream downstream and
+/// mix it flow-weighted at each junction, the exact steady analogue of the transient
+/// node-mixing rule (transient.cpp), with a Picard sweep over the upwind map so a
+/// network with a recirculation loop still settles to one single-valued field.
+///
+/// A pipe carries one concentration along its length (well-mixed, no reaction, no
+/// accumulation in steady state): its own `tracerInjection` value when it declares
+/// one -- that is the labelled slug entering at its from-end -- otherwise the
+/// concentration of the node it draws from (upwind in the solved flow direction).
+/// A free node's concentration is the inflow-rate-weighted mean of every stream
+/// arriving at it; a fixed-pressure node is an outflow boundary and reads NaN. A
+/// source node with no arriving pipe is the baseline fluid and reads 0 (nothing has
+/// been labelled there). It is a POST-SOLVE readout: it reads pressures and flows
+/// and writes none, so a case that declares no tracers runs the identical Newton.
+struct SteadyTracerField
+{
+    std::vector<std::vector<double>> nodeTracer; // [node][slot], NaN at a boundary node
+    std::vector<std::vector<double>> pipeTracer; // [pipe][slot], the carried stream
+    int sweeps = 0;
+    double move = 0;      // worst relative node move in the last sweep
+    bool converged = false;
+};
+
+/// Propagate the labelled streams over a converged steady solution. Empty field /
+/// converged=true with sweeps=0 when the case declares no tracers (the every-case
+/// path -- nothing to track). `res.pipeFlows` supplies the signed rate per pipe.
+SteadyTracerField steadyTracerTransport(const OneDNetwork& net,
+                                        const SteadyNetworkResult& res);
+
 /// The steady flow-assurance fixed point: the hydraulic result of the last
 /// outer iteration, the per-pipe wax/sand readouts priced on it, and the
 /// bookkeeping of the iteration itself. `iterations` counts the network

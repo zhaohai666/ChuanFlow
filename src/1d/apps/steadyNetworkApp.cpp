@@ -1812,6 +1812,37 @@ int main(int argc, char** argv)
                   " residual=", num(res.relativeResidual),
                   res.converged ? " (converged)" : " (NOT converged)");
 
+        // 5.424 (T27): steady stream-property (tracer) transport. A post-solve,
+        // flow-following readout: it reads the solved rates and writes nothing, so
+        // a case that declares no tracers stays byte-identical to every existing run.
+        if (net.tracerCount > 0)
+        {
+            const SteadyTracerField tf = steadyTracerTransport(net, res);
+            for (const std::string& nm : net.tracerNames)
+            {
+                const int slot = static_cast<int>(
+                    std::find(net.tracerNames.begin(), net.tracerNames.end(), nm)
+                    - net.tracerNames.begin());
+                std::ostringstream ln;
+                ln << std::setprecision(17);
+                for (std::size_t i = 0; i < net.nodeNames.size(); ++i)
+                    if (std::isnan(tf.nodeTracer[i][static_cast<std::size_t>(slot)]))
+                        ln << " " << net.nodeNames[i] << " bnd";
+                    else
+                        ln << " " << net.nodeNames[i] << " "
+                           << tf.nodeTracer[i][static_cast<std::size_t>(slot)];
+                log::info("nodeTracer ", nm, ":", ln.str());
+                std::ostringstream pl;
+                pl << std::setprecision(17);
+                for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                    pl << " " << net.pipes[k].name << " "
+                       << tf.pipeTracer[k][static_cast<std::size_t>(slot)];
+                log::info("pipeTracer ", nm, ":", pl.str());
+            }
+            log::info("tracer transport: slots ", net.tracerCount, " sweeps ", tf.sweeps,
+                      " move ", num(tf.move), tf.converged ? " (converged)" : " (NOT converged)");
+        }
+
         // 5.160 (P21): the opt-in optimization reports. They append their own
         // lines after the base readout and never touch it, so an undeclared
         // case stays byte-identical.

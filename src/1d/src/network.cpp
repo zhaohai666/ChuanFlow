@@ -7546,4 +7546,116 @@ SteadyControls loadSteadyControls(const Dictionary& caseDict)
     return ctl;
 }
 
+SteadyTracerField steadyTracerTransport(const OneDNetwork& net,
+                                        const SteadyNetworkResult& res)
+{
+    SteadyTracerField out;
+    const int nT = net.tracerCount;
+    if (nT <= 0) { out.converged = true; return out; }   // every existing case
+    const std::size_t nN = net.nodeNames.size();
+    const std::size_t nP = net.pipes.size();
+    if (res.pipeFlows.size() != nP)
+        cfFatal("steadyTracerTransport: the flow result has no rate for every pipe");
+
+    // A fixed-pressure node is an outflow boundary: the fluid leaves and its
+    // concentration is undefined (NaN). Everything else carries a live mix.
+    std::vector<char> isBoundary(nN, 0);
+    for (std::size_t i = 0; i < nN; ++i)
+        if (!(std::isnan(net.nodePressureFixed[i]))) isBoundary[i] = 1;
+
+    // Pipe stream concentration, per slot, updated against the current node field.
+    // A pipe with a tracerInjection carries that label at its from-end regardless of
+    // the solved direction (the injection is applied there); otherwise it draws the
+    // upstream-in-flow node's concentration.
+    std::vector<std::vector<double>> pipeC(nP, std::vector<double>(nT, 0.0));
+    std::vector<std::vector<double>> nodeC(nN, std::vector<double>(nT, 0.0));
+
+    const auto upstreamOf = [&](std::size_t k) -> label {
+        // q>0 -> fluid runs from->to (upstream = from); q<0 -> to->from.
+        const double q = res.pipeFlows[k].flowRate;
+        return q >= 0.0 ? net.pipes[k].from : net.pipes[k].to;
+    };
+
+    // Seed every live node with its arriving streams; iterate the upwind map until
+    // the node field stops moving (a loop needs more than one pass to settle).
+    int sweeps = 0;
+    const int maxSweeps = 200;
+    double move = 0;
+    bool converged = true;
+    for (; sweeps < maxSweeps; ++sweeps)
+    {
+        // 1. refresh each pipe's carried concentration from the node field.
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            const std::vector<double>& inj = net.pipes[k].tracerConc;
+            if (!inj.empty())
+                for (int t = 0; t < nT; ++t)
+                    pipeC[k][static_cast<std::size_t>(t)] =
+                        t < static_cast<int>(inj.size()) ? inj[static_cast<std::size_t>(t)] : 0.0;
+            else
+            {
+                const label up = upstreamOf(k);
+                for (int t = 0; t < nT; ++t)
+                    pipeC[k][static_cast<std::size_t>(t)] =
+                        (up >= 0 && !isBoundary[static_cast<std::size_t>(up)])
+                            ? nodeC[static_cast<std::size_t>(up)][static_cast<std::size_t>(t)]
+                            : 0.0;
+            }
+        }
+        // 2. remix every free node by inflow rate (transient.cpp's rule, steady).
+        double worstMove = 0;
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            if (isBoundary[i]) continue;
+            std::vector<double> num(nT, 0.0);
+            double den = 0;
+            for (std::size_t k = 0; k < nP; ++k)
+            {
+                const double q = res.pipeFlows[k].flowRate;
+                const label sink = q >= 0.0 ? net.pipes[k].to : net.pipes[k].from;
+                if (static_cast<std::size_t>(sink) != i) continue;
+                for (int t = 0; t < nT; ++t) num[static_cast<std::size_t>(t)] += std::abs(q) * pipeC[k][static_cast<std::size_t>(t)];
+                den += std::abs(q);
+            }
+            // A source node with no arriving pipe (fresh fluid origin) stays 0.
+            if (den <= 0) continue;
+            for (int t = 0; t < nT; ++t)
+            {
+                const double v = num[static_cast<std::size_t>(t)] / den;
+                worstMove = std::max(worstMove, std::abs(v - nodeC[i][static_cast<std::size_t>(t)]));
+                nodeC[i][static_cast<std::size_t>(t)] = v;
+            }
+        }
+        move = worstMove;
+        if (move <= 1e-14) { converged = true; ++sweeps; break; }
+        converged = false;
+    }
+
+    out.sweeps = sweeps;
+    out.move = move;
+    out.converged = converged;
+    // Final pass so the reported pipe field is consistent with the final nodes.
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        const std::vector<double>& inj = net.pipes[k].tracerConc;
+        std::vector<double> c(nT, 0.0);
+        if (!inj.empty())
+            for (int t = 0; t < nT; ++t)
+                c[static_cast<std::size_t>(t)] = t < static_cast<int>(inj.size()) ? inj[static_cast<std::size_t>(t)] : 0.0;
+        else
+        {
+            const label up = upstreamOf(k);
+            for (int t = 0; t < nT; ++t)
+                c[static_cast<std::size_t>(t)] = (up >= 0 && !isBoundary[static_cast<std::size_t>(up)])
+                    ? nodeC[static_cast<std::size_t>(up)][static_cast<std::size_t>(t)] : 0.0;
+        }
+        pipeC[k] = c;
+    }
+    out.nodeTracer.assign(nN, std::vector<double>(nT, std::numeric_limits<double>::quiet_NaN()));
+    for (std::size_t i = 0; i < nN; ++i)
+        if (!isBoundary[i]) out.nodeTracer[i] = nodeC[i];
+    out.pipeTracer = pipeC;
+    return out;
+}
+
 } // namespace cf

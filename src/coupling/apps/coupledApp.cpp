@@ -76,6 +76,12 @@ struct BlockSpec
     PhaseConfig phases;
     CompressibleConfig compressible;
     std::string vtk;
+    bool liveProps = false;  // 5.419 (T22): a `properties{}` provider was declared
+    // 5.419 (T22): the detail dict this block was read from, so the seed loop can
+    // rebuild a fresh provider from the right place whether the case used a
+    // multi `details{}` block or a legacy single `detail{}` one. Valid for as
+    // long as `caseDict` (the spec never outlives main).
+    const Dictionary* srcDict = nullptr;
 };
 
 BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
@@ -96,10 +102,17 @@ BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
         if (!(probeMin < probeMax))
             cfFatal("coupled1d3d: detail probe min must be below max");
     }
+    SimpleControls simple = loadSimple(dd);
+    const bool liveProps = dd.has("properties");
+    if (liveProps)
+    {
+        simple.propsOnline = blockPropertiesOnline(dd);
+        simple.propsTol = dd.getDict("properties").getScalarOr("onlineTol", simple.propsTol);
+    }
     return BlockSpec{
         MeshLoader::fromCase(dd, argv0),
         loadSchemes(dd),
-        loadSimple(dd),
+        std::move(simple),
         probeMin,
         probeMax,
         turb,
@@ -107,6 +120,8 @@ BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
         phases,
         compressible,
         dd.getWordOr("vtk", ""),
+        liveProps,
+        &dd,
     };
 }
 
@@ -296,12 +311,16 @@ int main(int argc, char** argv)
             std::vector<ICoupledElement*> partners;
             for (std::size_t i = 0; i < specs.size(); ++i)
             {
+                std::unique_ptr<IProperties> props = specs[i].liveProps
+                    ? loadBlockProperties(*specs[i].srcDict, specs[i].mesh.nCells())
+                    : nullptr;
                 owners.push_back(std::make_unique<DetailBlock>(
                     specs[i].mesh, fluid.mu / fluid.rho, fluid.rho,
                     specs[i].schemes, specs[i].simple,
                     specs[i].probeMin, specs[i].probeMax, specs[i].turb,
                     "flat", specs[i].rheology, gnCtl,
-                    specs[i].phases, specs[i].compressible));
+                    specs[i].phases, specs[i].compressible,
+                    ThermalCouplingConfig{}, std::move(props)));
                 partners.push_back(owners.back().get());
             }
 
@@ -397,6 +416,17 @@ int main(int argc, char** argv)
                               " rhoMean ", num(ph->rhoMean()),
                               " muMean ", num(ph->muMean()),
                               " bodyDrop ", num(ph->bodyDropPa()));
+                // 5.419 (T22): a block whose own SIMPLE solve was served by the
+                // unified-PVT provider reports the flash it solved on, so the
+                // checker grades the block's Pascal drop against the density
+                // `chflow-pvt` prints for the same state. Absent provider -> no line.
+                if (!m.propsModel.empty())
+                    log::info("block pvt ", armLabel,
+                              multiEdge ? std::string(" edge ") + tag : "",
+                              ": model ", m.propsModel, " rhoPa ", num(m.rhoPa),
+                              " nuLo ", num(m.nuLo), " nuHi ", num(m.nuHi),
+                              " moved ", m.propsMoved, " updates ", m.propsUpdates,
+                              " dpPa ", num(m.dpPa));
                 // 5.79: the compressible partner reports its own state. Five
                 // stations are enough for a checker to rebuild p^2(x) from the
                 // dict alone without trusting the solver's own integral.

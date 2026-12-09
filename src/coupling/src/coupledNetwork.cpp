@@ -468,10 +468,12 @@ DetailBlock::DetailBlock(polyMesh mesh, scalar nu, scalar rho,
                          const GeneralizedNewtonianControls& gnCtl,
                          const PhaseConfig& phases,
                          const CompressibleConfig& compressible,
-                         const ThermalCouplingConfig& thermal)
+                         const ThermalCouplingConfig& thermal,
+                         std::unique_ptr<IProperties> props)
     : mesh_(std::move(mesh)),
       nu_(nu),
       rho_(rho),
+      rhoEff_(rho),
       schemes_(schemes),
       ctl_(ctl),
       probeMin_(probeMin),
@@ -490,6 +492,47 @@ DetailBlock::DetailBlock(polyMesh mesh, scalar nu, scalar rho,
     if (!(nu_ > 0) || !(rho_ > 0))
         cfFatal("detailBlock: nu and rho must be positive");
     turb_.validate();
+
+    // 5.419 (T22): a unified-PVT provider owns the block's SIMPLE momentum
+    // diffusion and prices the kinematic-pressure-to-Pascal scale at the flashed
+    // density. It is the block's ONLY viscosity law, so every other owner of that
+    // law -- a RANS model, a shear-thinning fluid, a mixed-phase viscosity, or a
+    // compressible march that computes its own state -- is refused rather than
+    // silently overridden (5.63's single-owner rule, the same rule the phase and
+    // thermal fields above obey). A null provider (every case that has ever run)
+    // leaves rhoEff_ == rho_ and ctl_.props == nullptr: the old solve, bit for bit.
+    if (props)
+    {
+        if (turb_.model != "laminar")
+            cfFatal("detailBlock: a `properties{}` block and a '" + turb_.model
+                    + "' turbulence model cannot both supply the per-face"
+                      " viscosity");
+        if (!rheology_.isNewtonian())
+            cfFatal("detailBlock: a `properties{}` block and a non-Newtonian fluid"
+                    " cannot both supply the per-face viscosity");
+        if (phases.enabled && phases.viscosityMix)
+            cfFatal("detailBlock: a `properties{}` block and `phases viscosityMix`"
+                    " cannot both own the per-face viscosity");
+        if (compressCfg_.enabled)
+            cfFatal("detailBlock: a `properties{}` block and a `compressible{}`"
+                    " march cannot both own the partner's density and viscosity");
+        rhoEff_ = static_cast<scalar>(mesh_.cellVolumes().size());
+        if (rhoEff_ > 0)
+        {
+            const auto& vol = mesh_.cellVolumes();
+            const auto& rc = props->rhoCell();
+            scalar num = 0, den = 0;
+            for (std::size_t u = 0; u < vol.size() && u < rc.size(); ++u)
+            {
+                num += rc[u] * vol[u];
+                den += vol[u];
+            }
+            if (den > 0 && num > 0) rhoEff_ = num / den;
+        }
+        ctl_.props = props.get();
+        props_ = std::move(props);
+    }
+
     // The solver owns ONE per-face viscosity hook. A RANS model supplies
     // nu + nut through it; a generalized-Newtonian fluid supplies the whole
     // effective viscosity through it. Asking both would silently discard one
@@ -736,7 +779,7 @@ void DetailBlock::buildSections()
     // volumes do not add up to a finite volume -- has no inertance to hand the
     // interface, so the block says so on its own geometry instead of letting a
     // NaN reach a momentum row.
-    inertance_ = rho_ * volume / (areaRef * areaRef);
+    inertance_ = rhoEff_ * volume / (areaRef * areaRef);
     if (!(areaRef > 0) || !(volume > 0) || !std::isfinite(inertance_))
         cfFatal("detailBlock: the detailed region measures"
                 " " + std::to_string(volume) + " m3 of fluid across a"
@@ -757,7 +800,7 @@ void DetailBlock::buildSections()
         for (const label c : sections_[k])
             probeVolume += mesh_.cellVolumes()[static_cast<std::size_t>(c)];
     }
-    inertanceProbe_ = rho_ * probeVolume / (areaRef * areaRef);
+    inertanceProbe_ = rhoEff_ * probeVolume / (areaRef * areaRef);
     if (!(probeVolume > 0) || !std::isfinite(inertanceProbe_))
         cfFatal("detailBlock: the probe range [" + std::to_string(probeMin_) + ", "
                 + std::to_string(probeMax_) + "] m covers no fluid of this region"
@@ -1168,6 +1211,27 @@ void DetailBlock::measure(const SimpleResult& res, scalar qMag)
     measure_.inletArea = inletArea_;
     measure_.plugSpeed = qMag / inletArea_;
 
+    // 5.419 (T22): record the unified-PVT provider the solve was fed, so a
+    // regression grades the block against the flash rather than against the typed
+    // constant. Empty for every case that declared none.
+    if (props_)
+    {
+        measure_.propsModel = props_->modelName();
+        measure_.rhoPa = rhoEff_;
+        const auto& nuC = props_->nuCell();
+        scalar lo = std::numeric_limits<scalar>::infinity();
+        scalar hi = 0;
+        for (const scalar v : nuC)
+        {
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+        measure_.nuLo = nuC.empty() ? nu_ : lo;
+        measure_.nuHi = nuC.empty() ? nu_ : hi;
+        measure_.propsMoved = res.propsMoved;
+        measure_.propsUpdates = res.propsUpdates;
+    }
+
     if (sections_.size() < 2)
         cfFatal("detailBlock: the detailed region has fewer than two"
                 " cross-sections to measure a drop between");
@@ -1185,7 +1249,7 @@ void DetailBlock::measure(const SimpleResult& res, scalar qMag)
             num += pIn[u] * volumes[u];
             den += volumes[u];
         }
-        pPa[k] = rho_ * (den > 0 ? num / den : 0.0);
+        pPa[k] = rhoEff_ * (den > 0 ? num / den : 0.0);
     }
     measure_.dpPa = pPa.front() - pPa.back();
 
@@ -1290,7 +1354,7 @@ void DetailBlock::measure(const SimpleResult& res, scalar qMag)
         measure_.betaImposed = std::abs(sumU) > 0
                                    ? (sumU2 * sumA) / (sumU * sumU) : 1.0;
         measure_.momentumFluxImposedPa =
-            rho_ * measure_.betaImposed * sumU * sumU / sumA;
+            rhoEff_ * measure_.betaImposed * sumU * sumU / sumA;
         measure_.inletShape = inletShape_;
     }
 
@@ -1381,7 +1445,7 @@ void DetailBlock::measure(const SimpleResult& res, scalar qMag)
         if (!(levelDt_ > 0))
             cfFatal("detailBlock: measured an acceleration against a level of "
                     + std::to_string(levelDt_) + " s");
-        measure_.dpInertialPa = rho_ * sumVdu / (levelDt_ * inletArea_);
+        measure_.dpInertialPa = rhoEff_ * sumVdu / (levelDt_ * inletArea_);
         measure_.dpFrictionPa = measure_.dpPa - measure_.dpInertialPa;
         const scalar accel = measure_.dqPrev / levelDt_;
         if (std::abs(accel) > 0)

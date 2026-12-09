@@ -71,6 +71,10 @@ struct BlockSpec
     TurbulenceConfig turb;
     PhaseConfig phases;   // 5.78: absent in every older case
     CompressibleConfig compressible;  // 5.79: absent in every older case
+    // 5.419 (T22): whether the detail dict declared a `properties{}` provider.
+    // The provider object itself is built fresh per starting set (it carries a
+    // live flash state), so only the decision and the online tolerance live here.
+    bool liveProps = false;
 };
 
 BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
@@ -89,10 +93,21 @@ BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
     // way a live flash can overwrite them before the block is built.
     PhaseConfig phases = readPhases(dd);
     applyLivePvt(phases, dd);
-    return BlockSpec{MeshLoader::fromCase(dd, argv0), loadSchemes(dd), loadSimple(dd),
+    polyMesh mesh = MeshLoader::fromCase(dd, argv0);
+    SimpleControls simple = loadSimple(dd);
+    // 5.419 (T22): a `properties{}` block on this detail feeds the block's own
+    // SIMPLE solve the same flash the 1D line uses; the online switch makes it a
+    // per-sweep re-flash. Absent provider -> no live solve, old constant path.
+    const bool liveProps = dd.has("properties");
+    if (liveProps)
+    {
+        simple.propsOnline = blockPropertiesOnline(dd);
+        simple.propsTol = dd.getDict("properties").getScalarOr("onlineTol", simple.propsTol);
+    }
+    return BlockSpec{std::move(mesh), loadSchemes(dd), std::move(simple),
                      probeMin, probeMax, dd.getWordOr("vtk", ""),
                      TurbulenceConfig::fromCase(dd), phases,
-                     readCompressible(dd)};
+                     readCompressible(dd), liveProps};
 }
 
 /// Write only the fields the solver actually built (T / alpha / nut) on top
@@ -254,11 +269,19 @@ int main(int argc, char** argv)
             std::vector<ICoupledElement*> partners;
             for (std::size_t i = 0; i < specs.size(); ++i)
             {
+                // 5.419 (T22): a fresh provider per starting set -- it carries a
+                // live flash that must not be inherited from a previous run, the
+                // same reason the blocks themselves are rebuilt every set.
+                std::unique_ptr<IProperties> props = specs[i].liveProps
+                    ? loadBlockProperties(allDetails.getDict(edgeNames[i]),
+                                          specs[i].mesh.nCells())
+                    : nullptr;
                 owners.push_back(std::make_unique<DetailBlock>(
                     specs[i].mesh, nu, rho, specs[i].schemes, specs[i].simple,
                     specs[i].probeMin, specs[i].probeMax, specs[i].turb,
                     startShapes[s][i], edgeRheology[i], gnCtl,
-                    specs[i].phases, specs[i].compressible));
+                    specs[i].phases, specs[i].compressible,
+                    ThermalCouplingConfig{}, std::move(props)));
                 partners.push_back(owners.back().get());
             }
 
@@ -372,8 +395,17 @@ int main(int argc, char** argv)
                           num(m.wallYPlusMax), " wallUTau ", num(m.wallUTau),
                           " inletShape ", m.inletShape, " fluxImposed ",
                           num(m.fluxImposed), " betaImposed ", num(m.betaImposed),
-                          " momentumFluxPa ", num(m.momentumFluxImposedPa),
-                          " betaIn ", num(m.betaIn), " betaOut ", num(m.betaOut));
+                           " momentumFluxPa ", num(m.momentumFluxImposedPa),
+                           " betaIn ", num(m.betaIn), " betaOut ", num(m.betaOut));
+                // 5.419 (T22): a block fed by a unified-PVT provider reports the
+                // flash it solved on, so the checker can grade the block's Pascal
+                // drop against the density `chflow-pvt` prints for the same state.
+                if (!m.propsModel.empty())
+                    log::info("block pvt ", startName, " edge ", edgeNames[i],
+                              ": model ", m.propsModel, " rhoPa ", num(m.rhoPa),
+                              " nuLo ", num(m.nuLo), " nuHi ", num(m.nuHi),
+                              " moved ", m.propsMoved, " updates ", m.propsUpdates,
+                              " dpPa ", num(m.dpPa));
                 if (const GeneralizedNewtonianViscosity* gn =
                         owners[i]->generalizedNewtonian())
                     log::info("block fluid ", startName, " edge ", edgeNames[i],

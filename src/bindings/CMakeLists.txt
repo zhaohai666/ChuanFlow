@@ -1,6 +1,7 @@
 pybind11_add_module(chflow_core
     src/module.cpp
     src/coupling_bind.cpp
+    ../coupling/apps/livePhases.cpp
     src/coupling_transient_bind.cpp
     src/scalar_transport_bind.cpp
     src/melting_bind.cpp
@@ -19,6 +20,11 @@ pybind11_add_module(chflow_core
 # cfcoupling pulls cf1d + cf3d transitively (PUBLIC link), which is what the
 # coupling and 3D binding families need.
 target_link_libraries(chflow_core PRIVATE cf1d cf_pvt cfcoupling)
+
+# 5.419 (T22): the coupled binding reaches the app-layer `LivePhases` provider
+# reader (applyLivePvt / loadBlockProperties), so the shared live-flash seam is
+# one implementation for the CLI apps and the Python entry alike.
+target_include_directories(chflow_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../coupling/apps)
 
 # NumPy headers for the Field <-> ndarray conversion layer. The interpreter
 # here is the same one CTest runs (PYTHON_EXECUTABLE forced by the parent).

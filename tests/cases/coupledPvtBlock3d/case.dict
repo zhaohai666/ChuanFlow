@@ -1,0 +1,102 @@
+# coupledPvtBlock3d (5.419 / T22): the coupled 3D BLOCK's own SIMPLE solve fed by
+# the unified PVT provider, not just the 1D line or the two-phase field.
+#
+#   Src -> A -> X (3D duct) -> B -> Snk
+#
+# A single coupled duct on a single path, so topology pins the rate through the
+# one block and the interface cannot hide behind a branch split. The point of the
+# increment is that "unified PVT" used to stop at the interface: the 1D network
+# flashed the fluid while the 3D block typed a `nu` by hand. With the provider on
+# the block, the same methane/propane state `chflow-pvt` reports as
+#
+#     rhoL 451.85233223  muL 9.30131100712e-05   (=> nu = mu/rho = 2.058e-07)
+#
+# is what the block's momentum diffusion and its kinematic-pressure-to-Pascal
+# scale are priced at -- digit for digit -- instead of the case author's `nu`/`rho`.
+#
+# The checker (check_pvt_block_properties.py) derives three arms from THIS file
+# into the system temp directory and runs the steady single/multi coupled app:
+#
+#   A (this file):  block declares `properties { model liveFlash; ... }`.
+#   B (strip):      the same block with `the properties block` removed -> the typed-fluid
+#                   solve (bit for bit the old path); A's drop must differ, which
+#                   is what shows the provider actually fed the momentum equation.
+#   C (constant):   `the properties block` replaced by `model constant` carrying exactly
+#                   the `nu`/`rho` A's flash reports -> must reproduce A's drop
+#                   bit for bit, i.e. the live block IS the constant-property
+#                   system whose numbers are chflow-pvt's, and nothing else.
+#
+# plus the refusals (live block + turbulence, + compressible, + phases viscosityMix,
+# + unknown model word, + empty block, + constant missing nu/rho).
+fluid { rho 800; mu 0.1; }
+
+nodes {
+    Src {};
+    J1 {};
+    J2 {};
+    Snk { pressure 1.0e6; }
+}
+
+sources {
+    feed { node Src; rate 2.0e-6; }
+}
+
+pipes {
+    A  { from Src; to J1; length 5.0;  diameter 0.1; }
+    X  { from J1; to J2; length 0.5;   diameter 0.02;
+         coupledResistance 3.75e6; }
+    B  { from J2; to Snk; length 5.0;  diameter 0.1; }
+}
+
+solve { maxIter 300; tol 1e-9; relax 1.0; }
+
+couple {
+    edge X;
+    seeds ( 3.75e6 );
+    relax 1.0;
+    tolerance 1e-4;
+    maxOuterIterations 30;
+}
+
+detail {
+    block {
+        min   (0 0 0);
+        max   (0.5 0.002 0.02);
+        cells (50 20 1);
+
+        xmin  { name inlet;   type inlet;    };
+        xmax  { name outlet;  type outlet;   };
+        ymin  { name bottom;  type wall;     };
+        ymax  { name top;     type wall;     };
+        zmin  { name front;   type symmetry; };
+        zmax  { name back;    type symmetry; };
+    }
+
+    probe { min 0.12; max 0.49; }
+
+    schemes { ddt steady; div upwind; laplacian corrected; grad corrected; }
+
+    simple {
+        maxIterations 400;
+        continuityTol 1e-6;
+        pcorrTol      1e-5;
+        momentumTol   1e-5;
+        relaxU        0.7;
+        relaxP        0.03;
+        pRelaxStart   0.02;
+    }
+
+    // 5.419 (T22): the state chflow-pvt reports in its own registered case.
+    //PROPS-BEGIN
+    properties {
+        model       liveFlash;
+        composition { methane 0.5; propane 0.5; };
+        temperature 300.0;
+        pressure    4.0e6;
+        phase       liquid;
+        online      no;
+    }
+    //PROPS-END
+
+    vtk out_block_pvt.vtu;
+}

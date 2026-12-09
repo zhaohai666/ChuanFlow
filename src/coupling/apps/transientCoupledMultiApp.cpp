@@ -76,6 +76,7 @@ struct BlockSpec
     TurbulenceConfig turb;
     PhaseConfig phases;   // 5.78: absent in every older case
     CompressibleConfig compressible;  // 5.79: absent in every older case
+    bool liveProps = false;  // 5.419 (T22): a `properties{}` provider was declared
 };
 
 BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
@@ -96,10 +97,17 @@ BlockSpec loadBlockSpec(const Dictionary& dd, const char* argv0,
     // way a live flash can overwrite them before the block is built.
     PhaseConfig phases = readPhases(dd);
     applyLivePvt(phases, dd);
-    return BlockSpec{MeshLoader::fromCase(dd, argv0), loadSchemes(dd), loadSimple(dd),
+    SimpleControls simple = loadSimple(dd);
+    const bool liveProps = dd.has("properties");
+    if (liveProps)
+    {
+        simple.propsOnline = blockPropertiesOnline(dd);
+        simple.propsTol = dd.getDict("properties").getScalarOr("onlineTol", simple.propsTol);
+    }
+    return BlockSpec{MeshLoader::fromCase(dd, argv0), loadSchemes(dd), std::move(simple),
                      probeMin, probeMax, dd.getWordOr("vtk", ""),
                      TurbulenceConfig::fromCase(dd), phases,
-                     readCompressible(dd)};
+                     readCompressible(dd), liveProps};
 }
 
 /// Write only the fields the solver actually built (T / alpha / nut) on top
@@ -426,11 +434,16 @@ int main(int argc, char** argv)
                 if (!ddts[s].empty()) sch.ddt = ddts[s];
                 if (!armEdgeDdt[s].empty()) sch.ddt = armEdgeDdt[s][i];
                 blockDdt.push_back(sch.ddt);
+                std::unique_ptr<IProperties> props = specs[i].liveProps
+                    ? loadBlockProperties(allDetails.getDict(edgeNames[i]),
+                                          specs[i].mesh.nCells())
+                    : nullptr;
                 owners.push_back(std::make_unique<DetailBlock>(
                     specs[i].mesh, nu, c.fluid.rho, sch, specs[i].simple,
                     specs[i].probeMin, specs[i].probeMax, specs[i].turb,
                     startShapes[s][i], edgeRheology[i], gnCtl,
-                    specs[i].phases, specs[i].compressible));
+                    specs[i].phases, specs[i].compressible,
+                    ThermalCouplingConfig{}, std::move(props)));
                 partners.push_back(owners.back().get());
             }
 

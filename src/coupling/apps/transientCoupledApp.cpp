@@ -134,7 +134,15 @@ int main(int argc, char** argv)
         const Dictionary& dd = caseDict.getDict("detail");
         polyMesh mesh = MeshLoader::fromCase(dd, argv[1]);
         const Schemes schemes = loadSchemes(dd);
-        const SimpleControls blockCtl = loadSimple(dd);
+        SimpleControls blockCtl = loadSimple(dd);
+        // 5.419 (T22): a `properties{}` block on the detail feeds the block's own
+        // SIMPLE solve the same flash the 1D line uses; online makes it per-sweep.
+        const bool liveProps = dd.has("properties");
+        if (liveProps)
+        {
+            blockCtl.propsOnline = blockPropertiesOnline(dd);
+            blockCtl.propsTol = dd.getDict("properties").getScalarOr("onlineTol", blockCtl.propsTol);
+        }
         const TurbulenceConfig blockTurb = TurbulenceConfig::fromCase(dd);
         scalar probeMin = -std::numeric_limits<scalar>::infinity();
         scalar probeMax = probeMin;
@@ -185,10 +193,12 @@ int main(int argc, char** argv)
             // one fresh block per seed: the block warm-starts from its own
             // previous solution, so sharing it between seeds would let seed 2
             // inherit seed 1's interface history
+            std::unique_ptr<IProperties> props =
+                liveProps ? loadBlockProperties(dd, mesh.nCells()) : nullptr;
             DetailBlock block(mesh, c.fluid.mu / c.fluid.rho, c.fluid.rho, schemes,
                                blockCtl, probeMin, probeMax, blockTurb, "flat",
                                blockRheology, gnCtl, blockPhases,
-                               blockCompressible, blockThermal);
+                               blockCompressible, blockThermal, std::move(props));
 
             // and one fresh network: the agreed coefficient carries from step to
             // step, so a reused instance would start the series where the

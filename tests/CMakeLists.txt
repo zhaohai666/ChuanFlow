@@ -4486,6 +4486,20 @@ add_test(
         ${CMAKE_SOURCE_DIR})
 set_tests_properties(verify.pvtProperties3d PROPERTIES TIMEOUT 420)
 
+# 5.419 (T22): the coupled 3D block's OWN SIMPLE solve served by the unified PVT
+# provider. One live block, its typed twin, a constant arm that must reproduce it
+# bit for bit, an online re-ask, six refusals, and the pvt-free library check.
+add_test(
+    NAME verify.pvtBlockProperties
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_block_properties.py
+        $<TARGET_FILE:chflow-coupled-1d3d-multi>
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledPvtBlock3d/case.dict
+        ${CMAKE_SOURCE_DIR})
+set_tests_properties(verify.pvtBlockProperties PROPERTIES TIMEOUT 420)
+
 add_test(
     NAME verify.porousCellZone
     COMMAND ${Python3_EXECUTABLE}

@@ -409,6 +409,24 @@ struct BlockMeasure
     /// region returning part of the drop -- which is what an inlet that is
     /// fuller than the region's own developed profile can do.
     std::vector<std::pair<scalar, scalar>> pressureStations;
+
+    /// 5.419 (T22): the unified-PVT provider the block's own SIMPLE solve was
+    /// fed, or empty when the case typed a constant `nu`. A live provider makes
+    /// the block's momentum diffusion come from the same `cf_pvt` flash the 1D
+    /// line and `chflow-pvt` report, and it prices the kinematic-to-Pascal
+    /// scale and the region's inertance at the flashed density, so the interface
+    /// and the block can no longer disagree about what the fluid weighs.
+    /// These numbers grade THAT claim against the solve, not against a guess:
+    /// `rhoPa` is the volume-weighted mean density the drop was converted with
+    /// (equal to the typed `rho` when no provider is present), `nuLo`/`nuHi` are
+    /// the span of the provider's per-cell kinematic viscosity, and `propsMoved`
+    /// is the cell count that moved past tolerance on the last online refresh.
+    std::string propsModel;   // "" when the case declared no `properties{}`
+    scalar rhoPa = 0;         // kg/m3, the density the drop is priced at
+    scalar nuLo = 0;          // m2/s, min of `nuCell` over the region
+    scalar nuHi = 0;          // m2/s, max of `nuCell` over the region
+    label propsMoved = 0;     // cells whose nu moved past `propsTol` last refresh
+    long propsUpdates = 0;    // online re-asks this solve performed
 };
 
 /// One steady incompressible duct, solved in 3D and reduced to the single number
@@ -434,6 +452,15 @@ struct BlockMeasure
 class DetailBlock : public ICoupledElement
 {
 public:
+    /// `props` (5.419 / T22) is the unified-PVT provider for the block's own
+    /// SIMPLE solve: a non-null it makes the momentum diffusion and the
+    /// kinematic-pressure-to-Pascal scale come from the same `cf_pvt` flash the
+    /// 1D line uses, instead of the typed `nu`/`rho`. It is null for every case
+    /// that has ever run, so the old constant-property solve is bit for bit
+    /// intact. A provider owns the block's ONLY per-face viscosity, so a case
+    /// that also declares turbulence, a shear-thinning law, a mixed phase
+    /// viscosity or a compressible march is refused rather than resolved by
+    /// precedence.
     DetailBlock(polyMesh mesh, scalar nu, scalar rho, const Schemes& schemes,
                 const SimpleControls& ctl, scalar probeMin, scalar probeMax,
                 const TurbulenceConfig& turb,
@@ -442,7 +469,8 @@ public:
                 const GeneralizedNewtonianControls& gnCtl = {},
                 const PhaseConfig& phases = PhaseConfig{},
                 const CompressibleConfig& compressible = CompressibleConfig{},
-                const ThermalCouplingConfig& thermal = ThermalCouplingConfig{});
+                const ThermalCouplingConfig& thermal = ThermalCouplingConfig{},
+                std::unique_ptr<IProperties> props = nullptr);
 
     DetailBlock(const DetailBlock&) = delete;
     DetailBlock& operator=(const DetailBlock&) = delete;
@@ -500,6 +528,16 @@ public:
         return compressMeasure_;
     }
     bool compressible() const { return compressCfg_.enabled; }
+
+    /// 5.419 (T22): the unified-PVT provider this block's SIMPLE solve was fed,
+    /// or null for a case that typed a constant `nu`. When present, the block's
+    /// `nuCell`/`rhoCell` price the momentum diffusion and the reported Pascal
+    /// drop, so a regression can read the same numbers off the block that
+    /// `chflow-pvt` reports for the same composition, temperature and pressure.
+    const IProperties* properties() const { return props_.get(); }
+    /// The density the drop is converted at: the provider's volume-weighted mean
+    /// when present, the typed `rho` otherwise (bit for bit the old number).
+    scalar pressureDensity() const { return rhoEff_; }
 
     label lastSweeps() const override { return measure_.sweeps; }
     bool lastConverged() const override { return measure_.converged; }
@@ -562,6 +600,12 @@ private:
     polyMesh mesh_;
     scalar nu_;
     scalar rho_;
+    /// 5.419 (T22): the density the block's Pascal drop and inertance are priced
+    /// at. Equal to `rho_` for every case that types a constant (the old,
+    /// bit-identical path); the provider's volume-weighted mean `rhoCell` when a
+    /// unified-PVT `properties{}` block is declared, so the same flash that
+    /// feeds the momentum diffusion also sets the pressure dimension.
+    scalar rhoEff_;
     Schemes schemes_;
     SimpleControls ctl_;
     scalar probeMin_;
@@ -654,6 +698,12 @@ private:
     /// Declared after the flux it reads; dies before the mesh and flux it
     /// borrows. The SIMPLE loop gets this as its ONE energy hook.
     std::unique_ptr<EnergyModel> energy_;
+
+    /// 5.419 (T22): the unified-PVT provider this block's SIMPLE solve is fed.
+    /// Null for every case that types a constant `nu`. When present it owns the
+    /// block's only per-face viscosity law, so no turbulence / shear-thinning /
+    /// mixed-phase / compressible owner may be declared alongside it.
+    std::unique_ptr<IProperties> props_;
 };
 
 // ------------------------------------------------------------------

@@ -18,6 +18,7 @@
 #include <pybind11/stl.h>
 
 #include "cf/1d/Network.h"
+#include "LivePhases.h"
 #include "cf/common/Dictionary.h"
 #include "cf/coupling/CoupledNetwork.h"
 #include "cf/fvm/FvMatrix.h"
@@ -160,13 +161,30 @@ std::unique_ptr<CoupledCase> runCoupled(const std::string& casePath,
         const cf::TurbulenceConfig turb = cf::TurbulenceConfig::fromCase(dd);
         const cf::Rheology rheology =
             cf::coupling::readPartnerRheology(caseDict, edgeName);
-        const cf::coupling::PhaseConfig phases = cf::coupling::readPhases(dd);
+        cf::coupling::PhaseConfig phases = cf::coupling::readPhases(dd);
+        // 5.409 (T14): the phase constants may come from the shared flash rather
+        // than typed numbers; the same single implementation the CLI apps use.
+        cf::coupling::applyLivePvt(phases, dd);
         const cf::coupling::CompressibleConfig compressible =
             cf::coupling::readCompressible(dd);
 
+        // 5.419 (T22): a block `properties{}` block feeds this block's own SIMPLE
+        // solve the unified PVT provider, mirroring the CLI coupling apps so the
+        // Python entry can no longer disagree with the library about the fluid.
+        cf::SimpleControls simple2 = simple;
+        std::unique_ptr<cf::IProperties> props;
+        if (dd.has("properties"))
+        {
+            simple2.propsOnline = cf::coupling::blockPropertiesOnline(dd);
+            simple2.propsTol = dd.getDict("properties").getScalarOr("onlineTol",
+                                                                    simple2.propsTol);
+            props = cf::coupling::loadBlockProperties(dd, mesh.nCells());
+        }
+
         run->blocks.push_back(std::make_unique<cf::coupling::DetailBlock>(
-            std::move(mesh), nu, rho, schemes, simple, probeMin, probeMax, turb,
-            "flat", rheology, gnCtl, phases, compressible));
+            std::move(mesh), nu, rho, schemes, simple2, probeMin, probeMax, turb,
+            "flat", rheology, gnCtl, phases, compressible,
+            cf::coupling::ThermalCouplingConfig{}, std::move(props)));
     }
 
     run->net = cf::loadNetworkFromDict(caseDict);

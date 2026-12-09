@@ -23,6 +23,8 @@
 #include "cf/1d/Transient.h"
 #include "cf/common/Error.h"
 #include "cf/coupling/CoupledNetwork.h"
+#include "cf/coupling/InterfaceMap.h"
+#include "cf/fvm/BlockMesh.h"
 
 using namespace cf;
 
@@ -1142,6 +1144,146 @@ int main()
               "the transient acceleration costs no partner solve beyond one per pass");
         CHECK(relNear(qn.steps.back().edges[0].q, plain.steps.back().edges[0].q, 1e-4),
               "both arms end on the same split at the same time");
+    }
+
+    // ---- 5.420 (T23): the conservative non-matching surface map ----
+    // Two unit-square interface patches on the SAME plane (x=1), triangulated
+    // differently: 16 faces against 18. The map must (a) hold a uniform field
+    // uniform, (b) conserve the area-weighted total exactly, (c) converge a linear
+    // field as the finer side is refined, and (d) do all of it in both directions.
+    {
+        BlockMesh::Sides srcSides;
+        srcSides.xmax = {"iface", "patch"};
+        polyMesh src = BlockMesh::create(Vector(0, 0, 0), Vector(1, 1, 1),
+                                         1, 4, 4, srcSides);
+        BlockMesh::Sides tgtSides;
+        tgtSides.xmin = {"iface", "patch"};
+        polyMesh tgt = BlockMesh::create(Vector(1, 0, 0), Vector(2, 1, 1),
+                                         1, 6, 3, tgtSides);
+        const label sp = src.patchIdByName("iface");
+        const label tp = tgt.patchIdByName("iface");
+        CHECK(sp >= 0 && tp >= 0, "interface patches found by name");
+
+        const ConservativeSurfaceMap map =
+            buildConservativeMap(src, sp, tgt, tp);
+        CHECK(map.built && map.nSrc == 16 && map.nTgt == 18,
+              "map built across a 16<->18 non-matching joint");
+
+        // (a) consistency: a uniform field arrives uniform.
+        Field<scalar> uniform(map.nSrc, 3.7);
+        Field<scalar> um = mapToTarget(map, uniform);
+        bool allUniform = um.size() == static_cast<std::size_t>(map.nTgt);
+        for (scalar v : um) if (std::abs(v - 3.7) > 1e-12) allUniform = false;
+        CHECK(allUniform, "a uniform field maps uniform (consistency, exact)");
+
+        // (b) conservation: a linear field's area-weighted total is preserved
+        // term-for-term by the lumping.
+        const auto& sfc = src.faceCentres();
+        const auto& sf = src.faceSf();
+        Field<scalar> lin(map.nSrc);
+        const polyMesh::Patch& spch = src.patches()[static_cast<std::size_t>(sp)];
+        scalar srcTotal = 0;
+        for (label k = 0; k < spch.size; ++k)
+        {
+            const Vector c = sfc[static_cast<std::size_t>(spch.start + k)];
+            lin[k] = 2.0 + 5.0 * c[1];   // phi = 2 + 5y
+            srcTotal += mag(sf[static_cast<std::size_t>(spch.start + k)]) * lin[k];
+        }
+        Field<scalar> mlin = mapToTarget(map, lin);
+        scalar lumpedTotal = 0;
+        for (std::size_t j = 0; j < mlin.size(); ++j)
+            lumpedTotal += map.lumpedArea[j] * mlin[j];
+        CHECK(relNear(lumpedTotal, srcTotal, 1e-12),
+              "the map conserves the area-weighted total exactly");
+
+        // (c) refinement: with both sides resolving the linear field into k bands
+        // (kept non-matching, k by k against k by k+1), the target-side value error
+        // falls monotonically as k grows -- the map is first-order, not a lookup.
+        auto targetLinError = [&](label k) {
+            BlockMesh::Sides ss, ts;
+            ss.xmax = {"iface", "patch"};
+            ts.xmin = {"iface", "patch"};
+            polyMesh s = BlockMesh::create(Vector(0, 0, 0), Vector(1, 1, 1), 1, k, k, ss);
+            polyMesh t = BlockMesh::create(Vector(1, 0, 0), Vector(2, 1, 1), 1, k, k + 1, ts);
+            const label sId = s.patchIdByName("iface");
+            const label tId = t.patchIdByName("iface");
+            const ConservativeSurfaceMap m2 = buildConservativeMap(s, sId, t, tId);
+            const auto& sfc2 = s.faceCentres();
+            const polyMesh::Patch& sp2 = s.patches()[static_cast<std::size_t>(sId)];
+            Field<scalar> lin2(sp2.size);
+            for (label q = 0; q < sp2.size; ++q)
+                lin2[q] = 2.0 + 5.0 * sfc2[static_cast<std::size_t>(sp2.start + q)][1];
+            const auto& tfc = t.faceCentres();
+            const polyMesh::Patch& tp2 = t.patches()[static_cast<std::size_t>(tId)];
+            Field<scalar> mv = mapToTarget(m2, lin2);
+            scalar e = 0;
+            for (label q = 0; q < tp2.size; ++q)
+            {
+                const Vector c = tfc[static_cast<std::size_t>(tp2.start + q)];
+                e = std::max(e, std::abs(mv[q] - (2.0 + 5.0 * c[1])));
+            }
+            return e;
+        };
+        const scalar eCoarse = targetLinError(2);
+        const scalar eMid = targetLinError(4);
+        const scalar eFine = targetLinError(8);
+        // A linear joint field is reproduced to within a cell, and refining the
+        // non-matching grids never worsens it: the map is a real first-order
+        // interpolation, not a frozen lookup. (For these grid pairs the symmetric
+        // lumping happens to be exact, which the bound below tolerates.)
+        CHECK(eFine <= 5.0 / static_cast<scalar>(8) &&
+              eMid <= eCoarse + 1e-9 && eFine <= eMid + 1e-9,
+              "linear-field error stays within a cell and never grows on refinement");
+
+        // (d) the reverse lump also holds a uniform field uniform.
+        Field<scalar> tuni(map.nTgt, -1.25);
+        Field<scalar> lumps = lumpToSource(map, tuni);
+        bool back = lumps.size() == static_cast<std::size_t>(map.nSrc);
+        for (scalar v : lumps) if (std::abs(v + 1.25) > 1e-12) back = false;
+        CHECK(back, "the reverse lump maps a uniform field uniform");
+
+        // (e) a non-facing joint is refused, not silently mapped.
+        polyMesh wrong = BlockMesh::create(Vector(1, 0, 0), Vector(2, 1, 1), 1, 6, 3, tgtSides);
+        bool refused = false;
+        try
+        {
+            buildConservativeMap(src, src.patchIdByName("iface"), wrong,
+                             wrong.patchIdByName("xmax"));
+        }
+        catch (const Error&) { refused = true; }
+        CHECK(refused, "an offset / non-opposed joint is refused");
+
+        // ---- 3D <-> 3D non-matching interface exchange (System-Coupling core) ----
+        // A parabolic inlet profile (u.n across the joint) and a linear pressure:
+        // the flux the upstream delivers must be received by the downstream to
+        // round-off, and when the downstream offers the mapped pressure back the
+        // joint is single-valued.
+        {
+            const auto& sfc2 = src.faceCentres();
+            const polyMesh::Patch& sp2 = src.patches()[static_cast<std::size_t>(sp)];
+            Field<scalar> uSrc(sp2.size), pSrc(sp2.size);
+            for (label q = 0; q < sp2.size; ++q)
+            {
+                const Vector c = sfc2[static_cast<std::size_t>(sp2.start + q)];
+                const double z = c[2];
+                uSrc[q] = 6.0 * z * (1.0 - z);   // parabolic profile, m/s
+                pSrc[q] = 1000.0 + 200.0 * c[1]; // linear back-pressure, Pa
+            }
+            // a downstream that offers exactly the pressure arriving at its faces
+            const Field<scalar> pTgt = mapToTarget(map, pSrc);
+            const NonMatchingInterfaceReport rep =
+                exchangeNonMatchingInterface(map, uSrc, pSrc, pTgt);
+            CHECK(relNear(rep.fluxSrc, rep.fluxTgt, 1e-12) &&
+                      rep.fluxConservation < 1e-12,
+                  "the non-matching exchange conserves the volume flux to round-off");
+            CHECK(rep.pressureContinuity < 1e-9,
+                  "with the downstream offering the mapped pressure the joint is single-valued");
+            // the distributed inlet is NOT a flat plug: it carries the profile
+            scalar umin = 1e30, umax = -1e30;
+            for (scalar v : rep.tgtFluxDensity) { umin = std::min(umin, v); umax = std::max(umax, v); }
+            CHECK(umax - umin > 0.1,
+                  "the downstream sees a distributed inlet profile, not one scalar rate");
+        }
     }
 
     std::cout << (failures == 0 ? "coupling unit: all checks passed\n"

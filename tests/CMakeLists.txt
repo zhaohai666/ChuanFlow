@@ -423,6 +423,18 @@ add_test(
         $<TARGET_FILE:chflow-3d-compressible>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
 
+# 5.423 (T26): second-order time (SSP-RK2), opt-in `time{ scheme euler|rk2 }`.
+# Holds `scheme euler` byte-identical to the standing Sod run, mass/energy exact
+# conservation for both arms, a clean 1st-vs-2nd order temporal signal on a weak
+# acoustic tube, and refusal of an unimplemented scheme.
+add_test(
+    NAME verify.compressibleRk2
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_rk2.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
+set_tests_properties(verify.compressibleRk2 PROPERTIES TIMEOUT 600)
+
 # 5.416 (W4): second-order reconstruction on the same density-based kernel. The
 # first-order arm is held bit-identical to the standing Sod run, and the MUSCL
 # arm is graded against the exact Riemann solution: conservation and positivity

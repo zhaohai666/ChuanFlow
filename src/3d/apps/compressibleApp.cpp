@@ -194,6 +194,22 @@ int main(int argc, char* argv[])
         const scalar endTime = timeD.getScalar("endTime");
         const int reportEvery = static_cast<int>(timeD.getScalar("reportEvery"));
 
+        // 5.423 (T26): temporal order. `euler` (absent -> every existing case) is
+        // the forward-Euler single-stage update the standing checkers mirror.
+        // `rk2` is the SSP-RK2 (Shu-Osher) two-stage update, the second-order
+        // companion to the first-order Godunov/MUSCL space scheme: it advances the
+        // SAME semi-discrete operator L(q) = -div Phi(q) twice and combines the
+        // stages as convex CFL-preserving averages, so mass/momentum/energy stay
+        // exactly conserved (L conserves them at each stage) and the CFL<=1 guard
+        // below still bounds stability (SSP coefficient of RK2 is 1).
+        const std::string timeScheme = timeD.getWordOr("scheme", "euler");
+        if (timeScheme != "euler" && timeScheme != "rk2")
+            cfFatal("compressible: time scheme must be euler or rk2, got '" + timeScheme
+                    + "' -- a temporal order that is not implemented must not be"
+                      " accepted, because the case would report a convergence order"
+                        " it did not solve");
+        const bool rk2 = timeScheme == "rk2";
+
         // 5.416 (W4): second-order reconstruction, opt-in. Absent (every
         // existing case) the Riemann problem is fed the cell values, which is
         // the first-order Godunov path the standing checker mirrors cell by
@@ -279,21 +295,32 @@ int main(int argc, char* argv[])
             }
         };
 
-        bool ok = true;
-        scalar t = 0;
-        scalar impulseX = 0;
-        for (int step = 1; step <= nSteps && ok; ++step)
+        // The semi-discrete right-hand side L(q) = -div Phi(q), evaluated on an
+        // arbitrary conservative state (m, mom, e). For `euler` this is called on
+        // the real state once per step -- the identical arithmetic the pre-5.423
+        // loop ran inline, so the first-order arm stays byte for byte. For `rk2` it
+        // is called on two stages of the SSP average. Increments dm/dmom/dE are the
+        // cell totals dU/dt (no dt applied); wallRaw is sum (p Sf).x (no dt).
+        auto computeRHS = [&](const std::vector<scalar>& m, const std::vector<Vector>& mom,
+                              const std::vector<scalar>& e,
+                              std::vector<scalar>& rhoT, std::vector<scalar>& pT,
+                              std::vector<scalar>& cT, std::vector<Vector>& velT,
+                              std::vector<scalar>& dm, std::vector<Vector>& dmom,
+                              std::vector<scalar>& dE, scalar& wallRaw,
+                              scalar& amax, scalar& cflMax) -> bool
         {
-            primitives();
-            scalar amax = 0;
-            for (label i = 0; i < n; ++i) amax = std::max(amax, mag(vel[i]) + c[i]);
-            if (!std::isfinite(amax) || amax <= 0)
+            for (label i = 0; i < n; ++i)
             {
-                log::error("euler: non-finite state at step ", step);
-                ok = false;
-                break;
+                rhoT[i] = m[i] / vol[i];
+                velT[i] = mom[i] / m[i];
+                const scalar ee = e[i] / m[i] - 0.5 * dot(velT[i], velT[i]);
+                pT[i] = (gamma - 1.0) * rhoT[i] * ee;
+                cT[i] = std::sqrt(gamma * pT[i] / rhoT[i]);
             }
-            scalar cfl = 0;
+            amax = 0;
+            for (label i = 0; i < n; ++i) amax = std::max(amax, mag(velT[i]) + cT[i]);
+            if (!std::isfinite(amax) || amax <= 0) return false;
+            cflMax = 0;
             const Field<Vector>& distVec = mesh.deltaCoeffVec();
             for (label f = 0; f < mesh.nFaces(); ++f)
             {
@@ -301,33 +328,22 @@ int main(int argc, char* argv[])
                 const Vector nHat = sf[f] / magSf[f];
                 const scalar dn = std::abs(dot(distVec[f], nHat));
                 if (!(dn > 0.0)) continue;
-                const scalar aO = std::abs(dot(vel[o], nHat)) + c[o];
+                const scalar aO = std::abs(dot(velT[o], nHat)) + cT[o];
                 scalar aFace = aO;
                 if (f < nInt)
                 {
                     const label nn = neighbour[f];
-                    aFace = std::max(aFace,
-                                     std::abs(dot(vel[nn], nHat)) + c[nn]);
+                    aFace = std::max(aFace, std::abs(dot(velT[nn], nHat)) + cT[nn]);
                 }
-                cfl = std::max(cfl, aFace * dt / dn);
+                cflMax = std::max(cflMax, aFace * dt / dn);
             }
-            if (cfl > 1.0 + 1e-12)
-            {
-                log::error("euler: CFL violated (dt * maxFaceWave / dn = ",
-                           num(cfl), ")");
-                ok = false;
-                break;
-            }
+            if (cflMax > 1.0 + 1e-12) return false;
 
-            std::vector<scalar> dm(n, 0.0), dE(n, 0.0);
-            std::vector<Vector> dmom(n, Vector::zero());
-
-            // 5.416 (W4): the face states the Riemann solver is fed. First
-            // order takes the cell values; MUSCL extrapolates the upwind side
-            // with `phi` and the other side with `-phi`, then puts them back
-            // in owner/neighbour order. The mass flux that decides the upwind
-            // side is the first-order one, so the two arms agree on which cell
-            // is upwind and differ only in the reconstruction.
+            // 5.416 (W4): the face states the Riemann solver is fed. First order
+            // takes the cell values; MUSCL extrapolates the upwind side with `phi`
+            // and the other side with `-phi`. The mass flux picking the upwind side
+            // is the first-order one, so the two arms agree on upwinding and differ
+            // only in the reconstruction.
             Field<scalar> rL, rR, pL, pR, uxL, uxR, uyL, uyR, uzL, uzR;
             if (muscl)
             {
@@ -337,18 +353,18 @@ int main(int argc, char* argv[])
                     const label o = owner[f], nn = neighbour[f];
                     const Vector nHat = sf[f] / magSf[f];
                     phiFace[static_cast<std::size_t>(f)] =
-                        0.5 * (rho[o] * dot(vel[o], nHat) + rho[nn] * dot(vel[nn], nHat))
+                        0.5 * (rhoT[o] * dot(velT[o], nHat) + rhoT[nn] * dot(velT[nn], nHat))
                         * magSf[f];
                 }
-                Field<scalar> rhoF(rho.begin(), rho.end());
-                Field<scalar> pF(p.begin(), p.end());
+                Field<scalar> rhoF(rhoT.begin(), rhoT.end());
+                Field<scalar> pF(pT.begin(), pT.end());
                 Field<scalar> uxF(static_cast<std::size_t>(n)), uyF(static_cast<std::size_t>(n)),
                             uzF(static_cast<std::size_t>(n));
                 for (label i = 0; i < n; ++i)
                 {
-                    uxF[static_cast<std::size_t>(i)] = vel[i].x;
-                    uyF[static_cast<std::size_t>(i)] = vel[i].y;
-                    uzF[static_cast<std::size_t>(i)] = vel[i].z;
+                    uxF[static_cast<std::size_t>(i)] = velT[i].x;
+                    uyF[static_cast<std::size_t>(i)] = velT[i].y;
+                    uzF[static_cast<std::size_t>(i)] = velT[i].z;
                 }
                 Field<scalar> phiNeg(phiFace.size(), 0.0);
                 for (std::size_t i = 0; i < phiFace.size(); ++i) phiNeg[i] = -phiFace[i];
@@ -373,19 +389,16 @@ int main(int argc, char* argv[])
                 Flux phi;
                 if (!muscl)
                 {
-                    phi = hllc({rho[o], rho[o] * vel[o], energyV[o] / vol[o]},
-                               p[o], vel[o], c[o],
-                               {rho[nn], rho[nn] * vel[nn], energyV[nn] / vol[nn]},
-                               p[nn], vel[nn], c[nn], nHat, gamma);
+                    phi = hllc({rhoT[o], rhoT[o] * velT[o], e[o] / vol[o]},
+                               pT[o], velT[o], cT[o],
+                               {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / vol[nn]},
+                               pT[nn], velT[nn], cT[nn], nHat, gamma);
                 }
                 else
                 {
                     const std::size_t u = static_cast<std::size_t>(f);
-                    // owner side / neighbour side, in that order, whichever of
-                    // the two reconstructions belongs to which cell
-                    // same sign test musclFaceValues used to pick the upwind cell
                     const bool ownerUp =
-                        0.5 * (rho[o] * dot(vel[o], nHat) + rho[nn] * dot(vel[nn], nHat))
+                        0.5 * (rhoT[o] * dot(velT[o], nHat) + rhoT[nn] * dot(velT[nn], nHat))
                         >= 0.0;
                     const scalar ra = ownerUp ? rL[u] : rR[u];
                     const scalar rb = ownerUp ? rR[u] : rL[u];
@@ -412,23 +425,17 @@ int main(int argc, char* argv[])
             for (label f = nInt; f < mesh.nFaces(); ++f)
             {
                 const label o = owner[f];
-                // impermeable slip wall: no mass or energy crosses, the wall
-                // takes the pressure force the fluid loses
-                dmom[o] -= p[o] * sf[f];
-                impulseX += dt * (p[o] * sf[f]).x;
+                dmom[o] -= pT[o] * sf[f];
+                wallRaw += (pT[o] * sf[f]).x;
             }
 
-            // Opt-in Navier-Stokes transport. With both coefficients zero
-            // (the default) nothing below runs and the Euler path is exact.
             if (transport.viscous() || transport.conducting())
             {
-                // Newtonian viscous stress with Stokes' hypothesis, from the
-                // same per-component Gauss gradients GeneralizedNewtonian uses.
                 if (transport.viscous())
                 {
                     Field<Vector> velField(static_cast<std::size_t>(n));
                     for (label i = 0; i < n; ++i)
-                        velField[static_cast<std::size_t>(i)] = vel[i];
+                        velField[static_cast<std::size_t>(i)] = velT[i];
                     Field<Vector> gradU[3];
                     compressible::velocityGradients(mesh, velField, "corrected", gradU);
                     const Field<Vector> divTau =
@@ -436,18 +443,16 @@ int main(int argc, char* argv[])
                     for (label i = 0; i < n; ++i)
                     {
                         dmom[i] += divTau[i] * vol[i];
-                        // viscous work: u . div(tau), adds to total energy
-                        dE[i] += dot(vel[i], divTau[i]) * vol[i];
+                        dE[i] += dot(velT[i], divTau[i]) * vol[i];
                     }
                 }
-                // Fourier heat flux q = -k grad T; T from the declared EOS.
                 if (transport.conducting())
                 {
                     if (!(eos.R > 0.0))
                         cfFatal("compressible: heatFlux requires eos{ R ... }");
                     Field<scalar> T(static_cast<std::size_t>(n));
                     for (label i = 0; i < n; ++i)
-                        T[static_cast<std::size_t>(i)] = eos.temperature(p[i], rho[i]);
+                        T[static_cast<std::size_t>(i)] = eos.temperature(pT[i], rhoT[i]);
                     const Field<Vector> gradT = compressible::cellGradient(mesh, T, "corrected");
                     const Field<scalar> divQ =
                         compressible::heatFluxDivergence(mesh, gradT, transport.kappa);
@@ -455,15 +460,79 @@ int main(int argc, char* argv[])
                         dE[i] += divQ[i] * vol[i];
                 }
             }
+            return true;
+        };
 
-            for (label i = 0; i < n; ++i)
+        bool ok = true;
+        scalar t = 0;
+        scalar impulseX = 0;
+        scalar cfl = 0;
+        for (int step = 1; step <= nSteps && ok; ++step)
+        {
+            std::vector<scalar> dm(n, 0.0), dE(n, 0.0);
+            std::vector<Vector> dmom(n, Vector::zero());
+            scalar wallRaw = 0, amax = 0, cflMax = 0;
+            const bool v1 = computeRHS(massV, momV, energyV, rho, p, c, vel,
+                                       dm, dmom, dE, wallRaw, amax, cflMax);
+            if (!v1)
+            {
+                if (!std::isfinite(amax) || amax <= 0)
+                    log::error("euler: non-finite state at step ", step);
+                else
+                    log::error("euler: CFL violated (dt * maxFaceWave / dn = ",
+                               num(cflMax), ")");
+                ok = false;
+                break;
+            }
+            cfl = cflMax;
+
+            if (!rk2)
             {
                 // the totals are extensive: dU/dt = -div Phi, so dt * flux
-                massV[i] += dt * dm[i];
-                momV[i] += dt * dmom[i];
-                energyV[i] += dt * dE[i];
+                for (label i = 0; i < n; ++i)
+                {
+                    massV[i] += dt * dm[i];
+                    momV[i] += dt * dmom[i];
+                    energyV[i] += dt * dE[i];
+                }
+                impulseX += dt * wallRaw;
+            }
+            else
+            {
+                // SSP-RK2 (Shu-Osher): q1 = q^n + dt L(q^n); q^{n+1} = 0.5 q^n +
+                // 0.5 (q1 + dt L(q1)). A convex combination of forward-Euler steps,
+                // so conservation holds at every stage and the CFL<=1 guard above is
+                // the stability bound (SSP coefficient 1).
+                std::vector<scalar> m1(n), e1(n);
+                std::vector<Vector> mom1(n);
+                for (label i = 0; i < n; ++i)
+                {
+                    m1[i] = massV[i] + dt * dm[i];
+                    mom1[i] = momV[i] + dt * dmom[i];
+                    e1[i] = energyV[i] + dt * dE[i];
+                }
+                std::vector<scalar> rho2(n), p2(n), c2(n), dm2(n, 0.0), dE2(n, 0.0);
+                std::vector<Vector> vel2(n), dmom2(n, Vector::zero());
+                scalar wallRaw2 = 0, amax2 = 0, cfl2 = 0;
+                if (!computeRHS(m1, mom1, e1, rho2, p2, c2, vel2,
+                                dm2, dmom2, dE2, wallRaw2, amax2, cfl2))
+                {
+                    log::error("euler: rk2 stage 2 diverged at step ", step);
+                    ok = false;
+                    break;
+                }
+                for (label i = 0; i < n; ++i)
+                {
+                    massV[i] = 0.5 * massV[i] + 0.5 * (m1[i] + dt * dm2[i]);
+                    momV[i] = Vector(0.5 * momV[i].x + 0.5 * (mom1[i].x + dt * dmom2[i].x),
+                                     0.5 * momV[i].y + 0.5 * (mom1[i].y + dt * dmom2[i].y),
+                                     0.5 * momV[i].z + 0.5 * (mom1[i].z + dt * dmom2[i].z));
+                    energyV[i] = 0.5 * energyV[i] + 0.5 * (e1[i] + dt * dE2[i]);
+                }
+                impulseX += 0.5 * dt * (wallRaw + wallRaw2);
             }
             t += dt;
+
 
             if (step % reportEvery != 0 && step != nSteps) continue;
             primitives();

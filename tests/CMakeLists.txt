@@ -2720,6 +2720,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupledBo/case.dict)
 set_tests_properties(verify.steadyThermalCoupled PROPERTIES TIMEOUT 600)
 
+# 5.426 (T28): the fully-implicit steady T-P solve (reduced-space Newton on the
+# energy residual, pressure implicit inside each evaluation). Proves it reaches the
+# SAME coupled fixed point as the 5.400 Picard in fewer outer steps, that the default
+# stays Picard, and that an unknown mode is refused.
+add_test(
+    NAME verify.thermalImplicit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_thermal_implicit.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupledBo/case.dict)
+set_tests_properties(verify.thermalImplicit PROPERTIES TIMEOUT 300)
+
 # E7c (5.183): linear along-the-line EOS acoustics - the depressurization
 # pressure-wave transient. The checker re-derives the wave speed
 # (a^2 = gasR T, the exact density derivative of the kernel's own gas law),

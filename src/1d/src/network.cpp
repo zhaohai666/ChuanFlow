@@ -2927,6 +2927,235 @@ solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
     return rep;
 }
 
+// 5.426 (T28): the fully-implicit steady T-P solve. Reduced-space damped Newton on
+// the node energy residual of the 5.400 mixing rule, with the pressure field solved
+// implicitly (solveSteadyNetwork, untouched) inside every residual and Jacobian
+// evaluation. Reaches the SAME coupled (p, T) fixed point as the Picard loop -- the
+// residual is its exact zero -- by quadratic Newton steps instead of the relaxed
+// fixed point. Only `thermalCoupling{ mode implicit }` reaches here; every existing
+// case stays on solveSteadyNetworkCoupledThermal bit for bit.
+SteadyThermalCoupledReport
+solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
+                                  const SteadyControls& ctl)
+{
+    const SteadyThermalCoupling& tc = net.thermalCoupling;
+    const std::size_t n = net.nNodes();
+    const std::size_t np = net.pipes.size();
+    SteadyThermalCoupledReport rep;
+    rep.mode = "implicit";
+    rep.nodeTemperature.assign(n, 0.0);
+    rep.nodeOrigin.assign(n, 2);
+    rep.pipeInlet.assign(np, 0.0);
+    rep.pipeOutlet.assign(np, 0.0);
+    rep.pipeMassRate.assign(np, 0.0);
+    rep.pipeHeatCapacity.assign(np, 0.0);
+    rep.referenceHeatCapacity = tc.referenceHeatCapacity;
+
+    if (!(tc.newtonMaxIter >= 1))
+        cfFatal("steadyNetwork: thermalCoupling newtonMaxIter must be at least 1");
+    if (!(tc.newtonTol > 0.0))
+        cfFatal("steadyNetwork: thermalCoupling newtonTol is a kelvin step: give"
+                " a positive number");
+    if (!(tc.tolerance > 0.0))
+        cfFatal("steadyNetwork: thermalCoupling tolerance is a kelvin move: give a"
+                " positive number");
+    for (const NetworkPipe& pipe : net.pipes)
+        if (pipe.separatorOn)
+            cfFatal("steadyNetwork: thermalCoupling with separator row '" + pipe.name
+                    + "': a separator splits the enthalpy between its outlets, "
+                      "which is not the node mixing rule this increment closes");
+
+    const double datum = net.hasBlackOil ? net.blackOil.temperature
+                        : net.hasPvtFluid ? net.pvtFluid.temperature : 0.0;
+    std::vector<char> nodeFixed(n, 0);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const bool has = i < net.nodeTemperatureFixed.size()
+            && !std::isnan(net.nodeTemperatureFixed[i]);
+        nodeFixed[i] = has ? 1 : 0;
+        rep.nodeTemperature[i] = has ? net.nodeTemperatureFixed[i] : datum;
+        rep.nodeOrigin[i] = has ? 0 : 2;
+    }
+
+    // A tight, deterministic inner pressure solve so the finite-difference
+    // Jacobian of the energy residual is smooth (no Newton noise leaking through
+    // the Schur complement). Warm-started from the previous iterate.
+    SteadyControls seeded = ctl;
+    seeded.tol = std::min(ctl.tol, 1e-12);
+
+    const SteadyNetworkResult passive = solveSteadyNetwork(net, ctl);
+    rep.passiveNodePressure = passive.nodePressure;
+    rep.passivePipeFlow.resize(np);
+    for (std::size_t k = 0; k < np; ++k)
+        rep.passivePipeFlow[k] = passive.pipeFlows[k].flowRate;
+
+    // Evaluate the node energy residual s_i (in kelvin: the mixing-rule update
+    // size) at the given temperature field, and (re)fill the per-pipe balance
+    // readouts + hydraulic result. The residual is EXACTLY the quantity the 5.400
+    // Picard drives to zero: s_i = acc_i/wgt_i - T_i for a receiving node; a free
+    // node nothing arrives at is pinned to the datum (s_i = datum - T_i) so the
+    // system stays well posed and matches the Picard's "seed stands" origin.
+    std::vector<double> s(n, 0.0);
+    auto energy = [&](const std::vector<double>& nodeT) -> SteadyNetworkResult {
+        OneDNetwork work = net;
+        for (NetworkPipe& pipe : work.pipes)
+        {
+            pipe.thermalFromTemperature = nodeT[static_cast<std::size_t>(pipe.from)];
+            pipe.thermalToTemperature = nodeT[static_cast<std::size_t>(pipe.to)];
+        }
+        SteadyNetworkResult res = solveSteadyNetwork(work, seeded);
+        std::vector<double> acc(n, 0.0);
+        std::vector<double> wgt(n, 0.0);
+        std::vector<char> cpMissing(n, 0);
+        for (std::size_t k = 0; k < np; ++k)
+        {
+            const NetworkPipe& pipe = net.pipes[k];
+            const PipeFlowResult& fr = res.pipeFlows[k];
+            const bool forward = fr.flowRate >= 0.0;
+            const label iUp = forward ? pipe.from : pipe.to;
+            const label iDn = forward ? pipe.to : pipe.from;
+            const double pDn = res.nodePressure[static_cast<std::size_t>(iDn)];
+            const double tIn = nodeT[static_cast<std::size_t>(iUp)];
+            const double tOut = fr.temperature > 0.0 ? fr.temperature : tIn;
+            double mdot = 0.0;
+            const double q = std::abs(fr.flowRate);
+            if (net.hasBlackOil) mdot = std::abs(fr.massRate);
+            else if (net.hasPvtFluid)
+            {
+                double rho = 0.0, mu = 0.0, sg = 0.0;
+                net.pvtFluid.evaluateAt(pDn, rho, mu, sg, tOut);
+                mdot = rho * q;
+            }
+            else mdot = net.fluid.rho * q;
+            const double cp = pipe.heatCapacity > 0.0 ? pipe.heatCapacity
+                                                      : tc.referenceHeatCapacity;
+            rep.pipeHeatCapacity[k] = cp;
+            rep.pipeInlet[k] = tIn;
+            rep.pipeOutlet[k] = tOut;
+            rep.pipeMassRate[k] = forward ? mdot : -mdot;
+            if (!(mdot > 0.0)) continue;
+            if (!(cp > 0.0))
+            {
+                cpMissing[static_cast<std::size_t>(iDn)] = 1;
+                continue;
+            }
+            acc[static_cast<std::size_t>(iDn)] += mdot * cp * tOut;
+            wgt[static_cast<std::size_t>(iDn)] += mdot * cp;
+        }
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (nodeFixed[i]) { s[i] = 0.0; rep.nodeOrigin[i] = 0; continue; }
+            if (wgt[i] > 0.0)
+            {
+                s[i] = acc[i] / wgt[i] - nodeT[i];
+                rep.nodeOrigin[i] = 1;
+            }
+            else
+            {
+                if (cpMissing[i])
+                    cfFatal("steadyNetwork: thermalCoupling needs a heat capacity"
+                            " to mix the stream arriving at node '" + net.nodeNames[i]
+                            + "': the pipe carries none and the block declares no"
+                              " referenceHeatCapacity");
+                s[i] = datum - nodeT[i];
+                rep.nodeOrigin[i] = 2;
+            }
+        }
+        return res;
+    };
+
+    std::vector<label> freeIdx;
+    for (std::size_t i = 0; i < n; ++i)
+        if (!nodeFixed[i]) freeIdx.push_back(static_cast<label>(i));
+    const int m = static_cast<int>(freeIdx.size());
+
+    energy(rep.nodeTemperature);
+    SteadyNetworkResult res = passive;
+    int it = 0;
+    bool converged = false;
+    double maxMove = 0;
+    // no temperature unknowns: the field is fully Dirichlet/datum, one evaluation.
+    if (m == 0) { res = energy(rep.nodeTemperature); converged = true; }
+
+    std::vector<std::vector<double>> J;
+    std::vector<double> sP, neg, step;
+    for (; it < tc.newtonMaxIter && !converged; ++it)
+    {
+        double maxs = 0;
+        for (const label i : freeIdx) maxs = std::max(maxs, std::abs(s[i]));
+        maxMove = maxs;
+        if (maxs <= tc.newtonTol) { converged = true; break; }
+
+        J.assign(m, std::vector<double>(m, 0.0));
+        // base residual of the current iterate, rows = free nodes
+        std::vector<double> sBase(m);
+        for (int v = 0; v < m; ++v) sBase[v] = s[freeIdx[v]];
+        for (int u = 0; u < m; ++u)
+        {
+            const label node = freeIdx[u];
+            const double tOld = rep.nodeTemperature[node];
+            const double dT = std::max(1e-4 * std::abs(tOld), 1e-3);
+            rep.nodeTemperature[node] = tOld + dT;
+            energy(rep.nodeTemperature);
+            for (int v = 0; v < m; ++v)
+                J[v][u] = (s[freeIdx[v]] - sBase[v]) / dT;
+            rep.nodeTemperature[node] = tOld;
+        }
+        // restore the base residual (the perturbation loop overwrote s)
+        res = energy(rep.nodeTemperature);
+        neg.assign(m, 0.0);
+        for (int v = 0; v < m; ++v) neg[v] = -s[freeIdx[v]];
+        detail::solveDenseLinear(J, neg);
+        step = neg;
+
+        // damped Newton: halve until the max residual move decreases (line search).
+        double base = maxs;
+        bool improved = false;
+        for (int ls = 0; ls < 12 && !improved; ++ls)
+        {
+            const double a = std::pow(0.5, ls);
+            std::vector<double> trial = rep.nodeTemperature;
+            for (int u = 0; u < m; ++u)
+                trial[freeIdx[u]] += a * step[u];
+            SteadyNetworkResult rt = energy(trial);
+            double tmax = 0;
+            for (const label i : freeIdx) tmax = std::max(tmax, std::abs(s[i]));
+            if (tmax <= base || ls == 11)
+            {
+                rep.nodeTemperature = trial;
+                res = rt;
+                improved = true;
+            }
+        }
+        if (!improved) break;
+    }
+    // final consistent evaluation
+    res = energy(rep.nodeTemperature);
+    double maxs = 0;
+    for (const label i : freeIdx) maxs = std::max(maxs, std::abs(s[i]));
+    maxMove = maxs;
+    if (maxs <= tc.newtonTol) converged = true;
+
+    rep.outerIterations = it;
+    rep.sweeps = it;
+    rep.maxMoveK = maxMove;
+    rep.hydraulic = res;
+    rep.hydraulic.nodeTemperature = rep.nodeTemperature;
+    rep.hydraulic.thermalSweeps = it;
+    rep.hydraulic.thermalMove = maxMove;
+    rep.hydraulic.pipeInletTemperature = rep.pipeInlet;
+    rep.hydraulic.pipeOutletTemperature = rep.pipeOutlet;
+    rep.dpMoved = false;
+    for (std::size_t i = 0; i < n && !rep.dpMoved; ++i)
+        if (std::abs(res.nodePressure[i] - passive.nodePressure[i]) > 0.0)
+            rep.dpMoved = true;
+    if (!net.hasPvtFluid || !net.pvtFluid.liveFlash) rep.dpMoved = false;
+    rep.converged = converged;
+    rep.hydraulic.thermalConverged = converged;
+    return rep;
+}
+
+
 namespace
 {
 
@@ -5428,10 +5657,12 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         for (const std::string& k : tc.keys())
         {
             if (k != "enabled" && k != "maxSweeps" && k != "tolerance"
-                && k != "underRelaxation" && k != "referenceHeatCapacity")
+                && k != "underRelaxation" && k != "referenceHeatCapacity"
+                && k != "mode" && k != "newtonMaxIter" && k != "newtonTol")
                 cfFatal("steadyNetwork: thermalCoupling key '" + k
                         + "' is not one of enabled / maxSweeps / tolerance /"
-                          " underRelaxation / referenceHeatCapacity");
+                          " underRelaxation / referenceHeatCapacity / mode /"
+                          " newtonMaxIter / newtonTol");
         }
         const std::string en = tc.getWordOr("enabled", "true");
         if (en == "true") net.thermalCoupling.on = true;
@@ -5469,6 +5700,30 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
             if (!(net.thermalCoupling.referenceHeatCapacity > 0.0))
                 cfFatal("steadyNetwork: thermalCoupling referenceHeatCapacity"
                         " is J/(kg K): give a positive number");
+        }
+        if (tc.has("mode"))
+        {
+            net.thermalCoupling.mode = tc.getWord("mode");
+            if (net.thermalCoupling.mode != "picard"
+                && net.thermalCoupling.mode != "implicit")
+                cfFatal("steadyNetwork: thermalCoupling mode must be picard or"
+                        " implicit, got '" + net.thermalCoupling.mode
+                        + "' -- an unimplemented coupling must not be accepted");
+        }
+        if (tc.has("newtonMaxIter"))
+        {
+            net.thermalCoupling.newtonMaxIter
+                = static_cast<int>(tc.getScalar("newtonMaxIter"));
+            if (!(net.thermalCoupling.newtonMaxIter >= 1))
+                cfFatal("steadyNetwork: thermalCoupling newtonMaxIter is a number"
+                        " of Newton iterations: give at least 1");
+        }
+        if (tc.has("newtonTol"))
+        {
+            net.thermalCoupling.newtonTol = tc.getScalar("newtonTol");
+            if (!(net.thermalCoupling.newtonTol > 0.0))
+                cfFatal("steadyNetwork: thermalCoupling newtonTol is a positive"
+                        " kelvin step");
         }
         if (!net.thermalCoupling.on && tc.has("maxSweeps"))
             cfFatal("steadyNetwork: thermalCoupling declares maxSweeps with"

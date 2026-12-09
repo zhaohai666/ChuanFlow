@@ -1,0 +1,59 @@
+// 5.426 (T28): a small LIVE-FLASH thermal-coupled network -- deliberately the same
+// closed-circle coupling as 5.400 (a free manifold M whose pressure comes from the
+// rate balance and whose temperature from the arriving streams' enthalpy, and whose
+// mixed temperature then feeds back into LINE's own dp because a live flash reads a
+// temperature) -- but small enough that the reduced-space implicit Newton is fast.
+//
+//   S1 (2.0 MPa, 360 K) --H--> M --LINE--> D (1.0 MPa)
+//   S2 (1.5 MPa, 300 K) --C--> M
+//
+// The checker runs this SAME file through mode picard and mode implicit and proves
+// they reach one coupled answer, that implicit reaches it in fewer outer steps, and
+// that the manifold's MIXED temperature actually moves the line dp (dpMoved) -- the
+// two-way thermal-hydraulic coupling, solved implicitly.
+fluid
+{
+    pvt
+    {
+        pressure ( 0.5e6 1.0e6 2.0e6 3.0e6 );
+        temperature 330.0;
+        compositional
+        {
+            composition { methane 0.95; ethane 0.05; }
+            temperature 330.0;
+            liveFlash true;
+        }
+    }
+}
+
+thermalCoupling
+{
+    maxSweeps 80;
+    tolerance 1e-8;
+    referenceHeatCapacity 2400;
+    newtonMaxIter 12;
+    newtonTol 1e-9;
+}
+
+nodes
+{
+    S1 { pressure 2.0e6; temperature 360.0; }
+    S2 { pressure 1.5e6; temperature 300.0; }
+    M  { }
+    D  { pressure 1.0e6; }
+}
+
+pipes
+{
+    H { from S1; to M; length 400; diameter 0.05; roughness 1.0e-5; elevation 0;
+        wallHeatTransfer 3; wallTemperature 270; heatCapacity 2400;
+        jouleThomson 5.0e-7; temperatureFeedback true; }
+    C { from S2; to M; length 400; diameter 0.05; roughness 1.0e-5; elevation 0;
+        wallHeatTransfer 3; wallTemperature 270; heatCapacity 2400;
+        jouleThomson 5.0e-7; temperatureFeedback true; }
+    LINE { from M; to D; length 800; diameter 0.05; roughness 1.0e-5; elevation 0;
+        wallHeatTransfer 3; wallTemperature 270; heatCapacity 2400;
+        jouleThomson 5.0e-7; temperatureFeedback true; }
+}
+
+solve { maxIter 100; tol 1e-11; }

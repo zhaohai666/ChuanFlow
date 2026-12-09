@@ -1153,6 +1153,29 @@ struct SteadyThermalCoupling
     // it then mixes at. Zero (the default) with such a pipe arriving at a node
     // is a refusal, not a silent 1.
     double referenceHeatCapacity = 0;
+
+    // 5.426 (T28): the coupling method. `picard` (the default -- every case that
+    // has ever run) is the 5.400 sequential-implicit outer fixed point: solve
+    // the hydraulic Newton at frozen end temperatures, re-mix every node by its
+    // arriving streams, relax, repeat. It is only LINEARly convergent, and on a
+    // live-PVT fluid whose properties (hence dp) depend on the temperature it is
+    // feeding back, a strongly coupled network can need many sweeps or stall on
+    // the relaxation ceiling.
+    //
+    // `implicit` closes the SAME coupled fixed point by a reduced-space NEWTON on
+    // the node energy residual R_i(T) = sum_arriving m cp T_out - T_i sum_arriving
+    // m cp -- the exact zero of the 5.400 mixing rule. The pressure field is
+    // solved fully implicitly (Newton to tolerance) inside every residual
+    // evaluation, so the Schur complement onto the temperature unknowns carries
+    // the whole T -> property -> dp -> stream -> energy coupling; a finite-difference
+    // Jacobian of R w.r.t. the free node temperatures drives a damped Newton that
+    // converges QUADRATICALLY. Both methods reach the identical (p, T) state;
+    // `implicit` gets there in far fewer outer iterations and without a relaxation
+    // ceiling. It is refused with a separator row (the energy split is not the
+    // mixing rule), exactly as the Picard loop is.
+    std::string mode = "picard";
+    int newtonMaxIter = 20;      // damped-Newton iterations for mode implicit
+    double newtonTol = 1e-9;     // K, max energy-residual-weighted temperature step
 };
 
 class OneDNetwork
@@ -1747,10 +1770,29 @@ struct SteadyThermalCoupledReport
                                            // reference when the pipe has none // kg/s, per pipe, signed from -> to
     double referenceHeatCapacity = 0;
     int refusals = 0;
+    // 5.426 (T28): which coupling produced this report, and how many outer
+    // iterations it took. `picard` (the 5.400 default) counts sweeps; `implicit`
+    // counts reduced-space Newton iterations. A checker grades that the implicit
+    // path reaches the SAME coupled (p, T) fixed point with FEWER outer steps.
+    std::string mode = "picard";
+    int outerIterations = 0;
 };
 SteadyThermalCoupledReport
 solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
                                  const SteadyControls& ctl);
+
+/// 5.426 (T28): the fully-implicit steady pressure-temperature solve. A
+/// reduced-space damped Newton on the node energy residual R_i(T) = sum_arriving
+/// m cp T_out - T_i sum_arriving m cp -- the exact zero of the 5.400 mixing rule --
+/// with the hydraulic pressure field solved implicitly inside every residual
+/// evaluation (a Newton / Schur complement onto the temperature unknowns). It
+/// converges quadratically to the SAME coupled state the Picard loop reaches,
+/// without an under-relaxation ceiling, and reports fewer outer iterations.
+/// `mode = implicit` dispatches here; `mode = picard` (every existing case) keeps
+/// `solveSteadyNetworkCoupledThermal` bit for bit.
+SteadyThermalCoupledReport
+solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
+                                  const SteadyControls& ctl);
 
 /// Steady flow assurance: the wax/sand fixed point around the network solve,
 /// the same outer-loop idiom as the coupled-thermal report above -- the

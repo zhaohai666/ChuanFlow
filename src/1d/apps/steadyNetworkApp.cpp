@@ -1228,7 +1228,12 @@ int main(int argc, char** argv)
         }
         else if (net.thermalCoupling.on)
         {
-            coupleRep = solveSteadyNetworkCoupledThermal(net, ctl);
+            // 5.426 (T28): picard (the 5.400 default) vs the reduced-space
+            // implicit Newton. Absent / explicit picard keeps the old path bit
+            // for bit; mode implicit reaches the same fixed point quadratically.
+            coupleRep = net.thermalCoupling.mode == "implicit"
+                ? solveSteadyNetworkThermalImplicit(net, ctl)
+                : solveSteadyNetworkCoupledThermal(net, ctl);
             res = coupleRep.hydraulic;
         }
         else
@@ -1249,7 +1254,10 @@ int main(int argc, char** argv)
                       " relax ", num17(net.thermalCoupling.underRelaxation),
                       " converged ", coupleRep.converged ? "yes" : "no",
                       " dpMoved ", coupleRep.dpMoved ? "yes" : "no",
-                      " referenceCp ", num17(coupleRep.referenceHeatCapacity));
+                      " referenceCp ", num17(coupleRep.referenceHeatCapacity),
+                      // 5.426 (T28): the coupling method + its outer step count
+                      " mode ", coupleRep.mode,
+                      " outer ", num17(coupleRep.outerIterations));
             for (std::size_t i = 0; i < net.nNodes(); ++i)
                 log::info("thermalNode ", net.nodeNames[i], " T ",
                           num17(coupleRep.nodeTemperature[i]), " origin ",

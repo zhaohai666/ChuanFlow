@@ -1024,6 +1024,13 @@ add_library(cfDemoPumpBroken MODULE plugins/demoPumpBroken.c)
 target_include_directories(cfDemoPumpBroken PRIVATE
     ${CMAKE_SOURCE_DIR}/src/1d/include)
 set_target_properties(cfDemoPumpBroken PROPERTIES PREFIX "" SUFFIX ".so")
+# 5.425 (T29): a back-pressure-sensitive device whose d(dpDrop)/d(pOut) is nonzero,
+# so freezing it across the conductance probe leaves the Newton walking a slope the
+# row+device law does not have. Used by verify.deviceJacobian.
+add_library(cfDemoChokeP MODULE plugins/demoChokeP.c)
+target_include_directories(cfDemoChokeP PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/1d/include)
+set_target_properties(cfDemoChokeP PROPERTIES PREFIX "" SUFFIX ".so")
 
 add_test(
     NAME verify.userDevice
@@ -1034,6 +1041,17 @@ add_test(
         $<TARGET_FILE:cfDemoPumpDemo>
         $<TARGET_FILE:cfDemoPumpBadAbi>
         $<TARGET_FILE:cfDemoPumpBroken>)
+
+# 5.425 (T29): a back-pressure-sensitive user device on a free node. Proves the
+# marched row conductance now carries d(dpDevice)/dp (device priced at the solved pJ,
+# pressure Newton converges, the kP=0 twin moves the split, undeclared prints no token).
+add_test(
+    NAME verify.deviceJacobian
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_device_jacobian.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/deviceJacobian/case.dict
+        $<TARGET_FILE:cfDemoChokeP>)
 
 # 5.271: Griffith-Wallis (1961) bubble / slug / mist composite.
 add_test(

@@ -3412,12 +3412,22 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     if (q > 0.0)
     {
         bool ch2 = false;
-        // the device's converged offset stays FROZEN across the probe: the
-        // slope reported is the row law's own at the machine's operating
-        // point, not the fixed point's
+        // 5.425 (T29): fold d(dpDevice)/dp into the slope (see the PVT row). The
+        // device's black-oil state is re-asked at the perturbed low end, so the
+        // reported conductance is the row+device law's derivative, not the row's
+        // own at a frozen offset. No device -> offset stays 0, the old statement.
+        double dpDevDeep = dpDevice;
+        if (pipe.deviceOn)
+        {
+            const CfDeviceState st = blackOilDeviceState(
+                fluid, m, q, forward, pUp, std::max(pLow - h, 1.0),
+                pipe.thermalOn() ? th.temperatureIn : fluid.temperature);
+            const CfDeviceOut devP = cfUserDeviceEvaluate(pipe.device, st);
+            dpDevDeep = devP.dpDrop - devP.dpRise;
+        }
         const double qDeep = twoPhaseRateForDrop(
             pipe, fluid, pUp, std::max(pLow - h, 1.0), sinFlow, ch2,
-            liquidRheology, sigmaOfP, pigConst, pigC, dpDevice);
+            liquidRheology, sigmaOfP, pigConst, pigC, dpDevDeep);
         c = (qDeep - q) / h;
     }
     if (!(c > 0.0))
@@ -4755,10 +4765,28 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     if (q > 0.0)
     {
         bool ch2 = false;
-        // the device's converged offset stays FROZEN across the probe
+        // 5.425 (T29): the device's dp offset is no longer FROZEN across the
+        // conductance probe. When the user device's resistance depends on the
+        // row's low-end pressure, d(dpDevice)/dp is part of dQ/d(dpTotal), and
+        // freezing it made the Newton walk a machine curve it thought was flat.
+        // Re-evaluate the device at the perturbed low end (fixed rate and inlet
+        // density, the same state the operating-point fixed point priced) so the
+        // slope the row reports is the row+device law's true derivative. With no
+        // device the offset is 0 on every probe and this is the old statement.
+        double dpDevDeep = dpDevice;
+        if (pipe.deviceOn)
+        {
+            const double pUpI = forward ? pFrom : pTo;
+            const double rhoI = pvtEntryDensity(
+                pipe, fluid, pUpI, forward ? pthF : pthB);
+            const CfDeviceState st = pvtDeviceState(
+                fluid, rhoI, q, forward, pUpI, std::max(pLow - h, 1.0));
+            const CfDeviceOut devP = cfUserDeviceEvaluate(pipe.device, st);
+            dpDevDeep = devP.dpDrop - devP.dpRise;
+        }
         const double qDeep = pvtRateForDrop(
             pipe, fluid, pUp, std::max(pLow - h, 1.0), sinFlow, ch2, boostUp,
-            pth, dpDevice);
+            pth, dpDevDeep);
         c = (qDeep - q) / h;
     }
     if (!(c > 0.0))

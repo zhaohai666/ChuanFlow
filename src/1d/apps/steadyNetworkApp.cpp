@@ -1424,7 +1424,11 @@ int main(int argc, char** argv)
             // of a dead line is a statement, not a missing token.
             if (pipe.deviceOn)
                 line += " dpDevice " + num(f.dpDevice)
-                      + " devPower " + num(f.deviceShaftPower);
+                      + " devPower " + num(f.deviceShaftPower)
+                      // 5.425 (T29): the marched row's dQ/d(dpTotal) conductance, now
+                      // including d(dpDevice)/dp for a back-pressure-sensitive device,
+                      // printed so a checker can grade it against the row's own response.
+                      + " rowConductance " + num(f.conductance);
             // 5.191: the PCP's own rise, on the machine that priced it.
             if (f.dpPcp != 0) line += " dpPcp " + num(f.dpPcp);
             // 5.192: the jet pump's own rise, plus its own readout line --

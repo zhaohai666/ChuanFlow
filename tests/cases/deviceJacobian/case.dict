@@ -1,0 +1,37 @@
+// 5.425 (T29): a back-pressure-sensitive user device (dpDrop = a + kP*(pOut-pRef),
+// so d(dpDrop)/d(pOut)=kP != 0) feeding a FREE node J that the steady Newton solves.
+// LA is the plain twin line so J has a live flow split. The marched conductance must
+// carry d(dpDevice)/dp: freezing it left the Newton walking a slope the row+device
+// law does not have. (On this solver the line-search globalization makes the effect
+// small -- see the checker's A/B note -- but the reported rowConductance is now the
+// true derivative, and the operating point / device account stay exact.)
+fluid
+{
+    blackoil { gasGravity 0.7; oilDensity 860; gor 150; waterCut 0.0; temperature 330; }
+}
+
+nodes
+{
+    W {};
+    J {};
+    Sink { pressure 5.5e6; }
+}
+
+pipes
+{
+    LA { from W; to J; length 2000; diameter 0.1; roughness 2e-5; elevation 0; }
+    LB { from W; to J; length 2000; diameter 0.1; roughness 2e-5; elevation 0;
+         device { library "CHOKEP_PATH"; init "a 1.0e4 kP 0.05 pRef 5.0e6 qmax 5"; } }
+    L3 { from J; to Sink; length 3000; diameter 0.09; roughness 2e-5; elevation 10; }
+}
+
+sources
+{
+    well { node W; rate 0.008; }
+}
+
+solve
+{
+    maxIter 200;
+    tol     1e-11;
+}

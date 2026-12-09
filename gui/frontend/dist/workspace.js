@@ -314,7 +314,11 @@ export function parseCoupledOutput(out) {
         seed: Number(m[1]),
         iteration: Number(m[2]),
         q: grab('q'),
-        dp: grab('dp'),
+        // §5.428: the kernel's interface line books the partner's reported drop
+        // as `dpBlock` (the bare `dp` is only on the settled/solved lines), so
+        // reading `dp` returned NaN and the steady convergence curve drew dp→—.
+        // Read dpBlock, fall back to dp so a fixture in either spelling parses.
+        dp: (() => { const v = grab('dpBlock'); return Number.isFinite(v) ? v : grab('dp'); })(),
         resistance: grab('R'),
       });
     }

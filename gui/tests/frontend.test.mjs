@@ -4341,3 +4341,60 @@ test('§5.330 FA 合并进 twofluid 字典（applyFlowAssurance 对 twofluid 原
   assert.ok(/rhoL 850/.test(merged), 'twofluid 原有键必须保留');
   assert.ok(validateCaseText(merged).ok === undefined || true);
 });
+
+// ---------------------------------------------------------------------------
+// §5.428 GUI field/parse alignment fixes
+// ---------------------------------------------------------------------------
+
+// Bug 1: validateCaseText line-scanner silently dropped every entry after the
+// first when a section header shared its line with the first entry and the
+// block then spanned multiple lines (kernel-original, fully valid text).
+test('§5.428 validateCaseText: 段头与首条目同行 + 块跨多行 不丢后续条目', () => {
+  const t = [
+    'nodes { W1 { pressure 3.0e5 };',
+    '  W2 { pressure 2.0e5 };',
+    '  Outlet { pressure 1.0e5 };',
+    '}',
+    'pipes { P1 { from W1; to Outlet; length 10; diameter 0.1 };',
+    '  P2 { from W2; to Outlet; length 10; diameter 0.1 };',
+    '}',
+  ].join('\n');
+  const r = validateCaseText(t);
+  assert.deepEqual(r.nodes.map((n) => n.name), ['W1', 'W2', 'Outlet'], 'all nodes after the header-line first entry');
+  assert.deepEqual(r.pipes.map((p) => p.name), ['P1', 'P2'], 'all pipes after the header-line first entry');
+  assert.equal(r.valid, true, 'valid text must not raise errors (was a phantom "Outlet 不存在")');
+  assert.deepEqual(r.errors, []);
+});
+
+test('§5.428 validateCaseText 回归: 单行块与分行块仍解析', () => {
+  const oneLine = validateCaseText('nodes { A { pressure 1; } B { pressure 2; } }\npipes { P { from A; to B; } }');
+  assert.equal(oneLine.nodes.length, 2, 'full single-line block closed correctly');
+  assert.equal(oneLine.pipes.length, 1);
+  assert.equal(oneLine.valid, true);
+  const multiline = validateCaseText('nodes\n{\n A { pressure 1; }\n B { pressure 2; }\n}\npipes\n{\n P { from A; to B; }\n}\n');
+  assert.equal(multiline.nodes.length, 2);
+  assert.equal(multiline.pipes.length, 1);
+});
+
+// Bug 2: parseCoupledOutput grabbed `dp` from the interface line, but the kernel
+// books `dpBlock` there -> the steady convergence curve drew dp->- (NaN).
+test('§5.428 parseCoupledOutput: 内核 interface 行 dpBlock 被读进 dp', () => {
+  const real = [
+    '[chflow] interface seed 0 iter 1 R 3750000 q 1.999999999e-06 dpBlock 7.17530773 sweeps 116 residual 0.04525',
+    '[chflow] interface seed 0 iter 2 R 3587653 q 1.99999998e-06 dpBlock 7.17534209 sweeps 17 residual 4.78e-06',
+  ].join('\n');
+  const c = parseCoupledOutput(real);
+  assert.equal(c.interfaces.length, 2);
+  assert.ok(Number.isFinite(c.interfaces[0].dp), 'dp finite from dpBlock (was NaN -> "dp -> -")');
+  assert.equal(c.interfaces[0].dp, 7.17530773);
+  assert.equal(c.interfaces[1].dp, 7.17534209);
+});
+
+// Bug 3: app.js read `wp.staticP` but the Rust NodalSummary serialises the
+// snake_case `static_p` -> the static liquid column was never drawn.
+test('§5.428 app.js 节点分析读 static_p（对齐 Rust NodalSummary，非 staticP）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../frontend/dist/app.js', import.meta.url), 'utf8');
+  assert.ok(!/wp\.staticP\b/.test(src), 'no wp.staticP left (undefined -> column never drawn)');
+  assert.ok(/wp\.static_p\b/.test(src), 'renders the column from wp.static_p (matches NodalSummary serde)');
+});

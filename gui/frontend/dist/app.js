@@ -3686,7 +3686,7 @@ function renderNodal() {
     return;
   }
   const qHi = Math.max(...valid.map((s) => s.q), 1e-12) * 1.05;
-  const pLo = Math.min(...valid.map((s) => s.p), d.wp.staticP || Infinity) * 0.9;
+  const pLo = Math.min(...valid.map((s) => s.p), d.wp.static_p || Infinity) * 0.9;
   const pHi = d.spec.pRes * 1.02;
   const W = 560;
   const H = 300;
@@ -3698,11 +3698,11 @@ function renderNodal() {
   const wy = Y(d.wp.pwf);
   const vlpDots = d.vlp.map((s) =>
     `<circle cx="${X(s.q).toFixed(1)}" cy="${Y(s.p).toFixed(1)}" r="2.6" fill="#e0a33e"/>`).join('');
-  const staticLine = Number.isFinite(d.wp.staticP)
-    ? `<line x1="${X(0)}" y1="${Y(d.wp.staticP).toFixed(1)}" x2="${X(qHi)}" ` +
-      `y2="${Y(d.wp.staticP).toFixed(1)}" stroke="var(--muted)" stroke-dasharray="4 3"/>` +
-      `<text x="${X(qHi) - 4}" y="${(Y(d.wp.staticP) - 4).toFixed(1)}" text-anchor="end" ` +
-      `font-size="10" fill="var(--muted)">静液柱 ${fmtDisplay(d.wp.staticP, 'pressure', u, 4)}</text>`
+  const staticLine = Number.isFinite(d.wp.static_p)
+    ? `<line x1="${X(0)}" y1="${Y(d.wp.static_p).toFixed(1)}" x2="${X(qHi)}" ` +
+      `y2="${Y(d.wp.static_p).toFixed(1)}" stroke="var(--muted)" stroke-dasharray="4 3"/>` +
+      `<text x="${X(qHi) - 4}" y="${(Y(d.wp.static_p) - 4).toFixed(1)}" text-anchor="end" ` +
+      `font-size="10" fill="var(--muted)">静液柱 ${fmtDisplay(d.wp.static_p, 'pressure', u, 4)}</text>`
     : '';
   el.innerHTML =
     `<svg class="chart" aria-hidden="true" focusable="false" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">` +

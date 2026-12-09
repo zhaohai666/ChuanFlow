@@ -104,14 +104,25 @@ export function validateCaseText(text) {
     const head = line.match(/^(nodes|pipes|sources)\b\s*\{?(.*)$/);
     if (head) {
       section = head[1];
-      const rest = head[2].trim();
-      if (rest.includes('}')) {
-        // Single-line block: every `NAME { ... }` inside is one entry.
-        for (const em of rest.matchAll(/([A-Za-z_]\w*)\s*\{([^}]*)\}\s*;?/g)) {
-          addEntry(section, em[1], em[2]);
-        }
-        section = null;
+      const sectionBraced = head[0].includes('{'); // this line opened the block
+      const rest = head[2];
+      // Every `NAME { ... }` that begins on this line is one entry, whether or
+      // not the whole section fits on this line.
+      for (const em of rest.matchAll(/([A-Za-z_]\w*)\s*\{([^}]*)\}\s*;?/g)) {
+        addEntry(section, em[1], em[2]);
       }
+      // §5.428: the section is finished ONLY when the brace depth opened here
+      // returns to 0 on this line. A header with its first entry on the same
+      // line (`nodes { W {};` then more entries below) leaves the section
+      // brace still open (depth 1), so we must NOT close it -- otherwise every
+      // following entry is orphaned (section=null) and silently dropped, even
+      // though the kernel parses them all.
+      let bal = sectionBraced ? 1 : 0;
+      for (const ch of rest) {
+        if (ch === '{') bal += 1;
+        else if (ch === '}') bal -= 1;
+      }
+      if (sectionBraced && bal <= 0) section = null; // a full single-line block
       continue;
     }
     if (!section) continue;

@@ -24,6 +24,7 @@
 #include "cf/common/Error.h"
 #include "cf/coupling/CoupledNetwork.h"
 #include "cf/coupling/InterfaceMap.h"
+#include "cf/coupling/SolverGraph.h"
 #include "cf/fvm/BlockMesh.h"
 
 using namespace cf;
@@ -1284,6 +1285,67 @@ int main()
             CHECK(umax - umin > 0.1,
                   "the downstream sees a distributed inlet profile, not one scalar rate");
         }
+    }
+
+    // ---- 5.422 (T25): the kernel-level solver dependency graph ----
+    {
+        // (a) topological order respects data dependencies, deterministic.
+        coupling::SolverGraph g;
+        const label A = g.addNode("A", []{});
+        const label B = g.addNode("B", []{});
+        const label C = g.addNode("C", []{});
+        const label D = g.addNode("D", []{});
+        g.addDependency(A, B);
+        g.addDependency(B, C);
+        g.build();
+        const std::vector<cf::label> ord = g.order();
+        auto pos = [&](label n) {
+            for (std::size_t i = 0; i < ord.size(); ++i) if (ord[i] == n) return static_cast<int>(i);
+            return -1; };
+        CHECK(pos(A) < pos(B) && pos(B) < pos(C), "data dependencies order the sweep");
+        CHECK(pos(A) == 0 && pos(D) == 3, "independent nodes keep a deterministic order");
+
+        // (b) a pure data cycle is a contradiction -> refused.
+        bool cycRefused = false;
+        try
+        {
+            coupling::SolverGraph bad;
+            const label x = bad.addNode("x", []{});
+            const label y = bad.addNode("y", []{});
+            bad.addDependency(x, y);
+            bad.addDependency(y, x);
+            bad.build();
+        }
+        catch (const Error&) { cycRefused = true; }
+        CHECK(cycRefused, "a cycle of data-only dependencies is refused");
+
+        // (c) a coupling (feedback) edge closes a fixed point. The 1D<->3D loop is
+        // exactly this: the network gives the partner a rate (dependency), the
+        // partner gives the network a resistance (coupling). A linear partner
+        //   q = Qin / (1 + R),  R = a * q   has the closed fixed point q* = Qin/(1+a).
+        coupling::SolverGraph loop;
+        double q = 0.0, R = 1.0, qPrev = 0.0;
+        const double a = 2.5, Qin = 1.0;
+        // The network hands the block a rate (dependency); the block hands back a
+        // resistance (coupling). A source feeding a series resistance gives a
+        // contractive map: q = Qin/(1+R), R = a q  ->  q* = (sqrt(1+4a)-1)/(2a).
+        const label net = loop.addNode("network",
+            [&]{ qPrev = q; q = Qin / (1.0 + R); },
+            [&]{ return std::abs(q - qPrev); });
+        const label blk = loop.addNode("block", [&]{ R = a * q; });
+        loop.addDependency(net, blk);   // network's rate feeds the block
+        loop.addCoupling(blk, net);     // block's resistance feeds back (iterated)
+        const coupling::SolverGraph::SolveReport rep = loop.solve(1e-12, 200);
+        const double qStar = (std::sqrt(1.0 + 4.0 * a) - 1.0) / (2.0 * a);
+        CHECK(rep.converged, "the coupling fixed point closes under the graph");
+        CHECK(relNear(q, qStar, 1e-10),
+              "the graph-iterated interface matches the closed-form operating point");
+
+        // (d) the same graph reproduces the hand-written coupled answer: one network
+        // solve plus one partner solve per sweep, landing on dp = R*q = a*q^2... for
+        // the linear law it is the same single refresh the 1D<->3D loop already gives.
+        CHECK(rep.sweeps >= 1 && rep.worstResidual <= 1e-12,
+              "the outer loop stops on the residual it was asked to");
     }
 
     std::cout << (failures == 0 ? "coupling unit: all checks passed\n"

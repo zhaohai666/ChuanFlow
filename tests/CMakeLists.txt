@@ -34,6 +34,16 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalDeadOil/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalDeadWell/case.dict)
 
+# 5.430 (T32): non-isothermal nodal VLP. Honours well{ geothermalGradient;
+# surfaceTemperature; segments } as a depth-varying T profile marched through the
+# Beggs-Brill column; absent keys keep the isothermal whole-column march bit-exact.
+add_test(
+    NAME verify.thermalNodal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_thermal_nodal.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalVogel/case.dict)
+
 # 5.157 (P5): lateral multi-branch bores. Two-, three- and heterogeneous-IPR
 # completions and a dead branch; the checker re-derives the main VLP, every
 # lateral IPR x VLP crossing at the junction pressure and the junction fixed

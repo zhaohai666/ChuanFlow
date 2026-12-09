@@ -111,6 +111,17 @@ struct WellLift
     double diameter = 0;  // m
     double roughness = 0; // m
     double elevation = 0; // m, z(wellhead) - z(bottomhole)
+    // 5.430 (T32): non-isothermal VLP. Absent (both 0) the whole column is
+    // marched at `fluid.temperature` -- the standing isothermal behaviour, bit
+    // for bit. With a geothermal gradient (K/m of vertical depth) and/or a
+    // surface temperature, the column is marched in depth segments, each priced
+    // with its own black-oil temperature, so the density / GOR / friction of the
+    // lift gradient follow the real wellbore T profile. `surfaceTemperature` is
+    // the K at the wellhead; if only a gradient is given, the bottomhole reads
+    // `fluid.temperature` and the top is cooler by G*elevation.
+    double geothermalGradient = 0;  // K/m of vertical depth
+    double surfaceTemperature = 0;  // K at the wellhead (0 -> anchored at BH)
+    int segments = 24;              // depth segments of the profiled march
 };
 
 /// Vertical lift performance: the bottom-hole pressure that carries `rate`

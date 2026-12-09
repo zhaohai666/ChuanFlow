@@ -649,9 +649,12 @@ if NODAL:
     key = "    elevation 2200;    // m, wellhead above the pay"
     if key not in nd:
         raise SystemExit("probe: the nodalVogel well block moved")
+    # 5.430 (T32): the nodal VLP well now HONOURS a geothermalGradient /
+    # surfaceTemperature profile, but a steady temperature-MARCH key (wall heat /
+    # JT / heat capacity) is still refused -- only the refusal text changed.
     refuses("thermal keys on the nodal VLP well",
             nd.replace(key, key + "\n    wallHeatTransfer 2;"),
-            "nodal: well declares a thermal parameter", exe=NODAL)
+            "well declares a steady temperature-march", exe=NODAL)
 
 if fails:
     raise SystemExit(f"steady thermal march verification FAILED: {fails}")

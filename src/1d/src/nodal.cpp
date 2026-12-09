@@ -227,15 +227,43 @@ double wellboreInletForRate(const pvt::BlackOilFluid& fluid, const WellLift& wel
     if (!(well.length > 0) || !(well.diameter > 0))
         cfFatal("nodal: well needs positive length and diameter");
     const double sinTheta = well.elevation / well.length;
+    const bool profiled = well.geothermalGradient > 0.0 || well.surfaceTemperature > 0.0;
     auto g = [&](double pIn)
     {
-        const BeggsBrillMarchOut m = marchBeggsBrillPipe(
-            fluid, rate, pIn, well.length, well.diameter, well.roughness,
-            sinTheta, 24);
-        // a choked march returns the floor shortfall: continuous with the
-        // unchoked branch and correctly scaled for the secant
-        return m.ok ? m.pOutlet - wellheadPressure
-                    : std::max(0.02 * pIn, 1000.0) - wellheadPressure;
+        if (!profiled)
+        {
+            // isothermal whole-column march: bit for bit the standing VLP.
+            const BeggsBrillMarchOut m = marchBeggsBrillPipe(
+                fluid, rate, pIn, well.length, well.diameter, well.roughness,
+                sinTheta, 24);
+            return m.ok ? m.pOutlet - wellheadPressure
+                        : std::max(0.02 * pIn, 1000.0) - wellheadPressure;
+        }
+        // 5.430 (T32): non-isothermal. March bottomhole -> wellhead in depth
+        // segments; each segment prices its black-oil state at the segment's own
+        // temperature along the profile T(z). Hotter (deeper) fluid is lighter, so
+        // the lift gradient, GOR and friction all follow the wellbore T(z).
+        const int NS = well.segments;
+        const double segLen = well.length / NS;
+        const double G = well.geothermalGradient;
+        const double Ts = well.surfaceTemperature;   // 0 -> anchored at bottomhole
+        const double Tbh = fluid.temperature;
+        double p = pIn;
+        for (int j = 0; j < NS; ++j)
+        {
+            const double zMid = (j + 0.5) * segLen;          // height above bottomhole
+            const double Tz = (Ts > 0.0)
+                ? Ts + G * (well.elevation - zMid)            // anchor at the surface
+                : Tbh - G * zMid;                            // anchor at bottomhole
+            auto seg = fluid;
+            seg.temperature = Tz;
+            const BeggsBrillMarchOut m = marchBeggsBrillPipe(
+                seg, rate, p, segLen, well.diameter, well.roughness, sinTheta, 8);
+            if (!m.ok)
+                return std::max(0.02 * pIn, 1000.0) - wellheadPressure;
+            p = m.pOutlet;
+        }
+        return p - wellheadPressure;
     };
 
     double pLo = wellheadPressure; // the march only ever drops pressure: g <= 0
@@ -421,6 +449,23 @@ void parseWell(const Dictionary& wd, const std::string& who, WellLift& well)
     well.diameter = wd.getScalar("diameter");
     well.roughness = wd.getScalarOr("roughness", 0.0);
     well.elevation = wd.getScalarOr("elevation", 0.0);
+    // 5.430 (T32): non-isothermal VLP profile (opt-in). Absent -> isothermal
+    // whole-column march, bit for bit the standing behaviour.
+    well.geothermalGradient = wd.getScalarOr("geothermalGradient", 0.0);
+    well.surfaceTemperature = wd.getScalarOr("surfaceTemperature", 0.0);
+    well.segments = static_cast<int>(wd.getScalarOr("segments", 24.0));
+    if (well.geothermalGradient < 0.0)
+        cfFatal("nodal: " + who + "well geothermalGradient is K per metre of "
+                "vertical depth: a negative gradient (cooler with depth) is not a "
+                "geothermal profile");
+    if (well.surfaceTemperature < 0.0
+        || (well.surfaceTemperature > 0.0 && !(well.surfaceTemperature > 1.0)))
+        cfFatal("nodal: " + who + "well surfaceTemperature is kelvin at the "
+                "wellhead: give a positive temperature (or omit it to anchor the "
+                "profile at bottomhole)");
+    if (!(well.segments >= 1))
+        cfFatal("nodal: " + who + "well segments is the depth-segment count of "
+                "the non-isothermal VLP march: give at least 1");
     // 5.88 (D4 increment 2): the writable flow-pattern dispatch is a network
     // pipe declaration. This march keeps the map's own choice, and a key here
     // would be silently dropped rather than honoured - so it is refused.
@@ -449,16 +494,22 @@ void parseWell(const Dictionary& wd, const std::string& who, WellLift& well)
         cfFatal("nodal: " + who + "well declares device: the user machine "
                 "plug-in is a steady-network pipe declaration; the VLP well "
                 "marches its bare tubing and prices no series machine");
-    // 5.144 (G6): same reason. The passive temperature march is a network
-    // pipe declaration; the VLP march is isothermal and reads none of the
-    // thermal keys.
+    // 5.144 (G6): the passive TEMPERATURE MARCH (wall heat transfer, JT, a
+    // transported pipe temperature field) is a steady-network pipe declaration
+    // and is refused here. But 5.430 (T32) HONOURS a geothermal gradient / surface
+    // temperature as a prescribed VLP temperature profile: the black-oil column is
+    // marched in depth segments at their own temperature, so the lift gradient,
+    // GOR and friction follow the wellbore T(z) -- the nodal engine is no longer
+    // forced isothermal. A well with no profile stays the isothermal whole-column
+    // march bit for bit.
     if (wd.has("jouleThomson") || wd.has("wallHeatTransfer")
         || wd.has("wallHeatTransferSegments") || wd.has("wallModel")
-        || wd.has("wallTemperature") || wd.has("surfaceTemperature")
-        || wd.has("geothermalGradient") || wd.has("heatCapacity"))
-        cfFatal("nodal: " + who + "well declares a thermal parameter: the "
-                "steady temperature march (5.144) is a steady-network pipe "
-                "declaration; the VLP march is isothermal");
+        || wd.has("wallTemperature") || wd.has("heatCapacity"))
+        cfFatal("nodal: " + who + "well declares a steady temperature-march "
+                "parameter (wall heat / JT / heat capacity): the transported "
+                "march (5.144) is a steady-network pipe declaration. A geothermal "
+                "gradient or surface temperature IS honoured here as a VLP "
+                "temperature profile (5.430).");
     // 5.89 (D1 increment 3): same reason. A VLP well is marched with a gas rate
     // it is handed; the valve that would have set that rate lives on the steady
     // network, so the keys are refused rather than left unread.

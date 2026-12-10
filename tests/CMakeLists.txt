@@ -3191,6 +3191,26 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-flow)
     set_tests_properties(verify.mpiFlowSolver PROPERTIES TIMEOUT 900)
 endif()
 
+# 5.448: the transient PISO step distributed over the same coordinate-median
+# domains and the shared solveDistCG. The checker runs the same started-channel
+# case at np = 1/2/4, compares the gathered p/U fields cell by cell (1e-8
+# relative, the documented reduction/sweep-order tolerance), re-derives
+# div(phi) from the per-rank flux dumps, requires the per-rank halo dumps and
+# checksums to be exact, anchors the developing profile physically, and grades
+# five loud refusals (np mismatch, domains > cells, a dropped model block,
+# an unimplemented ddt, no pressure reference). Registered only when an MPI
+# compiler/launcher and the target were found.
+if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
+    add_test(
+        NAME verify.mpiPisoSolver
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_piso.py
+            $<TARGET_FILE:chflow-3d-mpi-piso>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoSolver/case.dict
+            ${MPIEXEC_EXECUTABLE})
+    set_tests_properties(verify.mpiPisoSolver PROPERTIES TIMEOUT 900)
+endif()
+
 # A11 / §5.133 cross-check: PETSc's own MPI machinery (MatCreateAIJ + KSPCG,
 # PETSc's contiguous-block partition) against the homegrown distributed CSR CG
 # (coordinate-median partition) on the same 16384-cell graph-Laplacian system.

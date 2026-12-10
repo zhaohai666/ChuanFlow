@@ -4316,46 +4316,123 @@ void TwoFluidPipe::acousticsStep(double dt)
         if (a > aMax) aMax = a;
         if (dxs_[i] < dxMin) dxMin = dxs_[i];
     }
-    // the stability bound is explicit and loud: a violation is a refusal,
-    // not a silent wobble (there is no adaptive dt on this row - the app
-    // drives fixed dt, so the case must declare one that fits)
-    const double cflNow = aMax * dt / dxMin;
-    if (cflNow > ac.cfl)
-    {
-        std::ostringstream os;
-        os << std::setprecision(6) << cflNow;
-        cfFatal("twoFluid: acoustic CFL violated - a_max dt / dx_min = "
-                + os.str() + " exceeds the declared bound "
-                + std::to_string(ac.cfl) + " - reduce dt");
-    }
 
     std::vector<double> uNew(n_ + 1, 0.0);
-    // interior faces: centred momentum over the two half cells
-    for (int j = 1; j < n_; ++j)
+    std::vector<double> pNew(n_, 0.0);
+
+    if (ac.implicitTime)
     {
-        const double rf = 0.5 * (rho[j - 1] + rho[j]);
-        const double df = 0.5 * (dxs_[j - 1] + dxs_[j]);
-        uNew[j] = uA_[j] - dt * (pA_[j] - pA_[j - 1]) / (rf * df);
-    }
-    if (ac.openAtInlet)
-    {
-        // inlet vents: ghost p' = 0 left of face 0 (half control volume)
-        uNew[0] = uA_[0]
-                - dt * (0.0 - pA_[0]) / (rho[0] * 0.5 * dxs_[0]);
-        uNew[n_] = 0.0; // outlet end is the hard wall
+        // 5.432 (T34): implicit-in-time acoustic pressure. One step of the
+        // linear acoustic system (du/dt = -E0 p, dp/dt = -F0 u, E0/F0 the
+        // staggered gradient/divergence with the SAME cell/face stencils the
+        // explicit leapfrog below uses) taken with the implicit midpoint rule.
+        // It is a symplectic (energy-preserving for the linear system) and
+        // unconditionally STABLE update: eliminating u gives the SPD tridiagonal
+        // Helmholtz (I + q K) p_new = (I - q K) p_old - dt F0 u_old, with
+        // (K p)_i = ccoef_i [ H_i (p_i - p_{i-1}) + H_{i+1} (p_i - p_{i+1}) ]
+        // (q absorbed into ccoef/H). q K is positive semidefinite and the
+        // matrix is strictly diagonally dominant with unit-based diagonal, so
+        // a Thomas sweep needs no pivoting and no CFL cap: H (the half-dt face
+        // momentum coefficient) collapses exactly as the explicit stencil below
+        // does -- wall face H = 0 (u' fixed at 0), vent face uses the half
+        // control volume with the outside pressure perturbation at 0.
+        std::vector<double> H(n_ + 1, 0.0); // (dt/2)/(rho_f dx_f) per face
+        for (int j = 1; j < n_; ++j)
+        {
+            const double rf = 0.5 * (rho[j - 1] + rho[j]);
+            const double df = 0.5 * (dxs_[j - 1] + dxs_[j]);
+            H[j] = 0.5 * dt / (rf * df);
+        }
+        if (ac.openAtInlet)
+            H[0] = 0.5 * dt / (rho[0] * 0.5 * dxs_[0]);      // inlet vents
+        else
+            H[n_] = 0.5 * dt / (rho[n_ - 1] * 0.5 * dxs_[n_ - 1]); // outlet vents
+        std::vector<double> lo(n_, 0.0), di(n_, 0.0), up(n_, 0.0), rhs(n_, 0.0);
+        for (int i = 0; i < n_; ++i)
+        {
+            const double ccoef = rho[i] * a2[i] * 0.5 * dt / dxs_[i];
+            const double aL = ccoef * H[i];
+            const double aR = ccoef * H[i + 1];
+            const double pL = i > 0 ? pA_[i - 1] : 0.0;   // vent ghost p' = 0
+            const double pR = i < n_ - 1 ? pA_[i + 1] : 0.0;
+            di[i] = 1.0 + aL + aR;
+            lo[i] = -aL;   // (I + K) off-diagonal entries are NEGATIVE
+            up[i] = -aR;   // (K p)_i = (aL+aR) p_i - aL p_{i-1} - aR p_{i+1}
+            // (I - qK) p_old |_i - dt F0 u_old |_i  (dt F0 = 2 ccoef div)
+            rhs[i] = pA_[i] - (aL * (pA_[i] - pL) + aR * (pA_[i] - pR))
+                   - 2.0 * ccoef * (uA_[i + 1] - uA_[i]);
+        }
+        // Thomas sweep (diag-dominant SPD, no pivoting needed).
+        std::vector<double> cp(n_, 0.0), dp(n_, 0.0);
+        cp[0] = up[0] / di[0];
+        dp[0] = rhs[0] / di[0];
+        for (int i = 1; i < n_; ++i)
+        {
+            const double denom = di[i] - lo[i] * cp[i - 1];
+            cp[i] = up[i] / denom;
+            dp[i] = (rhs[i] - lo[i] * dp[i - 1]) / denom;
+        }
+        pNew[n_ - 1] = dp[n_ - 1];
+        for (int i = n_ - 2; i >= 0; --i)
+            pNew[i] = dp[i] - cp[i] * pNew[i + 1];
+        // face velocities on the midpoint (p_new + p_old) gradient
+        for (int j = 1; j < n_; ++j)
+        {
+            const double pbar = (pNew[j] + pA_[j]) - (pNew[j - 1] + pA_[j - 1]);
+            uNew[j] = uA_[j] - H[j] * pbar;
+        }
+        const double pbar0 = (pNew[0] + pA_[0]) - 0.0; // ghost vent p' = 0
+        const double pbarN = 0.0 - (pNew[n_ - 1] + pA_[n_ - 1]);
+        if (ac.openAtInlet)
+        {
+            uNew[0] = uA_[0] - H[0] * pbar0;
+            uNew[n_] = 0.0; // outlet hard wall
+        }
+        else
+        {
+            uNew[0] = 0.0;  // inlet hard wall
+            uNew[n_] = uA_[n_] - H[n_] * pbarN;
+        }
     }
     else
     {
-        // outlet vents: ghost p' = 0 right of face n (half control volume)
-        uNew[n_] = uA_[n_]
-                - dt * (0.0 - pA_[n_ - 1]) / (rho[n_ - 1] * 0.5 * dxs_[n_ - 1]);
-        uNew[0] = 0.0; // inlet end is the hard wall
+        // explicit staggered leapfrog (5.183): the acoustic CFL bound is
+        // explicit and loud - a violation is a refusal, not a silent wobble.
+        const double cflNow = aMax * dt / dxMin;
+        if (cflNow > ac.cfl)
+        {
+            std::ostringstream os;
+            os << std::setprecision(6) << cflNow;
+            cfFatal("twoFluid: acoustic CFL violated - a_max dt / dx_min = "
+                    + os.str() + " exceeds the declared bound "
+                    + std::to_string(ac.cfl) + " - reduce dt");
+        }
+        // interior faces: centred momentum over the two half cells
+        for (int j = 1; j < n_; ++j)
+        {
+            const double rf = 0.5 * (rho[j - 1] + rho[j]);
+            const double df = 0.5 * (dxs_[j - 1] + dxs_[j]);
+            uNew[j] = uA_[j] - dt * (pA_[j] - pA_[j - 1]) / (rf * df);
+        }
+        if (ac.openAtInlet)
+        {
+            // inlet vents: ghost p' = 0 left of face 0 (half control volume)
+            uNew[0] = uA_[0]
+                    - dt * (0.0 - pA_[0]) / (rho[0] * 0.5 * dxs_[0]);
+            uNew[n_] = 0.0; // outlet end is the hard wall
+        }
+        else
+        {
+            // outlet vents: ghost p' = 0 right of face n (half control volume)
+            uNew[n_] = uA_[n_]
+                    - dt * (0.0 - pA_[n_ - 1]) / (rho[n_ - 1] * 0.5 * dxs_[n_ - 1]);
+            uNew[0] = 0.0; // inlet end is the hard wall
+        }
+        // cell pressures on the NEW face velocities (the symplectic pairing)
+        for (int i = 0; i < n_; ++i)
+            pNew[i] = pA_[i]
+                    - rho[i] * a2[i] * dt / dxs_[i] * (uNew[i + 1] - uNew[i]);
     }
-    // cell pressures on the NEW face velocities (the symplectic pairing)
-    std::vector<double> pNew(n_, 0.0);
-    for (int i = 0; i < n_; ++i)
-        pNew[i] = pA_[i]
-                - rho[i] * a2[i] * dt / dxs_[i] * (uNew[i + 1] - uNew[i]);
     uA_.swap(uNew);
     pA_.swap(pNew);
 
@@ -5338,6 +5415,14 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             else if (oe == "inlet") c.acoustics.openAtInlet = true;
             else cfFatal("twoFluid: unknown acoustics openEnd '" + oe
                          + "' (outlet or inlet)");
+        }
+        // 5.432 (T34): implicit-in-time acoustic pressure (default explicit).
+        if (ad.has("implicit"))
+        {
+            const std::string w = ad.getWord("implicit");
+            if (w == "true") c.acoustics.implicitTime = true;
+            else if (w == "false") c.acoustics.implicitTime = false;
+            else cfFatal("twoFluid: acoustics implicit must be true or false");
         }
         if (enable)
         {

@@ -1,0 +1,69 @@
+// 5.432 (T34): implicit-in-time acoustic pressure on the two-fluid EOS
+// acoustics layer (chflow-1d-twofluid). Same sealed 100 m gas bore as E7c
+// (5.183): the acoustic overpressure initialGauge = 1e6 Pa vents at the outlet,
+// the release wave rides a = sqrt(gasR T) = sqrt(287*300) ~ 293.4 m/s, reflects
+// off the hard-wall inlet and sloshes with the 2L/a reflection period. The mean
+// state is static (vM = 0, alpha = 0); the acoustic layer is report-only.
+//
+// This case adds acoustics{ implicit true; }: the linear acoustic system is
+// advanced with the implicit midpoint (symplectic, unconditionally stable), so
+// dt is no longer capped by the acoustic CFL a_max dt/dx_min <= cfl. The
+// explicit arm REFUSES at any dt above ~0.0017 (cfl 0.5); the implicit arm runs
+// the same physics at dt = 0.05 (CFL ~ 14.7) and stays bounded. The checker
+// toggles implicit/dt itself to witness: flag behaviour-null, CFL relief,
+// boundedness at the refused dt, wave reflection, and small-dt agreement with
+// the explicit arm.
+fluid
+{
+    rhoL 1000;
+    rhoG 11.61;   // the density the declared 1e6 Pa overpressure refers
+                  // to at 287 K (1e6 / (287 * 300))
+    muL  0.01;
+    muG  1e-5;
+    gasR 287;     // gasR > 0: ideal-gas EOS on; a^2 = gasR * T = 86100
+}
+
+pipe
+{
+    length 100;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 100;
+}
+
+closure
+{
+    model wallis;
+}
+
+initial
+{
+    alpha 0;          // a gas line: the acoustic medium is the gas
+    water 0;
+    temperature 300;  // T = 300 K fixed (no thermal block)
+}
+
+// sealed both ends: the lumped mean state stays static, vM = 0
+boundaries
+{
+    inlet { type sealed; }
+    outlet { type sealed; }
+}
+
+acoustics
+{
+    enable true;
+    initialGauge 1e6;   // Pa, uniform acoustic overpressure at t = 0
+    soundSpeed 0;       // 0 = the EOS-consistent isothermal sqrt(gasR T)
+    cfl 0.5;            // bounds the EXPLICIT arm only; implicit ignores it
+    openEnd outlet;     // the venting end (pressure release)
+    implicit true;      // 5.432 (T34): CFL-free implicit midpoint
+}
+
+time
+{
+    dt 0.05;            // a_max dt / dx = 14.7: explicit refuses, implicit runs
+    endTime 2.0;
+    reportEvery 1;
+}

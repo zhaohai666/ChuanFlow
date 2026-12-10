@@ -723,6 +723,15 @@ struct TwoFluidAcoustics
     bool openAtInlet = false; // false: the OUTLET end vents (pressure
                               // release); true: the inlet does. The other
                               // end is a hard wall u' = 0.
+    // 5.432 (T34): implicit-in-time acoustic pressure. false (default) runs
+    // the explicit staggered leapfrog of 5.183 verbatim (byte-identical); true
+    // advances the linear acoustic system with the unconditionally-stable
+    // implicit midpoint (symplectic), which removes the acoustic CFL bound:
+    // dt is no longer capped by a_max dx_min / cfl, so a coarse acoustic step
+    // stays finite and energy-conserving instead of being refused. The system
+    // is still the report-only linear layer; it does not feed momentum,
+    // holdup or the EOS density on the undeclared path.
+    bool implicitTime = false;
 };
 
 /// 5.229 (H1b): six-equation distributed phase momentum. The lumped single

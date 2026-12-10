@@ -2770,6 +2770,17 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientEosAcoustics)
 
+# 5.432 (T34): implicit-in-time acoustic pressure (CFL-free implicit midpoint).
+# Separate checker: it toggles implicit/dt to prove the flag is behaviour-null,
+# the explicit arm is refused at the coarse dt, the implicit arm runs that dt
+# bounded, the wave still reflects, and implicit agrees with explicit at fine dt.
+add_test(
+    NAME verify.acousticImplicit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_acoustic_implicit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticImplicit/case.dict)
+
 # O4 (5.163): rigorous inhibitor phase equilibrium. The checker replicates
 # the activity-root recursion (aW = 1/(1 + activityK w) on the declared
 # curve) cell by cell on the sealed geothermal line - including the spatial

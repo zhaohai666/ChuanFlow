@@ -4676,8 +4676,13 @@ set_tests_properties(verify.hydratePlug PROPERTIES TIMEOUT 900)
 # same dt->0 value), on the honesty of the quadratic-step counts, on
 # bit-identical zero intrusion when nothing is declared, and on four malformed
 # declarations. The RSM stress ladder is registered as a boundary: its observed
-# order is 0.85 in both arms because production and the pressure-strain return
-# are split explicitly, so that case measures the splitting rather than ddt.
+# order is 0.85 in both arms even though 5.443 AB2-extrapolates the production
+# on quadratic steps, because the eps equation and the stress relaxation are
+# still split, so that case measures the splitting rather than ddt. 5.443 adds
+# section H: the eulerEuler phase fraction rides the same ddtScheme gate, with
+# the exception arm bit-identical to Euler (alphaG is the only scheme-driven
+# field there) and a front-phase ladder of order 0.97 (Euler) vs 1.68
+# (backward) at CFL 0.4, the gap to 2.0 being the first-order momentum.
 add_test(
     NAME verify.bdf2Fields
     COMMAND ${Python3_EXECUTABLE}
@@ -4687,7 +4692,8 @@ add_test(
         $<TARGET_FILE:chflow-3d-rsm>
         $<TARGET_FILE:chflow-3d-cavitation>
         $<TARGET_FILE:chflow-3d-melting>
-        $<TARGET_FILE:chflow-3d-les>)
+        $<TARGET_FILE:chflow-3d-les>
+        $<TARGET_FILE:chflow-3d-euler-euler>)
 set_tests_properties(verify.bdf2Fields PROPERTIES TIMEOUT 900)
 
 # 5.413 (T9) - dual time: inner iteration convergence, dtau family, corrector

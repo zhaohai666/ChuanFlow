@@ -120,6 +120,19 @@ private:
     Field<scalar> nuEffFace_;
     Field<scalar> pk_;
 
+    /// 5.443 (batch-3d-gaps increment 1): one production history per stress
+    /// component. On a quadratic (three-level) step with unchanged dt the
+    /// explicit production source is AB2-extrapolated (1.5 P^n - 0.5 P^n-1),
+    /// which is what pairs the source with the BDF2 derivative to make the
+    /// whole stress equation second order - the production is linear in R but
+    /// couples the six components, so it cannot ride the scalar matrix's
+    /// diagonal the way the C1 return-to-isotropy term does. A first step, a
+    /// changed dt or a first-order scheme leaves the source exactly as it was
+    /// written before (bit-identical).
+    Field<scalar> prodHist_[6];
+    bool prodHistHave_[6] = {false, false, false, false, false, false};
+    scalar prodHistDt_[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
     static constexpr scalar kFloor = 1e-12;
     static constexpr scalar dissFloor = 1e-12;
     static constexpr scalar linearTol = 1e-9;

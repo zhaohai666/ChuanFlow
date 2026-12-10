@@ -137,10 +137,19 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
 /// column can hold its own mixture weight: `dpdz = -rho_mix g` supports the
 /// phases so the buoyancy slip is the exact fixed point; the Poisson's p is
 /// the deviation on top of it).
+/// 5.443 (batch-3d-gaps increment 1): the phase-fraction transport is the
+/// only time-discretised equation here (the phase momenta carry their own
+/// alpha-weighted backward-Euler mass by construction), so the optional
+/// three-level history upgrades exactly alphaG to BDF2 through the same
+/// ddtScheme gate as VOF: `schemes { ddt backward; }` with the caller
+/// carrying `alphaOldOld`/`dtPrev` makes the quadratic step, a null history
+/// (or `Euler`) is bit-identical to the pre-BDF2 transport.
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       const DragModel& drag, const Vector& gravity,
                       const Vector& gradPImposed,
-                      const Schemes& schemes, const Controls& ctl);
+                      const Schemes& schemes, const Controls& ctl,
+                      const Field<scalar>* alphaOldOld = nullptr,
+                      scalar dtPrev = 0.0);
 
 /// sum(alpha * rho * V) over the cell field.
 scalar phaseMass(const polyMesh& mesh, const Field<scalar>& alpha, scalar rho);

@@ -209,7 +209,12 @@ int main(int argc, char** argv)
         eulerEuler::validateCase(fluid, drag, alphaG0, steps, dt);
 
         Schemes schemes = loadSchemes(caseDict);
-        if (schemes.ddt != "Euler") cfFatal("eulerEuler: schemes ddt must be Euler");
+        // 5.443 (increment 1): the phase-fraction transport accepts the same
+        // Euler | backward pair as every other transient field; the phase
+        // momenta are alpha-weighted backward Euler by construction and are
+        // untouched by the word. Anything else is refused loudly.
+        if (schemes.ddt != "Euler" && schemes.ddt != "backward")
+            cfFatal("eulerEuler: schemes ddt must be Euler or backward");
 
         eulerEuler::Fields f(mesh, alphaG0);
         f.UG.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uG0);
@@ -246,7 +251,26 @@ int main(int argc, char** argv)
                       << " alphaGmin " << num(r.alphaMin)
                       << " massG " << num(r.massG)
                       << " massL " << num(r.massL)
-                      << " cont " << num(r.continuityError) << std::endl;
+                      << " cont " << num(r.continuityError)
+                      // 5.443 (increment 1): the volume centroid of the gas
+                      // fraction - the time-order witness the mass columns
+                      // cannot be: the boundary flux fixes the inventory
+                      // exactly for every dt, only the front PHASE carries
+                      // the O(dt) vs O(dt^2) step error
+                      << " alphaCent " << [&]() -> double
+                      {
+                          double cn = 0.0, cd = 0.0;
+                          for (label c = 0; c < mesh.nCells(); ++c)
+                          {
+                              const std::size_t u = static_cast<std::size_t>(c);
+                              const scalar w = f.alphaG.internalField()[u]
+                                             * mesh.cellVolumes()[u];
+                              cn += mesh.cellCentres()[u].z * w;
+                              cd += w;
+                          }
+                          return cd > 1e-30 ? cn / cd : 0.0;
+                      }()
+                      << std::endl;
         };
 
         // the initial state is a frame too: the per-step replay needs it
@@ -274,10 +298,23 @@ int main(int argc, char** argv)
         }
 
         bool ok = true;
+        // 5.443 (increment 1): the transport's own three-level history, the
+        // vofApp contract - only the caller knows the previous level is a
+        // TIME level, and the quadratic count is published because a case
+        // that asks for backward and never carries the history is a
+        // first-order run wearing a second-order name.
+        fvm::ScalarHistory alphaHist;
+        long alphaBdf2 = 0;
         for (int step = 1; step <= steps; ++step)
         {
+            const Field<scalar> alphaLevel = f.alphaG.internalField();
+            const fvm::TimeHistory<scalar> th = alphaHist.hist();
+            const bool quad = th.live() && schemes.ddtFor("alpha") == "backward";
             const eulerEuler::StepReport r = eulerEuler::advanceStep(
-                mesh, f, fluid, drag, gravity, gradPImposed, schemes, ctl);
+                mesh, f, fluid, drag, gravity, gradPImposed, schemes, ctl,
+                quad ? th.older : nullptr, quad ? th.dtPrev : 0.0);
+            if (quad) ++alphaBdf2;
+            alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)
                 report(static_cast<scalar>(step) * dt, r);
             if (!std::isfinite(r.alphaMin) || !std::isfinite(r.alphaMax)
@@ -299,6 +336,12 @@ int main(int argc, char** argv)
                 log::warn("eulerEuler: a linear solve did not converge at step ", step);
             }
         }
+
+        // the honest ladder witness, only on the declared-backward arm so the
+        // standing Euler runs keep their exact byte-identical report
+        if (schemes.ddt == "backward")
+            log::info("eulerEuler: alpha BDF2 steps ", alphaBdf2,
+                      " of ", steps);
 
         std::string vtk;
         if (caseDict.has("output")) vtk = caseDict.getDict("output").getWordOr("vtk", "");

@@ -172,12 +172,13 @@ void RsmModel::solveStress(int comp, scalar dt, const Field<scalar>* prod,
     eqn.schemes().relaxation = 1.0;
     // 5.412 (T12): each stress equation carries its own history, addressed as
     // R0..R6 in ddtExceptions.
+    bool quad = false;
     if (dt > 0)
     {
         const std::string key = "R" + std::to_string(comp);
         fvm::ScalarHistory& h = histFor(key);
-        const bool quad = fvm::ddtScheme(eqn, old, dt, schemes_, key,
-                                         h.hist(), "turbulence");
+        quad = fvm::ddtScheme(eqn, old, dt, schemes_, key,
+                              h.hist(), "turbulence");
         h.roll(old, dt, quad);
     }
     fvm::div(eqn, phi_.values(), schemes_.div);
@@ -186,6 +187,10 @@ void RsmModel::solveStress(int comp, scalar dt, const Field<scalar>* prod,
     Field<scalar> gamma(nC);
     Field<scalar> sp(nC, 0.0);
     Field<scalar> rhs(nC, 0.0);
+    // 5.443 (increment 1): AB2 the production on a quadratic step with an
+    // unchanged dt - the BDF2 derivative alone left the source at O(dt),
+    // which is what held the measured ladder at 0.85 (CMakeLists 5.412 note)
+    const bool ab2 = quad && prodHistHave_[comp] && prodHistDt_[comp] == dt;
     for (std::size_t c = 0; c < nC; ++c)
     {
         gamma[c] = nu_ + nut_[c] / cfg_.sigmaR;
@@ -193,8 +198,13 @@ void RsmModel::solveStress(int comp, scalar dt, const Field<scalar>* prod,
         const scalar coef = cfg_.C1 * e / kCell[c]; // (eps/k) C1
         sp[c] = vol[c] * coef;                      // implicit on R_ij
         // explicit remainder: P_ij + (2/3) eps (C1 - 1) delta_ij
-        rhs[c] = vol[c] * (prod[comp][c] + (2.0 / 3.0) * e * (cfg_.C1 - 1.0) * delta);
+        const scalar pSrc = ab2 ? 1.5 * prod[comp][c] - 0.5 * prodHist_[comp][c]
+                                : prod[comp][c];
+        rhs[c] = vol[c] * (pSrc + (2.0 / 3.0) * e * (cfg_.C1 - 1.0) * delta);
     }
+    prodHist_[comp] = prod[comp];
+    prodHistHave_[comp] = true;
+    prodHistDt_[comp] = dt;
     fvm::laplacianFace(eqn, harmonicFaceGamma(mesh_, gamma), schemes_.laplacian, -1);
     fvm::sp(eqn, sp, 1);
     for (label c = 0; c < mesh_.nCells(); ++c) eqn.addRhs(c, 0, rhs[static_cast<std::size_t>(c)]);

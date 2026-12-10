@@ -198,7 +198,8 @@ void applyDragPair(Fields& f, const Field<Vector>& hbyaG, const Field<Vector>& h
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                        const DragModel& drag, const Vector& gravity,
                        const Vector& gradPImposed,
-                       const Schemes& schemes, const Controls& ctl)
+                       const Schemes& schemes, const Controls& ctl,
+                       const Field<scalar>* alphaOldOld, scalar dtPrev)
 {
     if (!(ctl.dt > 0)) cfFatal("eulerEuler: non-positive time step");
     const label nC = mesh.nCells();
@@ -215,7 +216,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     vc.tol = ctl.linearTol;
     vc.maxIter = ctl.maxIter;
     bool converged =
-        vof::advectAlpha(f.alphaG, phiG.values(), ctl.dt, schemes, vc).converged;
+        vof::advectAlpha(f.alphaG, phiG.values(), ctl.dt, schemes, vc,
+                         alphaOldOld, dtPrev).converged;
 
     const Field<scalar> aGCell = f.alphaG.internalField();
     Field<scalar> aLCell(static_cast<std::size_t>(nC));

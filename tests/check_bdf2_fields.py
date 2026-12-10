@@ -66,12 +66,12 @@ import subprocess
 import sys
 import tempfile
 
-if len(sys.argv) != 7:
+if len(sys.argv) != 8:
     sys.exit("usage: check_bdf2_fields.py <piso> <vof> <rsm> <cavitation>"
-             " <melting> <les>")
+             " <melting> <les> <eulerEuler>")
 
 EXE = [os.path.abspath(a) for a in sys.argv[1:]]
-PISO, VOF, RSM, CAV, MELT, LES = EXE
+PISO, VOF, RSM, CAV, MELT, LES, EE = EXE
 CASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases")
 
 FAILURES = []
@@ -448,6 +448,96 @@ for tag, txt, needle in REJ:
         ok("%-34s refused: %s" % (tag, [l for l in blob.splitlines() if needle in l][-1][:96]))
 
 # ---------------------------------------------------------------------------
+# H. eulerEuler phase-fraction BDF2 (5.443 increment 1)
+# ---------------------------------------------------------------------------
+# The EE step's ONLY ddtScheme field is alphaG: the phase momenta carry their
+# own alpha-weighted backward-Euler mass by construction and never consult the
+# scheme word. So the exception arm (ddt backward + ddtExceptions { alpha
+# Euler; }) must be BIT-identical to the Euler arm - the upgrade is isolated
+# to the transport, nothing else moves. The front-crossing arm gives the
+# coarse-CFL ladder: Euler order ~1, backward ~1.7 (the gap to 2.0 is the
+# alpha-weighted momentum, first order by construction, and the ratio decays
+# toward 1 as dt -> 0 for the same reason -
+# recorded as a boundary, not graded as a slope anchor.
+print("H. eulerEuler carries the phase fraction onto three levels")
+enE = case("3dEulerEuler")
+eulerE = run(EE, enE, "h_euler")
+backE = run(EE, setword(enE, "backward"), "h_back")
+excE = run(EE, enE.replace("schemes\n{", "schemes\n{\n    ddtExceptions { alpha Euler; }", 1), "h_exc")
+if excE != eulerE:
+    fail("H: ddt backward + alpha-Euler exception is not bit-identical to the"
+         " Euler arm (the scheme word must reach ONLY the transport)")
+else:
+    ok("backward + alpha-Euler exception is bit-identical to the Euler arm")
+m = last(backE, r"alpha BDF2 steps (\d+) of (\d+)")
+if not m or int(m.group(1)) != int(m.group(2)) - 1:
+    fail("H: the backward arm did not carry the transport history (%r)"
+         % (m.groups() if m else None))
+else:
+    ok("backward arm reports alpha BDF2 %s of %s steps" % m.groups())
+if "alpha BDF2" in excE:
+    fail("H: the exception arm published a quadratic count it never took")
+else:
+    ok("the exception arm publishes no quadratic count (it stayed first order)")
+badE = run(EE, setword(enE, "crank"), "h_crank", expect_zero=False)
+if "is not a time scheme" not in badE:
+    fail("H: eulerEuler accepted a non-scheme word instead of refusing")
+else:
+    ok("eulerEuler refuses 'crank' loudly")
+# steady identity: a uniform state must stay exact on three levels
+uniE = (enE.replace("UG (0 0 0.3);", "UG (0 0 0.1);")
+           .replace("UL (0 0 -0.000240480961923848);", "UL (0 0 0.1);")
+           .replace("steps 200;", "steps 60;"))
+m = last(run(EE, setword(uniE, "backward"), "h_uni"),
+         r"alphaGmax (\S+) UGz.*alphaGmin (\S+)")
+if not m or abs(float(m.group(1)) - 0.4) > 1e-13 or abs(float(m.group(2)) - 0.4) > 1e-13:
+    fail("H: the quadratic step did not hold the uniform state (%s)"
+         % (m.groups() if m else "no frame"))
+else:
+    ok("uniform alpha stays exact (1e-13) under the quadratic step")
+# front-crossing ladder: the front crosses 8 cells; the centroid is the only
+# dt-sensitive observable (the boundary flux fixes the mass exactly per dt)
+advE = (enE.replace("max   (0.1 0.1 0.5);", "max   (0.1 0.1 0.4);")
+            .replace("cells (2 2 10);", "cells (2 2 40);")
+            .replace("inlet  { patches (); }",
+                     "inlet  { patches (bottom); UG (0 0 0.4); UL (0 0 0.4);"
+                     " alphaG 0.7; }")
+            .replace("outlet { patches (bottom top); p 0; }",
+                     "outlet { patches (top); p 0; }")
+            .replace("UG (0 0 0.3);", "UG (0 0 0.4);")
+            .replace("UL (0 0 -0.000240480961923848);", "UL (0 0 0.4);"))
+def cent(txt, tag):
+    blob = run(EE, txt, tag)
+    m = last(blob, r"alphaCent (\S+)")
+    return float(m.group(1)) if m else float("nan")
+for arm, lo, hi in (("Euler", 0.7, 1.3), ("backward", 1.4, 2.3)):
+    v = [cent(setdt(setdt(setword(advE, arm), 0.01 / f),
+                    int(round(0.2 * f / 0.01)), key="steps"),
+              "h_%s_%d" % (arm, f)) for f in (1, 2, 4)]
+    d1, d2 = abs(v[0] - v[1]), abs(v[1] - v[2])
+    s = math.log2(d1 / d2) if d1 > 0 and d2 > 0 else float("nan")
+    if not lo <= s <= hi:
+        fail("H: %s front-phase ladder came out at order %.3f, outside [%.1f,%.1f]"
+             % (arm, s, lo, hi))
+    else:
+        ok("%-8s front-phase order %.2f at CFL 0.4 (sequence %s)"
+           % (arm, s, ["%.9f" % x for x in v]))
+def advc(arm, f):
+    return cent(setdt(setdt(setword(advE, arm), 0.01 / f),
+                      int(round(0.2 * f / 0.01)), key="steps"),
+                "h_%s_f%d" % (arm, f))
+if abs(advc("backward", 1) - advc("backward", 4)) >= \
+   abs(advc("Euler", 1) - advc("Euler", 4)):
+    fail("H: backward is not closer to its own fine limit than Euler at the"
+         " same coarse step")
+else:
+    ok("at dt=0.01 the quadratic arm is %.1fx closer to its fine-dt limit than"
+       " Euler (momentum stays first order by construction, so the ratio sits"
+       " below 4 - recorded boundary)"
+       % (abs(advc("Euler", 1) - advc("Euler", 4))
+          / abs(advc("backward", 1) - advc("backward", 4))))
+
+# ---------------------------------------------------------------------------
 print()
 if FAILURES:
     print("FAILED (%d):" % len(FAILURES))
@@ -455,5 +545,6 @@ if FAILURES:
         print(" - %s" % f)
     sys.exit(1)
 print("verify.bdf2_fields: all anchors green (5.412 T12 - BDF2 on energy,"
-      " turbulence, VOF, cavitation; per-field ddtExceptions)")
+      " turbulence, VOF, cavitation; per-field ddtExceptions; 5.443 -"
+      " eulerEuler phase fraction on three levels)")
 sys.exit(0)

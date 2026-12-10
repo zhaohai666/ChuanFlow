@@ -1280,6 +1280,9 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_thermal_1d3d.py
         $<TARGET_FILE:chflow-coupled-1d3d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledThermal1d3d/case.dict)
+# four coupled transients of ~320 s each (measured 2026-12-10) do not fit
+# the default 1500 s budget
+set_tests_properties(verify.coupledThermal1d3d PROPERTIES TIMEOUT 3600)
 
 # two detailed regions on one network: a parallel duct whose rate the split
 # decides and a series duct whose rate topology pins, so the checker reads the

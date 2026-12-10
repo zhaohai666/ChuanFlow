@@ -61,7 +61,9 @@ def drop_block(text, name):
 
 def run(exe, case_path, cwd):
     return subprocess.run([exe, case_path], cwd=cwd, text=True,
-                          capture_output=True, timeout=300)
+                          # the 60-step coupled transient measured 320 s on a
+                          # loaded machine (2026-12-10); 300 s could not hold
+                          capture_output=True, timeout=900)
 
 
 def steps_of(output):

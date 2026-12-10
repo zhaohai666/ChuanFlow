@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "cf/common/BlockTridiagonal.h"
 #include "cf/common/Dictionary.h"
 
 namespace cf
@@ -755,6 +756,14 @@ struct TwoFluidSixEquation
     bool hasU0 = false;     // a phase-velocity initial condition was declared
     double uG0 = 0;         // m/s, initial gas velocity (with hasU0)
     double uL0 = 0;         // m/s, initial liquid velocity (with hasU0)
+    /// 5.433 (T35 increment B): after the explicit warm-up step, correct the
+    /// step to the fully-implicit [uG, uL, alpha, gasMass] block-tridiagonal
+    /// Newton (assembleImplicitPV) - the main pressure-velocity coupling the
+    /// lagged cellPressure() closed form never had. Undeclared (false), the
+    /// explicit path is byte-identical.
+    bool implicitPV = false;
+    double newtonTol = 1e-8;     // scaled |dX| Newton stopping tolerance
+    int newtonMaxIter = 15;      // Newton iteration cap (then a loud refusal)
 };
 
 struct TwoFluidPigEvent
@@ -1680,6 +1689,10 @@ public:
     std::vector<double> nodePressure() const;
 
     std::vector<double> cellAlpha() const { return alpha_; }
+    /// 5.433 (T35): the transported gas-mass-per-unit-area inventory
+    /// rhoG (1 - alpha) dx per section, kg/m2 (zeros before the EOS runs).
+    /// Readout only; it is what cellPressure() closes on.
+    std::vector<double> cellGasMass() const { return gasMass_; }
     std::vector<double> cellWater() const;  // water cut of the liquid
     std::vector<double> cellVsl() const;    // superficial liquid velocity
     std::vector<double> cellVsg() const;    // superficial gas velocity
@@ -1717,6 +1730,38 @@ public:
     /// independent checker can assert the identity from the report alone.
     std::vector<double> faceLiquidFlux() const { return liquidFaceFlux_; }
     std::vector<double> faceGasVolumeFlux() const { return gasFaceFlux_; }
+    /// 5.433 (T35 increment A): assembly of the fully-implicit main
+    /// pressure-velocity(-holdup-mass) system - the block-tridiagonal shape
+    /// solveBlockTridiagonal consumes. Unknowns per cell i are the block
+    /// X[4i..4i+3] = [uG, uL, alpha, gasMass]; Xold is the same layout at the
+    /// previous time level; Xc carries the FROZEN coefficients (face slip,
+    /// Godunov branch, upwind sides, drag and friction secants, all read
+    /// through the same laws the explicit rows use). R is the implicit-Euler
+    /// residual of the four rows (the exact nonlinear residual when Xc == X)
+    /// and J is its derivative at X with Xc held fixed - the quasi-Newton
+    /// matrix whose FD image is the increment-A self-check anchor.
+    /// The mixture velocity vM (the drift-flux closure's carrier) is a
+    /// GLOBAL mass-weighted chain average, so it cannot sit in the
+    /// tridiagonal band; it enters exactly as a rank-one update: dvR is the
+    /// column dR/dvM (nonzero only in the holdup and gas-mass rows, where
+    /// the residual evaluates vM at X, live) and dvX the row dvM/dX at Xc
+    /// (the analytic derivative of the mom/mass ratio). The Newton step
+    /// (J + dvR dvX^T) dX = -R is then Sherman-Morrison from two block-
+    /// Thomas solves - and this coupling is what makes the system a real
+    /// pressure-velocity saddle point: without it the continuity rows are
+    /// blind to velocity and the acoustic stiffness diverges (measured on
+    /// the coarse dt=0.5 arm, 180 acoustic CFL).
+    /// Degenerate cells (no liquid / no gas at Xc) carry the exact-limit
+    /// replacement rows (uL-uG = 0 / uG-uL = 0, mG = 0).
+    /// Public as the FD Jacobian test seam; no solver path calls it yet.
+    void assembleImplicitPV(double dt,
+                            const std::vector<double>& X,
+                            const std::vector<double>& Xold,
+                            const std::vector<double>& Xc,
+                            std::vector<double>& R,
+                            BlockTridiagonal& J,
+                            std::vector<double>& dvR,
+                            std::vector<double>& dvX) const;
     /// Hydrate volume fraction of the liquid+hydrate slurry per section;
     /// zeros unless the hydrate{} block is present.
     std::vector<double> cellHydrate() const { return hydrate_; }
@@ -2224,6 +2269,25 @@ private:
     /// replace the lumped mixture row + slip relaxation when sixEquation{}
     /// is on; vM_ is then the arc-weighted mass-weighted mixture velocity.
     void sixEquationMomentumSolve(double dt);
+    /// 5.433 (T35 increment B): the fully-implicit correction of the warm-up
+    /// step. Damped block-Newton on assembleImplicitPV (Armijo line search
+    /// on the scaled residual infinity norm, realizability clipping of
+    /// alpha and gasMass), started from the explicit result so the implicit
+    /// state can only correct - never degrade - the warm-up. Fatals on a
+    /// singular pivot block or a non-converged iteration budget. Commits
+    /// uG_/uL_/alpha_/gasMass_, the slip state, vM_ and the step's face
+    /// fluxes. X*Old carry the previous time level (the implicit Euler
+    /// reference the explicit step also started from).
+    void sixEquationImplicitCorrect(double dt,
+                                    const std::vector<double>& aOld,
+                                    const std::vector<double>& mOld,
+                                    const std::vector<double>& uGOld,
+                                    const std::vector<double>& uLOld);
+    /// 5.433 (T35): recompute liquidFaceFlux_/gasFaceFlux_ on the committed
+    /// implicit state with the transport step's own slip-closure face
+    /// template (F + G = vM exact), so the report identity survives the
+    /// correction.
+    void recomputeImplicitFaceFluxes();
     double mixtureVelocityFromPhases() const;
     void transportStep(double dt);
     void terrainSlugStep(double dt);

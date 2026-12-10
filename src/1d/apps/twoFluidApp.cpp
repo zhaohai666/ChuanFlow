@@ -245,6 +245,12 @@ int main(int argc, char** argv)
                           ? (" uG0 " + num(c.sixEquation.uG0)
                              + " uL0 " + num(c.sixEquation.uL0))
                           : std::string());
+        // 5.433 (T35): the implicit correction names its own budget (only
+        // when declared, so every standing deck keeps its header verbatim)
+        if (c.sixEquationOn && c.sixEquation.implicitPV)
+            log::info("twoFluid sixEquation implicitPV: tol ",
+                      num(c.sixEquation.newtonTol), " maxIter ",
+                      c.sixEquation.newtonMaxIter);
         // 5.402: the opt-in separated water phase names its own closure
         if (c.waterPhaseOn)
             log::info("twoFluid waterPhase: rhoWater ",

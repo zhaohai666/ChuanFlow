@@ -17,6 +17,16 @@ target_compile_definitions(transient_tests PRIVATE
     CF_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases")
 add_test(NAME transient.unit COMMAND transient_tests)
 
+# 5.433 (T35 increment A): the fully-implicit [uG,uL,alpha,mG] block-
+# tridiagonal assembly - analytic Jacobian re-derived by central differences
+# of the residual at the frozen coefficient state, structural zeros of the
+# continuity rows, and pivotable degenerate single-phase replacement rows.
+add_executable(twofluid_tests unit/twoFluidTests.cpp)
+target_link_libraries(twofluid_tests PRIVATE cf1d)
+target_compile_definitions(twofluid_tests PRIVATE
+    CF_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cases")
+add_test(NAME twoFluid.unit COMMAND twofluid_tests)
+
 add_executable(nodal_tests unit/nodalTests.cpp)
 target_link_libraries(nodal_tests PRIVATE cf1d)
 target_compile_definitions(nodal_tests PRIVATE
@@ -3495,6 +3505,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEquation/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSixEquation_tmp)
+
+# 5.433 (T35 increment B): the fully-implicit main pressure-velocity
+# (-holdup-mass) block Newton. Byte-identical default, a coarse arm the
+# explicit CFL guard refuses, fine-dt agreement with the explicit arm,
+# per-frame conservation re-derived from the reported columns, a loud
+# non-convergence refusal, and the rejected combinations.
+add_test(
+    NAME verify.twoFluidImplicitPV
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_implicit_pv.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidImplicitPV/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidImplicitPV_tmp)
 
 # 5.429 (T31): Re/morphology-dependent interfacial drag (Schiller-Naumann) on the
 # dynamic slip closure. Proves the constant-C default is bit-exact, the law reaches

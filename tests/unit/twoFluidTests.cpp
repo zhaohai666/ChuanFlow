@@ -1,0 +1,281 @@
+// 5.433 (T35 increment A): self-check of the fully-implicit main
+// pressure-velocity(-holdup-mass) assembly. The analytic block-tridiagonal
+// Jacobian of assembleImplicitPV is re-derived by central differences of the
+// residual (frozen coefficient state Xc, perturbed unknown state X), and the
+// degenerate single-phase cells are shown to carry nonsingular replacement
+// rows the block-Thomas solver can pivot.
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+#include "cf/1d/TwoFluid.h"
+#include "cf/common/BlockTridiagonal.h"
+#include "cf/common/Dictionary.h"
+#include "cf/common/Error.h"
+
+using namespace cf;
+
+static int failures = 0;
+
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (!(cond)) { ++failures; std::cout << "FAIL: " << (msg) << "\n"; }\
+        else         { std::cout << "ok:   " << (msg) << "\n"; }             \
+    } while (0)
+
+namespace
+{
+
+// analytic entry A[row][colblock](r,c) of the block-tridiagonal
+double jEntry(const BlockTridiagonal& J, int row, int col, int r, int c)
+{
+    if (col == row) return J.D(row, r, c);
+    if (col == row - 1) return J.L(row, r, c);
+    if (col == row + 1) return J.U(row, r, c);
+    return 0.0;
+}
+
+} // namespace
+
+int main()
+{
+    const Dictionary caseDict = Dictionary::parseFile(
+        CF_CASE_DIR "/twoFluidSixEquation/case.dict");
+    const TwoFluidCase c = loadTwoFluidCase(caseDict);
+    const int n = static_cast<int>(c.pipes.front().sections);
+    const double dt = 0.01;
+
+    TwoFluidPipe sim(c);
+    // the old-time-level state, then advance a few explicit steps so the
+    // assembly is checked on a developing (non-uniform) field
+    std::vector<double> Xold;
+    {
+        const auto a = sim.cellAlpha();
+        const auto m = sim.cellGasMass();
+        const auto ug = sim.cellGasVelocity();
+        const auto ul = sim.cellLiquidVelocity();
+        Xold.resize(4 * n);
+        for (int i = 0; i < n; ++i)
+        {
+            Xold[4 * i + 0] = ug[i];
+            Xold[4 * i + 1] = ul[i];
+            Xold[4 * i + 2] = a[i];
+            Xold[4 * i + 3] = m[i];
+        }
+    }
+    for (int k = 0; k < 5; ++k) sim.step(dt);
+    std::vector<double> X(4 * n);
+    {
+        const auto a = sim.cellAlpha();
+        const auto m = sim.cellGasMass();
+        const auto ug = sim.cellGasVelocity();
+        const auto ul = sim.cellLiquidVelocity();
+        for (int i = 0; i < n; ++i)
+        {
+            X[4 * i + 0] = ug[i];
+            X[4 * i + 1] = ul[i];
+            X[4 * i + 2] = a[i];
+            X[4 * i + 3] = m[i];
+        }
+    }
+
+    // ---- anchor 1: analytic J + rank-one vM == central FD of R ----------
+    // (the residual carries the live chain-average mixture velocity, so its
+    // exact derivative is the frozen-coefficient core J plus the rank-one
+    // carrier dvR * dvX^T)
+    {
+        std::vector<double> R, dvR, dvX;
+        BlockTridiagonal J;
+        sim.assembleImplicitPV(dt, X, Xold, X, R, J, dvR, dvX);
+        const double dx = c.pipes.front().length / n;
+        const double mScale = std::max(1e-6, c.fluid.rhoG * dx);
+        double worst = 0.0;
+        int wRow = -1, wCol = -1, wR = -1, wK = -1;
+        double wFd = 0.0, wAn = 0.0;
+        // per-row entry scale: FD cannot resolve analytic entries far
+        // below 1e-9 of the largest entry in the same row (truncation of
+        // the central difference on the row's own curvature)
+        std::vector<double> rowScale(4 * n, 0.0);
+        for (int row = 0; row < n; ++row)
+            for (int col = std::max(0, row - 1);
+                 col <= std::min(n - 1, row + 1); ++col)
+                for (int r = 0; r < 4; ++r)
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const double e = std::abs(jEntry(J, row, col, r, k))
+                                       + std::abs(dvR[4 * row + r])
+                                       * std::abs(dvX[4 * col + k]);
+                        rowScale[4 * row + r]
+                            = std::max(rowScale[4 * row + r], e);
+                    }
+        for (int col = 0; col < n; ++col)
+        {
+            for (int k = 0; k < 4; ++k)
+            {
+                const double base = X[4 * col + k];
+                const double s = k == 0 || k == 1
+                                     ? std::max(1.0, std::abs(base))
+                                 : k == 2 ? 1.0 : mScale;
+                const double h = 1e-6 * s;
+                std::vector<double> Xp = X, Xm = X;
+                Xp[4 * col + k] += h;
+                Xm[4 * col + k] -= h;
+                std::vector<double> Rp, Rm;
+                BlockTridiagonal Jt;
+                sim.assembleImplicitPV(dt, Xp, Xold, X, Rp, Jt, dvR, dvX);
+                sim.assembleImplicitPV(dt, Xm, Xold, X, Rm, Jt, dvR, dvX);
+                for (int row = std::max(0, col - 1);
+                     row <= std::min(n - 1, col + 1); ++row)
+                {
+                    for (int r = 0; r < 4; ++r)
+                    {
+                        const double fd
+                            = (Rp[4 * row + r] - Rm[4 * row + r]) / (2 * h);
+                        const double an = jEntry(J, row, col, r, k)
+                                        + dvR[4 * row + r] * dvX[4 * col + k];
+                        // mixed tolerance: relative on real entries, plus an
+                        // FD round-off floor eps*|R|/h (structurally zero
+                        // entries only ever see that floor)
+                        const double tol = 1e-6 * std::max(std::abs(fd),
+                                                           std::abs(an))
+                                         + 1e-9 * rowScale[4 * row + r]
+                                         + 1e-12 * std::abs(R[4 * row + r]) / h;
+                        const double err = std::abs(fd - an) / tol;
+                        if (err > worst)
+                        {
+                            worst = err;
+                            wRow = row; wCol = col; wR = r; wK = k;
+                            wFd = fd; wAn = an;
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(worst < 1.0, "implicitPV analytic Jacobian matches FD");
+        std::cout << "  worst FD ratio (tol=1): " << worst
+                  << " at row " << wRow << " col " << wCol
+                  << " r " << wR << " k " << wK
+                  << " fd " << wFd << " an " << wAn << "\n";
+    }
+
+    // ---- anchor 2: structural zeros (continuity rows carry no u column) ----
+    {
+        std::vector<double> R, dvR, dvX;
+        BlockTridiagonal J;
+        sim.assembleImplicitPV(dt, X, Xold, X, R, J, dvR, dvX);
+        bool clean = true;
+        for (int i = 0; i < n; ++i)
+            for (int r = 2; r < 4; ++r)
+                for (int k = 0; k < 2; ++k)
+                {
+                    if (J.D(i, r, k) != 0.0) clean = false;
+                    if (i > 0 && J.L(i, r, k) != 0.0) clean = false;
+                    if (i + 1 < n && J.U(i, r, k) != 0.0) clean = false;
+                }
+        CHECK(clean, "holdup/gas-mass rows carry no velocity columns");
+    }
+
+    // ---- anchor 3: degenerate single-phase cells pivot and solve ----
+    {
+        std::vector<double> Xd = X, Xcd = X;
+        // cell 0 fully liquid (no gas), cell 1 fully gas (no liquid)
+        Xd[4 * 0 + 2] = 1.0; Xd[4 * 0 + 3] = 0.0;
+        Xd[4 * 1 + 2] = 1e-13;
+        Xcd[4 * 0 + 2] = 1.0; Xcd[4 * 0 + 3] = 0.0;
+        Xcd[4 * 1 + 2] = 1e-13;
+        std::vector<double> R, dvR, dvX;
+        BlockTridiagonal J;
+        sim.assembleImplicitPV(dt, Xd, Xold, Xcd, R, J, dvR, dvX);
+        CHECK(J.D(0, 0, 0) == 1.0 && J.D(0, 0, 1) == -1.0
+                  && J.D(0, 3, 3) == 1.0,
+              "no-gas cell carries the uG-uL=0 and mG=0 replacement rows");
+        CHECK(J.D(1, 1, 0) == -1.0 && J.D(1, 1, 1) == 1.0,
+              "no-liquid cell carries the uL-uG=0 replacement row");
+        std::vector<double> b = R, x;
+        const SolverReport rep = solveBlockTridiagonal(J, b, x);
+        CHECK(rep.converged, "degenerate block system solves");
+        if (rep.converged)
+        {
+            // the replacement rows are satisfied exactly by the solve
+            CHECK(std::abs((x[0] - x[1]) - R[0])
+                      <= 1e-9 * (1.0 + std::abs(R[0])),
+                  "solved update respects the uG-uL replacement row");
+            CHECK(std::abs(x[3] - R[3]) <= 1e-9 * (1.0 + std::abs(R[3])),
+                  "solved update respects the mG=0 replacement row");
+        }
+    }
+
+    // ---- anchor 1b: the frozen-problem Jacobian on the cold uniform state
+    // at coarse dt (the Newton driver differentiates G(X) = R(X; Xc) with Xc
+    // held fixed, so the FD must freeze the coefficients too) ----
+    {
+        TwoFluidPipe sim2(c);
+        std::vector<double> Xi = Xold;
+        std::vector<double> R, dvR, dvX;
+        BlockTridiagonal J;
+        const double dtCoarse = 0.5;
+        sim2.assembleImplicitPV(dtCoarse, Xi, Xold, Xi, R, J, dvR, dvX);
+        const std::vector<double> dvRc = dvR, dvXc = dvX;
+        double worst = 0.0;
+        int wRow = -1, wCol = -1, wR = -1, wK = -1;
+        double wFd = 0.0, wAn = 0.0;
+        std::vector<double> rowScale(4 * n, 0.0);
+        for (int row = 0; row < n; ++row)
+            for (int col = std::max(0, row - 1);
+                 col <= std::min(n - 1, row + 1); ++col)
+                for (int r = 0; r < 4; ++r)
+                    for (int k = 0; k < 4; ++k)
+                        rowScale[4 * row + r] = std::max(
+                            rowScale[4 * row + r],
+                            std::abs(jEntry(J, row, col, r, k))
+                            + std::abs(dvRc[4 * row + r])
+                            * std::abs(dvXc[4 * col + k]));
+        const double dx = c.pipes.front().length / n;
+        const double mScale = std::max(1e-6, c.fluid.rhoG * dx);
+        for (int col = 0; col < n; ++col)
+            for (int k = 0; k < 4; ++k)
+            {
+                const double s = k == 0 || k == 1
+                                     ? std::max(1.0, std::abs(Xi[4 * col + k]))
+                                 : k == 2 ? 1.0 : mScale;
+                const double h = 1e-6 * s;
+                std::vector<double> Xp = Xi, Xm = Xi;
+                Xp[4 * col + k] += h;
+                Xm[4 * col + k] -= h;
+                std::vector<double> Rp, Rm;
+                BlockTridiagonal Jt;
+                sim2.assembleImplicitPV(dtCoarse, Xp, Xold, Xi, Rp, Jt,
+                                        dvR, dvX);
+                sim2.assembleImplicitPV(dtCoarse, Xm, Xold, Xi, Rm, Jt,
+                                        dvR, dvX);
+                for (int row = std::max(0, col - 1);
+                     row <= std::min(n - 1, col + 1); ++row)
+                    for (int r = 0; r < 4; ++r)
+                    {
+                        const double fd
+                            = (Rp[4 * row + r] - Rm[4 * row + r]) / (2 * h);
+                        const double an = jEntry(J, row, col, r, k)
+                                        + dvRc[4 * row + r] * dvXc[4 * col + k];
+                        const double tol = 1e-6 * std::max(std::abs(fd),
+                                                           std::abs(an))
+                                         + 1e-9 * rowScale[4 * row + r]
+                                         + 1e-12 * std::abs(R[4 * row + r]) / h;
+                        const double err = std::abs(fd - an) / tol;
+                        if (err > worst)
+                        {
+                            worst = err;
+                            wRow = row; wCol = col; wR = r; wK = k;
+                            wFd = fd; wAn = an;
+                        }
+                    }
+            }
+        CHECK(worst < 1.0, "cold coarse-dt Jacobian matches FD");
+        std::cout << "  worst cold FD ratio: " << worst
+                  << " at row " << wRow << " col " << wCol
+                  << " r " << wR << " k " << wK
+                  << " fd " << wFd << " an " << wAn << "\n";
+    }
+
+    std::cout << (failures == 0 ? "ALL PASS\n" : "FAILURES\n");
+    return failures == 0 ? 0 : 1;
+}

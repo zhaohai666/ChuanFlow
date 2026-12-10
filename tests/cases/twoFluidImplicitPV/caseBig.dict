@@ -1,0 +1,31 @@
+// 5.433 (T35): the CFL-free arm. dx = 0.5 m, dt = 0.5 s puts the kinematic-
+// wave Courant number of the holdup transport at ~2: the explicit path (the
+// same case without implicitPV) is refused by the holdup CFL guard at the
+// first coarse step, while the implicit correction transports the holdup and
+// the gas mass past that bound and lands a realisable state every step
+// (alpha in [0,1], gasMass >= 0, finite p). The initial gas density is set so
+// the internal EOS pressure sits between the two fixed-pressure ends: the
+// step is a gentle redistribution, not a shock tube, so the lagged-pressure
+// semi-implicit solve stays well conditioned at CFL > 1.
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; }
+    outlet { type fixedPressure; p 5.4e6; }
+}
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

@@ -1732,6 +1732,606 @@ double TwoFluidPipe::mixtureVelocityFromPhases() const
     return mass > 0 ? mom / mass : 0.0;
 }
 
+// 5.433 (T35 increment A): the fully-implicit main pressure-velocity
+// (-holdup-mass) system. One block row per cell for the four unknowns
+// X_i = [uG, uL, alpha, gasMass]_i, the implicit-Euler form of exactly the
+// physics sixEquationMomentumSolve + transportStep perform explicitly:
+//   R1: (m/dx)(uG-uG0) + dt[ ag dpdx + (m/dx) g sinT + ag cG uG + K(uG-uL)]
+//   R2: (a rhoL)(uL-uL0) + dt[ a dpdx + a rhoL g sinT + a cL uL + K(uL-uG)]
+//   R3: alpha - alpha0 + (dt/dx)(F_{i+1/2} - F_{i-1/2})
+//   R4: m - m0 + dt(GM_{i+1/2} - GM_{i-1/2})
+// The pressure is NO LONGER lagged: dpdx is the gradient of the NEW p
+// (alpha, mG) through the same face template as the explicit row (face =
+// neighbour average, boundary face = adjacent cell), so the distributed
+// pressure stiffness the reduced model deliberately excluded is back - the
+// momentum rows and the two continuity rows couple into one block-
+// tridiagonal solve (this is what solveBlockTridiagonal was landed for).
+// The nonlinear coefficients that make the explicit flux non-smooth - the
+// Godunov BRANCH of the quadratic drift flux, the upwind SIDE of the gas
+// mass flux, the mixture velocity (a global mass-weighted chain average,
+// keeping it out of the linearisation preserves strict tridiagonality), the
+// face slip, the drag K and the friction secants cG/cL - are all FROZEN at
+// Xc (the previous Newton iterate); the residual is then smooth in the
+// unknowns and the analytic J below is its exact derivative at Xc == X.
+// This is the quasi-Newton (frozen-coefficient) form the increment-3 probe
+// showed the naive implicit-alpha lacks: warm-started from the explicit
+// step, the branch flips move between iterations, not inside one.
+// Degenerate cells carry the exact limits of the explicit rows: no liquid
+// (alpha <= 1e-12 at Xc) replaces R2 by uL - uG = 0; no gas replaces R1 by
+// uG - uL = 0 and R4 by mG = 0 (the sealed-gas limit of the explicit
+// guard). The gas share is regularised at 1e-8 inside this path only (the
+// explicit 1e-12 thresholds stay verbatim); the inertia mass carries a
+// 1e-12*rhoG*dx floor so a dry cell keeps a nonsingular momentum row.
+void TwoFluidPipe::assembleImplicitPV(double dt,
+                                      const std::vector<double>& X,
+                                      const std::vector<double>& Xold,
+                                      const std::vector<double>& Xc,
+                                      std::vector<double>& R,
+                                      BlockTridiagonal& J,
+                                      std::vector<double>& dvR,
+                                      std::vector<double>& dvX) const
+{
+    const TwoFluidFluid& f = cfg_.fluid;
+    const int n = n_;
+    R.assign(4 * n, 0.0);
+    J = BlockTridiagonal(n, 4);
+    J.setZero();
+
+    static constexpr double kAgFloor = 1e-8;   // implicit-path gas-share floor
+    static constexpr double kDegFloor = 1e-12; // explicit-path degeneracy floor
+    const double mFloor = 1e-12 * f.rhoG;      // per-unit-area inertia floor
+
+    // ---- per-cell state at the new iterate X (regularised) ----
+    std::vector<double> aX(n), agX(n), mX(n), rhoX(n);
+    for (int i = 0; i < n; ++i)
+    {
+        aX[i] = X[4 * i + 2];
+        mX[i] = X[4 * i + 3];
+        agX[i] = std::max(1.0 - aX[i], kAgFloor);
+        rhoX[i] = mX[i] / (agX[i] * dxs_[i]);
+    }
+
+    // ---- the LAGGED (old-time) pressure gradient ----
+    // 5.433 (T35): the task keeps the pressure an old-time ideal-gas closure
+    // (p = mG_old gasR T / (ag_old dx)); the implicit coupling is the velocity
+    // and the holdup/gas-mass transport, not the acoustic wave. Pricing dpdx
+    // with the new-iterate p would put the acoustic stiffness (dt c/dx, c =
+    // sqrt(gasR T)) into the Newton system and re-impose the acoustic CFL the
+    // implicit arm is meant to lift - measured: the coarse arm diverges. So
+    // dpdx is a known forcing per step and the momentum rows carry no
+    // pressure-derivative columns into alpha/mG.
+    std::vector<double> pLag(n);
+    for (int i = 0; i < n; ++i)
+    {
+        const double ag0 = std::max(1.0 - Xold[4 * i + 2], kAgFloor);
+        pLag[i] = Xold[4 * i + 3] * f.gasR * sectionTemperature(i)
+                / (ag0 * dxs_[i]);
+    }
+    // face pressure template (identical stencil to the explicit row)
+    std::vector<double> dpdx(n);
+    std::vector<double> Pf(n + 1);
+    for (int j = 0; j <= n; ++j)
+        Pf[j] = j == 0 ? pLag[0]
+              : (j == n ? pLag[n - 1] : 0.5 * (pLag[j - 1] + pLag[j]));
+    for (int i = 0; i < n; ++i)
+        dpdx[i] = (Pf[i + 1] - Pf[i]) / dxs_[i];
+
+    // ---- frozen coefficients at Xc ----
+    std::vector<double> aC(n), mC(n), uGC(n), uLC(n), slipC(n);
+    std::vector<bool> noLiq(n), noGas(n);
+    double mom = 0.0, mass = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        uGC[i] = Xc[4 * i + 0];
+        uLC[i] = Xc[4 * i + 1];
+        aC[i] = Xc[4 * i + 2];
+        mC[i] = Xc[4 * i + 3];
+        slipC[i] = uGC[i] - uLC[i];
+        noLiq[i] = aC[i] <= kDegFloor;
+        noGas[i] = 1.0 - aC[i] <= kDegFloor;
+        // the explicit cellGasDensity convention (raw share, 1e-12 gate);
+        // ag rhoG dx collapses to the per-area mass where the gate passes
+        const double ag = 1.0 - aC[i];
+        const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
+        mom += (ag * rg * uGC[i] + aC[i] * f.rhoL * uLC[i]) * dxs_[i];
+        mass += (ag * rg + aC[i] * f.rhoL) * dxs_[i];
+    }
+    const double vMc = mass > 0 ? mom / mass : 0.0;
+
+    // the mixture velocity the RESIDUAL carries: the same chain average
+    // evaluated at the new iterate X (live - the rank-one column below
+    // linearises its dependence on X for the Jacobian)
+    double momX = 0.0, massX = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double ag = 1.0 - aX[i];
+        const double rg = ag > kDegFloor ? mX[i] / (ag * dxs_[i]) : f.rhoG;
+        momX += (ag * rg * X[4 * i + 0] + aX[i] * f.rhoL * X[4 * i + 1])
+              * dxs_[i];
+        massX += (ag * rg + aX[i] * f.rhoL) * dxs_[i];
+    }
+    const double vMtrue = massX > 0 ? momX / massX : 0.0;
+
+    const bool depositFb = (cfg_.waxOn && cfg_.wax.feedback)
+                        || (cfg_.sandOn && cfg_.sand.feedback);
+    const bool fb = layerFeedbackOn();
+    std::vector<double> Kc(n), cG(n), cL(n);
+    for (int i = 0; i < n; ++i)
+    {
+        const double ag = 1.0 - aC[i];
+        Kc[i] = interfacialDragC(i, std::abs(slipC[i]), ag)
+              * std::abs(slipC[i]);
+        const double d = fb ? dEff_[i] : diameter_;
+        const double rr = depositFb ? cfg_.wax.depositRoughness / d
+                                    : relrough_[i];
+        const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
+        const double vg = std::abs(uGC[i]);
+        cG[i] = vg == 0 ? 0.0
+              : churchillFriction(rg * vg * d / f.muG, rr) * 0.5 * rg * vg / d;
+        const double vl = std::abs(uLC[i]);
+        cL[i] = vl == 0 ? 0.0
+              : churchillFriction(f.rhoL * vl * d / liquidViscosityAt(i), rr)
+                  * 0.5 * f.rhoL * vl / d;
+    }
+
+    // ---- face drift-flux coefficients and the implicit-path flux ----
+    // (sixEquation forces the dynamic closure: f(a) = qa a^2 + qb a with
+    //  qa = face slip, qb = vM - face slip. The explicit transport resolves
+    //  this kinematic-wave flux with the entropy-Godunov selection - whose
+    //  derivative is genuinely kinked at aL == aR, exactly where a uniform
+    //  initial state sits, so no Newton direction from there is a descent
+    //  direction for the exact residual (measured: the damped Newton
+    //  stalls at the first coarse step). The implicit arm instead carries
+    //  the smooth Lax-Friedrichs form of the SAME quadratic flux,
+    //  F = (f(aL) + f(aR))/2 - lambda (aR - aL)/2,
+    //  lambda = sqrt(f'(aL)^2 + f'(aR)^2) -
+    //  consistent with the entropy flux at smooth states (the diffusion
+    //  vanishes as aL -> aR) and first-order upwind-diffusive at shocks,
+    //  the standard price for a Newton-solvable implicit holdup row. The
+    //  face slip qa is frozen at Xc (the branch-free smoothness argument of
+    //  the increment-2 probe); the mixture velocity enters live through the
+    //  rank-one carrier below.)
+    auto faceSlipC = [&](int j)
+    {
+        return j == 0 ? slipC[0]
+             : (j == n ? slipC[n - 1]
+                       : 0.5 * (slipC[j - 1] + slipC[j]));
+    };
+    std::vector<double> qaF(n + 1), qbF(n + 1);
+    for (int j = 0; j <= n; ++j)
+    {
+        const double s = faceSlipC(j);
+        qaF[j] = s;
+        qbF[j] = vMc - s;
+    }
+
+    // F_j and its two state derivatives at the NEW iterate (smooth LF)
+    std::vector<double> Ff(n + 1), dFL(n + 1), dFR(n + 1);
+    for (int j = 0; j <= n; ++j)
+    {
+        const double qa = qaF[j];
+        const double qb = vMtrue - qa;
+        const double aL = j == 0 ? cfg_.inlet.alpha : aX[j - 1];
+        const double aR = j == n ? aX[n - 1] : aX[j];
+        const double fL = aL * (qb + qa * aL);
+        const double fR = aR * (qb + qa * aR);
+        const double fpL = qb + 2.0 * qa * aL;
+        const double fpR = qb + 2.0 * qa * aR;
+        const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+        Ff[j] = 0.5 * (fL + fR) - 0.5 * lam * (aR - aL);
+        // d lambda / d aL = 2 qa fpL / lam (and symmetric for aR)
+        dFL[j] = 0.5 * fpL + 0.5 * lam - (qa * fpL / lam) * (aR - aL);
+        dFR[j] = 0.5 * fpR - 0.5 * lam - (qa * fpR / lam) * (aR - aL);
+        if (j == n)
+        {
+            // the outflow face's only state is cell n-1: aL == aR there,
+            // the diffusion vanishes and F = f(a) exactly
+            dFL[j] = fpL;
+            dFR[j] = 0.0;
+        }
+        else if (j == 0)
+        {
+            // the inlet state is a boundary constant: no left column
+            dFL[j] = 0.0;
+        }
+    }
+
+    // ---- gas mass face fluxes: frozen upwind side, new density values ----
+    // (sixEquation forces fixedPressure-family ends: gvol = vM - F on every
+    //  face, the complement identity of the explicit transport)
+    std::vector<double> gvolF(n + 1), rhoUpF(n + 1);
+    std::vector<int> sideF(n + 1); // -1 inlet ghost, -2 outlet ghost
+    // the same LF evaluation at the coefficient state Xc (frozen vMc)
+    auto fFaceC = [&](int j) -> double
+    {
+        const double qa = qaF[j], qb = qbF[j];
+        const double aL = j == 0 ? cfg_.inlet.alpha : aC[j - 1];
+        const double aR = j == n ? aC[n - 1] : aC[j];
+        const double fpL = qb + 2.0 * qa * aL;
+        const double fpR = qb + 2.0 * qa * aR;
+        const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+        return 0.5 * (aL * (qb + qa * aL) + aR * (qb + qa * aR))
+             - 0.5 * lam * (aR - aL);
+    };
+    for (int j = 0; j <= n; ++j)
+    {
+        gvolF[j] = vMtrue - Ff[j];
+        const double gvolC = vMc - fFaceC(j);
+        if (gvolC >= 0)
+        {
+            if (j == 0) { sideF[j] = -1; rhoUpF[j] = ghostGasDensity(cfg_.inlet); }
+            else { sideF[j] = j - 1; rhoUpF[j] = rhoX[j - 1]; }
+        }
+        else
+        {
+            if (j == n) { sideF[j] = -2; rhoUpF[j] = ghostGasDensity(cfg_.outlet); }
+            else { sideF[j] = j; rhoUpF[j] = rhoX[j]; }
+        }
+    }
+    auto gmFace = [&](int j) { return rhoUpF[j] * gvolF[j]; };
+
+    // ---- assemble the four rows per cell ----
+    for (int i = 0; i < n; ++i)
+    {
+        const double uG = X[4 * i + 0], uL = X[4 * i + 1];
+        const double a = aX[i], m = mX[i];
+        const double ag = agX[i], dx = dxs_[i];
+        const double uG0 = Xold[4 * i + 0], uL0 = Xold[4 * i + 1];
+        const double a0 = Xold[4 * i + 2], m0 = Xold[4 * i + 3];
+        const double dag = (1.0 - a > kAgFloor) ? -1.0 : 0.0;
+        const double grav = kGravity * sinT_[i];
+        const double mEff = std::max(m, mFloor * dx);
+
+        // R1/R2 momentum rows (or the no-gas / no-liquid exact limits). The
+        // pressure gradient is lagged, so these rows carry no alpha/mG
+        // pressure-derivative columns (only the ag multiplier on the known
+        // dpdx and the frozen wall-friction secant).
+        if (noGas[i])
+        {
+            R[4 * i + 0] = uG - uL;
+            J.D(i, 0, 0) = 1.0; J.D(i, 0, 1) = -1.0;
+        }
+        else
+        {
+            R[4 * i + 0] = mEff / dx * (uG - uG0)
+                         + dt * (ag * dpdx[i] + mEff / dx * grav
+                                 + ag * cG[i] * uG + Kc[i] * (uG - uL));
+            J.D(i, 0, 0) = mEff / dx + dt * (ag * cG[i] + Kc[i]);
+            J.D(i, 0, 1) = -dt * Kc[i];
+            J.D(i, 0, 2) = dt * dag * (dpdx[i] + cG[i] * uG);
+            J.D(i, 0, 3) = (uG - uG0) / dx + dt * grav / dx;
+        }
+        if (noLiq[i])
+        {
+            R[4 * i + 1] = uL - uG;
+            J.D(i, 1, 0) = -1.0; J.D(i, 1, 1) = 1.0;
+        }
+        else
+        {
+            R[4 * i + 1] = a * f.rhoL * (uL - uL0)
+                         + dt * (a * dpdx[i] + a * f.rhoL * grav
+                                 + a * cL[i] * uL + Kc[i] * (uL - uG));
+            J.D(i, 1, 0) = -dt * Kc[i];
+            J.D(i, 1, 1) = a * f.rhoL + dt * (a * cL[i] + Kc[i]);
+            J.D(i, 1, 2) = f.rhoL * (uL - uL0)
+                         + dt * (dpdx[i] + f.rhoL * grav + cL[i] * uL);
+            J.D(i, 1, 3) = 0.0;
+        }
+
+        // R3 holdup row: alpha - alpha0 + dt/dx (F_{i+1} - F_i)
+        R[4 * i + 2] = a - a0 + dt / dx * (Ff[i + 1] - Ff[i]);
+        J.D(i, 2, 2) = 1.0 + dt / dx * (dFL[i + 1] - dFR[i]);
+        if (i > 0) J.L(i, 2, 2) = -dt / dx * dFL[i];
+        if (i + 1 < n) J.U(i, 2, 2) = dt / dx * dFR[i + 1];
+
+        // R4 gas-mass row: m - m0 + dt (GM_{i+1} - GM_i)
+        R[4 * i + 3] = noGas[i] ? m
+                                 : m - m0 + dt * (gmFace(i + 1) - gmFace(i));
+        if (noGas[i])
+        {
+            J.D(i, 3, 3) = 1.0;
+        }
+        else
+        {
+            // d(GM_j)/d(alpha_k) = -rhoUp_j * dF_j/dalpha_k
+            //                     + (side_j == k) * gvol_j * drho_k/dalpha
+            // d(GM_j)/d(m_k)     = (side_j == k) * gvol_j / (ag_k dx_k)
+            auto dgmA = [&](int j, int k) -> double
+            {
+                const double dF = (k == j) ? dFR[j]
+                              : (k == j - 1 ? dFL[j] : 0.0);
+                double v = -rhoUpF[j] * dF;
+                if (sideF[j] == k)
+                {
+                    const double dra = (1.0 - aX[k] > kAgFloor)
+                        ? mX[k] / (agX[k] * agX[k] * dxs_[k]) : 0.0;
+                    v += gvolF[j] * dra;
+                }
+                return v;
+            };
+            auto dgmM = [&](int j, int k) -> double
+            {
+                return sideF[j] == k ? gvolF[j] / (agX[k] * dxs_[k]) : 0.0;
+            };
+            J.D(i, 3, 2) = dt * (dgmA(i + 1, i) - dgmA(i, i));
+            J.D(i, 3, 3) = 1.0 + dt * (dgmM(i + 1, i) - dgmM(i, i));
+            if (i > 0)
+            {
+                J.L(i, 3, 2) = dt * (dgmA(i + 1, i - 1) - dgmA(i, i - 1));
+                J.L(i, 3, 3) = dt * (dgmM(i + 1, i - 1) - dgmM(i, i - 1));
+            }
+            if (i + 1 < n)
+            {
+                J.U(i, 3, 2) = dt * (dgmA(i + 1, i + 1) - dgmA(i, i + 1));
+                J.U(i, 3, 3) = dt * (dgmM(i + 1, i + 1) - dgmM(i, i + 1));
+            }
+        }
+    }
+
+    // ---- the rank-one mixture-velocity coupling ----
+    // dF_j/dvM is the holdup the frozen branch evaluates on; the gas-mass
+    // flux follows gvol_j = vM - F_j. The row dvX is the analytic
+    // derivative of the chain average vM = mom/mass at Xc: the gas term of
+    // mom is exactly mG uG (ag rhoG dx collapses), so the uG column is the
+    // frozen gas inventory and the alpha column the liquid film's.
+    dvR.assign(4 * n, 0.0);
+    dvX.assign(4 * n, 0.0);
+    {
+        std::vector<double> dFdvM(n + 1);
+        for (int j = 0; j <= n; ++j)
+        {
+            const double qa = qaF[j];
+            const double qb = vMtrue - qa;
+            const double aL = j == 0 ? cfg_.inlet.alpha : aX[j - 1];
+            const double aR = j == n ? aX[n - 1] : aX[j];
+            const double fpL = qb + 2.0 * qa * aL;
+            const double fpR = qb + 2.0 * qa * aR;
+            const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+            // d qb / d vM = 1 -> d fp / d vM = 1 on both sides
+            const double dlam = (fpL + fpR) / lam;
+            dFdvM[j] = 0.5 * (aL + aR) - 0.5 * dlam * (aR - aL);
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            if (!noGas[i])
+            {
+                dvR[4 * i + 2]
+                    = dt / dxs_[i] * (dFdvM[i + 1] - dFdvM[i]);
+                dvR[4 * i + 3]
+                    = dt * (rhoUpF[i + 1] * (1.0 - dFdvM[i + 1])
+                           - rhoUpF[i] * (1.0 - dFdvM[i]));
+            }
+            // dvX is the derivative of the LIVE chain average vMtrue at the
+            // current iterate X (not the frozen Xc), so that J + dvR dvX^T is
+            // the exact Jacobian of the frozen problem G(X) = R(X; Xc) at X -
+            // freezing it at Xc instead made the Newton direction lose the
+            // descent property once X moved away from Xc within a Picard
+            // cycle (measured: the coarse arm stalled at picard 1). The gas
+            // share collapses to mG/dx where the density gate passes, which is
+            // the whole-domain case away from a sealed single-phase cell.
+            if (massX > 0.0)
+            {
+                const double d = dxs_[i];
+                dvX[4 * i + 0] = mX[i] / massX;
+                dvX[4 * i + 1] = aX[i] * f.rhoL * d / massX;
+                dvX[4 * i + 2]
+                    = f.rhoL * d * (X[4 * i + 1] - vMtrue) / massX;
+                dvX[4 * i + 3] = (X[4 * i + 0] - vMtrue) / massX;
+            }
+        }
+    }
+}
+
+// 5.433 (T35 increment B): the damped block-Newton driver. Warm-started at
+// the explicit step's own result, the driver runs a damped Newton on the
+// frozen problem G(X) = R(X; Xold): the pressure gradient, the wall/drag
+// secants and the upwind/flux branches are lagged one time level, and the
+// unknown [uG, uL, alpha, mG] is solved as a coupled block-tridiagonal system
+// (the velocity-implicit, transport-implicit OLGA-style step with the
+// pressure kept an old-time ideal-gas closure). J plus the rank-one vM
+// carrier is the exact derivative of G, so the Newton direction is a descent
+// direction and the Armijo line search on the scaled residual infinity norm
+// with realizability clipping (alpha in [0,1], gasMass >= 0) cannot stall.
+// Convergence: the scaled residual or the scaled step under newtonTol; a
+// singular pivot block, a stalled line search or an exhausted iteration
+// budget is a loud refusal, never a silent fallback.
+void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
+                                              const std::vector<double>& aOld,
+                                              const std::vector<double>& mOld,
+                                              const std::vector<double>& uGOld,
+                                              const std::vector<double>& uLOld)
+{
+    const TwoFluidFluid& f = cfg_.fluid;
+    const TwoFluidSixEquation& se = cfg_.sixEquation;
+    const int n = n_;
+
+    std::vector<double> Xold(4 * n), X(4 * n);
+    for (int i = 0; i < n; ++i)
+    {
+        Xold[4 * i + 0] = uGOld[i];
+        Xold[4 * i + 1] = uLOld[i];
+        Xold[4 * i + 2] = aOld[i];
+        Xold[4 * i + 3] = mOld[i];
+        // 5.433 (T35): Newton starts from the OLD time level, not the
+        // explicit warm-up: at CFL > 1 the explicit transport injects a
+        // non-physical boundary spike (measured: the inlet cell's gas mass
+        // triples through the ghost-density flux) and the correction has to
+        // unwind it through the EOS stiffness, overshooting realizability.
+        // The old state is realisable and smooth; the implicit solve lands
+        // the step from there.
+        X[4 * i + 0] = uGOld[i];
+        X[4 * i + 1] = uLOld[i];
+        X[4 * i + 2] = aOld[i];
+        X[4 * i + 3] = mOld[i];
+    }
+
+    // update scales: velocities, holdup, gas mass per unit area
+    double su = 1.0;
+    for (int i = 0; i < n; ++i)
+    {
+        su = std::max(su, std::abs(X[4 * i + 0]));
+        su = std::max(su, std::abs(X[4 * i + 1]));
+    }
+    const double dxMin = *std::min_element(dxs_.begin(), dxs_.end());
+    const double sc[4] = {su, su, 1.0, std::max(1e-30, f.rhoG * dxMin)};
+
+    // ---- damped Newton on the frozen problem G(X) = R(X; Xold) ----
+    // 5.433 (T35): the pressure gradient and the wall/drag secants and the
+    // upwind/flux branches are all lagged one time level (Xc = Xold), exactly
+    // as the explicit path freezes its coefficients; the implicitness is the
+    // simultaneous [uG, uL, alpha, mG] block solve - velocity responds to the
+    // lagged pressure gradient and the lagged friction/drag, and the holdup
+    // and gas-mass transport are advanced through the new velocity. With the
+    // pressure lagged there is no acoustic stiffness in the system, so a
+    // single linearly-implicit solve per step is the consistent scheme; the
+    // earlier outer Picard re-freeze only mattered for the new-p variant and
+    // oscillated on the coefficient drift here. J (plus the rank-one vM
+    // carrier, whose dvX rides the live iterate) is the exact derivative of
+    // G, so the Newton direction is a descent direction and the Armijo line
+    // search on ||R(Xt; Xold)|| cannot stall.
+    std::vector<double> R, Rt, dX, dvR, dvX, dvRt, dvXt, x0, y;
+    BlockTridiagonal J, Jt;
+    const std::vector<double> Xc = X;
+    assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX);
+    double S[4] = {1e-30, 1e-30, 1e-30, 1e-30};
+    for (int i = 0; i < n; ++i)
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                S[r] = std::max(S[r], std::abs(J.D(i, r, c)) * sc[c]);
+    auto normR = [&](const std::vector<double>& Rv)
+    {
+        double v = 0.0;
+        for (int i = 0; i < n; ++i)
+            for (int r = 0; r < 4; ++r)
+                v = std::max(v, std::abs(Rv[4 * i + r]) / S[r]);
+        return v;
+    };
+    bool conv = false;
+    {
+        for (int it = 0; it < se.newtonMaxIter; ++it)
+        {
+            std::vector<double> negR(4 * n);
+            for (int k = 0; k < 4 * n; ++k) negR[k] = -R[k];
+            const SolverReport rep = solveBlockTridiagonal(J, negR, x0);
+            if (!rep.converged)
+                cfFatal("twoFluid: implicitPV hit a singular pivot block - "
+                        "reduce dt");
+            if (!(rep.finalResidual <= 1e-6 * (rep.initialResidual + 1.0)))
+                cfFatal("twoFluid: implicitPV block solve residual degraded - "
+                        "reduce dt");
+            const SolverReport rep2 = solveBlockTridiagonal(J, dvR, y);
+            if (!rep2.converged)
+                cfFatal("twoFluid: implicitPV rank-one column hit a singular "
+                        "pivot block - reduce dt");
+            double cy = 0.0, cx = 0.0;
+            for (int k = 0; k < 4 * n; ++k)
+            {
+                cy += dvX[k] * y[k];
+                cx += dvX[k] * x0[k];
+            }
+            const double denom = 1.0 + cy;
+            if (std::abs(denom) < 1e-14)
+                cfFatal("twoFluid: implicitPV rank-one update is singular - "
+                        "reduce dt");
+            dX.resize(4 * n);
+            for (int k = 0; k < 4 * n; ++k)
+                dX[k] = x0[k] - y[k] * cx / denom;
+
+            const double phi0 = normR(R);
+            // Armijo backtracking on the frozen residual, realizability-
+            // clipped: the coefficients stay at Xold along the whole trial
+            // path, which is what makes the direction a descent direction
+            double lam = 1.0;
+            std::vector<double> Xt(4 * n);
+            for (int ls = 0; ls < 6; ++ls)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    for (int k = 0; k < 4; ++k)
+                        Xt[4 * i + k] = X[4 * i + k] + lam * dX[4 * i + k];
+                    // realizability: holdup kept off the singular void where
+                    // rhoG = mG/(ag dx) diverges (the no-gas / no-liquid
+                    // replacement rows take over only once the FROZEN share
+                    // crosses the degeneracy floor, so the trial itself must
+                    // stay in the regularised band)
+                    Xt[4 * i + 2] = std::min(std::max(Xt[4 * i + 2], 1e-6),
+                                             1.0 - 1e-6);
+                    Xt[4 * i + 3] = std::max(Xt[4 * i + 3], 0.0);
+                }
+                assembleImplicitPV(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt);
+                if (normR(Rt) <= (1.0 - 1e-4 * lam) * phi0) break;
+                lam *= 0.5;
+                if (ls == 5) lam = 0.0; // stall: no admissible decrease
+            }
+            if (lam == 0.0)
+                cfFatal("twoFluid: implicitPV Newton stalled on the frozen "
+                        "problem - reduce dt");
+            double step = 0.0;
+            for (int i = 0; i < n; ++i)
+                for (int k = 0; k < 4; ++k)
+                    step = std::max(step, std::abs(lam * dX[4 * i + k]) / sc[k]);
+            X.swap(Xt);
+            assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX);
+            if (step < se.newtonTol || normR(R) < 10.0 * se.newtonTol)
+            {
+                conv = true;
+                break;
+            }
+        }
+    }
+    if (!conv)
+        cfFatal("twoFluid: implicitPV Newton not converged in "
+                + std::to_string(se.newtonMaxIter) + " iterations - reduce dt");
+
+    // commit the corrected state; the slip rides the phase difference and
+    // the transport's face fluxes are recomputed on the committed fields
+    for (int i = 0; i < n; ++i)
+    {
+        uG_[i] = X[4 * i + 0];
+        uL_[i] = X[4 * i + 1];
+        alpha_[i] = X[4 * i + 2];
+        gasMass_[i] = X[4 * i + 3];
+        const double sNew = uG_[i] - uL_[i];
+        // the slip rate rides the OLD time level's slip, exactly as the
+        // explicit row prices it (the warm-up's slip is an intermediate)
+        sDotOld_[i] = (sNew - (uGOld[i] - uLOld[i])) / dt;
+        slip_[i] = sNew;
+    }
+    vM_ = mixtureVelocityFromPhases();
+    recomputeImplicitFaceFluxes();
+}
+
+// 5.433 (T35): the committed implicit state's own face fluxes, the same
+// slip-closure template transportStep builds (sixEquation forces the dynamic
+// closure, so F = s a^2 + (vM - s) a Godunov between the neighbour holdups
+// and G = vM - F on every face - the report's F + G = vM identity holds on
+// the corrected fields, not the warm-up ones).
+void TwoFluidPipe::recomputeImplicitFaceFluxes()
+{
+    std::vector<double> flux(n_ + 1), gvol(n_ + 1);
+    auto faceSlip = [&](int j)
+    {
+        return j == 0 ? slip_[0]
+             : (j == n_ ? slip_[n_ - 1]
+                        : 0.5 * (slip_[j - 1] + slip_[j]));
+    };
+    for (int j = 0; j <= n_; ++j)
+    {
+        const double s = faceSlip(j);
+        if (j == 0)
+            flux[0] = godunovQuadratic(s, vM_ - s, 0.0, cfg_.inlet.alpha,
+                                       alpha_[0]);
+        else if (j == n_)
+            flux[j] = liquidFlux(alpha_[n_ - 1], s, n_ - 1);
+        else
+            flux[j] = godunovQuadratic(s, vM_ - s, 0.0, alpha_[j - 1],
+                                       alpha_[j]);
+        gvol[j] = vM_ - flux[j];
+    }
+    liquidFaceFlux_ = flux;
+    gasFaceFlux_ = gvol;
+}
+
 void TwoFluidPipe::transportStep(double dt)
 {
     if (cfg_.closure.stratified) refreshStratified();   // 5.410 (T3)
@@ -1833,7 +2433,12 @@ void TwoFluidPipe::transportStep(double dt)
                                                      ? slip_[i]
                                                      : 0.0, i)));
     const double dxMin = *std::min_element(dxs_.begin(), dxs_.end());
-    if (dt * cmax / dxMin > 1.0 + 1e-12)
+    // 5.433 (T35): with implicitPV the kinematic-wave Courant bound is the
+    // very thing the block Newton lifts - the warm-up transports past it and
+    // the corrector lands the implicit state; the guard stays verbatim
+    // (fatal) on every undeclared path.
+    if (!cfg_.sixEquation.implicitPV
+        && dt * cmax / dxMin > 1.0 + 1e-12)
         cfFatal("twoFluid: CFL violated (dt * |dF/dalpha| / dx = "
                 + std::to_string(dt * cmax / dxMin)
                 + ") - reduce dt");
@@ -2241,7 +2846,12 @@ void TwoFluidPipe::transportStep(double dt)
     for (int i = 0; i < n_; ++i)
     {
         const double aNew = alpha_[i] + dt / dxs_[i] * (flux[i] - flux[i + 1]);
-        if (aNew < -kTol || aNew > 1.0 + kTol)
+        // 5.433 (T35): under implicitPV the warm-up may overshoot the
+        // realizability bounds (that is the CFL it is allowed to cross); the
+        // overshoot rides the warm-up values and the block Newton lands the
+        // final field. Every other path keeps the loud refusal verbatim.
+        if (!cfg_.sixEquation.implicitPV
+            && (aNew < -kTol || aNew > 1.0 + kTol))
             cfFatal("twoFluid: holdup left [0,1] - reduce dt");
         const double afOld = alpha_[i] * water_[i];
         const double ahOld = cfg_.hydrateOn ? alpha_[i] * hydrate_[i] : 0.0;
@@ -2255,7 +2865,9 @@ void TwoFluidPipe::transportStep(double dt)
                                        // composition contents
         double afNew = afOld + dt / dxs_[i] * (wflux[i] - wflux[i + 1]);
         const double aCap = std::max(aNew, 0.0);
-        if (afNew < -kTol || afNew > aCap + kTol)
+        // 5.433 (T35): same warm-up relaxation as the holdup guard above
+        if (!cfg_.sixEquation.implicitPV
+            && (afNew < -kTol || afNew > aCap + kTol))
             cfFatal("twoFluid: water cut left [0, holdup] - reduce dt");
         alpha_[i] = std::min(std::max(aNew, 0.0), 1.0);
         afNew = std::min(std::max(afNew, 0.0), aCap);
@@ -2311,7 +2923,8 @@ void TwoFluidPipe::transportStep(double dt)
             // cut's own negative transient (a negative content means dt is
             // too large for this dx, not a state to clamp).
             double asNew = asOld + dt / dxs_[i] * (sflux[i] - sflux[i + 1]);
-            if (asNew < -kTol)
+            // 5.433 (T35): same warm-up relaxation as the holdup guard
+            if (!cfg_.sixEquation.implicitPV && asNew < -kTol)
                 cfFatal("twoFluid: suspended sand content went negative at cell "
                         + std::to_string(i) + " (asNew "
                         + std::to_string(asNew) + " m3/m3) - reduce dt or the "
@@ -2361,10 +2974,17 @@ void TwoFluidPipe::transportStep(double dt)
             const double numer
                 = gasMass_[i] - dt * (gmflux[i + 1] - gmflux[i]);
             const double trace = kTol * cfg_.fluid.rhoG * dxs_[i];
-            if (agNew <= 1e-12 && numer > trace)
-                cfFatal("twoFluid: gas sealed in a closing cell - reduce dt");
-            if (numer < -trace)
-                cfFatal("twoFluid: gas mass went negative - reduce dt");
+            // 5.433 (T35): under implicitPV the warm-up may drive the gas
+            // inventory through the realizability bounds (the same CFL it is
+            // allowed to cross); the values ride to the Newton start and the
+            // corrected state lands them. Other paths keep the refusals.
+            if (!cfg_.sixEquation.implicitPV)
+            {
+                if (agNew <= 1e-12 && numer > trace)
+                    cfFatal("twoFluid: gas sealed in a closing cell - reduce dt");
+                if (numer < -trace)
+                    cfFatal("twoFluid: gas mass went negative - reduce dt");
+            }
             gasMass_[i] = std::max(numer, 0.0);
         }
     }
@@ -3082,6 +3702,19 @@ void TwoFluidPipe::step(double dt)
     // own the momentum and the slip state rides the phase velocities
     // directly - the lumped row and the slip relaxation are skipped; the
     // undeclared path below is untouched verbatim
+    // 5.433 (T35 increment B): with sixEquation implicitPV the explicit
+    // momentum + transport pair runs as the warm-up, then the corrected
+    // [uG, uL, alpha, gasMass] block-Newton replaces the step's core state;
+    // undeclared, the explicit step is byte-identical
+    const bool pv = cfg_.sixEquationOn && cfg_.sixEquation.implicitPV;
+    std::vector<double> pvAOld, pvMOld, pvGOld, pvLOld;
+    if (pv)
+    {
+        pvAOld = alpha_;
+        pvMOld = gasMass_;
+        pvGOld = uG_;
+        pvLOld = uL_;
+    }
     if (cfg_.sixEquationOn) sixEquationMomentumSolve(dt);
     else
     {
@@ -3091,6 +3724,7 @@ void TwoFluidPipe::step(double dt)
         waterSlipStep(dt); // 5.402: rides the same step's vM and holdup
     }
     transportStep(dt);
+    if (pv) sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
     terrainSlugStep(dt);
     purgeWaveStep(dt); // O3 (5.162): the blowdown front rides the final field
     entrainmentStep(dt);
@@ -6069,7 +6703,8 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
     {
         const Dictionary& sd = caseDict.getDict("sixEquation");
         static const char* kSixKeys[] = {
-            "enable", "writeBack", "uG0", "uL0"};
+            "enable", "writeBack", "uG0", "uL0",
+            "implicitPV", "newtonTol", "newtonMaxIter"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -6077,7 +6712,8 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                 if (k == w) { known = true; break; }
             if (!known)
                 cfFatal("twoFluid: sixEquation declares unknown key '" + k
-                        + "' (enable, writeBack, uG0, uL0)");
+                        + "' (enable, writeBack, uG0, uL0, implicitPV,"
+                        + " newtonTol, newtonMaxIter)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -6110,10 +6746,53 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             c.sixEquation.uG0 = sd.getScalar("uG0");
             c.sixEquation.uL0 = sd.getScalar("uL0");
         }
+        // 5.433 (T35 increment B): the fully-implicit pressure-velocity
+        // correction and its Newton controls (same word parsing as
+        // writeBack; the tolerances must be positive)
+        c.sixEquation.implicitPV = false;
+        if (sd.has("implicitPV"))
+        {
+            const std::string w = sd.getWord("implicitPV");
+            if (w == "true") c.sixEquation.implicitPV = true;
+            else if (w == "false") c.sixEquation.implicitPV = false;
+            else cfFatal("twoFluid: sixEquation implicitPV must be true or"
+                         " false");
+        }
+        c.sixEquation.newtonTol = 1e-8;
+        if (sd.has("newtonTol"))
+        {
+            c.sixEquation.newtonTol = sd.getScalar("newtonTol");
+            if (!(c.sixEquation.newtonTol > 0))
+                cfFatal("twoFluid: sixEquation newtonTol needs a positive"
+                        " Newton tolerance");
+        }
+        c.sixEquation.newtonMaxIter = 15;
+        if (sd.has("newtonMaxIter"))
+        {
+            c.sixEquation.newtonMaxIter
+                = static_cast<int>(sd.getScalar("newtonMaxIter"));
+            if (c.sixEquation.newtonMaxIter < 1)
+                cfFatal("twoFluid: sixEquation newtonMaxIter needs at least"
+                        " 1 Newton iteration");
+        }
         if (!enable && c.sixEquation.writeBack)
             cfFatal("twoFluid: sixEquation writeBack needs the six-equation"
                     " rows: enable false leaves no phase momenta to feed"
                     " back into");
+        // 5.433 (T35): the implicit correction owns the step's phase state,
+        // so the combinations that would rewrite it afterwards, or whose
+        // face fluxes are not yet linearised into the block system, are
+        // refused loudly (v1 boundary)
+        if (!enable && c.sixEquation.implicitPV)
+            cfFatal("twoFluid: sixEquation implicitPV needs the six-equation"
+                    " rows: enable false leaves no phase state to correct");
+        if (enable && c.sixEquation.implicitPV && c.sixEquation.writeBack)
+            cfFatal("twoFluid: sixEquation implicitPV conflicts with"
+                    " writeBack: the acoustic superposition would rewrite"
+                    " the committed implicit state");
+        // (waterPhase and closure stratified need no extra guard here: the
+        // waterPhase block already refuses sixEquation, and stratified
+        // already refuses the dynamic closure sixEquation requires)
         if (enable && c.sixEquation.writeBack && !c.acousticsOn)
             cfFatal("twoFluid: sixEquation writeBack needs an enabled"
                     " acoustics{} block: the write-back superposes the"

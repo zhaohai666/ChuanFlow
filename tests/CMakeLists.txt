@@ -192,6 +192,28 @@ add_executable(ale_solver_tests unit/aleSolverTests.cpp)
 target_link_libraries(ale_solver_tests PRIVATE cf3d)
 add_test(NAME aleSolver.unit COMMAND ale_solver_tests)
 
+# 5.447 (increment 5): the Peng-Robinson EOS and the gamma-free HLLC. The
+# library is graded against the test's own PR arithmetic (published constants),
+# the sound speed additionally against an RK4-integrated isentrope, the ideal
+# limit against the closed ideal forms, and hllcAcoustic against the standing
+# hllc on ideal states. Plus the loud refusals.
+add_executable(real_gas_tests unit/realGasTests.cpp)
+target_link_libraries(real_gas_tests PRIVATE cf3d)
+add_test(NAME realGas.unit COMMAND real_gas_tests)
+
+# 5.447 (increment 5): the CO2 shock tube on the Peng-Robinson arm. The
+# checker re-derives the exact real-gas Riemann solution with its own PR
+# arithmetic (isentrope-integrated rarefaction, Rankine-Hugoniot shock), holds
+# mass/energy exact and p,rho positive, meets the ideal-gas arm at a
+# thousandfold-deeper driver, and checks the loud refusals.
+add_test(
+    NAME verify.realGasShockTube
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_realgas.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/realGasShockTube/case.dict)
+set_tests_properties(verify.realGasShockTube PROPERTIES TIMEOUT 600)
+
 # 5.445: the total-pressure inlet end to end. A free-slip channel with p0 on
 # the inlet and p = 0 on the outlet has the exact plug-flow answer mdot =
 # A sqrt(2 p0); the arms witness its value, its sqrt scaling, the backflow

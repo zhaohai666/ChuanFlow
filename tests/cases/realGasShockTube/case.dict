@@ -1,0 +1,48 @@
+// 5.447 (increment 5): a CO2 shock tube on the Peng-Robinson arm. A 1 m pipe
+// (1 cm square section, 400 cells) split at x = 0.5: driver 10 bar at rho
+// 18.0 (T ~ 295 K on the PR branch), driven section 1 bar at rho 1.8. The
+// diaphragm bursts into a left rarefaction, a contact and a right shock, all
+// priced by the real-gas closure: p and c come from the PR cubic (the driver
+// sits at Z ~ 0.97, ~3% off ideal), the star region of HLLC consumes each
+// side's own acoustic data (no declared gamma anywhere in this case), and the
+// conserved energy is seeded through the EOS. The checker re-derives the exact
+// Riemann solution with its own independent PR arithmetic (published 1976
+// constants, isentrope integration for the rarefaction, the Rankine-Hugoniot
+// energy jump for the shock) and grades the plateaus, the fronts, positivity
+// and the conservation totals on it. A thousandfold-deeper twin (the checker's
+// own case rewrite) must then meet the ideal-gas arm.
+eos {
+    type pengRobinson;
+    Tc 304.13;      // K
+    Pc 7.3773e6;    // Pa
+    omega 0.22394;  // -
+    M 0.0440098;    // kg/mol
+    cpA 22.26;      // J/(mol K)
+    cpB 5.981e-2;   // J/(mol K^2)
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (400 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left { rho 18.0; u 0; p 1e6; }
+    right { rho 1.8; u 0; p 1e5; }
+}
+
+time
+{
+    dt 1.5e-6;
+    endTime 5e-4;
+    reportEvery 100;
+}
+
+output
+{
+    vtk realGasFinal.vtu;
+}

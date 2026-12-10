@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -164,8 +165,28 @@ int main(int argc, char* argv[])
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
 
-        const Dictionary& fluid = caseDict.getDict("fluid");
-        const scalar gamma = fluid.getScalar("gamma");
+        // 5.447 (increment 5): EOS selection. Absent `eos{}` or
+        // `eos{ type idealGas }` -- every existing case -- keeps the ideal
+        // closures and the declared fluid{gamma} bit for bit. Declaring
+        // `eos{ type pengRobinson; Tc; Pc; omega; M; cpA; cpB }` routes every
+        // pressure, sound speed, temperature and energy seed through the
+        // Peng-Robinson closure (src/3d CompressibleFlow.h) and feeds the
+        // gamma-free HLLC star region; a pengRobinson case must NOT declare
+        // fluid{gamma}, because the EOS prices p and c itself and a second,
+        // unconsumed gamma would be a silent contradiction.
+        std::string eosType = "idealGas";
+        if (caseDict.has("eos")) eosType = caseDict.getDict("eos").getWordOr("type", "idealGas");
+        if (eosType != "idealGas" && eosType != "pengRobinson")
+            cfFatal("compressible: eos type '" + eosType + "' is not implemented"
+                    " (idealGas | pengRobinson) -- the case would run on a"
+                      " closure it never declared");
+        const bool realGas = eosType == "pengRobinson";
+        scalar gamma = 0.0;
+        if (!realGas)
+            gamma = caseDict.getDict("fluid").getScalar("gamma");
+        else if (caseDict.has("fluid") && caseDict.getDict("fluid").has("gamma"))
+            cfFatal("compressible: fluid{gamma} is an ideal-gas datum and is"
+                    " not consumed by the pengRobinson EOS -- drop it");
 
         // opt-in compressible NS transport: absent blocks leave the original
         // inviscid Euler path byte-for-byte unchanged (check_euler.py is the
@@ -174,9 +195,24 @@ int main(int argc, char* argv[])
         const compressible::TransportConfig transport =
             compressible::TransportConfig::fromCase(caseDict);
         const bool eosReport = caseDict.has("eos");
-        const compressible::IdealGasEos eos = eosReport
-            ? compressible::IdealGasEos::fromCase(caseDict)
-            : compressible::IdealGasEos{gamma, 0.0};
+        std::unique_ptr<compressible::EosModel> eos;
+        const compressible::IdealGasEos* ideal = nullptr;
+        const compressible::PengRobinsonEos* pr = nullptr;
+        if (realGas)
+        {
+            auto pe = std::make_unique<compressible::PengRobinsonEos>(
+                compressible::PengRobinsonEos::fromCase(caseDict.getDict("eos")));
+            pr = pe.get();
+            eos = std::move(pe);
+        }
+        else
+        {
+            auto ig = std::make_unique<compressible::IdealGasEos>(eosReport
+                ? compressible::IdealGasEos::fromCase(caseDict)
+                : compressible::IdealGasEos{gamma, 0.0});
+            ideal = ig.get();
+            eos = std::move(ig);
+        }
 
         const Dictionary& ini = caseDict.getDict("initial");
         const scalar xDiaphragm = ini.getScalar("diaphragm");
@@ -253,6 +289,10 @@ int main(int argc, char* argv[])
         std::vector<char> charOn(static_cast<std::size_t>(mesh.nPatches()), 0);
         if (caseDict.has("characteristic"))
         {
+            if (realGas)
+                cfFatal("compressible: characteristic boundaries price the ideal-gas"
+                        " Riemann invariants un +- 2c/(gamma-1); the real-gas arm does"
+                        " not carry them -- refuse, do not half-honour");
             const Dictionary& cd = caseDict.getDict("characteristic");
             for (const auto& name : cd.keys())
             {
@@ -312,7 +352,9 @@ int main(int argc, char* argv[])
             const Vector u(leftSide ? uLi : uRi, 0.0, 0.0);
             massV[i] = rho * vol[i];
             momV[i] = rho * u * vol[i];
-            energyV[i] = rho * (p / ((gamma - 1.0) * rho) + 0.5 * dot(u, u)) * vol[i];
+            energyV[i] = rho * (realGas ? eos->internalEnergy(rho, p)
+                                        : p / ((gamma - 1.0) * rho)
+                              + 0.5 * dot(u, u)) * vol[i];
         }
 
         scalar mass0 = 0, energy0 = 0, mom0x = 0;
@@ -326,9 +368,14 @@ int main(int argc, char* argv[])
         const int nSteps = static_cast<int>(std::lround(endTime / dt));
         log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
                   " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
-                  " gamma ", num(gamma));
-        if (eosReport)
-            log::info("compressible eos: gamma ", num(eos.gamma), " R ", num(eos.R),
+                  realGas ? " eos pengRobinson" : " gamma ", realGas ? "" : num(gamma));
+        if (eosReport && !realGas)
+            log::info("compressible eos: gamma ", num(ideal->gamma), " R ", num(ideal->R),
+                      " transport mu ", num(transport.mu), " kappa ", num(transport.kappa));
+        if (realGas)
+            log::info("compressible eos: pengRobinson Tc ", num(pr->Tc),
+                      " Pc ", num(pr->Pc), " omega ", num(pr->omega),
+                      " M ", num(pr->molarMass),
                       " transport mu ", num(transport.mu), " kappa ", num(transport.kappa));
 
         std::vector<scalar> rho(n), p(n), c(n);
@@ -341,8 +388,14 @@ int main(int argc, char* argv[])
                 rho[i] = massV[i] / vol[i];
                 vel[i] = momV[i] / massV[i];
                 const scalar e = energyV[i] / massV[i] - 0.5 * dot(vel[i], vel[i]);
-                p[i] = (gamma - 1.0) * rho[i] * e;
-                c[i] = std::sqrt(gamma * p[i] / rho[i]);
+                // 5.447: the ideal arm keeps the closed forms with their exact
+                // operation order (bit-identical to the standing checkers); the
+                // PR arm inverts its own conserved state per cell -- once per
+                // cell per stage, the budget the EOS is defined for.
+                p[i] = realGas ? eos->pressure(rho[i], energyV[i] / vol[i], momV[i] / vol[i])
+                               : (gamma - 1.0) * rho[i] * e;
+                c[i] = realGas ? eos->soundSpeed(rho[i], p[i])
+                               : std::sqrt(gamma * p[i] / rho[i]);
             }
         };
 
@@ -365,8 +418,10 @@ int main(int argc, char* argv[])
                 rhoT[i] = m[i] / vol[i];
                 velT[i] = mom[i] / m[i];
                 const scalar ee = e[i] / m[i] - 0.5 * dot(velT[i], velT[i]);
-                pT[i] = (gamma - 1.0) * rhoT[i] * ee;
-                cT[i] = std::sqrt(gamma * pT[i] / rhoT[i]);
+                pT[i] = realGas ? eos->pressure(rhoT[i], e[i] / vol[i], mom[i] / vol[i])
+                                : (gamma - 1.0) * rhoT[i] * ee;
+                cT[i] = realGas ? eos->soundSpeed(rhoT[i], pT[i])
+                                : std::sqrt(gamma * pT[i] / rhoT[i]);
             }
             amax = 0;
             for (label i = 0; i < n; ++i) amax = std::max(amax, mag(velT[i]) + cT[i]);
@@ -440,10 +495,24 @@ int main(int argc, char* argv[])
                 Flux phi;
                 if (!muscl)
                 {
-                    phi = hllc({rhoT[o], rhoT[o] * velT[o], e[o] / vol[o]},
-                               pT[o], velT[o], cT[o],
-                               {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / vol[nn]},
-                               pT[nn], velT[nn], cT[nn], nHat, gamma);
+                    if (realGas)
+                    {
+                        // 5.447: the gamma-free star region consumes each
+                        // side's own acoustic data; the library State/Flux
+                        // mirror the app-local ones field for field.
+                        const compressible::Flux g = compressible::hllcAcoustic(
+                            {rhoT[o], rhoT[o] * velT[o], e[o] / vol[o]}, pT[o], velT[o], cT[o],
+                            {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / vol[nn]}, pT[nn], velT[nn], cT[nn],
+                            nHat);
+                        phi = {g.mass, g.mom, g.energy};
+                    }
+                    else
+                    {
+                        phi = hllc({rhoT[o], rhoT[o] * velT[o], e[o] / vol[o]},
+                                   pT[o], velT[o], cT[o],
+                                   {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / vol[nn]},
+                                   pT[nn], velT[nn], cT[nn], nHat, gamma);
+                    }
                 }
                 else
                 {
@@ -459,11 +528,31 @@ int main(int argc, char* argv[])
                                     ownerUp ? uzL[u] : uzR[u]);
                     const Vector vb(ownerUp ? uxR[u] : uxL[u], ownerUp ? uyR[u] : uyL[u],
                                     ownerUp ? uzR[u] : uzL[u]);
-                    const scalar ca = std::sqrt(gamma * pa / ra);
-                    const scalar cb = std::sqrt(gamma * pb / rb);
-                    const State sa{ra, ra * va, pa / (gamma - 1.0) + 0.5 * ra * dot(va, va)};
-                    const State sb{rb, rb * vb, pb / (gamma - 1.0) + 0.5 * rb * dot(vb, vb)};
-                    phi = hllc(sa, pa, va, ca, sb, pb, vb, cb, nHat, gamma);
+                    // 5.447: on the PR arm the reconstructed face states get
+                    // their own sound speed and energy seed from the EOS (the
+                    // per-cell p/c budget above is already paid; these are the
+                    // face evaluations the reconstruction created).
+                    const scalar ca = realGas ? eos->soundSpeed(ra, pa)
+                                              : std::sqrt(gamma * pa / ra);
+                    const scalar cb = realGas ? eos->soundSpeed(rb, pb)
+                                              : std::sqrt(gamma * pb / rb);
+                    const scalar ea = realGas ? ra * eos->internalEnergy(ra, pa)
+                                              : pa / (gamma - 1.0);
+                    const scalar eb = realGas ? rb * eos->internalEnergy(rb, pb)
+                                              : pb / (gamma - 1.0);
+                    const State sa{ra, ra * va, ea + 0.5 * ra * dot(va, va)};
+                    const State sb{rb, rb * vb, eb + 0.5 * rb * dot(vb, vb)};
+                    if (realGas)
+                    {
+                        const compressible::Flux g = compressible::hllcAcoustic(
+                            {sa.rho, sa.mom, sa.rhoE}, pa, va, ca,
+                            {sb.rho, sb.mom, sb.rhoE}, pb, vb, cb, nHat);
+                        phi = {g.mass, g.mom, g.energy};
+                    }
+                    else
+                    {
+                        phi = hllc(sa, pa, va, ca, sb, pb, vb, cb, nHat, gamma);
+                    }
                 }
                 const Flux face{phi.mass * magSf[f], phi.mom * magSf[f], phi.energy * magSf[f]};
                 dm[o] -= face.mass;
@@ -556,11 +645,11 @@ int main(int argc, char* argv[])
                 }
                 if (transport.conducting())
                 {
-                    if (!(eos.R > 0.0))
+                    if (!realGas && !(ideal->R > 0.0))
                         cfFatal("compressible: heatFlux requires eos{ R ... }");
                     Field<scalar> T(static_cast<std::size_t>(n));
                     for (label i = 0; i < n; ++i)
-                        T[static_cast<std::size_t>(i)] = eos.temperature(pT[i], rhoT[i]);
+                        T[static_cast<std::size_t>(i)] = eos->temperature(pT[i], rhoT[i]);
                     const Field<Vector> gradT = compressible::cellGradient(mesh, T, "corrected");
                     const Field<scalar> divQ =
                         compressible::heatFluxDivergence(mesh, gradT, transport.kappa);
@@ -688,8 +777,8 @@ int main(int argc, char* argv[])
             {
                 for (label i = 0; i < n; ++i)
                 {
-                    TF[i] = eos.temperature(p[i], rho[i]);
-                    cF[i] = eos.soundSpeed(rho[i], p[i]);
+                    TF[i] = eos->temperature(p[i], rho[i]);
+                    cF[i] = eos->soundSpeed(rho[i], p[i]);
                 }
                 w.addCellScalar("T", TF);
                 w.addCellScalar("c", cF);

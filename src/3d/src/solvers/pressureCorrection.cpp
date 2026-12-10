@@ -8,8 +8,12 @@ namespace cf
 {
 
 void updatePhiInternal(const polyMesh& mesh, const volVectorField& U,
-                       surfaceScalarField& phi)
+                       surfaceScalarField& phi,
+                       const Field<Vector>* faceMeshVel)
 {
+    if (faceMeshVel && faceMeshVel->size() < static_cast<std::size_t>(mesh.nInternalFaces()))
+        cfFatal("updatePhiInternal: the mesh face velocity is shorter than the"
+                " internal faces (pass Ale.h's faceMeshVelocity output)");
     const Field<scalar> ow = makeInternalOwnerWeights(mesh);
     const auto& sf = mesh.faceSf();
     const auto& up = U.internalField();
@@ -20,7 +24,7 @@ void updatePhiInternal(const polyMesh& mesh, const volVectorField& U,
         const Vector& cO = up[static_cast<std::size_t>(mesh.owner()[u])];
         const Vector& cN = up[static_cast<std::size_t>(mesh.neighbour()[u])];
         const Vector uf = ow[u] * cO + (1.0 - ow[u]) * cN;
-        vals[u] = dot(uf, sf[u]);
+        vals[u] = faceMeshVel ? dot(uf - (*faceMeshVel)[u], sf[u]) : dot(uf, sf[u]);
     }
 }
 
@@ -149,8 +153,11 @@ void correctFluxes(const polyMesh& mesh,
     }
 }
 
-scalar continuityError(const polyMesh& mesh, const surfaceScalarField& phi)
+scalar continuityError(const polyMesh& mesh, const surfaceScalarField& phi,
+                       const Field<scalar>* dVdt)
 {
+    if (dVdt && dVdt->size() != static_cast<std::size_t>(mesh.nCells()))
+        cfFatal("continuityError: the volume-rate field is not per-cell");
     // Per-cell continuity imbalance normalised by the cell's OWN largest face
     // area, not the global max|Sf|. The old metric max|div(phi)| / max_f|Sf|
     // divides every cell by the single largest face in the whole mesh: on a
@@ -181,7 +188,8 @@ scalar continuityError(const polyMesh& mesh, const surfaceScalarField& phi)
     for (label c = 0; c < mesh.nCells(); ++c)
     {
         const std::size_t u = static_cast<std::size_t>(c);
-        err = std::max(err, std::abs(divPhi[u]) / std::max(localScale[u], 1e-300));
+        const scalar imbalance = dVdt ? divPhi[u] + (*dVdt)[u] : divPhi[u];
+        err = std::max(err, std::abs(imbalance) / std::max(localScale[u], 1e-300));
     }
     return err;
 }

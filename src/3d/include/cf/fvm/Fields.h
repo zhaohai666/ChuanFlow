@@ -182,7 +182,14 @@ public:
 
     /// Recompute boundary phi from a velocity field: phi_b = Uf & Sf.
     /// Patches with zero-normal (wall/symmetry) get phi = 0 automatically.
-    void correctBoundaryFlux(const volVectorField& U);
+    /// 5.446 (A1): with `faceMeshVel` (Ale.h's faceMeshVelocity, per-face) the
+    /// boundary flux is the ALE relative flux (Uf - U_m) & Sf. A wall/symmetry
+    /// face keeps phi = 0 either way: no penetration is a statement about the
+    /// flux RELATIVE to the face, so a face sliding through the mesh (or a
+    /// piston moving with the fluid) carries no relative flux. Null is the
+    /// absolute flux, bit for bit.
+    void correctBoundaryFlux(const volVectorField& U,
+                             const Field<Vector>* faceMeshVel = nullptr);
     /// Set boundary phi from a uniform velocity vector (inlet-type patches);
     /// walls/symmetry stay zero.
     void fixBoundaryVelocity(const Vector& U0);

@@ -6,6 +6,7 @@
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
+#include "cf/fvm/Ale.h"
 #include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PressureCorrection.h"
 
@@ -22,7 +23,8 @@ namespace
 /// Returns how many faces reversed.
 int applyOutletBackflow(const polyMesh& mesh, volVectorField& U,
                         surfaceScalarField& phi, label patch,
-                        const Vector& backflow)
+                        const Vector& backflow,
+                        const Field<Vector>* faceMeshVel = nullptr)
 {
     if (patch < 0 || patch >= mesh.nPatches()) return 0;
     const polyMesh::Patch& pa
@@ -35,7 +37,10 @@ int applyOutletBackflow(const polyMesh& mesh, volVectorField& U,
         if (!(phi.values()[u] < 0.0)) continue;   // leaving: extrapolated
         const label o = mesh.owner()[u];
         U.internalField()[static_cast<std::size_t>(o)] = backflow;
-        phi.values()[u] = dot(backflow, sf[u]);
+        // 5.446: on a moving mesh the face carries the RELATIVE backflow.
+        phi.values()[u] = faceMeshVel
+            ? dot(backflow - (*faceMeshVel)[u], sf[u])
+            : dot(backflow, sf[u]);
         ++reversed;
     }
     return reversed;
@@ -94,6 +99,52 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     AmgSetupCache* amgCache = ctl.amgCache ? ctl.amgCache : &amgLocal;
 
     if (ctl.dt <= 0) cfFatal("PISO: non-positive time step");
+
+    // ---------------- 5.446 (A1/A2): ALE relative flux ----------------
+    // The caller moves the mesh, hands the vertex velocity that moved it and
+    // the volumes from before the move, and the step closes on the ALE
+    // identities: every flux carries (U - U_m).Sf, the continuity target is
+    // div(phi_rel) = -dV/dt, and the momentum history term is priced on the
+    // old volume. The geometry is fixed inside a step, so all of it is built
+    // once here; null meshVertexVel leaves every field below empty and the
+    // step exactly as it was, bit for bit.
+    Field<Vector> faceMeshVel;
+    Field<scalar> dVdt;
+    if (ctl.cellVolumesOld && !ctl.meshVertexVel)
+        cfFatal("PISO: cellVolumesOld without meshVertexVel -- a volume change"
+                " has no relative flux to close against unless the mesh"
+                " velocity is declared");
+    if (ctl.meshVertexVel)
+    {
+        faceMeshVel = faceMeshVelocity(mesh, *ctl.meshVertexVel);
+        rejectAleIncompatibleBcs(mesh, U);
+        if (ctl.cellVolumesOld)
+        {
+            if (ctl.cellVolumesOld->size() != static_cast<std::size_t>(nC))
+                cfFatal("PISO: cellVolumesOld carries "
+                        + std::to_string(ctl.cellVolumesOld->size())
+                        + " entries for a mesh of " + std::to_string(nC) + " cells");
+            if (schemes.ddtFor("U") == "backward" && ctl.uTimeOldOld
+                && ctl.dtPrev > 0.0)
+                cfFatal("PISO: a deforming mesh (cellVolumesOld) with a BDF2"
+                        " history is not implemented: the quadratic levels would"
+                        " need the volumes of BOTH older geometries and the caller"
+                        " carries one; run Euler ddt on the moving mesh");
+            dVdt = Field<scalar>(static_cast<std::size_t>(nC));
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                dVdt[u] = (vol[u] - (*ctl.cellVolumesOld)[u]) / ctl.dt;
+            }
+            const Field<scalar> gcl = gclResidual(mesh, *ctl.cellVolumesOld,
+                                                  *ctl.meshVertexVel, ctl.dt);
+            for (label c = 0; c < nC; ++c)
+                res.gclResidualMax = std::max(res.gclResidualMax,
+                                              std::abs(gcl[static_cast<std::size_t>(c)]));
+            log::info("PISO: ALE gcl residual max ", res.gclResidualMax);
+        }
+    }
+    const Field<Vector>* fmvp = ctl.meshVertexVel ? &faceMeshVel : nullptr;
 
     if (turb) turb->correctTurbulence(ctl.dt);
     // 5.415 (W3): the provider is re-asked about the state this step starts
@@ -252,6 +303,21 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     {
         cfFatal("piso: schemes ddt '" + schemes.ddt + "' is not a transient"
                 " scheme: the time step honours Euler and backward (BDF2)");
+    }
+    // 5.446 (A2): price the history term on the OLD volume. fvm::ddt assembled
+    // V_new/dt * U_old; the conservative ALE derivative d(V U)/dt wants
+    // V_old/dt * U_old, and the difference is exactly (dV/dt) U_old. At the
+    // fixed point U = U_old this is what makes a rigidly translating fluid in a
+    // deforming cavity an exact solution: the convection of the relative flux
+    // carries the matching -dV/dt * U, and the two cancel.
+    if (!dVdt.empty())
+    {
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            for (int comp = 0; comp < 3; ++comp)
+                UEqn.addRhs(c, comp, -dVdt[u] * UOld[u][comp]);
+        }
     }
     fvm::div(UEqn, phi.values(), schemes.div);
     if (nuEffFace) fvm::laplacianFace(UEqn, *nuEffFace, schemes.laplacian, -1);
@@ -435,13 +501,14 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             rebuildHbyA(U.internalField());
         }
         // predicted flux: momentum response, pressure not yet included
-        updatePhiInternal(mesh, HbyA, phi);
-        phi.correctBoundaryFlux(HbyA);
+        updatePhiInternal(mesh, HbyA, phi, fmvp);
+        phi.correctBoundaryFlux(HbyA, fmvp);
         res.backflowFaces = std::max(res.backflowFaces,
                                      applyOutletBackflow(mesh, U, phi,
                                                          ctl.backflowPatch,
-                                                         ctl.backflowVelocity));
-        res.predictedContinuityError = continuityError(mesh, phi);
+                                                         ctl.backflowVelocity, fmvp));
+        res.predictedContinuityError = continuityError(
+            mesh, phi, dVdt.empty() ? nullptr : &dVdt);
 
         const Field<scalar> divPhi = fvc::divPhi(mesh, phi.values());
 
@@ -456,6 +523,9 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             // 5.415 (T11): the axisymmetric projection target div(u) = -u_r/r
             // arrives as an extensive cell source; null keeps the row as it was.
             if (ctl.continuitySource) rhs += (*ctl.continuitySource)[static_cast<std::size_t>(c)];
+            // 5.446 (A2): the ALE closure -- the closed relative flux must
+            // carry the volume the mesh swept out: div(phi_rel) = -dV/dt.
+            if (!dVdt.empty()) rhs -= dVdt[static_cast<std::size_t>(c)];
             pEqn.addRhs(c, 0, rhs);
         }
         // 5.445: the total-pressure faces carry a flux that is a function of
@@ -499,10 +569,10 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         res.backflowFaces = std::max(res.backflowFaces,
                                      applyOutletBackflow(mesh, U, phi,
                                                          ctl.backflowPatch,
-                                                         ctl.backflowVelocity));
+                                                         ctl.backflowVelocity, fmvp));
 
         res.correctorsUsed = corr;
-        res.continuityError = continuityError(mesh, phi);
+        res.continuityError = continuityError(mesh, phi, dVdt.empty() ? nullptr : &dVdt);
         res.correctorResiduals.push_back(res.continuityError);
         if (!std::isfinite(res.continuityError) || !std::isfinite(pDeltaMax))
         {

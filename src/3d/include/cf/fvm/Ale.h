@@ -40,6 +40,21 @@ AleConfig readAleConfig(const Dictionary& caseDict);
 /// Vertex velocity field from the motion declaration and the current points.
 Field<Vector> meshVertexVelocity(const polyMesh& mesh, const AleConfig& cfg);
 
+/// 5.446 (A1): the mesh velocity of every face as the average of its vertices'
+/// velocities (a linear face motion is then exact), the quantity the ALE
+/// relative flux phi = (U - U_m).Sf is built with. `vertexVelocity` is indexed
+/// by point, exactly as meshVertexVelocity returns it; the result is per-face
+/// (size nFaces) so the same field serves internal faces and boundary faces.
+Field<Vector> faceMeshVelocity(const polyMesh& mesh,
+                               const Field<Vector>& vertexVelocity);
+
+/// 5.446 (A1): boundary conditions the relative flux does not (yet) carry: a
+/// total-pressure face prescribes its ABSOLUTE Bernoulli speed (the closure
+/// would need the mesh velocity inside the square root), and a cyclic cut
+/// pairs face values across the cut, which a one-sided mesh velocity would
+/// silently unbalance. Both are refused loudly rather than half-honoured.
+void rejectAleIncompatibleBcs(const polyMesh& mesh, const volVectorField& U);
+
 /// Move the mesh one step and return the per-cell GCL residual
 ///   dV/dt - sum_faces U_m,f . Sf_f
 /// computed with the NEW geometry (call after mesh.movePoints). `oldVolumes`

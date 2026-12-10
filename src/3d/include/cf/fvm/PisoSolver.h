@@ -152,6 +152,30 @@ struct PisoControls
     /// relies on.
     label backflowPatch = -1;
     Vector backflowVelocity = Vector::zero();
+
+    /// 5.446 (A1): ALE mesh velocity, per vertex (the layout Ale.h's
+    /// meshVertexVelocity returns). Null -- every case that has ever run --
+    /// keeps the absolute flux bit for bit. With it, every flux in the step
+    /// (predictor, boundary closure, momentum convection, backflow) carries the
+    /// RELATIVE flux phi = (U - U_m).Sf, so a uniform field on a translating
+    /// mesh is a fixed point of the correctors. A total-pressure or cyclic
+    /// patch combined with it is refused (Ale.h's rejectAleIncompatibleBcs).
+    const Field<Vector>* meshVertexVel = nullptr;
+
+    /// 5.446 (A2): the cell volumes BEFORE the mesh moved to its current
+    /// geometry (the caller moves the mesh, then steps). Requires
+    /// `meshVertexVel`. With it the step closes continuity on the ALE identity
+    ///   div(phi_rel) = -dV/dt,   dV/dt = (V_new - V_old) / dt,
+    /// prices the momentum history term on the OLD volume (fvm::ddt assembles
+    /// V_new U - V_new U_old; the step subtracts (dV/dt) U_old so the fixed
+    /// point of a rigidly translating fluid in a deforming cavity is exact),
+    /// and reports the per-cell GCL residual dV/dt - sum_f U_m,f.Sf_f (max in
+    /// PisoStepResult::gclResidualMax and the step log). Without it the mesh is
+    /// taken as volume-preserving and the closure stays div(phi_rel) = 0.
+    /// A BDF2 history (uTimeOldOld + dtPrev) with a deforming mesh is refused:
+    /// the quadratic levels would need V_old and V_oldOld, and the caller
+    /// carries only one old geometry.
+    const Field<scalar>* cellVolumesOld = nullptr;
 };
 
 struct PisoStepResult
@@ -179,6 +203,11 @@ struct PisoStepResult
     /// count the last one moved past `propsTol`.
     long propsUpdates = 0;
     label propsMoved = 0;
+
+    /// 5.446 (A2): max |dV/dt - sum_f U_m,f.Sf_f| over the cells, the Geometric
+    /// Conservation Law defect of the mesh motion this step was given. 0 when
+    /// the step has no ALE mesh velocity or no old volumes.
+    scalar gclResidualMax = 0;
 };
 
 /// Transient incompressible pressure-velocity coupling (PISO) for

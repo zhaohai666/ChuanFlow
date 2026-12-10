@@ -20,8 +20,14 @@ void correctFluxes(const polyMesh& mesh,
                    surfaceScalarField& phi);
 
 /// phi at internal faces = interp(U) & Sf; boundary faces are untouched.
+/// 5.446 (A1): with `faceMeshVel` (per-face, from Ale.h's faceMeshVelocity)
+/// the flux is the ALE RELATIVE flux phi = interp(U - U_m) & Sf -- the flux
+/// the momentum convection, the pressure closure and every transported field
+/// must see on a moving mesh. Null -- every case that has ever run -- is the
+/// absolute flux, bit for bit.
 void updatePhiInternal(const polyMesh& mesh, const volVectorField& U,
-                       surfaceScalarField& phi);
+                       surfaceScalarField& phi,
+                       const Field<Vector>* faceMeshVel = nullptr);
 
 /// 5.445: a total-pressure boundary's flux is a function of the very pressure
 /// the pressure equation solves: phi_b = sqrt(2 (p0 - p_owner)) (dir & Sf).
@@ -45,6 +51,11 @@ void closeTotalPressureFlux(const polyMesh& mesh, const volVectorField& U,
 Field<scalar> interpolateToFaces(const polyMesh& mesh, const Field<scalar>& cellData);
 
 /// max |div(phi)| normalised by the largest face area.
-scalar continuityError(const polyMesh& mesh, const surfaceScalarField& phi);
+/// 5.446 (A2): with `dVdt` (per-cell volume rate of the ALE mesh motion) the
+/// error is measured on the ALE continuity residual div(phi_rel) + dV/dt --
+/// the quantity the pressure equation actually closes on a deforming mesh.
+/// Null is the plain divergence, bit for bit.
+scalar continuityError(const polyMesh& mesh, const surfaceScalarField& phi,
+                       const Field<scalar>* dVdt = nullptr);
 
 } // namespace cf

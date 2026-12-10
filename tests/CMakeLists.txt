@@ -181,6 +181,17 @@ add_executable(cyclic_tests unit/cyclicTests.cpp)
 target_link_libraries(cyclic_tests PRIVATE cf3d)
 add_test(NAME cyclic.unit COMMAND cyclic_tests)
 
+# 5.446 (increment 4): the ALE relative flux inside SIMPLE/PISO. The uniform
+# flow on a rigidly translating mesh is a round-off fixed point (and the plain
+# twin's flux differs by exactly U_m.Sf), the piston cavity matches A*L(t)
+# with a GCL-exact motion and a flat pressure (the no-closure twin ramps), and
+# uniform expansion shows the first-order-in-dt GCL truncation. Plus the
+# refusals: wrong-length fields, volume change without mesh velocity, BDF2 on
+# a deforming mesh, total-pressure and cyclic boundaries under ALE.
+add_executable(ale_solver_tests unit/aleSolverTests.cpp)
+target_link_libraries(ale_solver_tests PRIVATE cf3d)
+add_test(NAME aleSolver.unit COMMAND ale_solver_tests)
+
 # 5.445: the total-pressure inlet end to end. A free-slip channel with p0 on
 # the inlet and p = 0 on the outlet has the exact plug-flow answer mdot =
 # A sqrt(2 p0); the arms witness its value, its sqrt scaling, the backflow

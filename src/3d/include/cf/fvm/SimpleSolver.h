@@ -124,6 +124,19 @@ struct SimpleControls
     /// Off by default: it moves every case whose pressure gradient is a
     /// measurable share of rAUf, and the standing suite is its witness.
     bool pressureFreePredictor = false;
+
+    /// 5.446 (A1): ALE mesh velocity, per vertex (the layout Ale.h's
+    /// meshVertexVelocity returns). Null -- every case that has ever run --
+    /// keeps the absolute flux bit for bit. With it, the predictor flux, the
+    /// boundary closure and the momentum convection all carry the RELATIVE
+    /// flux phi = (U - U_m).Sf, so a uniform field on a translating mesh is a
+    /// fixed point of the iteration. A steady solve has no time level, so it
+    /// cannot price a volume change: the mesh motion must be volume-preserving
+    /// (a rigid translation/rotation); a deforming mesh belongs to PISO, which
+    /// carries the dV/dt closure (PisoControls::cellVolumesOld). A
+    /// total-pressure or cyclic patch combined with it is refused (see
+    /// Ale.h's rejectAleIncompatibleBcs).
+    const Field<Vector>* meshVertexVel = nullptr;
 };
 
 struct SimpleResult

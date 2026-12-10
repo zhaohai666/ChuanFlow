@@ -419,17 +419,31 @@ surfaceScalarField::surfaceScalarField(const polyMesh& mesh, const std::string& 
 {
 }
 
-void surfaceScalarField::correctBoundaryFlux(const volVectorField& U)
+void surfaceScalarField::correctBoundaryFlux(const volVectorField& U,
+                                             const Field<Vector>* faceMeshVel)
 {
+    if (faceMeshVel && faceMeshVel->size() != values_.size())
+        cfFatal("correctBoundaryFlux: the mesh face velocity is not per-face"
+                " (pass Ale.h's faceMeshVelocity output)");
     for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
     {
         const std::size_t u = static_cast<std::size_t>(f);
-        if (bcIsSurfaceEmpty(U.patchBcType(U.patchIdOfFace(f))))
+        const std::string type = U.patchBcType(U.patchIdOfFace(f));
+        if (bcIsSurfaceEmpty(type))
         {
             values_[u] = 0;
             continue;
         }
-        values_[u] = dot(U.faceValue(f), mesh_.faceSf()[u]);
+        if (faceMeshVel && (type == "wall" || type == "symmetry"))
+        {
+            // 5.446: an impermeable face carries no RELATIVE flux even when the
+            // mesh moves through it -- no penetration is the face's own law.
+            values_[u] = 0;
+            continue;
+        }
+        const Vector uf = U.faceValue(f);
+        values_[u] = faceMeshVel ? dot(uf - (*faceMeshVel)[u], mesh_.faceSf()[u])
+                                 : dot(uf, mesh_.faceSf()[u]);
     }
 }
 

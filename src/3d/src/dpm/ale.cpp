@@ -72,18 +72,14 @@ Field<Vector> advanceVertices(const polyMesh& mesh, const AleConfig& cfg)
     return np;
 }
 
-Field<scalar> gclResidual(const polyMesh& mesh, const Field<scalar>& oldVolumes,
-                          const Field<Vector>& vertexVelocity, scalar dt)
+Field<Vector> faceMeshVelocity(const polyMesh& mesh,
+                               const Field<Vector>& vertexVelocity)
 {
-    if (!(dt > 0)) cfFatal("ale: GCL needs a positive dt");
-    const label nC = mesh.nCells();
-    Field<scalar> res(static_cast<std::size_t>(nC), 0.0);
-
+    if (vertexVelocity.size() != static_cast<std::size_t>(mesh.nPoints()))
+        cfFatal("ale: the mesh vertex velocity carries "
+                + std::to_string(vertexVelocity.size()) + " entries for a mesh of "
+                + std::to_string(mesh.nPoints()) + " points");
     const auto& faces = mesh.faces();
-    const auto& sf = mesh.faceSf();
-
-    // Mesh-face velocity = mean of its vertices' velocities (exact for a
-    // linearly-moving face).
     Field<Vector> faceVel(static_cast<std::size_t>(mesh.nFaces()), Vector::zero());
     for (label f = 0; f < mesh.nFaces(); ++f)
     {
@@ -93,6 +89,40 @@ Field<scalar> gclResidual(const polyMesh& mesh, const Field<scalar>& oldVolumes,
         if (!verts.empty())
             faceVel[static_cast<std::size_t>(f)] = sum * (1.0 / static_cast<scalar>(verts.size()));
     }
+    return faceVel;
+}
+
+void rejectAleIncompatibleBcs(const polyMesh& mesh, const volVectorField& U)
+{
+    for (label patch = 0; patch < mesh.nPatches(); ++patch)
+    {
+        scalar p0 = 0;
+        Vector dir;
+        const volScalarField* press = nullptr;
+        if (U.totalPressureBc(patch, p0, dir, press))
+            cfFatal("ale: patch " + std::to_string(patch) + " is a total-pressure"
+                    " boundary; its Bernoulli face speed is an absolute velocity,"
+                    " and the relative-flux closure for a moving mesh is not"
+                    " implemented there");
+        if (U.patchBcType(patch) == "cyclic")
+            cfFatal("ale: patch " + std::to_string(patch) + " is cyclic; the cut"
+                    " pairs face values across it, and subtracting a one-sided"
+                    " mesh velocity would silently unbalance the paired flux");
+    }
+}
+
+Field<scalar> gclResidual(const polyMesh& mesh, const Field<scalar>& oldVolumes,
+                          const Field<Vector>& vertexVelocity, scalar dt)
+{
+    if (!(dt > 0)) cfFatal("ale: GCL needs a positive dt");
+    const label nC = mesh.nCells();
+    Field<scalar> res(static_cast<std::size_t>(nC), 0.0);
+
+    const auto& sf = mesh.faceSf();
+
+    // Mesh-face velocity = mean of its vertices' velocities (exact for a
+    // linearly-moving face).
+    const Field<Vector> faceVel = faceMeshVelocity(mesh, vertexVelocity);
 
     // Sum signed U_m . Sf per cell with the NEW geometry (owner +, neighbour -).
     for (label f = 0; f < mesh.nFaces(); ++f)

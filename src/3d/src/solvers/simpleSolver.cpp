@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "cf/common/Log.h"
+#include "cf/fvm/Ale.h"
 #include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PressureCorrection.h"
 
@@ -69,6 +70,21 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
     // sweep, so the hierarchy is built once and reused; any operator change
     // fails the entry-for-entry comparison and pays a fresh setup.
     AmgSetupCache amgCache;
+
+    // 5.446 (A1): the ALE relative flux. The mesh does not move inside a steady
+    // solve, so the face velocity is built once; the closures that read it
+    // (predictor flux, boundary flux) then carry (U - U_m).Sf. A steady loop
+    // cannot price a volume change, so the motion must be volume-preserving --
+    // the documented boundary of this hook (SimpleSolver.h).
+    Field<Vector> faceMeshVel;
+    if (ctl.meshVertexVel)
+    {
+        faceMeshVel = faceMeshVelocity(mesh, *ctl.meshVertexVel);
+        rejectAleIncompatibleBcs(mesh, U);
+        log::info("SIMPLE: ALE relative flux on (mesh velocity ",
+                  mesh.nPoints(), " vertices; volume-preserving motion only)");
+    }
+    const Field<Vector>* fmvp = ctl.meshVertexVel ? &faceMeshVel : nullptr;
 
     for (int iter = 1; iter <= ctl.maxIterations; ++iter)
     {
@@ -291,8 +307,8 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
                     Hfree[u] + ctl.relaxU * rAUr[u] * gradPn[u];
             }
         }
-        updatePhiInternal(mesh, HbyA, phi);
-        phi.correctBoundaryFlux(HbyA);
+        updatePhiInternal(mesh, HbyA, phi, fmvp);
+        phi.correctBoundaryFlux(HbyA, fmvp);
 
         // adjustPhi -- ONLY when the pressure has no fixed value anywhere
         // (OpenFOAM's p.needReference()): then the Poisson is null-mode

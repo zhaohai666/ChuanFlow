@@ -397,6 +397,13 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                 continue;
             }
             const bool fixed = U.patchBcType(patch) == "fixedValue";
+            // 5.445: the response couples across a cyclic cut like the velocity
+            // itself (see simpleSolver.cpp).
+            if (U.patchBcType(patch) == "cyclic")
+            {
+                HbyA.setPatchValue(patch, "cyclic", Vector::zero());
+                continue;
+            }
             HbyA.setPatchValue(patch, fixed ? "fixedValue" : "zeroGradient",
                                fixed ? U.patchValue(patch) : Vector::zero());
         }

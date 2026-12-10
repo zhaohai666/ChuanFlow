@@ -168,6 +168,40 @@ public:
     /// without the centre term, which is what a velocity or a flux normal needs.
     Vector imageVector(label face, const Vector& v) const;
 
+    // ------------------------------------------------------------------
+    // Patch-level rotational cyclic (5.445, increment 3 part 3). The 5.414
+    // connection above joins two INTERNAL faces whose neighbour is reached
+    // through the turn; an annular SECTOR mesh instead cuts the ring open, so
+    // the two sides of the cut are boundary patches, and what closes the
+    // domain is a pairing between them: every face of patchA has exactly one
+    // partner face of patchB, reached by the rotation. The pairing is declared
+    // patch-to-patch because that is where the geometry is checkable: a
+    // rotation is an isometry, so the loader demands a bijection with equal
+    // areas and opposite oriented normals, and refuses anything else rather
+    // than quietly coupling a patch to the wrong half of itself.
+    //
+    // Nothing here changes the cached geometry (the faces stay boundary
+    // faces); the pairing feeds the field boundary conditions, which read the
+    // PARTNER OWNER CELL live -- coeff = w, konst = (1 - w) * (partner value
+    // turned into this frame) -- so a cyclic face interpolates across the cut
+    // exactly like an internal face interpolates across its own owner-neighbour
+    // line. angle is degrees-of-freedom free: radians, right-handed about
+    // `axis` through `centre`, mapping patchA onto patchB.
+    // ------------------------------------------------------------------
+    void setPatchCyclicRotation(label patchA, label patchB, const Vector& axis,
+                                const Vector& centre, scalar angleRad);
+    label nCyclicFaces() const { return nCyclic_; }
+    /// the partner boundary face of a paired face, -1 when unpaired
+    label cyclicPartner(label face) const;
+    /// bring a point from the partner side into this face's frame
+    Vector cyclicImage(label face, const Vector& p) const;
+    /// bring a free vector from the partner side into this face's frame
+    Vector cyclicImageVector(label face, const Vector& v) const;
+    /// owner-side interpolation weight of a paired face: the face centre's
+    /// position along owner-centre -> partner-centre-image, the same formula
+    /// the internal-face interpolation uses.
+    scalar cyclicWeight(label face) const;
+
 private:
     // validation + bookkeeping shared by the constructor and the setter
     void applyPeriodicImage(label face, const Vector& offset);
@@ -183,8 +217,20 @@ private:
     Field<label> facePatchMap_;
     Field<Vector> faceImage_;
     std::vector<PeriodicRotation> faceRot_;
+    // 5.445: patch-level cyclic pairing. `angle` here turns the PARTNER side
+    // into this face's frame (so the two halves of a pair store opposite
+    // signs), which is the direction the field boundary conditions need.
+    struct CyclicFace
+    {
+        label partner = -1;
+        Vector axis = Vector::zero();
+        Vector centre = Vector::zero();
+        scalar angle = 0;
+    };
+    std::vector<CyclicFace> faceCyclic_;
     label nPeriodic_ = 0;
     label nPeriodicRot_ = 0;
+    label nCyclic_ = 0;
 
     mutable bool geomCalculated_ = false;
     mutable Field<scalar> cellVolumes_;

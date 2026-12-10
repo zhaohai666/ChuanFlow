@@ -57,6 +57,7 @@ polyMesh::polyMesh(Field<Vector> points,
 
     faceImage_.assign(static_cast<std::size_t>(nFaces()), Vector::zero());
     faceRot_.assign(static_cast<std::size_t>(nFaces()), PeriodicRotation());
+    faceCyclic_.assign(static_cast<std::size_t>(nFaces()), CyclicFace());
 
     cells_.resize(static_cast<std::size_t>(nCells_));
     for (label f = 0; f < nFaces(); ++f)
@@ -558,6 +559,152 @@ Vector polyMesh::imageVector(label face, const Vector& v) const
     const std::size_t u = static_cast<std::size_t>(face);
     if (faceRot_[u].angle != 0) return rotateAbout(v, faceRot_[u].axis, Vector::zero(), faceRot_[u].angle);
     return v;
+}
+
+// ------------------------------------------------------------------
+// 5.445 (increment 3, part 3): patch-level rotational cyclic
+// ------------------------------------------------------------------
+
+void polyMesh::setPatchCyclicRotation(label patchA, label patchB,
+                                      const Vector& axis, const Vector& centre,
+                                      scalar angleRad)
+{
+    if (patchA < 0 || patchA >= nPatches() || patchB < 0 || patchB >= nPatches())
+    {
+        cfFatal("polyMesh: cyclic pair (" + std::to_string(patchA) + ", "
+                + std::to_string(patchB) + ") is outside the "
+                + std::to_string(nPatches()) + " patches");
+    }
+    if (patchA == patchB)
+    {
+        cfFatal("polyMesh: patch '" + patches_[static_cast<std::size_t>(patchA)].name
+                + "' cannot be its own cyclic partner: the turn would map the cut"
+                  " onto itself, which is a reflection, not a rotation");
+    }
+    if (mag(axis) <= 0)
+        cfFatal("polyMesh: cyclic pair has a zero axis");
+    if (angleRad == 0)
+        cfFatal("polyMesh: cyclic pair has a zero angle: that is a coincident patch");
+
+    const Patch& a = patches_[static_cast<std::size_t>(patchA)];
+    const Patch& b = patches_[static_cast<std::size_t>(patchB)];
+    if (a.size != b.size)
+    {
+        cfFatal("polyMesh: cyclic pair '" + a.name + "'/" + b.name + "' has "
+                + std::to_string(a.size) + " and " + std::to_string(b.size)
+                + " faces: a rotation is a bijection, so the two sides must match");
+    }
+    if (a.size == 0)
+        cfFatal("polyMesh: cyclic pair '" + a.name + "'/" + b.name + "' is empty");
+    for (label patch : {patchA, patchB})
+    {
+        const Patch& pp = patches_[static_cast<std::size_t>(patch)];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+        {
+            if (faceCyclic_[static_cast<std::size_t>(f)].partner >= 0)
+            {
+                cfFatal("polyMesh: cyclic pair '" + a.name + "'/" + b.name
+                        + "' reuses an already-paired face");
+            }
+        }
+    }
+
+    // geometry for the match (lazy caches; pairing changes no geometry, so no
+    // invalidation)
+    const Field<Vector>& fc = faceCentres();
+    const Field<Vector>& sfv = faceSf();
+
+    // characteristic length of the pair for the match tolerance: the face
+    // diagonal scale sqrt(area), against the sector radius
+    scalar len = 0;
+    for (label f = a.start; f < a.start + a.size; ++f)
+        len = std::max(len, std::sqrt(magSf_[static_cast<std::size_t>(f)]));
+    const scalar tol = 1e-7 * std::max(1.0, len);
+
+    std::vector<char> used(static_cast<std::size_t>(b.size), 0);
+    for (label f = a.start; f < a.start + a.size; ++f)
+    {
+        const std::size_t fu = static_cast<std::size_t>(f);
+        const Vector want = rotateAbout(fc[fu], axis, centre, angleRad);
+        label hit = -1;
+        for (label g = b.start; g < b.start + b.size; ++g)
+        {
+            const std::size_t gu = static_cast<std::size_t>(g);
+            if (used[static_cast<std::size_t>(g - b.start)]) continue;
+            if (mag(fc[gu] - want) <= tol)
+            {
+                // an isometry carries the whole face, not just its centre:
+                // equal areas, and the oriented normals must oppose once turned
+                // (the two sides of a cut face each other across the domain).
+                const Vector turned = rotateAbout(sfv[fu], axis, Vector::zero(), angleRad);
+                const scalar area = magSf_[fu];
+                if (std::abs(magSf_[gu] - area) > 1e-7 * std::max(1.0, area)
+                    || dot(turned, sfv[gu]) > -0.99 * area * area)
+                {
+                    cfFatal("polyMesh: cyclic face " + std::to_string(f) + " found a"
+                            " centre match at face " + std::to_string(g)
+                            + " but the turned area/normal disagrees: the pair is not"
+                              " a rigid rotation of each other");
+                }
+                hit = g;
+                used[static_cast<std::size_t>(g - b.start)] = 1;
+                break;
+            }
+        }
+        if (hit < 0)
+        {
+            cfFatal("polyMesh: cyclic face " + std::to_string(f) + " of patch '" + a.name
+                    + "' has no partner in patch '" + b.name + "' after the turn:"
+                      " the two cuts are not a rotational match");
+        }
+        // store the turn that brings the PARTNER side into THIS face's frame:
+        // for an A face that is -angle (B = +angle(A)); for the B face +angle.
+        faceCyclic_[fu] = CyclicFace{hit, axis, centre, -angleRad};
+        faceCyclic_[static_cast<std::size_t>(hit)] = CyclicFace{f, axis, centre, angleRad};
+        nCyclic_ += 2;
+    }
+}
+
+label polyMesh::cyclicPartner(label face) const
+{
+    if (face < 0 || face >= nFaces()) return -1;
+    return faceCyclic_[static_cast<std::size_t>(face)].partner;
+}
+
+Vector polyMesh::cyclicImage(label face, const Vector& p) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    const CyclicFace& c = faceCyclic_[u];
+    if (c.partner < 0)
+        cfFatal("polyMesh: cyclicImage on unpaired face " + std::to_string(face));
+    return rotateAbout(p, c.axis, c.centre, c.angle);
+}
+
+Vector polyMesh::cyclicImageVector(label face, const Vector& v) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    const CyclicFace& c = faceCyclic_[u];
+    if (c.partner < 0)
+        cfFatal("polyMesh: cyclicImageVector on unpaired face " + std::to_string(face));
+    return rotateAbout(v, c.axis, Vector::zero(), c.angle);
+}
+
+scalar polyMesh::cyclicWeight(label face) const
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    const CyclicFace& c = faceCyclic_[u];
+    if (c.partner < 0)
+        cfFatal("polyMesh: cyclicWeight on unpaired face " + std::to_string(face));
+    const label o = owner_[u];
+    const label po = owner_[static_cast<std::size_t>(c.partner)];
+    const Vector d = cyclicImage(face, cellCentres()[static_cast<std::size_t>(po)])
+        - cellCentres()[static_cast<std::size_t>(o)];
+    const scalar d2 = dot(d, d);
+    if (d2 <= 0)
+        cfFatal("polyMesh: cyclic face " + std::to_string(face)
+                + " has its owner and its partner's image at the same point");
+    const scalar w = dot(faceCentres()[u] - cellCentres()[static_cast<std::size_t>(o)], d) / d2;
+    return std::min(1.0, std::max(0.0, w));
 }
 
 void polyMesh::movePoints(const Field<Vector>& newPoints)

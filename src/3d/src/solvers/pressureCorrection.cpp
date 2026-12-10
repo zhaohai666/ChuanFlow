@@ -75,7 +75,23 @@ Field<scalar> interpolateToFaces(const polyMesh& mesh, const Field<scalar>& cell
     Field<scalar> faceData(static_cast<std::size_t>(mesh.nFaces()));
     fvc::interpolate(mesh, cellData,
                      [&mesh, &cellData](label f)
-                     { return cellData[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(f)])]; },
+                     {
+                         // 5.445: a paired cyclic face is the ring's internal
+                         // face seen from one side - its face value averages
+                         // the owner with the PARTNER owner, or the pressure
+                         // Poisson weights the cut by one cell's response while
+                         // the closure weights it by the other's, and the
+                         // sector's fixed point is no longer the ring's.
+                         const label q = mesh.cyclicPartner(f);
+                         if (q >= 0)
+                         {
+                             const scalar w = mesh.cyclicWeight(f);
+                             const scalar tp = cellData[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(f)])];
+                             const scalar tq = cellData[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(q)])];
+                             return w * tp + (1.0 - w) * tq;
+                         }
+                         return cellData[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(f)])];
+                     },
                      faceData);
     return faceData;
 }

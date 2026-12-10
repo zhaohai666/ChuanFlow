@@ -77,6 +77,53 @@ int main(int argc, char** argv)
         volScalarField p(mesh, "p");
         surfaceScalarField phi(mesh, "phi", 0.0);
 
+        // 5.445: rotational cyclic pairs -- the same block simpleFoamApp reads:
+        //   cyclic { cutA { partner cutB; axis (0 0 1); origin (0 0 0); angle 90; } }
+        // The mesh refuses anything that is not a rigid bijection of the two
+        // cuts; the block then writes the cyclic boundary on both patches for
+        // both fields so a paired cut can never fall back to a silent wall.
+        std::vector<std::string> cyclicNames;
+        if (caseDict.has("cyclic"))
+        {
+            const Dictionary& cs = caseDict.getDict("cyclic");
+            for (const std::string& name : cs.keys())
+            {
+                const Dictionary& cd = cs.getDict(name);
+                for (const std::string& k : cd.keys())
+                {
+                    if (k == "partner" || k == "axis" || k == "origin" || k == "angle")
+                        continue;
+                    log::error("piso-foam: cyclic unknown key '", k, "' in pair '",
+                               name, "'");
+                    std::exit(2);
+                }
+                const label pa = mesh.patchIdByName(name);
+                const label pb = mesh.patchIdByName(cd.getWord("partner"));
+                const auto ax = cd.getScalarList("axis");
+                const auto oc = cd.getScalarList("origin");
+                if (ax.size() != 3 || oc.size() != 3)
+                {
+                    log::error("piso-foam: cyclic axis/origin need three components");
+                    std::exit(2);
+                }
+                const scalar angle = cd.getScalar("angle");
+                if (angle == 0)
+                {
+                    log::error("piso-foam: cyclic pair '", name, "' has a zero angle");
+                    std::exit(2);
+                }
+                mesh.setPatchCyclicRotation(
+                    pa, pb, Vector{ax[0], ax[1], ax[2]}, Vector{oc[0], oc[1], oc[2]},
+                    angle * 0.017453292519943295);
+                U.setPatchValue(pa, "cyclic", Vector::zero());
+                U.setPatchValue(pb, "cyclic", Vector::zero());
+                p.setPatchValue(pa, "cyclic", 0.0);
+                p.setPatchValue(pb, "cyclic", 0.0);
+                cyclicNames.push_back(name);
+                cyclicNames.push_back(cd.getWord("partner"));
+            }
+        }
+
         //   patches { inlet { U (1 0 0); p zeroGradient; } ... }
         // 5.401 (N3): a side declared `type pressureOutlet` prescribes the
         // static pressure and lets the velocity go: the flow the outlet passes
@@ -91,6 +138,16 @@ int main(int argc, char** argv)
             const Dictionary& ps = caseDict.getDict("patches");
             for (const auto& name : ps.keys())
             {
+                for (const std::string& cn : cyclicNames)
+                {
+                    if (cn == name)
+                    {
+                        log::error("piso-foam: patch '", name, "' is cyclic; its"
+                                   " boundary is carried by the cyclic block --"
+                                   " remove the patches entry");
+                        std::exit(2);
+                    }
+                }
                 const Dictionary& pd = ps.getDict(name);
                 const label patch = mesh.patchIdByName(name);
                 const bool isOutlet

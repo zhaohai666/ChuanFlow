@@ -19,6 +19,10 @@ namespace cf
 ///                    Tf = Tp + grad * normalDistance
 ///   symmetry       - scalar: zeroGradient; vector: zero normal velocity,
 ///                    zeroGradient tangential (axis-aligned normals)
+///   cyclic         - 5.445: the face interpolates across a rotational mesh
+///                    pairing (polyMesh::setPatchCyclicRotation) between this
+///                    patch and its partner: value = w * owner + (1 - w) *
+///                    (partner owner turned into this frame), read live
 ///   empty          - face excluded from surface sums (2D planes)
 inline bool bcIsSurfaceEmpty(const std::string& type) { return type == "empty"; }
 

@@ -172,6 +172,15 @@ add_executable(total_pressure_tests unit/totalPressureTests.cpp)
 target_link_libraries(total_pressure_tests PRIVATE cf3d)
 add_test(NAME totalPressure.unit COMMAND total_pressure_tests)
 
+# 5.445 (part 3): the patch-level rotational cyclic. Taylor-Couette on a 90
+# degree sector with the cuts joined by the turn against the full ring built
+# from four rotated copies: the profiles must agree to the solver tolerance
+# (rotation-equivariant operators on a rotation-symmetric mesh), the cut flux
+# must close, and every pairing that is not a rigid bijection is refused.
+add_executable(cyclic_tests unit/cyclicTests.cpp)
+target_link_libraries(cyclic_tests PRIVATE cf3d)
+add_test(NAME cyclic.unit COMMAND cyclic_tests)
+
 # 5.445: the total-pressure inlet end to end. A free-slip channel with p0 on
 # the inlet and p = 0 on the outlet has the exact plug-flow answer mdot =
 # A sqrt(2 p0); the arms witness its value, its sqrt scaling, the backflow

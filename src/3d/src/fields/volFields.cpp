@@ -20,6 +20,23 @@ scalar normalDistance(const polyMesh& mesh, label face)
     return dot(mesh.deltaCoeffVec()[static_cast<std::size_t>(face)], n);
 }
 
+/// 5.445: a patch declared cyclic must actually be paired on the mesh, or the
+/// boundary would read a partner through an unpaired face and die at the first
+/// assembly. Refusing at setPatchValue puts the error at the declaration.
+void requireCyclicPatch(const polyMesh& mesh, label patchId, const char* what)
+{
+    const polyMesh::Patch& pp = mesh.patches()[static_cast<std::size_t>(patchId)];
+    for (label f = pp.start; f < pp.start + pp.size; ++f)
+    {
+        if (mesh.cyclicPartner(f) < 0)
+        {
+            cfFatal(std::string(what) + ": patch '" + pp.name + "' is declared cyclic"
+                    " but face " + std::to_string(f) + " has no mesh pairing; call"
+                      " polyMesh::setPatchCyclicRotation before setting the boundary");
+        }
+    }
+}
+
 int dominantAxis(const Vector& n)
 {
     const scalar ax = std::abs(n.x), ay = std::abs(n.y), az = std::abs(n.z);
@@ -56,6 +73,7 @@ label volScalarField::patchIdOfFace(label face) const
 
 void volScalarField::setPatchValue(label patchId, const std::string& bcType, scalar value)
 {
+    if (bcType == "cyclic") requireCyclicPatch(mesh_, patchId, "volScalarField::setPatchValue");
     auto& bc = bc_[static_cast<std::size_t>(patchId)];
     bc.type = bcType;
     bc.value = value;
@@ -181,6 +199,20 @@ void volScalarField::linearise(label face, scalar& coeff, scalar& konst) const
         const Vector& vel = bc.vel->internalField()[static_cast<std::size_t>(o)];
         konst = bc.p0 - 0.5 * dot(vel, vel);
     }
+    else if (bc.type == "cyclic")
+    {
+        // the face interpolates across the cut like an internal face
+        // interpolates across its owner-neighbour line: the partner owner's
+        // value, read live so the outer iteration converges to the closed
+        // domain
+        const label part = mesh_.cyclicPartner(face);
+        if (part < 0)
+            cfFatal("volScalarField: cyclic patch of '" + name_ + "' lost its mesh pairing");
+        const label po = mesh_.owner()[static_cast<std::size_t>(part)];
+        const scalar w = mesh_.cyclicWeight(face);
+        coeff = w;
+        konst = (1.0 - w) * internal_[static_cast<std::size_t>(po)];
+    }
     else
     {
         cfFatal("volScalarField: unknown patch bc type '" + bc.type + "'");
@@ -215,6 +247,7 @@ label volVectorField::patchIdOfFace(label face) const
 
 void volVectorField::setPatchValue(label patchId, const std::string& bcType, const Vector& value)
 {
+    if (bcType == "cyclic") requireCyclicPatch(mesh_, patchId, "volVectorField::setPatchValue");
     auto& bc = bc_[static_cast<std::size_t>(patchId)];
     bc.type = bcType;
     bc.value = value;
@@ -344,6 +377,20 @@ void volVectorField::linearise(label face, int comp, scalar& coeff, scalar& kons
         const scalar head = bc.p0 - bc.press->internalField()[static_cast<std::size_t>(o)];
         const scalar spd = head > 0.0 ? std::sqrt(2.0 * head) : 0.0;
         konst = spd * bc.dir[comp];
+    }
+    else if (bc.type == "cyclic")
+    {
+        // as the scalar cyclic, with the partner vector turned into this
+        // face's frame: the tangential components flip sign across the cut the
+        // way the normals do, which is what makes the pair flux-conserving
+        const label part = mesh_.cyclicPartner(face);
+        if (part < 0)
+            cfFatal("volVectorField: cyclic patch of '" + name_ + "' lost its mesh pairing");
+        const label po = mesh_.owner()[static_cast<std::size_t>(part)];
+        const scalar w = mesh_.cyclicWeight(face);
+        const Vector pv = mesh_.cyclicImageVector(face, internal_[static_cast<std::size_t>(po)]);
+        coeff = w;
+        konst = (1.0 - w) * pv[comp];
     }
     else if (bc.type == "zeroGradient" || bc.type == "outlet")
     {

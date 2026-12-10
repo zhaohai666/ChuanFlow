@@ -60,6 +60,26 @@ Field<scalar> harmonicFaceGamma(const polyMesh& mesh, const Field<scalar>& gamma
                 ? tot * gp * gn / (dN * gp + dP * gn)
                 : 0.5 * (gp + gn);
         }
+        else if (mesh.cyclicPartner(f) >= 0)
+        {
+            // 5.445: a paired cyclic face is one ring face cut in two halves.
+            // Its diffusion weighs both halves - the owner's and the partner
+            // owner's, the latter measured to the partner centre's IMAGE -
+            // exactly as the internal face above does, so the boundary-side
+            // coefficient (which carries the doubled owner->face transmissi-
+            // bility against the BC's (1-w) split) equals the full-face value.
+            const label q = mesh.cyclicPartner(f);
+            const scalar gp = cellGammaAt(gammaCell, mesh.owner()[u]);
+            const scalar gq = cellGammaAt(gammaCell, mesh.owner()[static_cast<std::size_t>(q)]);
+            const Vector& cP = mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
+            const Vector cQ = mesh.cyclicImage(f, mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(q)])]);
+            const Vector& cf = mesh.faceCentres()[u];
+            const scalar dP = mag(cf - cP), dQ = mag(cQ - cf);
+            const scalar tot = dP + dQ;
+            gammaFace[u] = (tot > 0 && gp > 0 && gq > 0)
+                ? tot * gp * gq / (dQ * gp + dP * gq)
+                : 0.5 * (gp + gq);
+        }
         else
         {
             gammaFace[u] = cellGammaAt(gammaCell, mesh.owner()[u]);

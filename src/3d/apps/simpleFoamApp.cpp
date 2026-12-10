@@ -63,6 +63,48 @@ int main(int argc, char** argv)
         volScalarField p(mesh, "p");
         surfaceScalarField phi(mesh, "phi", 0.0);
 
+        // 5.445: rotational cyclic pairs:
+        //   cyclic { cutA { partner cutB; axis (0 0 1); origin (0 0 0); angle 90; } }
+        // The turn (radians right-handed about the axis through the origin)
+        // maps sideA onto sideB; the mesh refuses anything that is not a rigid
+        // bijection of equal-area, opposing-normal faces. The block also writes
+        // the boundary on both patches for both fields -- a cyclic patch whose
+        // field still reads zeroGradient is a silent wall, so the app does not
+        // leave that combination behind, and it refuses patches-block entries
+        // for a cyclic patch rather than letting them override the pairing.
+        std::vector<std::string> cyclicNames;
+        if (caseDict.has("cyclic"))
+        {
+            const Dictionary& cs = caseDict.getDict("cyclic");
+            for (const std::string& name : cs.keys())
+            {
+                const Dictionary& cd = cs.getDict(name);
+                for (const std::string& k : cd.keys())
+                {
+                    if (k == "partner" || k == "axis" || k == "origin" || k == "angle")
+                        continue;
+                    cfFatal("cyclic: unknown key '" + k + "' in pair '" + name + "'");
+                }
+                const label pa = mesh.patchIdByName(name);
+                const label pb = mesh.patchIdByName(cd.getWord("partner"));
+                const auto ax = cd.getScalarList("axis");
+                const auto oc = cd.getScalarList("origin");
+                if (ax.size() != 3) cfFatal("cyclic: axis needs three components");
+                if (oc.size() != 3) cfFatal("cyclic: origin needs three components");
+                const scalar angle = cd.getScalar("angle");
+                if (angle == 0) cfFatal("cyclic: angle is zero");
+                mesh.setPatchCyclicRotation(
+                    pa, pb, Vector{ax[0], ax[1], ax[2]}, Vector{oc[0], oc[1], oc[2]},
+                    angle * 0.017453292519943295);
+                U.setPatchValue(pa, "cyclic", Vector::zero());
+                U.setPatchValue(pb, "cyclic", Vector::zero());
+                p.setPatchValue(pa, "cyclic", 0.0);
+                p.setPatchValue(pb, "cyclic", 0.0);
+                cyclicNames.push_back(name);
+                cyclicNames.push_back(cd.getWord("partner"));
+            }
+        }
+
         // field BCs per patch:
         //   patches { inlet { U (1 0 0); p zeroGradient; } ... }
         if (caseDict.has("patches"))
@@ -70,6 +112,12 @@ int main(int argc, char** argv)
             const Dictionary& ps = caseDict.getDict("patches");
             for (const auto& name : ps.keys())
             {
+                for (const std::string& cn : cyclicNames)
+                {
+                    if (cn == name)
+                        cfFatal("SIMPLE: patch '" + name + "' is cyclic; its boundary is"
+                                " carried by the cyclic block -- remove the patches entry");
+                }
                 const Dictionary& pd = ps.getDict(name);
                 const label patch = mesh.patchIdByName(name);
                 if (pd.has("U"))

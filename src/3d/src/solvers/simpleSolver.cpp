@@ -247,6 +247,15 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
                 continue;
             }
             const bool fixed = U.patchBcType(patch) == "fixedValue";
+            // 5.445: a cyclic cut couples the response across the pairing too
+            // -- zeroGradient there would read the cell's own velocity instead
+            // of the partner's, breaking the flux cancellation the closed
+            // domain depends on.
+            if (U.patchBcType(patch) == "cyclic")
+            {
+                HbyA.setPatchValue(patch, "cyclic", Vector::zero());
+                continue;
+            }
             HbyA.setPatchValue(patch, fixed ? "fixedValue" : "zeroGradient",
                                fixed ? U.patchValue(patch) : Vector::zero());
         }

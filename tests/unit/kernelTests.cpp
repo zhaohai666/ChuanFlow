@@ -4,9 +4,12 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <algorithm>
+#include <vector>
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Vector.h"
+#include "cf/common/BlockTridiagonal.h"
 #include "cf/fvm/BlockMesh.h"
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
@@ -111,6 +114,128 @@ int main()
     // A = 2, rhs = 1  => F = 0.5 (linear profile through the cell centre)
     CHECK(rep.converged, "single-cell solve converged");
     CHECK(near(eq.solution()[0][0], 0.5, 1e-9), "single-cell linear profile");
+
+    // ---- block-tridiagonal direct solver (5.433 foundation) ----
+    // A dense reference assembles the same (n*m) x (n*m) matrix the block
+    // object describes and is LU-solved; the block-Thomas result must match.
+    auto denseSolve = [](const std::vector<std::vector<double>>& A,
+                         const std::vector<double>& bb,
+                         std::vector<double>& xx) -> bool {
+        const int N = static_cast<int>(A.size());
+        std::vector<std::vector<double>> M(N, std::vector<double>(N + 1));
+        for (int i = 0; i < N; ++i)
+        {
+            for (int j = 0; j < N; ++j) M[i][j] = A[i][j];
+            M[i][N] = bb[i];
+        }
+        for (int c = 0; c < N; ++c)
+        {
+            int p = c; double best = std::abs(M[c][c]);
+            for (int r = c + 1; r < N; ++r)
+                if (std::abs(M[r][c]) > best) { best = std::abs(M[r][c]); p = r; }
+            if (!(best > 1e-14)) return false;
+            std::swap(M[c], M[p]);
+            for (int r = c + 1; r < N; ++r)
+            {
+                const double f = M[r][c] / M[c][c];
+                for (int j = c; j <= N; ++j) M[r][j] -= f * M[c][j];
+            }
+        }
+        xx.assign(N, 0.0);
+        for (int i = N - 1; i >= 0; --i)
+        {
+            double s = M[i][N];
+            for (int j = i + 1; j < N; ++j) s -= M[i][j] * xx[j];
+            xx[i] = s / M[i][i];
+        }
+        return true;
+    };
+
+    // m = 1 degenerates to scalar Thomas.
+    {
+        BlockTridiagonal A(4, 1);
+        const double d[4] = {4, 4, 4, 4};
+        const double lo[3] = {1, 1, 1}, up[3] = {1, 1, 1};
+        for (int i = 0; i < 4; ++i) A.D(i, 0, 0) = d[i];
+        for (int i = 0; i < 3; ++i) { A.L(i + 1, 0, 0) = lo[i]; A.U(i, 0, 0) = up[i]; }
+        const std::vector<double> xe = {1, -2, 3, -4};
+        std::vector<double> b(4, 0.0);
+        for (int i = 0; i < 4; ++i)
+            b[i] = d[i] * xe[i] + (i > 0 ? lo[i - 1] * xe[i - 1] : 0)
+                 + (i < 3 ? up[i] * xe[i + 1] : 0);
+        std::vector<double> x;
+        auto rep = solveBlockTridiagonal(A, b, x);
+        bool okm = rep.converged && x.size() == 4;
+        for (int i = 0; i < 4 && okm; ++i) okm = near(x[i], xe[i], 1e-10);
+        CHECK(okm, "block-Thomas m=1 == scalar Thomas");
+    }
+
+    // m = 2 and m = 3 against the dense assembly.
+    for (int m : {2, 3})
+    {
+        const int n = 5;
+        BlockTridiagonal A(n, m);
+        auto key = [](int r, int c, int m) { return (r * 31 + c * 7 + m) % 5; };
+        for (int i = 0; i < n; ++i)
+            for (int r = 0; r < m; ++r)
+                for (int c = 0; c < m; ++c)
+                {
+                    double v = 0.4 * (key(i + r, c, m) - 2);
+                    if (r == c) v += 6.0;             // strict diagonal dominance
+                    A.D(i, r, c) = v;
+                }
+        for (int i = 0; i < n - 1; ++i)
+            for (int r = 0; r < m; ++r)
+                for (int c = 0; c < m; ++c)
+                {
+                    A.L(i + 1, r, c) = 0.3 * (key(i + r + 1, c + 3, m) - 2);
+                    A.U(i, r, c) = 0.3 * (key(i + c + 5, r + 1, m) - 2);
+                }
+        // full dense assembly of the same operator
+        const int N = n * m;
+        std::vector<std::vector<double>> Ad(N, std::vector<double>(N, 0.0));
+        for (int i = 0; i < n; ++i)
+            for (int r = 0; r < m; ++r)
+                for (int c = 0; c < m; ++c)
+                {
+                    Ad[i * m + r][i * m + c] = A.D(i, r, c);
+                    if (i < n - 1)
+                    {
+                        Ad[i * m + r][(i + 1) * m + c] = A.U(i, r, c);
+                        Ad[(i + 1) * m + r][i * m + c] = A.L(i + 1, r, c);
+                    }
+                }
+        std::vector<double> xe(N);
+        for (int k = 0; k < N; ++k) xe[k] = std::sin(0.7 * k) + 0.3 * k;
+        std::vector<double> b(N, 0.0);
+        for (int i = 0; i < N; ++i)
+            for (int j = 0; j < N; ++j) b[i] += Ad[i][j] * xe[j];
+        std::vector<double> xd; denseSolve(Ad, b, xd);
+        std::vector<double> x;
+        auto rep = solveBlockTridiagonal(A, b, x);
+        double maxerr = 0.0;
+        for (int k = 0; k < N; ++k) maxerr = std::max(maxerr, std::abs(x[k] - xe[k]));
+        bool match = rep.converged && maxerr < 1e-8;
+        // and it agrees with the dense solve too
+        double maxerr2 = 0.0;
+        for (int k = 0; k < N; ++k) maxerr2 = std::max(maxerr2, std::abs(x[k] - xd[k]));
+        CHECK(match && maxerr2 < 1e-7,
+              "block-Thomas m=" + std::to_string(m) + " == dense reference");
+    }
+
+    // a singular pivot block is reported, not silently wrong.
+    {
+        const int m = 2, n = 3;
+        BlockTridiagonal A(n, m);
+        for (int i = 0; i < n; ++i)
+            for (int r = 0; r < m; ++r)
+                for (int c = 0; c < m; ++c) A.D(i, r, c) = (r == c ? 1.0 : 0.0);
+        for (int r = 0; r < m; ++r)
+            for (int c = 0; c < m; ++c) A.D(1, r, c) = 0.0; // row-1 block singular
+        std::vector<double> b(n * m, 1.0), x;
+        auto rep = solveBlockTridiagonal(A, b, x);
+        CHECK(!rep.converged, "block-Thomas refuses a singular pivot block");
+    }
 
     if (failures)
     {

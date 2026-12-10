@@ -21,6 +21,8 @@
 #include "cf/fvm/Reconstruction.h"
 #include "cf/fvm/VtkWriter.h"
 
+#include "RealGasEos.h"
+
 using namespace cf;
 
 namespace

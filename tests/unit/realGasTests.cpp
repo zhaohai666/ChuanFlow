@@ -21,6 +21,10 @@
 #include "cf/common/Error.h"
 #include "cf/fvm/CompressibleFlow.h"
 
+// 5.447 gate F: the PR closure lives on the application side of the kernel
+// boundary, so the unit test reaches it the same way the app does.
+#include "RealGasEos.h"
+
 using namespace cf;
 using namespace cf::compressible;
 

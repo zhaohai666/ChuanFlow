@@ -32,8 +32,10 @@ struct Flux
 /// state, the sound speed for the Riemann solver and the CFL, and -- for the
 /// real-gas arm -- the temperature and the specific internal energy the initial
 /// state is seeded with. IdealGasEos is the closed form every standing gate was
-/// built on; PengRobinsonEos prices the same conserved state with the
-/// Peng-Robinson cubic, its kappa branch taken from src/pvt (single source).
+/// built on. The Peng-Robinson cubic that prices the same conserved state
+/// lives on the application side of the §5.409 gate F (src/3d/apps/
+/// RealGasEos.h): the kernel keeps no fluid-library dependency, and the real-
+/// gas arm derives from this same EosModel and is consumed through it.
 struct EosModel
 {
     virtual ~EosModel() = default;
@@ -65,42 +67,6 @@ struct IdealGasEos : EosModel
     {
         return p / ((gamma - 1.0) * rho);
     }
-};
-
-/// 5.447 (increment 5): pure-component Peng-Robinson (1976) closure. Every
-/// datum is declared by the case -- critical point, acentric factor, molar
-/// mass and the linear ideal-gas molar heat capacity cp_ig = cpA + cpB*T
-/// (J/mol/K) -- the library ships no tabulated component table here (the
-/// pvt Components.h table serves the flashers; this EOS takes the numbers).
-/// The alpha branch is the PR76/PR78 kappa, taken from pvt::prKappa so the
-/// 3D kernel can never price a different alpha than the PVT side does.
-///
-/// The closures, per mole with v = M/rho, a(T) = a_c alpha(T),
-/// den = v^2 + 2 b v - b^2:
-///   p        = R T/(v-b) - a/den
-///   u_dep    = (T a' - a)/(2 sqrt2 b) ln[(v+(1+sqrt2)b)/(v+(1-sqrt2)b)]
-///   cv       = cp_ig - R + T a''/(2 sqrt2 b) ln[...]
-///   cp - cv  = -T (dp/dT|v)^2 / (dp/dv|T)
-///   c^2      = (cp/cv) (dp/drho)|T
-/// The (rho, e) -> T inversion is Newton on e(T) with de/dT = cv; the
-/// (rho, p) -> T inversion is Newton on p(T). Both refuse a non-converged or
-/// non-physical root loudly (v <= b, cv <= 0, c^2 <= 0).
-struct PengRobinsonEos : EosModel
-{
-    scalar Tc = 0;        // K
-    scalar Pc = 0;        // Pa
-    scalar omega = 0;     // -
-    scalar molarMass = 0; // kg/mol
-    scalar cpA = 0;       // J/(mol K)
-    scalar cpB = 0;       // J/(mol K^2)
-
-    void validate() const;
-    static PengRobinsonEos fromCase(const Dictionary& eosDict);
-
-    scalar pressure(scalar rho, scalar rhoE, const Vector& mom) const override;
-    scalar soundSpeed(scalar rho, scalar p) const override;
-    scalar temperature(scalar p, scalar rho) const override;
-    scalar internalEnergy(scalar rho, scalar p) const override;
 };
 
 Flux physicalFlux(const State& u, scalar p, scalar un, const Vector& nHat);

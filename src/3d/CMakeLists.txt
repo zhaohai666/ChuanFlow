@@ -54,10 +54,9 @@ add_library(cf3d STATIC
 )
 
 target_include_directories(cf3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# 5.447: the real-gas EOS takes its kappa branch and gas constant from the
-# single source in src/pvt (prKappa, kGasConstant) rather than re-deriving
-# them here; cf_pvt depends only on cf_common, so the graph stays acyclic.
-target_link_libraries(cf3d PUBLIC cf_common cf_pvt)
+# 5.447: the kernel stays fluid-library-free (§5.409 gate F) -- the PR closure
+# lives in apps/RealGasEos.h and the app that uses it links cf_pvt itself.
+target_link_libraries(cf3d PUBLIC cf_common)
 
 # Optional parallel backends (M6): both default OFF, so the default build is
 # the bit-identical serial CPU backend. Kokkos needs the external SDK; a

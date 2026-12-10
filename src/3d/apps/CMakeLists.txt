@@ -34,7 +34,10 @@ add_executable(chflow-3d-euler-euler eulerEulerApp.cpp)
 target_link_libraries(chflow-3d-euler-euler PRIVATE cf3d)
 
 add_executable(chflow-3d-compressible compressibleApp.cpp)
-target_link_libraries(chflow-3d-compressible PRIVATE cf3d)
+# 5.447: the real-gas arm (apps/RealGasEos.h) takes its kappa branch and gas
+# constant from the single source in src/pvt; the dependency sits on the
+# application side of the §5.409 gate F, never on cf3d itself.
+target_link_libraries(chflow-3d-compressible PRIVATE cf3d cf_pvt)
 
 # MUSCL limited reconstruction standalone verifier (5.130): replays the
 # reconstruction operator face by face on analytical profiles so the checker

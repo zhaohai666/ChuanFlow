@@ -198,7 +198,8 @@ add_test(NAME aleSolver.unit COMMAND ale_solver_tests)
 # limit against the closed ideal forms, and hllcAcoustic against the standing
 # hllc on ideal states. Plus the loud refusals.
 add_executable(real_gas_tests unit/realGasTests.cpp)
-target_link_libraries(real_gas_tests PRIVATE cf3d)
+target_link_libraries(real_gas_tests PRIVATE cf3d cf_pvt)
+target_include_directories(real_gas_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/3d/apps)
 add_test(NAME realGas.unit COMMAND real_gas_tests)
 
 # 5.447 (increment 5): the CO2 shock tube on the Peng-Robinson arm. The

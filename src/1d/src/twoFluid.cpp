@@ -545,6 +545,7 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         compBeta_.assign(n_, 0.0);
         compRhoL_.assign(n_, 0.0);
         compRhoG_.assign(n_, 0.0);
+        compRhoMix_.assign(n_, 0.0); // 5.431: 0 until a feedback flash sets it
         compositionStep(0.0); // the t=0 frame already reports the flash
     }
 
@@ -762,6 +763,12 @@ double TwoFluidPipe::liquidRhoCell(int i) const
 
 double TwoFluidPipe::mixtureRhoCell(int i) const
 {
+    // 5.431 (T33): with composition flash feedback the flash's no-slip
+    // homogeneous mixture density (liveFlash recipe) is the density that
+    // enters the gravity, momentum and acoustic terms. Off by default, so
+    // every existing case stays bit-identical.
+    if (cfg_.compositionFlashFeedback && compRhoMix_[i] > 0.0)
+        return compRhoMix_[i];
     double rhoG = cfg_.fluid.rhoG;
     if (eosOn())
     {
@@ -2528,6 +2535,28 @@ void TwoFluidPipe::compositionStep(double)
         compBeta_[i] = fr.vaporFraction;
         compRhoL_[i] = fr.liquidMassDensity;
         compRhoG_[i] = fr.vapourMassDensity;
+        // 5.431 (T33): when feedback is on, form the no-slip homogeneous
+        // mixture density the SAME way the tested steady liveFlash does
+        // (5.194): beta is a MOLE vapour fraction, so weight each phase by
+        // (moles x molar mass) to get mass fractions, then combine specific
+        // volumes. Single-phase collapses to the one PR root. This is a
+        // reweighting of the conserved phase inventories - it never writes
+        // gasMass_, so it cannot trip the gas-mass guard.
+        if (cfg_.compositionFlashFeedback)
+        {
+            const double beta = fr.vaporFraction;
+            const double mL = (1.0 - beta) * fr.liquidMolarMass;
+            const double mV = beta * fr.vapourMolarMass;
+            const double mtot = mL + mV;
+            if (!(mtot > 0.0))
+                cfFatal("twoFluid: composition flash feedback: zero phase"
+                        " mass in cell " + std::to_string(i));
+            const double wL = mL / mtot;
+            const double wV = mV / mtot;
+            const double specVol = wL / fr.liquidMassDensity
+                                 + wV / fr.vapourMassDensity;
+            compRhoMix_[i] = specVol > 0.0 ? 1.0 / specVol : 0.0;
+        }
     }
 }
 
@@ -4923,9 +4952,22 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         // in TwoFluid.h).
         c.compositionOn = true;
         const Dictionary& cd = caseDict.getDict("composition");
+        // 5.431 (T33): opt-in flash -> equation feedback. Not a component, so
+        // it must be consumed here and skipped by the mole-fraction loop below.
+        if (cd.has("flashFeedback"))
+        {
+            const Dictionary::Node& fb = cd.find("flashFeedback");
+            if (fb.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: composition flashFeedback wants true or false");
+            const std::string w = fb.word;
+            if (w == "true" || w == "on" || w == "yes") c.compositionFlashFeedback = true;
+            else if (w == "false" || w == "off" || w == "no") c.compositionFlashFeedback = false;
+            else cfFatal("twoFluid: composition flashFeedback wants true or false, got '" + w + "'");
+        }
         double sum = 0;
         for (const std::string& key : cd.keys())
         {
+            if (key == "flashFeedback") continue; // an option, not a component
             const Dictionary::Node& node = cd.find(key);
             if (node.kind != Dictionary::Kind::scalar)
                 cfFatal("twoFluid: composition entry '" + key + "' must be"

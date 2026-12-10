@@ -1549,6 +1549,13 @@ struct TwoFluidCase
     bool compositionOn = false;
     std::vector<std::string> compositionNames; // declared component order
     std::vector<double> compositionZ0;         // feed mole fractions z
+    // 5.431 (T33): feed the per-cell flash into the equations as the no-slip
+    // homogeneous mixture density, exactly the tested steady liveFlash (5.194)
+    // recipe. Default off -> the flash stays diagnostic and every existing
+    // case is bit-identical. This is a conservative reweighting of the already
+    // conserved phase inventories; it never touches gasMass_ (so it cannot
+    // drive the gas-mass guard) and is mass-conserving in the liveFlash sense.
+    bool compositionFlashFeedback = false;
     bool slugOn = false;         // slug-body statistics solved (slug{} present)
     TwoFluidSlug slug;
     bool slugTrackingOn = false; // Lagrangian slug tracking solved
@@ -1921,8 +1928,9 @@ public:
     std::vector<double> cellComposition(int k) const;
     /// PR flash vapour fraction (mole basis) per section - the per-cell
     /// flash DIAGNOSTIC of the transported composition at the cell's own
-    /// (T, p); empty unless composition{} is declared. It feeds the report
-    /// only: the momentum, holdup and density fields never read it.
+    /// (T, p); empty unless composition{} is declared. By default it feeds the
+    /// report only. With composition{ flashFeedback true; } (5.431) the flash's
+    /// no-slip homogeneous mixture density is what mixtureRhoCell() returns.
     std::vector<double> cellVaporFraction() const
     {
         return cfg_.compositionOn ? compBeta_ : std::vector<double>();
@@ -1936,6 +1944,13 @@ public:
     std::vector<double> cellFlashGasDensity() const
     {
         return cfg_.compositionOn ? compRhoG_ : std::vector<double>();
+    }
+    /// 5.431 (T33): the no-slip homogeneous mixture density the flash feeds
+    /// into the equations (liveFlash recipe, 1/(wL/rhoL + wV/rhoG)); empty
+    /// unless composition{} is declared. Zero cells where feedback is off.
+    std::vector<double> cellFlashMixtureDensity() const
+    {
+        return cfg_.compositionOn ? compRhoMix_ : std::vector<double>();
     }
     /// Component k of the state at an end (junction mixing); k = N - 1 is
     /// the closed fraction.
@@ -2570,6 +2585,10 @@ private:
     std::vector<double> compBeta_;           // PR flash vapour fraction
     std::vector<double> compRhoL_;           // PR flash liquid mass density
     std::vector<double> compRhoG_;           // PR flash vapour mass density
+    // 5.431 (T33): the no-slip homogeneous mixture density from the last
+    // flash (liveFlash recipe); 0 when feedback is off. mixtureRhoCell()
+    // returns this when compositionFlashFeedback is on.
+    std::vector<double> compRhoMix_;
     double flashPRef_ = 0; // fixedPressure boundary pressure used as the
                            // flash pressure where the cell EOS pressure is
                            // unavailable (0 = none declared)

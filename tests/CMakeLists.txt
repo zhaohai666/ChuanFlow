@@ -2803,6 +2803,17 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidComposition/case.dict)
 
+# 5.431 (T35): composition flash fed into the equations as the no-slip
+# homogeneous mixture density (liveFlash recipe). Separate checker because it
+# witnesses the feedback is behaviour-null off, moves the converged answer,
+# stays finite/steady (unlike the naive density override), and is a fixed point.
+add_test(
+    NAME verify.compositionFlashFeedback
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_composition_flash_feedback.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compositionFlashFeedback/case.dict)
+
 # D2 increment 1 (5.96): wax precipitation / dissolution. Separate checker
 # (check_two_fluid_wax.py) because the van't Hoff recoil is re-derived from a
 # per-frame temperature recursion rather than a single steady state.

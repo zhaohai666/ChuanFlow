@@ -1,0 +1,66 @@
+// 5.431 (T35): the per-cell PR flash fed back into the equations. Same
+// pressure-driven line as G1 (twoFluidComposition): fixedPressure 12 MPa in,
+// 2 MPa out, wallis slip 0 (uniform stationary holdup). Every cell tpFlashes
+// its own (T, p_i, z_i). With composition{ flashFeedback true; } the flash's
+// NO-SLIP homogeneous mixture density (the tested steady liveFlash recipe,
+// 1/(wL/rhoL + wV/rhoG)) is what mixtureRhoCell() returns -- it enters the
+// gravity, momentum and acoustic terms. This is a conservative reweighting of
+// the already-conserved phase inventories: it never writes gasMass_, so the
+// sharp 6x front that diverged under the naive density override now settles to
+// a finite steady state. The checker proves: default-off is behaviour-null
+// (identical to omitting the key); feedback reaches the equations (the steady
+// vm moves) and is finite + step-refinement stable; and a non-boolean flag is
+// refused.
+fluid
+{
+    rhoL 800;
+    rhoG 13.333333333333334; // = p_out / (gasR * T): initial p = p_out
+    muL  0.005;
+    muG  1e-5;
+    gasR 500;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+}
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    flashFeedback true;
+}
+
+pipe
+{
+    length 100;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 12e6; alpha 0.5;
+             zInlet (0.1 0.3 0.6); }
+    outlet { type fixedPressure; p 2e6;  alpha 0.5; }
+}
+
+time
+{
+    dt 0.1;
+    endTime 20;
+    reportEvery 1;
+}

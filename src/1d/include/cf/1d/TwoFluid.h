@@ -2283,11 +2283,14 @@ private:
                                     const std::vector<double>& mOld,
                                     const std::vector<double>& uGOld,
                                     const std::vector<double>& uLOld);
-    /// 5.433 (T35): recompute liquidFaceFlux_/gasFaceFlux_ on the committed
-    /// implicit state with the transport step's own slip-closure face
-    /// template (F + G = vM exact), so the report identity survives the
-    /// correction.
-    void recomputeImplicitFaceFluxes();
+    /// 5.433 (T35): recompute liquidFaceFlux_/gasFaceFlux_ as the LF drift-
+    /// flux the implicit solve actually transported the state with - the
+    /// frozen face slip (slipOld = uGOld - uLOld, the qaF the residual froze)
+    /// with the committed holdup and mixture velocity - so the per-frame
+    /// holdup/gas-mass conservation budget the Newton closed is exactly the
+    /// one the report re-derives, and F + G = vM still holds on the corrected
+    /// fields.
+    void recomputeImplicitFaceFluxes(const std::vector<double>& slipOld);
     double mixtureVelocityFromPhases() const;
     void transportStep(double dt);
     void terrainSlugStep(double dt);

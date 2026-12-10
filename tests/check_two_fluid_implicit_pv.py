@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""5.433 (T35 increment B): the fully-implicit main pressure-velocity
+"""5.433 (T35 increment B): the implicit main pressure-velocity
 (-holdup-mass) coupling on the six-equation two-fluid row.
 
 sixEquation{ implicitPV true; } keeps the explicit momentum + transport as
-the Newton warm-up, then corrects the step to a damped block-Newton on the
-[uG, uL, alpha, gasMass] block-tridiagonal system: the momentum rows drive
-on the NEW EOS pressure gradient (the lagged closed form is gone), the
-holdup and gas-mass rows transport implicitly with the Godunov branch and
-upwind side frozen per iteration.
+the warm-up, then corrects the step to a damped block-Newton on the
+[uG, uL, alpha, gasMass] block-tridiagonal system: the velocity responds to
+the LAGGED ideal-gas pressure gradient (the pressure stays an old-time
+closure, OLGA-style), the holdup and gas-mass rows transport implicitly
+through the new velocity with the smooth LF flux and the upwind side frozen
+per iteration.
 
 Anchors:
   1. byte-identical default: implicitPV false == the key removed;
@@ -100,6 +101,10 @@ def params(path):
     bd = re.search(r"boundaries\s*\{(.*?)\}", s, re.S).group(1)
     tm = re.search(r"time\s*\{(.*?)\}", s, re.S).group(1)
     n = int(scal(pipe, "sections"))
+    # the boundaries block nests inlet{}/outlet{} - read each from the whole
+    # stripped text (a non-greedy boundaries match would stop at inlet's brace)
+    inlet = re.search(r"inlet\s*\{(.*?)\}", s, re.S).group(1)
+    outlet = re.search(r"outlet\s*\{(.*?)\}", s, re.S).group(1)
     return {
         "dt": scal(tm, "dt"),
         "dx": scal(pipe, "length") / n,
@@ -107,8 +112,8 @@ def params(path):
         "gasR": scal(fl, "gasR"),
         "rhoG": scal(fl, "rhoG"),
         "T0": scal(ini, "temperature"),
-        "pIn": scal(re.search(r"inlet\s*\{(.*?)\}", bd, re.S).group(1), "p"),
-        "pOut": scal(re.search(r"outlet\s*\{(.*?)\}", bd, re.S).group(1), "p"),
+        "pIn": scal(inlet, "p"),
+        "pOut": scal(outlet, "p"),
     }
 
 
@@ -241,9 +246,11 @@ def main():
     conservation("coarse arm", outB, PB)
 
     # ---- 5. non-convergence is loud -------------------------------------------
-    bad = base.replace("implicitPV true;",
-                       "implicitPV true;\n    newtonTol 1e-30;\n"
-                       "    newtonMaxIter 2;")
+    # anchor to the block line (leading indent + newline) so the docstring
+    # comment that also mentions "implicitPV true;" is not rewritten
+    bad = base.replace("    implicitPV true;\n",
+                       "    implicitPV true;\n    newtonTol 1e-30;\n"
+                       "    newtonMaxIter 2;\n")
     pBad = TMP / "case_nonconv.dict"
     pBad.write_text(bad)
     rcN, outN = run(pBad)

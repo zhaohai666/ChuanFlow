@@ -2298,34 +2298,45 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
         slip_[i] = sNew;
     }
     vM_ = mixtureVelocityFromPhases();
-    recomputeImplicitFaceFluxes();
+    std::vector<double> slipOld(n);
+    for (int i = 0; i < n; ++i) slipOld[i] = uGOld[i] - uLOld[i];
+    recomputeImplicitFaceFluxes(slipOld);
 }
 
 // 5.433 (T35): the committed implicit state's own face fluxes, the same
 // slip-closure template transportStep builds (sixEquation forces the dynamic
 // closure, so F = s a^2 + (vM - s) a Godunov between the neighbour holdups
-// and G = vM - F on every face - the report's F + G = vM identity holds on
-// the corrected fields, not the warm-up ones).
-void TwoFluidPipe::recomputeImplicitFaceFluxes()
+// and G = vM - F on every face. The implicit arm transports the holdup and
+// the gas mass with the smooth Lax-Friedrichs form of the same quadratic
+// drift-flux (assembleImplicitPV's Ff), so the reported face flux is that LF
+// flux on the committed fields - the conservation budget the Newton closed is
+// then exactly the one the report re-derives, and the F + G = vM identity
+// holds on the corrected fields, not the warm-up ones.
+void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOld)
 {
     std::vector<double> flux(n_ + 1), gvol(n_ + 1);
     auto faceSlip = [&](int j)
     {
-        return j == 0 ? slip_[0]
-             : (j == n_ ? slip_[n_ - 1]
-                        : 0.5 * (slip_[j - 1] + slip_[j]));
+        return j == 0 ? slipOld[0]
+             : (j == n_ ? slipOld[n_ - 1]
+                        : 0.5 * (slipOld[j - 1] + slipOld[j]));
+    };
+    auto lf = [&](int j) -> double
+    {
+        const double qa = faceSlip(j);
+        const double qb = vM_ - qa;
+        const double aL = j == 0 ? cfg_.inlet.alpha : alpha_[j - 1];
+        const double aR = j == n_ ? alpha_[n_ - 1] : alpha_[j];
+        const double fL = aL * (qb + qa * aL);
+        const double fR = aR * (qb + qa * aR);
+        const double fpL = qb + 2.0 * qa * aL;
+        const double fpR = qb + 2.0 * qa * aR;
+        const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+        return 0.5 * (fL + fR) - 0.5 * lam * (aR - aL);
     };
     for (int j = 0; j <= n_; ++j)
     {
-        const double s = faceSlip(j);
-        if (j == 0)
-            flux[0] = godunovQuadratic(s, vM_ - s, 0.0, cfg_.inlet.alpha,
-                                       alpha_[0]);
-        else if (j == n_)
-            flux[j] = liquidFlux(alpha_[n_ - 1], s, n_ - 1);
-        else
-            flux[j] = godunovQuadratic(s, vM_ - s, 0.0, alpha_[j - 1],
-                                       alpha_[j]);
+        flux[j] = lf(j);
         gvol[j] = vM_ - flux[j];
     }
     liquidFaceFlux_ = flux;

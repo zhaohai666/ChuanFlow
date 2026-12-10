@@ -1215,6 +1215,9 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledRheology/case.dict
         $<TARGET_FILE:chflow-coupled-1d3d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupled1d3d/case.dict)
+# the transient arm alone runs 60 time steps of the coupled block; the
+# default 1500 s ctest budget cannot cover it plus the five steady arms
+set_tests_properties(verify.coupledRheology PROPERTIES TIMEOUT 2400)
 
 # the partner block carries TWO fluids: a frozen alpha field along the flow
 # axis blends rho_m and mu_m cell by cell, so the FVM body force is

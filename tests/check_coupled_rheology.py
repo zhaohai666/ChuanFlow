@@ -293,7 +293,11 @@ def main():
                               'coupledResistance 3.75e6; '
                               'flowIndex 0.5; consistency 1.0; }')
         tcase = tcase.replace('detail {\n', 'detail {\n' + GN_BLOCK)
-        tout, _ = run(transient_app, tcase, root, 'transient', timeout=240)
+        # 60 steps x ~20 SIMPLE iterations each with the per-face rheology:
+        # the bare case measured 337 s on a loaded machine (2026-12-10), and
+        # the declared arm adds the per-face viscosity path, so the old
+        # 240 s could not hold even on the fastest arm
+        tout, _ = run(transient_app, tcase, root, 'transient', timeout=1800)
         tf = tagged(tout, 'transient block fluid ')
         check(len(tf) >= 1, 'transient block reports the fluid')
         if tf:

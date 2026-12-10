@@ -25,6 +25,10 @@ Anchors:
   6. realizability: the reported slip equals uG - uL on every frame.
   7. loud refusals: writeBack / enable-false combinations, non-boolean
      implicitPV, newtonTol <= 0, newtonMaxIter < 1.
+  8. increment C: on the coarse arm the water cut stays in [0, 1] (content
+     in [0, holdup]) and its budget closes per frame against the reported
+     implicit face fluxes - the riders ride the Newton's fluxes, not the
+     warm-up's.
 """
 import re
 import subprocess
@@ -114,6 +118,10 @@ def params(path):
         "T0": scal(ini, "temperature"),
         "pIn": scal(inlet, "p"),
         "pOut": scal(outlet, "p"),
+        "wIn": (float(re.search(r"waterFraction\s+([-+0-9.eE]+)", inlet)
+                      .group(1))
+                if re.search(r"waterFraction\s+([-+0-9.eE]+)", inlet)
+                else 0.0),
     }
 
 
@@ -168,6 +176,43 @@ def conservation(name, text, P):
        f"worst {worstA:.3e}")
     ok(name + ": F + G = vM on every face", worstId < 1e-9,
        f"worst {worstId:.3e}")
+
+
+def content(name, text, P):
+    """5.433 (T35 increment C): the water cut transported implicitly on the
+    committed fluxes - bounded by the holdup and its budget closed per frame
+    from the reported columns alone (the implicit upwind side is the sign of
+    the reported face F, the inlet carries waterFraction on inflow)."""
+    fr = parse(text)
+    bounded = True
+    worst = 0.0
+    for k in range(1, len(fr)):
+        prev, cur = fr[k - 1], fr[k]
+        if not cur["faces"]:
+            continue
+        dq = 0.0
+        for i, d in cur["cells"].items():
+            c = d["water"]
+            if not (0.0 - 1e-12 <= c <= 1.0 + 1e-12):
+                bounded = False
+            p = prev["cells"][i]
+            dq += (d["alpha"] * c - p["alpha"] * p["water"]) * P["dx"]
+
+        def lflux(j):
+            F = cur["faces"][j][0]
+            if j == 0:
+                return F * (P["wIn"] if F >= 0 else cur["cells"][0]["water"])
+            if j == P["n"]:
+                return F * cur["cells"][P["n"] - 1]["water"]
+            return F * (cur["cells"][j - 1]["water"] if F >= 0
+                        else cur["cells"][j]["water"])
+
+        dq += P["dt"] * (lflux(P["n"]) - lflux(0))
+        worst = max(worst, abs(dq))
+    ok(name + ": water cut stays in [0, 1] at coarse dt", bounded)
+    ok(name + ": water content budget closes per frame",
+       worst <= 1e-8 * P["dt"] * 3.0 * P["dx"] + 1e-12,
+       f"worst {worst:.3e}")
 
 
 def main():
@@ -244,6 +289,8 @@ def main():
     PB = params(big)
     conservation("main arm", outM, P)
     conservation("coarse arm", outB, PB)
+    # increment C: the content riders ride the implicit fluxes too
+    content("coarse arm", outB, PB)
 
     # ---- 5. non-convergence is loud -------------------------------------------
     # anchor to the block line (leading indent + newline) so the docstring

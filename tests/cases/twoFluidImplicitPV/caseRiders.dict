@@ -1,0 +1,35 @@
+// 5.433 (T35 increment C): the coarse arm with content riders. Same CFL-
+// violating step as caseBig (dt * |dF/dalpha| / dx ~ 2: the explicit twin is
+// refused by the holdup Courant guard), plus the water cut, the entrained
+// droplets and the suspended sand riding the implicit face fluxes. The
+// unit anchor (twoFluid.unit) runs this deck and asserts every content
+// stays in [0, holdup] and the transported content budgets close per step
+// on the reported face fluxes - the explicit content wall is lifted.
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; waterFraction 0.4;
+             entrainedFraction 0.2; sandFraction 0.05; }
+    outlet { type fixedPressure; p 5.4e6; }
+}
+
+entrainment { vCrit 0.5; vRef 2.0; relaxTime 5.0; initial 0.1; }
+
+sand { terminalVelocity 0.05; criticalVelocity 1.0; erodeRate 0.01;
+       initial 0.1; }
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

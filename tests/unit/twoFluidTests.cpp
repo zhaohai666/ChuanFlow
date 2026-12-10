@@ -276,6 +276,72 @@ int main()
                   << " fd " << wFd << " an " << wAn << "\n";
     }
 
+    // ---- anchor 4 (increment C): the implicit content riders on the coarse
+    // CFL-violating arm stay bounded and their transported budgets close ----
+    {
+        const Dictionary rd = Dictionary::parseFile(
+            CF_CASE_DIR "/twoFluidImplicitPV/caseRiders.dict");
+        const TwoFluidCase rc = loadTwoFluidCase(rd);
+        TwoFluidPipe simR(rc);
+        const int nr = static_cast<int>(rc.pipes.front().sections);
+        const double dxr = rc.pipes.front().length / nr;
+        const double dtr = 0.5;
+        const double wIn = rc.inlet.waterFraction;
+        const double sIn = rc.inlet.sandFraction;
+        bool bounded = true;
+        double worstW = 0.0, worstS = 0.0;
+        // the liquid-rider content flux the implicit transport solved:
+        // upwind at the NEW time level, the inlet composition on inflow,
+        // the interior fraction on outflow and on inlet backflow
+        auto lflux = [&](const std::vector<double>& F,
+                         const std::vector<double>& c, double cIn, int j)
+        {
+            if (j == 0) return F[0] >= 0 ? F[0] * cIn : F[0] * c[0];
+            if (j == nr) return F[nr] * c[nr - 1];
+            return F[j] >= 0 ? F[j] * c[j - 1] : F[j] * c[j];
+        };
+        for (int k = 0; k < 10; ++k)
+        {
+            const auto a0 = simR.cellAlpha();
+            const auto w0 = simR.cellWater();
+            const auto s0 = simR.cellSand();
+            const auto b0 = simR.cellBed();
+            simR.step(dtr);
+            const auto a = simR.cellAlpha();
+            const auto w = simR.cellWater();
+            const auto s = simR.cellSand();
+            const auto e = simR.cellEntrained();
+            const auto b = simR.cellBed();
+            const auto F = simR.faceLiquidFlux();
+            for (int i = 0; i < nr; ++i)
+            {
+                if (!(a[i] >= 0.0 && a[i] <= 1.0)
+                    || !(w[i] >= 0.0 && w[i] <= 1.0)
+                    || !(s[i] >= 0.0 && s[i] <= 1.0)
+                    || !(e[i] >= 0.0 && e[i] <= 1.0))
+                    bounded = false;
+            }
+            double dw = 0.0, ds = 0.0;
+            for (int i = 0; i < nr; ++i)
+            {
+                dw += (a[i] * w[i] - a0[i] * w0[i]) * dxr;
+                // the sand budget counts the bed: deposition, erosion and
+                // the supersaturation settle move content between them
+                ds += (a[i] * s[i] + b[i] - (a0[i] * s0[i] + b0[i])) * dxr;
+            }
+            dw += dtr * (lflux(F, w, wIn, nr) - lflux(F, w, wIn, 0));
+            ds += dtr * (lflux(F, s, sIn, nr) - lflux(F, s, sIn, 0));
+            worstW = std::max(worstW, std::abs(dw));
+            worstS = std::max(worstS, std::abs(ds));
+        }
+        CHECK(bounded, "content riders stay in [0, holdup] at coarse dt");
+        const double tol = 1e-9 * dtr * 3.0 * dxr;
+        std::cout << "  worst water budget: " << worstW
+                  << ", sand+bed budget: " << worstS << "\n";
+        CHECK(worstW <= tol, "water content budget closes per step");
+        CHECK(worstS <= tol, "sand content + bed budget closes per step");
+    }
+
     std::cout << (failures == 0 ? "ALL PASS\n" : "FAILURES\n");
     return failures == 0 ? 0 : 1;
 }

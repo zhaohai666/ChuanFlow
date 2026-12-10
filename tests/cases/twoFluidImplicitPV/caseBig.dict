@@ -17,7 +17,7 @@ initial { alpha 0.5; water 0.3; temperature 300; }
 
 boundaries
 {
-    inlet  { type fixedPressure; p 5.5e6; }
+    inlet  { type fixedPressure; p 5.5e6; waterFraction 0.4; }
     outlet { type fixedPressure; p 5.4e6; }
 }
 

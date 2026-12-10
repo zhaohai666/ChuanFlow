@@ -2269,14 +2269,15 @@ private:
     /// replace the lumped mixture row + slip relaxation when sixEquation{}
     /// is on; vM_ is then the arc-weighted mass-weighted mixture velocity.
     void sixEquationMomentumSolve(double dt);
-    /// 5.433 (T35 increment B): the fully-implicit correction of the warm-up
-    /// step. Damped block-Newton on assembleImplicitPV (Armijo line search
-    /// on the scaled residual infinity norm, realizability clipping of
-    /// alpha and gasMass), started from the explicit result so the implicit
-    /// state can only correct - never degrade - the warm-up. Fatals on a
-    /// singular pivot block or a non-converged iteration budget. Commits
-    /// uG_/uL_/alpha_/gasMass_, the slip state, vM_ and the step's face
-    /// fluxes. X*Old carry the previous time level (the implicit Euler
+    /// 5.433 (T35 increment B): the fully-implicit correction of the step.
+    /// Damped block-Newton on assembleImplicitPV (Armijo line search on the
+    /// scaled residual infinity norm, realizability clipping of alpha and
+    /// gasMass, the rank-one mixture-velocity carrier differentiated at the
+    /// live iterate), started COLD from Xold: at CFL > 1 the warm-up's
+    /// transport overshoots and its spike is the worse basin (measured).
+    /// Fatals on a singular pivot block or a non-converged iteration budget.
+    /// Commits uG_/uL_/alpha_/gasMass_, the slip state, vM_ and the step's
+    /// face fluxes. X*Old carry the previous time level (the implicit Euler
     /// reference the explicit step also started from).
     void sixEquationImplicitCorrect(double dt,
                                     const std::vector<double>& aOld,
@@ -2291,6 +2292,34 @@ private:
     /// one the report re-derives, and F + G = vM still holds on the corrected
     /// fields.
     void recomputeImplicitFaceFluxes(const std::vector<double>& slipOld);
+    /// 5.433 (T35 increment C): the content riders of the step (water cut,
+    /// hydrate, deposited wax, entrained droplets, inhibitor, suspended sand,
+    /// composition) re-transported on the COMMITTED implicit state. The
+    /// warm-up's explicit rider transport rides the warm-up fluxes the Newton
+    /// replaced; this pass redoes it as the scalar implicit upwind solve of
+    /// the content q = alpha*c on the same face fluxes the holdup and gas
+    /// rows transported with (liquidFaceFlux_ / gasFaceFlux_):
+    ///   q_i + (dt/dx)(Phi_{i+1} - Phi_i) = q_i^n,
+    ///   Phi_j = H_j (q/s)_side, the side chosen by sign(H_j),
+    /// with H = F and s = alpha for the liquid riders, and H = G with
+    /// s = 1 - alpha for the droplets riding the gas (q vG = G q/(1 - alpha)
+    /// is the explicit q*gasVelocity rule in the face-flux form). The upwind
+    /// columns make the system an M-matrix (positive diagonal, non-positive
+    /// off-diagonals), so the content stays in [0, holdup] with no Courant
+    /// bound; the constant-cut steady state is preserved up to the Newton
+    /// residual because the committed holdup rode the same face fluxes. The
+    /// sand excess over the cell's liquid volume settles into the bed with
+    /// the explicit clamp's exact semantics. Called only under implicitPV,
+    /// after the Newton committed the state and the face fluxes; the old
+    /// content values are the captured pre-warm-up fields (ContentRiders).
+    struct ContentRiders
+    {
+        std::vector<double> water, hydrate, wax, entrained, inhibitor, sand;
+        std::vector<std::vector<double>> compZ;
+    };
+    void implicitContentTransport(double dt,
+                                  const std::vector<double>& aOld,
+                                  const ContentRiders& cr);
     double mixtureVelocityFromPhases() const;
     void transportStep(double dt);
     void terrainSlugStep(double dt);

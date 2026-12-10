@@ -1740,11 +1740,14 @@ double TwoFluidPipe::mixtureVelocityFromPhases() const
 //   R2: (a rhoL)(uL-uL0) + dt[ a dpdx + a rhoL g sinT + a cL uL + K(uL-uG)]
 //   R3: alpha - alpha0 + (dt/dx)(F_{i+1/2} - F_{i-1/2})
 //   R4: m - m0 + dt(GM_{i+1/2} - GM_{i-1/2})
-// The pressure is NO LONGER lagged: dpdx is the gradient of the NEW p
-// (alpha, mG) through the same face template as the explicit row (face =
-// neighbour average, boundary face = adjacent cell), so the distributed
-// pressure stiffness the reduced model deliberately excluded is back - the
-// momentum rows and the two continuity rows couple into one block-
+// The pressure stays the OLD-time ideal-gas closure (the task's premise):
+// dpdx is a known per-step forcing from pLag(Xold) through the same face
+// template as the explicit row (face = neighbour average, boundary face =
+// adjacent cell). Pricing it with the new p would inject the acoustic
+// stiffness dt*c/dx into the Newton system and re-impose the acoustic CFL
+// the implicit arm is meant to lift (measured: the coarse arm diverges).
+// The implicit coupling is the velocity responding to that gradient and the
+// holdup / gas-mass transport riding the NEW velocity - one block-
 // tridiagonal solve (this is what solveBlockTridiagonal was landed for).
 // The nonlinear coefficients that make the explicit flux non-smooth - the
 // Godunov BRANCH of the quadratic drift flux, the upwind SIDE of the gas
@@ -1754,8 +1757,9 @@ double TwoFluidPipe::mixtureVelocityFromPhases() const
 // Xc (the previous Newton iterate); the residual is then smooth in the
 // unknowns and the analytic J below is its exact derivative at Xc == X.
 // This is the quasi-Newton (frozen-coefficient) form the increment-3 probe
-// showed the naive implicit-alpha lacks: warm-started from the explicit
-// step, the branch flips move between iterations, not inside one.
+// showed the naive implicit-alpha lacks; with the LF flux there is no
+// branch to flip inside a residual at all, and the driver starts COLD from
+// Xold (the warm-up's overshoot at CFL > 1 is a worse basin, measured).
 // Degenerate cells carry the exact limits of the explicit rows: no liquid
 // (alpha <= 1e-12 at Xc) replaces R2 by uL - uG = 0; no gas replaces R1 by
 // uG - uL = 0 and R4 by mG = 0 (the sealed-gas limit of the explicit
@@ -2341,6 +2345,156 @@ void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOl
     }
     liquidFaceFlux_ = flux;
     gasFaceFlux_ = gvol;
+}
+
+// 5.433 (T35 increment C): the content riders transported implicitly on the
+// committed state. Each rider's content q = alpha*c is advanced by the
+// scalar (m = 1) implicit upwind solve of
+//   dq/dt + d(H (q/s))/dx = 0
+// over one dt with the committed carrier face flux H (the liquid flux F for
+// the cut / hydrate / wax / inhibitor / sand / composition riders, the gas
+// volume flux G for the droplets riding the gas with share s = 1 - alpha)
+// and the content fraction evaluated at the NEW time level. The upwind side
+// is chosen by the sign of H, so every off-diagonal is non-positive while
+// the diagonal stays >= 1: an M-matrix, monotone without any Courant bound.
+// A constant cut is preserved up to the Newton residual (the committed
+// holdup rode the very same face fluxes through R3), and the boundary faces
+// mirror the explicit transport's exact rules: the inlet carries the
+// declared inflow composition on inflow and the cell's own content on
+// backflow; the open outlet always upwinds the interior (zero-gradient) -
+// except the droplets, which enter at the outlet composition on backflow
+// exactly as the explicit dflux rule does.
+void TwoFluidPipe::implicitContentTransport(
+    double dt, const std::vector<double>& aOld, const ContentRiders& cr)
+{
+    const int n = n_;
+    const TwoFluidBoundary& in = cfg_.inlet;
+    const TwoFluidBoundary& out = cfg_.outlet;
+    static constexpr double kTol = 1e-9;
+    static constexpr double kAgFloor = 1e-8; // matches assembleImplicitPV
+    const std::vector<double>& F = liquidFaceFlux_;
+    const std::vector<double>& G = gasFaceFlux_;
+
+    // the carrier shares of the committed holdup
+    std::vector<double> liquid(n), gas(n);
+    for (int i = 0; i < n; ++i)
+    {
+        liquid[i] = alpha_[i];
+        gas[i] = std::max(1.0 - alpha_[i], kAgFloor);
+    }
+
+    std::vector<double> qOld(n);
+    // one scalar implicit upwind solve for one content rider
+    auto solve = [&](const std::vector<double>& cOld, double cIn, double cOut,
+                     bool outBoundary, const std::vector<double>& s,
+                     const std::vector<double>& H, std::vector<double>& q)
+    {
+        for (int i = 0; i < n; ++i) qOld[i] = aOld[i] * cOld[i];
+        BlockTridiagonal A(n, 1);
+        std::vector<double> b(n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double k = dt / dxs_[i];
+            const double Hl = H[i], Hr = H[i + 1];
+            double diag = 1.0, lower = 0.0, upper = 0.0;
+            double rhs = qOld[i];
+            // left face: inflow carries the boundary content (known),
+            // backflow upwinds the cell's own new-time content (column)
+            if (i == 0)
+            {
+                if (Hl >= 0) rhs += k * Hl * cIn;
+                else diag -= k * Hl / s[0];
+            }
+            else
+            {
+                if (Hl >= 0) lower = -k * Hl / s[i - 1];
+                else diag -= k * Hl / s[i];
+            }
+            // right face
+            if (i + 1 == n)
+            {
+                if (outBoundary && Hr < 0) rhs -= k * Hr * cOut;
+                else diag += k * Hr / s[i];
+            }
+            else if (Hr >= 0) diag += k * Hr / s[i];
+            else upper = k * Hr / s[i + 1];
+            A.D(i, 0, 0) = diag;
+            if (i > 0) A.L(i, 0, 0) = lower;
+            if (i + 1 < n) A.U(i, 0, 0) = upper;
+            b[i] = rhs;
+        }
+        std::vector<double> x;
+        const SolverReport rep = solveBlockTridiagonal(A, b, x);
+        if (!rep.converged)
+            cfFatal("twoFluid: implicitPV content transport hit a singular "
+                    "pivot block - reduce dt");
+        q = x;
+    };
+
+    // read the solved contents back as fractions of the committed holdup,
+    // clamped to [0, alpha] with the sand's excess settling into the bed
+    auto finish = [&](const std::vector<double>& q, std::vector<double>& c,
+                      bool toBed)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            double v = q[i];
+            if (!(v > 0.0)) v = 0.0;
+            const double a = alpha_[i];
+            if (v > a)
+            {
+                const double excess = v - a;
+                if (toBed)
+                {
+                    bed_[i] += excess;
+                    sandClampToBed_ += excess;
+                }
+                v = a;
+            }
+            c[i] = a > kTol ? v / a : 0.0;
+        }
+    };
+
+    std::vector<double> q;
+    // the water cut rides the liquid flux
+    solve(cr.water, in.waterFraction, 0.0, false, liquid, F, q);
+    finish(q, water_, false);
+    if (cfg_.hydrateOn)
+    {
+        solve(cr.hydrate, in.hydrateFraction, 0.0, false, liquid, F, q);
+        finish(q, hydrate_, false);
+    }
+    if (cfg_.waxOn)
+    {
+        solve(cr.wax, in.waxDepositFraction, 0.0, false, liquid, F, q);
+        finish(q, wax_, false);
+    }
+    if (cfg_.inhibitorOn)
+    {
+        solve(cr.inhibitor, in.inhibitorFraction, 0.0, false, liquid, F, q);
+        finish(q, inhibitor_, false);
+    }
+    if (cfg_.sandOn)
+    {
+        solve(cr.sand, in.sandFraction, 0.0, false, liquid, F, q);
+        finish(q, sandFrac_, true);
+    }
+    if (cfg_.entrainmentOn)
+    {
+        // the droplets ride the gas volume flux: q vG = G q/(1 - alpha), the
+        // explicit rule's boundary ghosts carried at the boundary holdup
+        const double dIn = in.alpha * in.entrainedFraction
+                         / std::max(1.0 - in.alpha, kAgFloor);
+        const double dOut = out.alpha * out.entrainedFraction
+                          / std::max(1.0 - out.alpha, kAgFloor);
+        solve(cr.entrained, dIn, dOut, true, gas, G, q);
+        finish(q, entrained_, false);
+    }
+    for (size_t k = 0; k < compZ_.size(); ++k)
+    {
+        solve(cr.compZ[k], in.zInlet[k], 0.0, false, liquid, F, q);
+        finish(q, compZ_[k], false);
+    }
 }
 
 void TwoFluidPipe::transportStep(double dt)
@@ -3719,12 +3873,22 @@ void TwoFluidPipe::step(double dt)
     // undeclared, the explicit step is byte-identical
     const bool pv = cfg_.sixEquationOn && cfg_.sixEquation.implicitPV;
     std::vector<double> pvAOld, pvMOld, pvGOld, pvLOld;
+    ContentRiders pvRiders;
     if (pv)
     {
         pvAOld = alpha_;
         pvMOld = gasMass_;
         pvGOld = uG_;
         pvLOld = uL_;
+        // 5.433 (T35 increment C): the content riders restart their implicit
+        // transport from the OLD-time content, not the warm-up's
+        pvRiders.water = water_;
+        if (cfg_.hydrateOn) pvRiders.hydrate = hydrate_;
+        if (cfg_.waxOn) pvRiders.wax = wax_;
+        if (cfg_.entrainmentOn) pvRiders.entrained = entrained_;
+        if (cfg_.inhibitorOn) pvRiders.inhibitor = inhibitor_;
+        if (cfg_.sandOn) pvRiders.sand = sandFrac_;
+        if (cfg_.compositionOn) pvRiders.compZ = compZ_;
     }
     if (cfg_.sixEquationOn) sixEquationMomentumSolve(dt);
     else
@@ -3735,7 +3899,11 @@ void TwoFluidPipe::step(double dt)
         waterSlipStep(dt); // 5.402: rides the same step's vM and holdup
     }
     transportStep(dt);
-    if (pv) sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
+    if (pv)
+    {
+        sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
+        implicitContentTransport(dt, pvAOld, pvRiders);
+    }
     terrainSlugStep(dt);
     purgeWaveStep(dt); // O3 (5.162): the blowdown front rides the final field
     entrainmentStep(dt);

@@ -2,6 +2,7 @@
 
 #include "cf/fvm/EddyViscosity.h"
 #include "cf/fvm/EnergyCoupling.h"
+#include "cf/fvm/MrfZone.h"
 #include "cf/fvm/PorousZone.h"
 #include "cf/fvm/Properties.h"
 #include "cf/fvm/FvMatrix.h"
@@ -88,6 +89,12 @@ struct PisoControls
     /// 5.407 (T7): an optional Darcy-Forchheimer zone (see PorousZone.h), the
     /// same hook and the same lag SIMPLE applies. Null leaves the row unchanged.
     const IPorousResistance* porous = nullptr;
+
+    /// 5.444 (M1): an optional rotating frame (see MrfZone.h), the same hook
+    /// and the same lag SIMPLE applies: centrifugal on the right-hand side
+    /// (an exact gradient the projection absorbs), Coriolis lagged on the
+    /// velocity of the pass being assembled. Null leaves the row unchanged.
+    const IMrfSource* mrf = nullptr;
 
     /// 5.409 (T14): fluid properties (nu per cell, rho per cell) supplied by the
     /// case instead of the scalar `nu` argument. Null -- every existing case --

@@ -143,6 +143,12 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
             // the field that produced it belong to the same sweep
             Vector force = ctl.bodyForce;
             if (ctl.cellForce) force = force + (*ctl.cellForce)[u];
+            // 5.444 (M1): the rotating-frame pair. The centrifugal half is an
+            // exact gradient, so the pressure equation absorbs it and the
+            // velocity keeps the physical response; the Coriolis half depends
+            // on the velocity being solved, so it sees the sweep being
+            // assembled -- the same one-sweep lag the porous sink uses.
+            if (ctl.mrf) force = force + ctl.mrf->acceleration(c, U.internalField()[u]);
             const Vector rhs =
                 vol[u] * (force + (buoy ? (*buoy)[u] : Vector::zero()) - gradPn[u]);
             // 5.407 (T7): the porous sink, added to the diagonal the row is
@@ -329,6 +335,11 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         {
             pFull.setPatchValue(patch, p.patchBcType(patch), p.patchValue(patch));
         }
+        // The case's pressure boundary can be face-by-face (5.444: the walls
+        // of a closed rotating box carry the centrifugal head, which varies
+        // along them); the Poisson has to see the same prescription the case
+        // declared, exactly like HbyA adopts the velocity's faces above.
+        pFull.adoptFaceValuesFrom(p);
         const Field<scalar> rAUf = interpolateToFaces(mesh, rAUr);
         fvMatrix pEqn(mesh, viewOf(pFull), "pEqn");
         pEqn.schemes() = schemes;

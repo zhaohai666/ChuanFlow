@@ -259,9 +259,14 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     for (label c = 0; c < nC; ++c)
     {
         const std::size_t u = static_cast<std::size_t>(c);
+        // 5.444 (M1): the rotating-frame acceleration, lagged on the velocity
+        // of the pass being assembled (centrifugal is position-only; Coriolis
+        // rides U the way the porous sink's quadratic term does).
         const Vector force =
             ctl.bodyForce + (ctl.cellForce ? (*ctl.cellForce)[u] : Vector::zero())
-                          + (buoy ? (*buoy)[u] : Vector::zero());
+                          + (buoy ? (*buoy)[u] : Vector::zero())
+                          + (ctl.mrf ? ctl.mrf->acceleration(c, U.internalField()[u])
+                                     : Vector::zero());
         // 5.413 (T9): gradPn, not gradP. Inside one step gradP is overwritten by
         // the correctors, so a second inner pass that assembled against it would
         // be forcing the momentum with a pressure that belongs to no time level -

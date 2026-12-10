@@ -156,6 +156,14 @@ add_executable(piso_tests unit/pisoTests.cpp)
 target_link_libraries(piso_tests PRIVATE cf3d)
 add_test(NAME piso.unit COMMAND piso_tests)
 
+# 5.444 (M1): the rotating frame. A1 solid-body rotation (centrifugal is an
+# exact gradient: U stays at rest, p - head is constant to solver tolerance)
+# and A2 the rotating duct (Coriolis on a plug flow tilts the cross-channel
+# dp/dy by exactly -2 omega U0, sign and factor), plus the zone refusals.
+add_executable(mrf_tests unit/mrfTests.cpp)
+target_link_libraries(mrf_tests PRIVATE cf3d)
+add_test(NAME mrf.unit COMMAND mrf_tests)
+
 add_executable(gmsh_mesh_tests unit/gmshMeshTests.cpp)
 target_link_libraries(gmsh_mesh_tests PRIVATE cf3d)
 target_compile_definitions(gmsh_mesh_tests PRIVATE

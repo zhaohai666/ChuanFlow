@@ -51,6 +51,13 @@ public:
     void setFaceValue(label face, scalar value);
     void clearFaceValues();
 
+    /// Copy the source's per-face overrides onto this field (the source must be
+    /// on the same mesh). SIMPLE rebuilds a full-pressure field from the case
+    /// p every sweep to solve the Poisson; without this the per-face fixed
+    /// values -- a pressure boundary that varies along the patch, like the
+    /// centrifugal head of 5.444 -- are silently dropped at the copy.
+    void adoptFaceValuesFrom(const volScalarField& source);
+
     /// face value from the current field (explicit use)
     scalar faceValue(label face) const;
     /// implicit linearisation: value = coeff * T[owner] + konst

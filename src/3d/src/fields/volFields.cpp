@@ -83,6 +83,24 @@ void volScalarField::clearFaceValues()
     faceValueSet_.clear();
 }
 
+void volScalarField::adoptFaceValuesFrom(const volScalarField& source)
+{
+    if (source.mesh_.nFaces() != mesh_.nFaces())
+        cfFatal("volScalarField::adoptFaceValuesFrom: fields are on different meshes");
+    for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        if (u >= source.faceValueSet_.size() || !source.faceValueSet_[u]) continue;
+        if (u >= faceValueSet_.size())
+        {
+            faceValueOverride_.resize(static_cast<std::size_t>(mesh_.nFaces()), 0.0);
+            faceValueSet_.resize(static_cast<std::size_t>(mesh_.nFaces()), 0);
+        }
+        faceValueOverride_[u] = source.faceValueOverride_[u];
+        faceValueSet_[u] = 1;
+    }
+}
+
 std::string volScalarField::patchBcType(label patchId) const
 {
     return bc_[static_cast<std::size_t>(patchId)].type;

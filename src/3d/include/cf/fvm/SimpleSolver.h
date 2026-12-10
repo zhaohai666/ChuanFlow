@@ -3,6 +3,7 @@
 #include "cf/common/Vector.h"
 #include "cf/fvm/EddyViscosity.h"
 #include "cf/fvm/EnergyCoupling.h"
+#include "cf/fvm/MrfZone.h"
 #include "cf/fvm/PorousZone.h"
 #include "cf/fvm/Properties.h"
 #include "cf/fvm/FvMatrix.h"
@@ -58,6 +59,15 @@ struct SimpleControls
     /// for bit. With it the row takes V*(nu/K + C|u|) on its own diagonal from
     /// the velocity of the sweep being assembled.
     const IPorousResistance* porous = nullptr;
+
+    /// 5.444 (M1): an optional rotating frame (see MrfZone.h). Null -- every
+    /// case that has ever run -- leaves the momentum right-hand side untouched,
+    /// bit for bit. With it the cell takes the centrifugal acceleration (an
+    /// exact gradient, so the pressure absorbs it: solid-body rotation keeps
+    /// U at rest and builds the paraboloid) and the Coriolis acceleration
+    /// lagged on the velocity of the sweep being assembled -- the same
+    /// one-sweep lag the porous sink uses.
+    const IMrfSource* mrf = nullptr;
 
     /// 5.409 (T14): fluid properties (nu per cell, rho per cell) supplied by the
     /// case instead of the scalar `nu` argument. Null -- every existing case --

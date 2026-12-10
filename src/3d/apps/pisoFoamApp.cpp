@@ -13,6 +13,7 @@
 #include "cf/fvm/PisoSolver.h"
 #include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PorousZone.h"
+#include "cf/fvm/MrfZone.h"
 #include "cf/fvm/WedgeSource.h"
 #include "FluidProperties.h"
 #include "cf/fvm/VtkWriter.h"
@@ -197,6 +198,8 @@ int main(int argc, char** argv)
         // the controls only carry a pointer; declared or not, a case without a
         // `porous` block never hands one over.
         PorousZone porous;
+        // 5.444 (M1): the rotating frame, same lifetime rule as the porous zone.
+        MrfZone mrf;
         scalar endTime = 1.0;
         int reportEvery = 10;
         // p_rgh mode: the dict's uniform force is the hydrostatic gravity that
@@ -246,6 +249,20 @@ int main(int argc, char** argv)
                           " permeability ", num(zz.invK > 0 ? 1.0 / zz.invK : 0.0),
                           " inertialResistance ", num(zz.inertial),
                           " volume ", num(porous.zoneVolume(static_cast<label>(z), mesh)));
+            }
+        }
+        if (caseDict.has("rotatingFrame"))
+        {
+            mrf = MrfZone::fromDict(mesh, caseDict.getDict("rotatingFrame"));
+            ctl.mrf = &mrf;
+            for (std::size_t z = 0; z < mrf.nZones(); ++z)
+            {
+                const MrfZone::Zone& zz = mrf.zone(z);
+                log::info("rotatingFrame ", zz.name, " cells ", zz.cells.size(),
+                          " omega ", num(zz.omega),
+                          " tipRadius ", num(mrf.tipRadius(static_cast<label>(z))),
+                          " tipSpeed ", num(std::abs(zz.omega) * mrf.tipRadius(static_cast<label>(z))),
+                          " volume ", num(mrf.zoneVolume(static_cast<label>(z), mesh)));
             }
         }
         if (props)

@@ -32,6 +32,7 @@ add_library(cf3d STATIC
     src/solvers/compressibleFlow.cpp
     src/solvers/simpleSolver.cpp
     src/solvers/porousZone.cpp
+    src/solvers/mrfZone.cpp
     src/solvers/properties.cpp
     src/solvers/generalizedNewtonian.cpp
     src/solvers/pisoSolver.cpp

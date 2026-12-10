@@ -23,6 +23,23 @@ void correctFluxes(const polyMesh& mesh,
 void updatePhiInternal(const polyMesh& mesh, const volVectorField& U,
                        surfaceScalarField& phi);
 
+/// 5.445: a total-pressure boundary's flux is a function of the very pressure
+/// the pressure equation solves: phi_b = sqrt(2 (p0 - p_owner)) (dir & Sf).
+/// Left out of the matrix, the Poisson closes continuity on the OLD face flux
+/// while the boundary re-reads the NEW pressure every sweep, and the loop
+/// (p drops -> faster inflow -> p drops) is invisible to the solve: measured
+/// on a free-slip channel, a plug that sits still for 6 steps grows to 95x
+/// the Bernoulli speed by step 40. `coupleTotalPressureFlux` adds the linear
+/// response dphi/dp = -(dir & Sf)/sqrt(2 head) to the owner's row (around the
+/// pressure pOld the predicted flux was read at), and `closeTotalPressureFlux`
+/// re-reads those faces from the solved pressure so the closed flux is the one
+/// the boundary actually carries. A clamped face (head <= 0) contributes
+/// nothing: zero flux, zero response.
+void coupleTotalPressureFlux(const polyMesh& mesh, const volVectorField& U,
+                             const Field<scalar>& pOld, fvMatrix& pEqn);
+void closeTotalPressureFlux(const polyMesh& mesh, const volVectorField& U,
+                            const Field<scalar>& pNew, surfaceScalarField& phi);
+
 /// Interpolate a cell-centred coefficient onto faces with the same bounded
 /// owner weights used for the fluxes.
 Field<scalar> interpolateToFaces(const polyMesh& mesh, const Field<scalar>& cellData);

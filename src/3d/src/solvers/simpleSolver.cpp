@@ -233,6 +233,19 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         // that normal flux, elsewhere it stays a zero-gradient field.
         for (label patch = 0; patch < mesh.nPatches(); ++patch)
         {
+            // 5.445: a total-pressure inlet prescribes its face speed from
+            // the live pressure, and the response has to carry the same law
+            // -- a zeroGradient response there would read the cell's own
+            // velocity, not the Bernoulli face, at the flux the pressure
+            // equation is balanced against.
+            scalar tp0;
+            Vector tdir;
+            const volScalarField* tpress = nullptr;
+            if (U.totalPressureBc(patch, tp0, tdir, tpress))
+            {
+                HbyA.setPatchTotalPressure(patch, tp0, tdir, p);
+                continue;
+            }
             const bool fixed = U.patchBcType(patch) == "fixedValue";
             HbyA.setPatchValue(patch, fixed ? "fixedValue" : "zeroGradient",
                                fixed ? U.patchValue(patch) : Vector::zero());
@@ -349,6 +362,10 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         {
             pEqn.addRhs(c, 0, -divPhi[static_cast<std::size_t>(c)]);
         }
+        // 5.445: the total-pressure boundary's flux responds to this unknown
+        // (the predicted faces were read at the case's p, which is the same
+        // field the Poisson linearises around); see pisoSolver.cpp.
+        coupleTotalPressureFlux(mesh, U, p.internalField(), pEqn);
         // 5.418 (W4): the opt-in linear solver reaches the PRESSURE Poisson
         // equation only; the momentum solve above keeps the native path.
         fvMatrix::Controls pctl = mctl;
@@ -382,6 +399,9 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         // startup-safe floor. pRelaxStart = 0 recovers the constant relaxP.
         const Field<Vector> gradPFull = fvc::grad(pFull, schemes.grad);
         correctFluxes(mesh, pFull, gradPFull, rAUf, schemes, phi);
+        // 5.445: the total-pressure faces close on the solved pressure, the
+        // same field the flux correction used (see pisoSolver.cpp).
+        closeTotalPressureFlux(mesh, U, pFull.internalField(), phi);
 
         scalar pStep = 0, pScale = 0;
         for (label c = 0; c < nC; ++c)

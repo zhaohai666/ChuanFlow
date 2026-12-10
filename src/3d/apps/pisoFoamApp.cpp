@@ -171,6 +171,35 @@ int main(int argc, char** argv)
                 {
                     p.setPatchValue(patch, "zeroGradient", 0.0);
                 }
+                // 5.445: totalPressure { p0 ...; direction (...); } replaces the
+                // prescription of whichever field asked for it -- the same block
+                // simpleFoamApp reads, so a case can move between the steady and
+                // transient solver without rewriting its boundaries.
+                if (pd.has("totalPressure"))
+                {
+                    const Dictionary& tp = pd.getDict("totalPressure");
+                    for (const std::string& k : tp.keys())
+                    {
+                        if (k == "p0" || k == "direction") continue;
+                        log::error("piso-foam: totalPressure unknown key '", k, "'");
+                        std::exit(2);
+                    }
+                    const scalar p0 = tp.getScalar("p0");
+                    if (pd.getWordOr("UType", "") == "totalPressure")
+                    {
+                        const auto dl = tp.getScalarList("direction");
+                        if (dl.size() != 3)
+                        {
+                            log::error("piso-foam: totalPressure direction needs"
+                                       " three components");
+                            std::exit(2);
+                        }
+                        U.setPatchTotalPressure(patch, p0,
+                                                Vector{dl[0], dl[1], dl[2]}, p);
+                    }
+                    if (pd.getWordOr("pType", "") == "totalPressure")
+                        p.setPatchTotalPressure(patch, p0, U);
+                }
             }
         }
 

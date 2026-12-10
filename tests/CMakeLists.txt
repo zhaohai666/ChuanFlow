@@ -164,6 +164,36 @@ add_executable(mrf_tests unit/mrfTests.cpp)
 target_link_libraries(mrf_tests PRIVATE cf3d)
 add_test(NAME mrf.unit COMMAND mrf_tests)
 
+# 5.445: the total-pressure boundary. The refusals (zero direction, a partner
+# on another mesh, a partner never handed over) and the Bernoulli face value
+# itself -- sqrt(2 (p0 - p)) along the direction with the backflow clamp, and
+# p0 - |U|^2/2 on the pressure side, each read live from the partner.
+add_executable(total_pressure_tests unit/totalPressureTests.cpp)
+target_link_libraries(total_pressure_tests PRIVATE cf3d)
+add_test(NAME totalPressure.unit COMMAND total_pressure_tests)
+
+# 5.445: the total-pressure inlet end to end. A free-slip channel with p0 on
+# the inlet and p = 0 on the outlet has the exact plug-flow answer mdot =
+# A sqrt(2 p0); the arms witness its value, its sqrt scaling, the backflow
+# clamp (outlet above p0: rest, no NaN) and the app's refusals.
+add_test(
+    NAME verify.totalPressureInlet
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_total_pressure.py
+        $<TARGET_FILE:chflow-piso-foam>)
+set_tests_properties(verify.totalPressureInlet PROPERTIES TIMEOUT 600)
+
+# 5.445: the characteristic open boundary of the compressible app. A uniform
+# subsonic state with its own far field is frozen to machine precision; a Sod
+# diaphragm between open ends drains and rests at the far field while the wall
+# twin conserves mass and keeps the trapped wave; the refusals.
+add_test(
+    NAME verify.compressibleCharacteristic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_characteristic.py
+        $<TARGET_FILE:chflow-3d-compressible>)
+set_tests_properties(verify.compressibleCharacteristic PROPERTIES TIMEOUT 600)
+
 add_executable(gmsh_mesh_tests unit/gmshMeshTests.cpp)
 target_link_libraries(gmsh_mesh_tests PRIVATE cf3d)
 target_compile_definitions(gmsh_mesh_tests PRIVATE

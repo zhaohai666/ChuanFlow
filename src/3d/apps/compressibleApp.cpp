@@ -237,6 +237,57 @@ int main(int argc, char* argv[])
                                   ? caseDict.getDict("output").getWordOr("vtk", "")
                                   : "";
 
+        // 5.445: characteristic (Riemann-invariant) open boundaries. Absent --
+        // every existing case -- every boundary face stays the slip wall the
+        // app has always used. Declared per patch with a far-field state, the
+        // face solves the Riemann problem against a ghost built from the
+        // invariants: the characteristics that LEAVE the domain carry the
+        // interior state, the ones that ENTER carry the far field, so a wave
+        // reaching the boundary goes out and nothing comes back.
+        struct FarField
+        {
+            scalar rho = 0, p = 0, c = 0;
+            Vector vel = Vector::zero();
+        };
+        std::vector<FarField> charPatch(static_cast<std::size_t>(mesh.nPatches()));
+        std::vector<char> charOn(static_cast<std::size_t>(mesh.nPatches()), 0);
+        if (caseDict.has("characteristic"))
+        {
+            const Dictionary& cd = caseDict.getDict("characteristic");
+            for (const auto& name : cd.keys())
+            {
+                const label pid = mesh.patchIdByName(name);
+                if (pid < 0)
+                    cfFatal("characteristic: no patch named '" + name + "'");
+                const Dictionary& fd = cd.getDict(name);
+                for (const std::string& k : fd.keys())
+                {
+                    if (k == "rho" || k == "p" || k == "velocity") continue;
+                    cfFatal("characteristic: unknown key '" + k + "' in patch '"
+                            + name + "'");
+                }
+                FarField ff;
+                ff.rho = fd.getScalar("rho");
+                ff.p = fd.getScalar("p");
+                const auto vl = fd.getScalarList("velocity");
+                if (vl.size() != 3)
+                    cfFatal("characteristic: velocity needs three components");
+                ff.vel = Vector{vl[0], vl[1], vl[2]};
+                if (!(ff.rho > 0.0) || !(ff.p > 0.0))
+                    cfFatal("characteristic: far field needs positive rho and p");
+                ff.c = std::sqrt(gamma * ff.p / ff.rho);
+                charPatch[static_cast<std::size_t>(pid)] = ff;
+                charOn[static_cast<std::size_t>(pid)] = 1;
+            }
+        }
+        std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+        for (label patch = 0; patch < mesh.nPatches(); ++patch)
+        {
+            const polyMesh::Patch& pa = mesh.patches()[static_cast<std::size_t>(patch)];
+            for (label f = pa.start; f < pa.start + pa.size; ++f)
+                facePatch[static_cast<std::size_t>(f)] = patch;
+        }
+
         const label n = mesh.nCells();
         const Field<scalar>& vol = mesh.cellVolumes();
         const Field<Vector>& sf = mesh.faceSf();
@@ -425,8 +476,65 @@ int main(int argc, char* argv[])
             for (label f = nInt; f < mesh.nFaces(); ++f)
             {
                 const label o = owner[f];
-                dmom[o] -= pT[o] * sf[f];
-                wallRaw += (pT[o] * sf[f]).x;
+                const label pid = facePatch[static_cast<std::size_t>(f)];
+                if (pid < 0 || !charOn[static_cast<std::size_t>(pid)])
+                {
+                    dmom[o] -= pT[o] * sf[f];
+                    wallRaw += (pT[o] * sf[f]).x;
+                    continue;
+                }
+                // 5.445: the ghost state carries the far field's incoming
+                // characteristics and the interior's outgoing ones. With
+                // J+ = un + 2c/(gamma-1) leaving and J- = un - 2c/(gamma-1)
+                // entering at a subsonic face, the face's speed and sound
+                // speed follow from the pair; entropy and tangential velocity
+                // follow the flow direction (interior out, far field in).
+                const FarField& ff = charPatch[static_cast<std::size_t>(pid)];
+                const Vector nHat = sf[f] / magSf[f];
+                const Vector vi = velT[o];
+                const scalar un = dot(vi, nHat);
+                const scalar unG = dot(ff.vel, nHat);
+                scalar rhoF, pF, cF;
+                Vector vF;
+                if (un >= cT[o])            // supersonic outflow: all interior
+                {
+                    rhoF = rhoT[o]; pF = pT[o]; cF = cT[o]; vF = vi;
+                }
+                else if (un <= -ff.c)       // supersonic inflow: all far field
+                {
+                    rhoF = ff.rho; pF = ff.p; cF = ff.c; vF = ff.vel;
+                }
+                else
+                {
+                    const scalar Jp = un + 2.0 * cT[o] / (gamma - 1.0);
+                    const scalar Jm = unG - 2.0 * ff.c / (gamma - 1.0);
+                    const scalar uF = 0.5 * (Jp + Jm);
+                    cF = 0.25 * (gamma - 1.0) * (Jp - Jm);
+                    if (!(cF > 0.0))
+                        cfFatal("characteristic: the invariant pair gave a"
+                                " non-positive sound speed -- the far field and"
+                                  " the interior state cannot be joined by a"
+                                    " subsonic boundary");
+                    if (un > 0.0)   // subsonic outflow: interior entropy/tangent
+                    {
+                        rhoF = rhoT[o] * std::pow(cF / cT[o], 2.0 / (gamma - 1.0));
+                        vF = (vi - nHat * un) + nHat * uF;
+                    }
+                    else            // subsonic inflow: far-field entropy/tangent
+                    {
+                        rhoF = ff.rho * std::pow(cF / ff.c, 2.0 / (gamma - 1.0));
+                        vF = (ff.vel - nHat * unG) + nHat * uF;
+                    }
+                    pF = rhoF * cF * cF / gamma;
+                }
+                const State sG{rhoF, rhoF * vF,
+                               pF / (gamma - 1.0) + 0.5 * rhoF * dot(vF, vF)};
+                const Flux phi = hllc({rhoT[o], rhoT[o] * vi, e[o] / vol[o]},
+                                       pT[o], vi, cT[o],
+                                       sG, pF, vF, cF, nHat, gamma);
+                dm[o] -= phi.mass * magSf[f];
+                dmom[o] -= phi.mom * magSf[f];
+                dE[o] -= phi.energy * magSf[f];
             }
 
             if (transport.viscous() || transport.conducting())

@@ -61,6 +61,17 @@ void volScalarField::setPatchValue(label patchId, const std::string& bcType, sca
     bc.value = value;
 }
 
+void volScalarField::setPatchTotalPressure(label patchId, scalar p0, const volVectorField& U)
+{
+    if (&U.mesh() != &mesh_)
+        cfFatal("volScalarField::setPatchTotalPressure: velocity is on another mesh");
+    auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    bc.type = "totalPressure";
+    bc.value = p0;
+    bc.p0 = p0;
+    bc.vel = &U;
+}
+
 void volScalarField::setFaceValue(label face, scalar value)
 {
     const std::size_t u = static_cast<std::size_t>(face);
@@ -158,6 +169,18 @@ void volScalarField::linearise(label face, scalar& coeff, scalar& konst) const
         coeff = 1;
         konst = 0;
     }
+    else if (bc.type == "totalPressure")
+    {
+        // the face carries the Bernoulli pressure of the cell's own speed:
+        // p_f = p0 - |U|^2/2, read live so backflow stays finite
+        if (!bc.vel)
+            cfFatal("volScalarField: patch '" + name_ + "' is totalPressure but"
+                    " was never given its velocity partner");
+        coeff = 0;
+        const label o = mesh_.owner()[u];
+        const Vector& vel = bc.vel->internalField()[static_cast<std::size_t>(o)];
+        konst = bc.p0 - 0.5 * dot(vel, vel);
+    }
     else
     {
         cfFatal("volScalarField: unknown patch bc type '" + bc.type + "'");
@@ -195,6 +218,33 @@ void volVectorField::setPatchValue(label patchId, const std::string& bcType, con
     auto& bc = bc_[static_cast<std::size_t>(patchId)];
     bc.type = bcType;
     bc.value = value;
+}
+
+void volVectorField::setPatchTotalPressure(label patchId, scalar p0, const Vector& direction,
+                                           const volScalarField& p)
+{
+    const scalar dm = mag(direction);
+    if (dm == 0.0)
+        cfFatal("volVectorField::setPatchTotalPressure: zero flow direction");
+    if (&p.mesh() != &mesh_)
+        cfFatal("volVectorField::setPatchTotalPressure: pressure is on another mesh");
+    auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    bc.type = "totalPressure";
+    bc.value = direction * (1.0 / dm);
+    bc.p0 = p0;
+    bc.dir = direction * (1.0 / dm);
+    bc.press = &p;
+}
+
+bool volVectorField::totalPressureBc(label patchId, scalar& p0, Vector& dir,
+                                     const volScalarField*& press) const
+{
+    const auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    if (bc.type != "totalPressure") return false;
+    p0 = bc.p0;
+    dir = bc.dir;
+    press = bc.press;
+    return true;
 }
 
 std::string volVectorField::patchBcType(label patchId) const
@@ -281,6 +331,19 @@ void volVectorField::linearise(label face, int comp, scalar& coeff, scalar& kons
     {
         coeff = 1;
         konst = bc.value[comp] * normalDistance(mesh_, face);
+    }
+    else if (bc.type == "totalPressure")
+    {
+        // Bernoulli speed of the owner cell's static pressure, live: the face
+        // is sqrt(2 (p0 - p)) along dir, clamped to zero when p >= p0
+        if (!bc.press)
+            cfFatal("volVectorField: patch '" + name_ + "' is totalPressure but"
+                    " was never given its pressure partner");
+        coeff = 0;
+        const label o = mesh_.owner()[static_cast<std::size_t>(face)];
+        const scalar head = bc.p0 - bc.press->internalField()[static_cast<std::size_t>(o)];
+        const scalar spd = head > 0.0 ? std::sqrt(2.0 * head) : 0.0;
+        konst = spd * bc.dir[comp];
     }
     else if (bc.type == "zeroGradient" || bc.type == "outlet")
     {

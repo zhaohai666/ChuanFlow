@@ -24,6 +24,52 @@ void updatePhiInternal(const polyMesh& mesh, const volVectorField& U,
     }
 }
 
+void coupleTotalPressureFlux(const polyMesh& mesh, const volVectorField& U,
+                             const Field<scalar>& pOld, fvMatrix& pEqn)
+{
+    const auto& sf = mesh.faceSf();
+    for (label patch = 0; patch < mesh.nPatches(); ++patch)
+    {
+        scalar p0 = 0;
+        Vector dir;
+        const volScalarField* press = nullptr;
+        if (!U.totalPressureBc(patch, p0, dir, press)) continue;
+        const polyMesh::Patch& pa = mesh.patches()[static_cast<std::size_t>(patch)];
+        for (label f = pa.start; f < pa.start + pa.size; ++f)
+        {
+            const std::size_t u = static_cast<std::size_t>(f);
+            const label o = mesh.owner()[u];
+            const scalar head = p0 - pOld[static_cast<std::size_t>(o)];
+            if (head <= 0.0) continue;   // clamped: zero flux, zero response
+            const scalar s = -dot(dir, sf[u]) / std::sqrt(2.0 * head);
+            pEqn.addDiag(o, 0, s);
+            pEqn.addRhs(o, 0, s * pOld[static_cast<std::size_t>(o)]);
+        }
+    }
+}
+
+void closeTotalPressureFlux(const polyMesh& mesh, const volVectorField& U,
+                            const Field<scalar>& pNew, surfaceScalarField& phi)
+{
+    const auto& sf = mesh.faceSf();
+    auto& vals = phi.values();
+    for (label patch = 0; patch < mesh.nPatches(); ++patch)
+    {
+        scalar p0 = 0;
+        Vector dir;
+        const volScalarField* press = nullptr;
+        if (!U.totalPressureBc(patch, p0, dir, press)) continue;
+        const polyMesh::Patch& pa = mesh.patches()[static_cast<std::size_t>(patch)];
+        for (label f = pa.start; f < pa.start + pa.size; ++f)
+        {
+            const std::size_t u = static_cast<std::size_t>(f);
+            const scalar head = p0 - pNew[static_cast<std::size_t>(mesh.owner()[u])];
+            const scalar spd = head > 0.0 ? std::sqrt(2.0 * head) : 0.0;
+            vals[u] = spd * dot(dir, sf[u]);
+        }
+    }
+}
+
 Field<scalar> interpolateToFaces(const polyMesh& mesh, const Field<scalar>& cellData)
 {
     Field<scalar> faceData(static_cast<std::size_t>(mesh.nFaces()));

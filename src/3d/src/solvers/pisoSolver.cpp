@@ -386,6 +386,16 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         // that normal flux, elsewhere it stays a zero-gradient field.
         for (label patch = 0; patch < mesh.nPatches(); ++patch)
         {
+            // 5.445: the response carries the Bernoulli law, not the cell's
+            // own speed, at a total-pressure inlet (see simpleSolver.cpp).
+            scalar tp0;
+            Vector tdir;
+            const volScalarField* tpress = nullptr;
+            if (U.totalPressureBc(patch, tp0, tdir, tpress))
+            {
+                HbyA.setPatchTotalPressure(patch, tp0, tdir, p);
+                continue;
+            }
             const bool fixed = U.patchBcType(patch) == "fixedValue";
             HbyA.setPatchValue(patch, fixed ? "fixedValue" : "zeroGradient",
                                fixed ? U.patchValue(patch) : Vector::zero());
@@ -441,6 +451,11 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             if (ctl.continuitySource) rhs += (*ctl.continuitySource)[static_cast<std::size_t>(c)];
             pEqn.addRhs(c, 0, rhs);
         }
+        // 5.445: the total-pressure faces carry a flux that is a function of
+        // this very unknown; without their response the Poisson closes the old
+        // flux and the boundary then re-reads the new pressure, and the
+        // invisible loop (p drops -> faster inflow -> p drops) grows.
+        coupleTotalPressureFlux(mesh, U, p.internalField(), pEqn);
         const Field<scalar> pBefore = p.internalField();
         // 5.418 (W4): opt-in linear solver on the pressure Poisson only.
         fvMatrix::Controls pctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
@@ -467,6 +482,10 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
 
         // consistent flux: phi = HbyA & Sf - rAUf SnGrad(p)|Sf| (pEqn.flux())
         correctFluxes(mesh, p, gradP, rAUf, schemes, phi);
+        // 5.445: the total-pressure faces are the boundary's law, not the
+        // predictor's flux: re-read them from the solved pressure so the
+        // closed flux is the one the boundary actually carries.
+        closeTotalPressureFlux(mesh, U, p.internalField(), phi);
         // the closed flux is what continuity is reported on, so the backflow
         // has to survive into it: the pressure correction may have turned an
         // outflowing face into an inflowing one.

@@ -22,6 +22,8 @@ namespace cf
 ///   empty          - face excluded from surface sums (2D planes)
 inline bool bcIsSurfaceEmpty(const std::string& type) { return type == "empty"; }
 
+class volVectorField;
+
 // ------------------------------------------------------------------
 // vol fields (cell centred) with per-patch boundary conditions
 // ------------------------------------------------------------------
@@ -40,6 +42,12 @@ public:
     label patchIdOfFace(label face) const; // -1 for internal faces
 
     void setPatchValue(label patchId, const std::string& bcType, scalar value);
+    /// 5.445: a total-pressure boundary on the pressure field itself -- the
+    /// face carries p0 - |U|^2/2 (Bernoulli, kinematic pressure, rho = 1),
+    /// rebuilt from the partner velocity on every read, so backflow through
+    /// the patch stays finite: the face value follows the kinetic head that
+    /// is actually there. The velocity field must live on the same mesh.
+    void setPatchTotalPressure(label patchId, scalar p0, const volVectorField& U);
     std::string patchBcType(label patchId) const;
     scalar patchValue(label patchId) const;
 
@@ -71,6 +79,10 @@ private:
     {
         std::string type = "zeroGradient";
         scalar value = 0;
+        // totalPressure only: the partner velocity field and the prescribed
+        // total pressure (null / zero everywhere else)
+        scalar p0 = 0;
+        const volVectorField* vel = nullptr;
     };
 
     const polyMesh& mesh_;
@@ -95,6 +107,19 @@ public:
     label patchIdOfFace(label face) const;
 
     void setPatchValue(label patchId, const std::string& bcType, const Vector& value);
+    /// 5.445: a total-pressure inlet on the velocity field -- the face carries
+    /// the Bernoulli speed sqrt(2 (p0 - p)) along `direction` (kinematic
+    /// pressure, rho = 1), rebuilt from the partner pressure field on every
+    /// read. Backflow (p >= p0 at the owner) clamps the face speed to zero:
+    /// the boundary goes quiet instead of sucking fluid in at an unbounded
+    /// rate, which is the honest incompressible statement -- a total
+    /// pressure cannot pull a backflow the direction word forbids.
+    void setPatchTotalPressure(label patchId, scalar p0, const Vector& direction,
+                               const volScalarField& p);
+    /// Is this patch a total-pressure boundary? Returns the parameters so a
+    /// solver can mirror the prescription onto its momentum response (HbyA).
+    bool totalPressureBc(label patchId, scalar& p0, Vector& dir,
+                         const volScalarField*& p) const;
 
     /// Per-face prescribed velocity, the vector twin of the scalar `setFaceValue`
     /// above: the patch keeps its `fixedValue` type and only this face's value
@@ -124,6 +149,11 @@ private:
     {
         std::string type = "zeroGradient";
         Vector value = Vector::zero();
+        // totalPressure only: the partner pressure field, the prescribed total
+        // pressure and the unit flow direction (null / zero elsewhere)
+        scalar p0 = 0;
+        Vector dir = Vector::zero();
+        const volScalarField* press = nullptr;
     };
 
     const polyMesh& mesh_;

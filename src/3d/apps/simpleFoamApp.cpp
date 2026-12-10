@@ -99,6 +99,30 @@ int main(int argc, char** argv)
                 {
                     p.setPatchValue(patch, "zeroGradient", 0.0);
                 }
+                // 5.445: totalPressure { p0 ...; direction (...); } replaces the
+                // prescription of whichever field asked for it -- UType
+                // totalPressure gives the face the Bernoulli speed, pType
+                // totalPressure gives it p0 - |U|^2/2.
+                if (pd.has("totalPressure"))
+                {
+                    const Dictionary& tp = pd.getDict("totalPressure");
+                    for (const std::string& k : tp.keys())
+                    {
+                        if (k == "p0" || k == "direction") continue;
+                        cfFatal("totalPressure: unknown key '" + k + "'");
+                    }
+                    const scalar p0 = tp.getScalar("p0");
+                    if (pd.getWordOr("UType", "") == "totalPressure")
+                    {
+                        const auto dl = tp.getScalarList("direction");
+                        if (dl.size() != 3)
+                            cfFatal("totalPressure: direction needs three components");
+                        U.setPatchTotalPressure(patch, p0,
+                                                Vector{dl[0], dl[1], dl[2]}, p);
+                    }
+                    if (pd.getWordOr("pType", "") == "totalPressure")
+                        p.setPatchTotalPressure(patch, p0, U);
+                }
             }
         }
 

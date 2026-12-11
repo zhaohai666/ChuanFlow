@@ -13,6 +13,7 @@
 #include "cf/1d/IcdPerforation.h"
 #include "cf/1d/JetPump.h"
 #include "cf/1d/MultiphasePumpMap.h"
+#include "cf/1d/MultiphasePumpTransient.h"
 #include "cf/1d/PlungerGasLift.h"
 #include "cf/1d/ProgressiveCavityPump.h"
 #include "cf/1d/Separator.h"
@@ -29,6 +30,16 @@ std::string num(double v)
 {
     std::ostringstream os;
     os << std::setprecision(12) << v;
+    return os.str();
+}
+
+// The transient arm integrates a rotor and the checker re-integrates it, so the
+// state columns are printed at full precision: a 12-digit speed would become the
+// accuracy ceiling of the trajectory anchor rather than the arithmetic being tested.
+std::string num17(double v)
+{
+    std::ostringstream os;
+    os << std::setprecision(17) << v;
     return os.str();
 }
 
@@ -64,6 +75,8 @@ int main(int argc, char** argv)
         const Dictionary& tpChokes = *section(caseDict, "twoPhaseChokes");
         const Dictionary& apiChokes = *section(caseDict, "apiChokes");
         const Dictionary& mpumps = *section(caseDict, "multiphasePumpMaps");
+        const Dictionary& tps = *section(caseDict, "transientPumps");
+        const Dictionary& tptime = *section(caseDict, "time");
         const Dictionary& icds = *section(caseDict, "icds");
         const Dictionary& perfs = *section(caseDict, "perforations");
         const Dictionary& meters = *section(caseDict, "flowMeters");
@@ -80,7 +93,8 @@ int main(int argc, char** argv)
                   icds.keys().size(),
                   " icds, ", perfs.keys().size(), " perforations, ",
                   meters.keys().size(), " flow meters, ", glvs.keys().size(),
-                  " gas lift valves, ", mpumps.keys().size(),
+                  " gas lift valves, ", tps.keys().size(),
+                  " transient pumps, ", mpumps.keys().size(),
                   " multiphase pump maps");
 
         for (const std::string& name : jps.keys())
@@ -433,6 +447,99 @@ int main(int argc, char** argv)
                       " hyd ", num(s.hydraulicPower), " eff ",
                       num(s.efficiency), " locked ",
                       num(s.gasLocked ? 1.0 : 0.0));
+        }
+
+        // 5.457 (J9): the transient multiphase pump. Steady maps above answer
+        // "what does this duty give"; this integrates the rotor between two reports
+        // and lets the suction gas schedule trip and clear the gas-lock latch.
+        if (!tps.keys().empty())
+        {
+            const double dt = tptime.getScalar("dt");
+            const double endTime = tptime.getScalar("endTime");
+            const int reportEvery = static_cast<int>(
+                tptime.getScalarOr("reportEvery", 1.0));
+            if (!(dt > 0.0) || !(endTime > dt))
+                cfFatal("pointElements: transientPumps needs time{dt, endTime} with "
+                        "0 < dt <= endTime");
+            if (reportEvery < 1)
+                cfFatal("pointElements: time reportEvery is at least 1");
+            for (const std::string& name : tps.keys())
+            {
+                const Dictionary& d = tps.getDict(name);
+                MultiphasePumpTransient dev;
+                dev.inertia = d.getScalar("inertia");
+                dev.speed = d.getScalar("speed");
+                dev.driveTorque = d.getScalar("driveTorque");
+                dev.drivePower = d.getScalarOr("drivePower", 0.0);
+                dev.rampTime = d.getScalarOr("rampTime", 0.0);
+                dev.tripTime = d.getScalarOr("tripTime", -1.0);
+                dev.idleTorque = d.getScalarOr("idleTorque", 0.0);
+                dev.lockedTorque = d.getScalarOr("lockedTorque", 0.0);
+                dev.speedFloor = d.getScalarOr("speedFloor", 0.0);
+                const std::string law = d.getWordOr("law", "map");
+                if (law != "map" && law != "affinity")
+                    cfFatal("pointElements: transientPumps law must be map or affinity");
+                dev.law = law == "map" ? "map" : "affinity";
+                if (law == "map")
+                {
+                    dev.map.gvfGrid = d.getScalarList("gvfGrid");
+                    dev.map.fnGrid = d.getScalarList("fnGrid");
+                    dev.map.flow = d.getScalarList("flow");
+                    dev.map.dp = d.getScalarList("dp");
+                    dev.map.power = d.getScalarList("power");
+                }
+                else
+                {
+                    dev.ratedSpeed = d.getScalar("ratedSpeed");
+                    dev.bepFlow = d.getScalar("bepFlow");
+                    dev.bepHead = d.getScalar("bepHead");
+                    dev.shutoffHead = d.getScalar("shutoffHead");
+                    dev.bepEfficiency = d.getScalar("bepEfficiency");
+                    dev.staticDp = d.getScalarOr("staticDp", 0.0);
+                    dev.resistance = d.getScalarOr("resistance", 0.0);
+                    dev.reverseResistance = d.getScalarOr("reverseResistance", 0.0);
+                    dev.checkValve = d.getWordOr("checkValve", "true") != "false";
+                }
+                dev.liquidDensity = d.getScalarOr("liquidDensity", 0.0);
+                dev.gasDensity = d.getScalarOr("gasDensity", 0.0);
+                if (d.has("scheduleTime"))
+                    dev.scheduleTime = d.getScalarList("scheduleTime");
+                if (d.has("scheduleGvf"))
+                    dev.scheduleGvf = d.getScalarList("scheduleGvf");
+                dev.lockGvf = d.getScalarOr("lockGvf", 0.0);
+                dev.unlockGvf = d.getScalarOr("unlockGvf", 0.0);
+                if (dev.speedFloor <= 0.0)
+                    dev.speedFloor = law == "map" && !dev.map.fnGrid.empty()
+                        ? dev.map.fnGrid.front() : 1.0;
+
+                const int steps = static_cast<int>(endTime / dt + 0.5);
+                if (std::fabs(steps * dt - endTime) > 1e-9 * std::max(1.0, endTime))
+                    cfFatal("pointElements: transientPumps endTime must be a whole "
+                            "multiple of dt");
+                MultiphasePumpTransientReading last;
+                double t = 0.0;
+                for (int k = 1; k <= steps; ++k)
+                {
+                    last = multiphasePumpTransientStep(dev, t, dt);
+                    t = k * dt;
+                    if (k % reportEvery != 0 && k != steps) continue;
+                    log::info("tpump ", name, " t ", num17(t), " w ", num17(last.speed),
+                              " q ", num17(last.flow), " dp ", num17(last.pressureRise),
+                              " pow ", num17(last.shaftPower), " hyd ",
+                              num(last.hydraulicPower), " eff ", num(last.efficiency),
+                              " gvf ", num17(last.gvf), " lock ",
+                              num(last.gasLocked ? 1.0 : 0.0), " taud ",
+                              num(last.torqueDrive), " taul ", num(last.torqueLoad),
+                              " taun ", num(last.torqueNet), " head ", num(last.head),
+                              " rho ", num(last.mixtureDensity), " resid ",
+                              num(last.curveResidual), " cut ",
+                              num(last.driveCut ? 1.0 : 0.0));
+                }
+                log::info("tpump ", name, " summary trips ",
+                          std::to_string(dev.trips), " releases ",
+                          std::to_string(dev.releases), " clamped ",
+                          std::to_string(dev.clampedSpeed), " w ", num17(dev.speed));
+            }
         }
 
         for (const std::string& name : icds.keys())

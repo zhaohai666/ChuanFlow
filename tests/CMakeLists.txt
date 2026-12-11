@@ -2707,6 +2707,22 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/plugPropagation/case.dict)
 
+# 5.457 (J9): the TRANSIENT multiphase pump. The checker parses the declared tables
+# out of the case dict, integrates I dw/dt = tauDrive - tauLoad - idle sign(w) a SECOND
+# time in Python (same bilinear read, same RK4) and reconciles w/q/dp/pow/gvf/taud
+# frame by frame, proves the plateau IS the 5.281 map read (twice - before the surge
+# and after the latch releases), that the latch stays shut inside the hysteresis band
+# where no function of GVF can, that the locked burn is lockedTorque*w, that the
+# power-limited driver bounds the overspeed, and that the affinity arm's duty sits on
+# its own analytic pump/system intersection - including the reverse-flow closed form
+# once the drive trips with the check valve open. Thirteen verbatim refusals.
+add_test(
+    NAME verify.multiphasePumpTransient
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_multiphase_pump_transient.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/multiphasePumpTransient/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

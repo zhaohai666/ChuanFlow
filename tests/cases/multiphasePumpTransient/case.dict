@@ -1,0 +1,82 @@
+// 5.457 (J9): the TRANSIENT multiphase pump. 5.281 gave the pump map as a table
+// read at a declared (GVF, shaft speed); this deck gives the same machine a rotor,
+// a driver that can trip, and a gas-lock latch with memory.
+//
+// Two arms run side by side in one deck because the two pump families in the book
+// answer the transient question differently:
+//
+//   TP_MAP     law map       - the 5.281 tables carry the measured gas degradation,
+//                so the duty at any instant IS the bilinear read at the CURRENT
+//                speed, and the resisting torque is the tabulated shaft power over
+//                that speed. The FN grid is in rad/s here (5.281 notes that only the
+//                ordering is used), and the numbers are arranged so the plateau
+//                equilibrium sits exactly on a grid node: torque 3600 N m against
+//                power 432000 W is a base speed of 120 rad/s, and 432000 / 120 is
+//                precisely the tabulated shaft power at (GVF 0, 120 rad/s).
+//   TP_ESP     law affinity  - the 5.279 quadratic head curve mapped by the
+//                affinity triple sits on a system curve, which for a quadratic pump
+//                curve and a static + resistance system makes the duty analytic
+//                (q^2 = (A - staticDp) / (R + B)), and it is the arm that can show
+//                the reverse flow a tripped machine actually sees.
+//
+// The suction gas is a declared piecewise-linear schedule, so the transient is
+// driven by an event a real field line has: a gas surge arrives, the machine loses
+// its prime, and it does not get it back when the surge merely dips - the latch
+// releases only at unlockGvf.
+//
+// Timeline (dt 0.02 s, endTime 40 s, reportEvery 2, 2000 steps / 1000 frames):
+//   0-2   soft start (torque ramps, rotor climbs from the grid floor)
+//   2-8   plateau at the map duty
+//   8-10  gas surge to GVF 0.95 -> the latch trips on the way up (lockGvf 0.9)
+//   10-24 locked: no head, no flow, the shaft still burns lockedTorque, and the
+//         power-limited driver settles the overspeed at drivePower / (locked + idle)
+//   24-26 gas clears below unlockGvf -> the latch releases LATE, not at 0.9
+//   26-30 back on the same plateau duty as before the surge (idle torque included:
+//         432000 W / 120 rad/s = 428400 W of tabulated shaft power + 30 N m x 120)
+//   30-40 the driver trips: torque to zero, the rotor coasts down (and the affinity
+//         arm, with the check valve open, takes reverse flow from the static head)
+time { dt 0.02; endTime 40; reportEvery 2; }
+
+transientPumps
+{
+    TP_MAP
+    {
+        law map;
+        inertia 12; speed 40; driveTorque 3600; drivePower 432000;
+        rampTime 2; tripTime 30; idleTorque 30; lockedTorque 1500; speedFloor 40;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.9; unlockGvf 0.4;
+        scheduleTime ( 0 2 8 10 24 26 40 );
+        scheduleGvf  ( 0.0 0.0 0.0 0.95 0.95 0.0 0.0 );
+        gvfGrid ( 0.0 0.35 0.7 0.95 );
+        fnGrid  ( 40 80 120 180 );
+        flow (
+            0.040 0.090 0.150 0.230
+            0.036 0.080 0.130 0.200
+            0.028 0.060 0.095 0.150
+            0.010 0.020 0.030 0.050 );
+        dp (
+            600000 1100000 1700000 2400000
+            480000  850000 1300000 1900000
+            300000  500000  800000 1200000
+             20000   50000   80000  120000 );
+        power (
+             40000  160000  428400  920000
+             38000  150000  340000  780000
+             32000  125000  260000  560000
+             12000   25000   45000   90000 );
+    }
+    TP_ESP
+    {
+        law affinity;
+        inertia 25; speed 300; driveTorque 1200; drivePower 360000;
+        rampTime 0; tripTime 30; idleTorque 25; lockedTorque 200; speedFloor 1;
+        ratedSpeed 300; bepFlow 0.03; bepHead 900; shutoffHead 1300;
+        bepEfficiency 0.65; staticDp 6e6; resistance 4e9;
+        checkValve false; reverseResistance 2e9;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.85; unlockGvf 0.3;
+        scheduleTime ( 0 8 10 24 26 40 );
+        scheduleGvf  ( 0.05 0.05 0.9 0.9 0.05 0.05 );
+    }
+}

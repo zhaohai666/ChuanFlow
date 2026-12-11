@@ -926,6 +926,53 @@ struct TwoFluidTerrain
     bool dynamicUs = false;
     double gasCapTime = 0;       // s, cap-pressure relaxation time (> 0)
     double maxSlugVelocity = 0;  // m/s optional clamp (0 = none)
+    /// 5.455 (J7) `migrate`: the migration-velocity LAW of a captured slug.
+    ///   absent / `kinematic` -- the declared constant `slugVelocity` (5.92),
+    ///     which is what every existing case gets, byte for byte;
+    ///   `mechanistic` -- the slug-body velocity of Per (1997) / Torres et al.
+    ///     TNS-v2, u_s = C0 u_M + u_j, where u_M is the arc-length-weighted
+    ///     MIXTURE velocity under the slug body, C0 the declared `driftC0`
+    ///     (customary 1.2), and u_j the buoyancy drift
+    ///       u_j = driftCo sqrt(g (rhoL - rhoG) D / rhoL) * sin(theta) * x_v,
+    ///     driftCo default 0.35 (Drexler-Kordyban long-bubble rise), theta the
+    ///     local inclination at the slug front (`driftAngle full` substitutes
+    ///     sin(theta) := 1, the Dranfield-Topper horizontal value, rather than
+    ///     the kernel claiming to know which regime a given case is in), and
+    ///     x_v the Williams (1994) viscosity correction
+    ///       x_v = 1 - 0.0042 (mu_eff/mu_w - 1)  for mu_eff > mu_w = 1 mPa s,
+    ///       mu_eff = min(mu_L, mu_c),  mu_c = 5.86e-4 (sigma/sigma_w)^-1.034,
+    ///     sigma DECLARED (`sigma`, Pa/m, sigma_w = 7.5 mN/m): undeclared, no
+    ///     viscosity clamp is applied and the correction uses mu_L itself, so
+    ///     declaring a sigma large enough to clamp mu_eff below mu_w switches
+    ///     the retardation off entirely (it is a statement about a liquid
+    ///     THICKER than water, applied to the clamped value).
+    /// rhoG is the slug rear cell's own gas density, D the bore. The result is
+    /// still capped by `maxSlugVelocity`. Declaring this together with
+    /// `dynamicUs` is a refusal -- both are velocity laws.
+    int migrate = 0; // 0 kinematic, 1 mechanistic
+    double driftC0 = 1.2; // 5.455: distribution coefficient of `mechanistic`
+    double driftCo = 0.35; // 5.455: drift coefficient of `mechanistic`
+    bool driftFull = false; // 5.455 `driftAngle full`: sin(theta) := 1
+    double sigma = 0; // 5.455: declared surface tension (Pa/m) for mu_c
+    /// 5.455 (J7) `exchange`: a travelling slug no longer carries a frozen
+    /// volume. At the FRONT it sweeps the film it overtakes -- a kinematically
+    /// exact budget, since a body moving at u_s past liquid of area fraction
+    /// alpha moving at u_L takes in (u_s - u_L) alpha per unit time, and never
+    /// more than that cell holds; at the REAR it leaves film behind at a
+    /// DECLARED first-order rate, `depositRate` (1/s) times its own inventory.
+    /// The kernel carries no deposition correlation, so it does not invent one:
+    /// the rate is an input, the exchange bookkeeping is the mechanism. Both
+    /// legs move liquid only (gasMass_ untouched), and because every metre a
+    /// lump gains is subtracted from a cell and every metre it loses is added
+    /// to one, sum(alpha dx) + sum(active volume) is an exact invariant.
+    bool exchange = false;
+    double depositRate = 0; // 5.455: required > 0 when `exchange` is declared
+    /// 5.455: the film the front is NOT allowed to sweep through (area
+    /// fraction, default 0 = it may draw the cell clean). The purge wave of
+    /// 5.162 already carries this concept as `alphaResidual`; here it keeps a
+    /// swept cell able to carry liquid for the transport solver instead of
+    /// leaving a dry hole in front of the lump.
+    double filmFloor = 0;
 };
 
 struct TwoFluidTerrainDip
@@ -969,6 +1016,22 @@ struct TwoFluidTerrainSlug
                              // independent checkers re-derive the ejection
                              // relation from this one to land on the same
                              // cell / elevation the kernel sampled.
+    // 5.455 (J7), mechanistic `migrate` + `exchange` only; all zero otherwise.
+    double advective = 0; // m/s, the C0 u_M term actually used this step
+    double drift = 0;     // m/s, the u_j term actually used this step
+    double xViscosity = 0; // -, the Williams viscosity correction applied
+    double picked = 0;    // m of bore swept into the body during this step
+    double deposited = 0; // m of bore left behind as film during this step
+    double sweepAlpha = 0; // -, the area fraction the front found when it swept
+    double sweepVelocity = 0; // m/s, the liquid phase velocity it swept past
+                              // (both are the PRE-exchange values the law was
+                              // evaluated on, so a checker re-derives
+                              // pick = max(0, (us - sweepVelocity) *
+                              // sweepAlpha) * dt without duplicating the
+                              // closure's own flux formula, and closes the loop
+                              // against the reported cell rows)
+    double pickSum = 0;   // m, cumulative pickup over the lump's life
+    double depSum = 0;    // m, cumulative deposition over the lump's life
 };
 
 /// Gas-hydrate kinetics (see the class documentation above). The equilibrium

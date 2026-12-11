@@ -2679,6 +2679,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTerrainDynamicUs/case.dict)
 
+# 5.455 (J7): mechanistic terrain-slug migration velocity (u_s = C0 u_M + u_j,
+# Drexler-Kordyban drift, Williams viscosity retardation, Nickens/Song sigma
+# clamp) plus the front sweep / rear shed exchange budget. The checker re-derives
+# every term from the deck and the reported cell rows, closes the travel and
+# volume ledgers frame by frame, proves the undeclared twin byte-identical and
+# the seven rejections loud.
+add_test(
+    NAME verify.terrainSlugMechanistic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_terrain_slug_mechanistic.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/terrainSlugMechanistic/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

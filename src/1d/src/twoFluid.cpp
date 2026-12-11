@@ -4647,6 +4647,19 @@ void TwoFluidPipe::terrainSlugStep(double dt)
                 s.front = d.position;
                 s.capturedFrom = invBefore;
                 s.velocity = us;
+                // 5.455: a fresh lump has not run either velocity law or either
+                // exchange leg yet - clear the previous lump's diagnostics so a
+                // reused slot cannot report a stale law
+                s.advective = 0.0;
+                s.drift = 0.0;
+                s.xViscosity = 0.0;
+                s.calcFront = 0.0;
+                s.picked = 0.0;
+                s.deposited = 0.0;
+                s.sweepAlpha = 0.0;
+                s.sweepVelocity = 0.0;
+                s.pickSum = 0.0;
+                s.depSum = 0.0;
                 if (cfg_.terrain.dynamicUs)
                     s.capPressure = cellPressure()[d.dipFace];
             }
@@ -4720,6 +4733,133 @@ void TwoFluidPipe::terrainSlugStep(double dt)
                 // checkers re-derive the relation from this value to land
                 // on the same cell and elevation the kernel sampled
                 s.calcFront = s.front;
+            }
+            else if (cfg_.terrain.migrate == 1)
+            {
+                // 5.455 (J7): MECHANISTIC migration velocity, the slug-body law
+                // of Per (1997) / Torres et al. TNS-v2,
+                //   u_s = C0 u_M + u_j,
+                //   u_j = driftCo sqrt(g (rhoL - rhoG) D / rhoL) sin(theta) x_v,
+                // replacing the declared constant. u_M is the model's own
+                // mixture velocity (this solver carries one per section, so the
+                // arc-weighted body mean IS u_M); the pocket quantities rhoG and
+                // mu_L are sampled at the REAR cell, where the pocket is, and
+                // the inclination at the FRONT cell, the lift the lump still has
+                // to pay for -- the same sampling the gas-cap arm above uses.
+                // x_v is the Williams (1994) viscosity retardation with the
+                // Nickens/Song consolidated-brine clamp on mu_eff, and sigma is
+                // DECLARED because the two-fluid kernel holds no surface
+                // tension of its own. `driftAngle full` keeps sin(theta) := 1,
+                // which is the Dranfield-Topper horizontal value rather than
+                // letting the kernel claim it knows the regime.
+                const double rhoL = std::max(1.0, cfg_.fluid.rhoL);
+                double rear = s.front - s.volume;
+                if (rear < 0) rear = 0;
+                int ri = 0;
+                {
+                    double acc = 0;
+                    for (int i = 0; i < n_; ++i)
+                    {
+                        acc += dxs_[i];
+                        if (rear < acc) { ri = i; break; }
+                        ri = i;
+                    }
+                }
+                int fi = n_ - 1;
+                {
+                    double acc = 0;
+                    for (int i = 0; i < n_; ++i)
+                    {
+                        acc += dxs_[i];
+                        if (s.front < acc) { fi = i; break; }
+                        fi = i;
+                    }
+                }
+                const double rhoG = std::max(0.0, cellGasDensity(ri));
+                const double muL = std::max(0.0, liquidViscosityAt(ri));
+                const double muW = 1.0e-3, sigW = 7.5e-3;
+                // the retardation is a statement about a liquid THICKER than
+                // water, so it is applied to the clamped effective viscosity
+                // and switches off when that clamp drops it below mu_w
+                double muEff = muL;
+                if (cfg_.terrain.sigma > 0.0)
+                    muEff = std::min(muL, 5.86e-4 * std::pow(
+                                    cfg_.terrain.sigma / sigW, -1.034));
+                double xv = 1.0;
+                if (muEff > muW)
+                    xv = std::max(0.0, 1.0 - 0.0042 * (muEff / muW - 1.0));
+                s.advective = cfg_.terrain.driftC0 * vM_;
+                s.drift = cfg_.terrain.driftCo
+                    * std::sqrt(std::max(0.0, kGravity * (rhoL - rhoG)
+                                         * diameter_ / rhoL))
+                    * (cfg_.terrain.driftFull ? 1.0 : sinT_[fi]) * xv;
+                s.xViscosity = xv;
+                u = s.advective + s.drift;
+                if (cfg_.terrain.maxSlugVelocity > 0)
+                    u = std::min(u, cfg_.terrain.maxSlugVelocity);
+                s.velocity = u;
+                s.calcFront = s.front;
+            }
+            // exchange: the lump sweeps film in at its front and sheds it at a
+            // declared first-order rate at its rear (5.455). Both legs write
+            // liquid only, and each litre crosses between a cell and the lump,
+            // so sum(alpha dx) + sum(active volume) stays exactly constant.
+            s.picked = 0.0;
+            s.deposited = 0.0;
+            s.sweepAlpha = 0.0;
+            s.sweepVelocity = 0.0;
+            if (cfg_.terrain.exchange)
+            {
+                int fi = n_ - 1;
+                {
+                    double acc = 0;
+                    for (int i = 0; i < n_; ++i)
+                    {
+                        acc += dxs_[i];
+                        if (s.front < acc) { fi = i; break; }
+                        fi = i;
+                    }
+                }
+                const double aF = alpha_[fi];
+                double uL = 0.0;
+                if (aF > 1e-9)
+                    uL = liquidFlux(aF, slip_[fi], fi) / aF;
+                s.sweepAlpha = aF;      // the values the law was evaluated on
+                s.sweepVelocity = uL;
+                double take = std::max(0.0, (u - uL) * aF) * dt;
+                take = std::min(take, std::max(0.0, aF - cfg_.terrain.filmFloor)
+                                    * dxs_[fi]);
+                if (take > 0.0)
+                {
+                    setHoldup(fi, aF - take / dxs_[fi]);
+                    s.volume += take;
+                    s.picked = take;
+                    s.pickSum += take;
+                }
+                double give = cfg_.terrain.depositRate * s.volume * dt;
+                give = std::min(give, s.volume);
+                if (give > 0.0)
+                {
+                    double rear = s.front - s.volume;
+                    if (rear < 0) rear = 0;
+                    int ri = 0;
+                    double acc = 0;
+                    for (int i = 0; i < n_; ++i)
+                    {
+                        acc += dxs_[i];
+                        if (rear < acc) { ri = i; break; }
+                        ri = i;
+                    }
+                    const double room = (1.0 - alpha_[ri]) * dxs_[ri];
+                    give = std::min(give, room);
+                    if (give > 0.0)
+                    {
+                        setHoldup(ri, alpha_[ri] + give / dxs_[ri]);
+                        s.volume -= give;
+                        s.deposited = give;
+                        s.depSum += give;
+                    }
+                }
             }
             // kinematic travel at the (declared or gas-driven) velocity
             s.front += u * dt;
@@ -6381,6 +6521,55 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         }
         c.terrain.gasCapTime = td.getScalarOr("gasCapTime", 0.0);
         c.terrain.maxSlugVelocity = td.getScalarOr("maxSlugVelocity", 0.0);
+        // 5.455 (J7): the migration-velocity law and the front/rear exchange.
+        if (td.has("migrate"))
+        {
+            const std::string w = td.getWord("migrate");
+            if (w == "kinematic") c.terrain.migrate = 0;
+            else if (w == "mechanistic") c.terrain.migrate = 1;
+            else cfFatal("twoFluid: unknown terrain migrate '" + w
+                         + "' (kinematic or mechanistic)");
+        }
+        c.terrain.driftC0 = td.getScalarOr("driftC0", 1.2);
+        c.terrain.driftCo = td.getScalarOr("driftCo", 0.35);
+        if (td.has("driftAngle"))
+        {
+            const std::string w = td.getWord("driftAngle");
+            if (w == "incline") c.terrain.driftFull = false;
+            else if (w == "full") c.terrain.driftFull = true;
+            else cfFatal("twoFluid: unknown terrain driftAngle '" + w
+                         + "' (incline or full)");
+        }
+        c.terrain.sigma = td.getScalarOr("sigma", 0.0);
+        if (td.has("exchange"))
+        {
+            const std::string w = td.getWord("exchange");
+            if (w == "true") c.terrain.exchange = true;
+            else if (w == "false") c.terrain.exchange = false;
+            else cfFatal("twoFluid: terrain exchange must be true or false");
+        }
+        c.terrain.depositRate = td.getScalarOr("depositRate", 0.0);
+        c.terrain.filmFloor = td.getScalarOr("filmFloor", 0.0);
+        if (c.terrain.filmFloor < 0.0 || c.terrain.filmFloor >= 1.0)
+            cfFatal("twoFluid: terrain filmFloor must be in [0, 1)");
+        if (c.terrain.migrate == 1)
+        {
+            if (c.terrain.dynamicUs)
+                cfFatal("twoFluid: terrain migrate mechanistic and dynamicUs are"
+                        " two velocity laws - declare one");
+            if (c.terrain.slugVelocity <= 0)
+                cfFatal("twoFluid: terrain migrate mechanistic needs a positive"
+                        " slugVelocity gate (the cycle switch; the mechanistic"
+                        " law replaces its VALUE, not its role)");
+            if (!(c.terrain.driftC0 > 0) || !(c.terrain.driftCo > 0))
+                cfFatal("twoFluid: terrain driftC0/driftCo must be positive");
+            if (c.terrain.sigma < 0)
+                cfFatal("twoFluid: negative terrain sigma");
+        }
+        if (c.terrain.exchange && !(c.terrain.depositRate > 0))
+            cfFatal("twoFluid: terrain exchange needs a positive depositRate"
+                    " (the rear-shedding rate constant, 1/s) - the kernel"
+                    " carries no deposition correlation to fall back on");
         if (c.terrain.dynamicUs)
         {
             if (c.terrain.slugVelocity <= 0)

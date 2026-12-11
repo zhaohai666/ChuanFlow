@@ -718,16 +718,34 @@ int main(int argc, char** argv)
                 const std::vector<TwoFluidTerrainSlug> slugs = s.terrainSlugs();
                 log::info("terrain deposits ", s.terrainDeposits());
                 for (std::size_t k = 0; k < slugs.size(); ++k)
+                {
+                    // the pre-5.455 byte order stands: the dynamicUs tail is
+                    // emitted exactly as before, and the mechanistic / exchange
+                    // columns appear only when those laws are declared
+                    std::string tail;
+                    if (c.terrain.dynamicUs)
+                        tail = " us " + num(slugs[k].velocity)
+                             + " pcap " + num(slugs[k].capPressure)
+                             + " cfront " + num(slugs[k].calcFront);
+                    else if (c.terrain.migrate == 1)
+                        tail = " us " + num17(slugs[k].velocity)
+                             + " c0uM " + num17(slugs[k].advective)
+                             + " uj " + num17(slugs[k].drift)
+                             + " xv " + num17(slugs[k].xViscosity)
+                             + " cfront " + num17(slugs[k].calcFront);
+                    if (c.terrain.exchange)
+                        tail += " pick " + num17(slugs[k].picked)
+                              + " dep " + num17(slugs[k].deposited)
+                              + " af " + num17(slugs[k].sweepAlpha)
+                              + " uf " + num17(slugs[k].sweepVelocity)
+                              + " psum " + num17(slugs[k].pickSum)
+                              + " dsum " + num17(slugs[k].depSum);
                     log::info("terrain slug ", k, " front ",
                               num(slugs[k].front), " vol ",
                               num(slugs[k].volume), " from ",
-                              num(slugs[k].capturedFrom),
-                              c.terrain.dynamicUs
-                                  ? (" us " + num(slugs[k].velocity)
-                                     + " pcap " + num(slugs[k].capPressure)
-                                     + " cfront " + num(slugs[k].calcFront))
-                                  : std::string(),
+                              num(slugs[k].capturedFrom), tail,
                               slugs[k].active ? " ACTIVE" : " IDLE");
+                }
             }
             if (!T.empty())
                 log::info("thermal: qWall ", num(s.wallHeatRate()),

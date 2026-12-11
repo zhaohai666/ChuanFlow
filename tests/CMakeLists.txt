@@ -3630,6 +3630,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidImplicitPV/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidImplicitPV_tmp)
 
+# 5.450 (J2): the large-dt accuracy anchors. Bit-identical freeze of the
+# exact discrete fixed points (uniform and slug holdup) on both implicit
+# arms, the closed first-moment balances re-derived per frame from the
+# reported columns on the acoustic-CFL-375 coarse arms, the narrowed
+# force-free relaxation witness (bounded ringing, reservoir-clamped mean,
+# envelope decay, and the lagged arm loudly refused where the saddle arm
+# runs), and the fills-gas refusal.
+add_test(
+    NAME verify.twoFluidAccuracy
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_accuracy.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidAccuracy/caseFrozen.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidAccuracy_tmp)
+
 # 5.429 (T31): Re/morphology-dependent interfacial drag (Schiller-Naumann) on the
 # dynamic slip closure. Proves the constant-C default is bit-exact, the law reaches
 # the momentum equation, is monotone in droplet diameter (area concentration), brackets

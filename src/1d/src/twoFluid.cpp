@@ -207,15 +207,22 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         centers[i] = arc + 0.5 * dxs_[i];
         arc += dxs_[i];
     }
+    // J2 (5.450): per-block initial gas density; 0 keeps the fluid rhoG so
+    // an undeclared fill leaves the inventory exactly as shipped
+    std::vector<double> gas0(n_, cfg_.fluid.rhoG);
     for (const TwoFluidFill& fill : cfg_.fills)
     {
-        if (fill.from > fill.to || fill.alpha < 0 || fill.alpha > 1)
-            cfFatal("twoFluid: fill block needs from <= to and alpha in"
-                    " [0,1]");
+        if (fill.from > fill.to || fill.alpha < 0 || fill.alpha > 1
+            || (fill.gas != 0 && !(fill.gas > 0)))
+            cfFatal("twoFluid: fill block needs from <= to, alpha in"
+                    " [0,1] and a positive gas when declared");
         for (int i = 0; i < n_; ++i)
         {
             if (centers[i] >= fill.from && centers[i] <= fill.to)
+            {
                 alpha_[i] = fill.alpha;
+                if (fill.gas > 0) gas0[i] = fill.gas;
+            }
         }
     }
     // incompressible phases: an imposed rate is felt along the whole pipe
@@ -243,7 +250,7 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     // and every density lookup falls back to the constant fluid rhoG
     gasMass_.resize(n_);
     for (int i = 0; i < n_; ++i)
-        gasMass_[i] = f.rhoG * (1.0 - alpha_[i]) * dxs_[i];
+        gasMass_[i] = gas0[i] * (1.0 - alpha_[i]) * dxs_[i];
 
     // O3 (5.162): the purge wave window must be a real window on this
     // chain's cell layout (the loader checked the values, only the arc
@@ -2325,6 +2332,13 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
                 dX[k] = x0[k] - y[k] * cx / denom;
 
             const double phi0 = normR(R);
+            // J2 (5.450): the solver's own noise floor. An exact discrete
+            // steady state assembles a residual of pure roundoff; a relative
+            // Armijo decrease is then unreachable by construction and the
+            // line search would stall on a problem that is already solved.
+            // Below the floor the iterate IS the Newton answer: accept it.
+            const double phiFloor = 10.0 * se.newtonTol;
+            if (phi0 <= phiFloor) { conv = true; break; }
             // Armijo backtracking on the frozen residual, realizability-
             // clipped: the coefficients stay at Xold along the whole trial
             // path, which is what makes the direction a descent direction
@@ -2347,7 +2361,8 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
                 }
                 assembleImplicitPV(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt,
                                    saddle);
-                if (normR(Rt) <= (1.0 - 1e-4 * lam) * phi0) break;
+                if (normR(Rt) <= (1.0 - 1e-4 * lam) * phi0
+                    || normR(Rt) <= phiFloor) break;
                 lam *= 0.5;
                 if (ls == 5) lam = 0.0; // stall: no admissible decrease
             }
@@ -5681,6 +5696,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             fill.from = f.getScalar("from");
             fill.to = f.getScalar("to");
             fill.alpha = f.getScalar("alpha");
+            // J2 (5.450): optional gas density for the block (0 = fluid rhoG)
+            fill.gas = f.getScalarOr("gas", 0.0);
             c.fills.push_back(fill);
         }
     }

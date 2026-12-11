@@ -471,6 +471,10 @@ struct TwoFluidFill
     double from = 0;  // m along the pipe (cells whose centre is inside)
     double to = 0;
     double alpha = 0;
+    // J2 (5.450): optional per-block gas density. 0 keeps the fluid rhoG
+    // (the shipped behaviour, byte-identical); a declared value prices the
+    // initial gas inventory of the covered cells, hence their EOS pressure.
+    double gas = 0;
 };
 
 /// Slug-body detection over the transported holdup field: a statistics

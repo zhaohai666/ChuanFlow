@@ -1,0 +1,32 @@
+// J2 (5.450) T1: the exact discrete fixed point. Equal fixed pressures at
+// both ends (5.64e6 Pa), a horizontal pipe, a uniform holdup, and an initial
+// gas density that prices the EOS pressure exactly at the boundary value
+// (rhoG * gasR * T = 40 * 470 * 300 = 5.64e6 to the last bit), with both
+// phase velocities zero: every term of every row is identically zero, so the
+// true solution of this initial-boundary problem is FROZEN for all time.
+// The anchor: at dt = 0.5 s (acoustic CFL ~ 375) both the lagged arm and the
+// saddle arm must hold every reported field bit-identical across frames -
+// the machine-precision truth that the implicit solve preserves an exact
+// steady state instead of drifting it.
+fluid { rhoL 900; rhoG 40; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.64e6; waterFraction 0.4; }
+    outlet { type fixedPressure; p 5.64e6; }
+}
+
+sixEquation
+{
+    uG0 0.0;
+    uL0 0.0;
+    implicitPV true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

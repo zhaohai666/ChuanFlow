@@ -1,0 +1,56 @@
+// J2 (5.450) T1b: the fixed point is not just the uniform rest state. A
+// horizontal pipe at rest between equal fixed pressures freezes for ANY
+// holdup profile whose gas inventory is the uniform-density one (the EOS
+// pressure p = rhoG gasR T is independent of alpha, so a cosine in alpha
+// costs no pressure field and drives no momentum): every row's residual is
+// identically zero, so both the lagged and the saddle arm must hold the
+// slug structure bit-identical at dt = 0.5 (holdup Courant ~ 2, acoustic CFL
+// ~ 375) - the coarse implicit path preserves the exact steady family
+// instead of diffusing the slug away.
+fluid { rhoL 900; rhoG 40; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5; water 0.3; temperature 300;
+    fills
+    {
+        b00 { from 0.05; to 0.45; alpha 0.618522601; }
+        b01 { from 0.55; to 0.95; alpha 0.606920783; }
+        b02 { from 1.05; to 1.45; alpha 0.584852814; }
+        b03 { from 1.55; to 1.95; alpha 0.554478860; }
+        b04 { from 2.05; to 2.45; alpha 0.518772136; }
+        b05 { from 2.55; to 2.95; alpha 0.481227864; }
+        b06 { from 3.05; to 3.45; alpha 0.445521140; }
+        b07 { from 3.55; to 3.95; alpha 0.415147186; }
+        b08 { from 4.05; to 4.45; alpha 0.393079217; }
+        b09 { from 4.55; to 4.95; alpha 0.381477399; }
+        b10 { from 5.05; to 5.45; alpha 0.381477399; }
+        b11 { from 5.55; to 5.95; alpha 0.393079217; }
+        b12 { from 6.05; to 6.45; alpha 0.415147186; }
+        b13 { from 6.55; to 6.95; alpha 0.445521140; }
+        b14 { from 7.05; to 7.45; alpha 0.481227864; }
+        b15 { from 7.55; to 7.95; alpha 0.518772136; }
+        b16 { from 8.05; to 8.45; alpha 0.554478860; }
+        b17 { from 8.55; to 8.95; alpha 0.584852814; }
+        b18 { from 9.05; to 9.45; alpha 0.606920783; }
+        b19 { from 9.55; to 9.95; alpha 0.618522601; }    }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.64e6; waterFraction 0.3; }
+    outlet { type fixedPressure; p 5.64e6; }
+}
+
+sixEquation
+{
+    uG0 0.0;
+    uL0 0.0;
+    implicitPV true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

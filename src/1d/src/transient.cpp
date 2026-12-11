@@ -369,6 +369,12 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
     tracerCount_ = c.tracerCount;
     tracerNames_ = c.tracerNames;
 
+    // J4 (5.452): the energy equation parameters.
+    energyOn_ = c.energyOn;
+    cp_ = c.heatCapacity;
+    tAmb_ = c.ambientTemperature;
+    ua_ = c.wallUA;
+
     for (const TransientNodeConfig& n : c.nodes)
     {
         net_.addNode(n.name);
@@ -385,6 +391,25 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         d.vH = liq * n.hydrateFraction;
         if (!d.fixed && !(d.volume > 0) && d.bulk > 0)
             cfFatal("transient: free node '" + n.name + "' needs a volume");
+        // J4 (5.452): the thermal state. A free node needs a volume to hold
+        // enthalpy in; a fixed node is a temperature Dirichlet (its outflow
+        // carries this value, its own never moves).
+        if (energyOn_)
+        {
+            if (!d.fixed && !(d.volume > 0))
+                cfFatal("transient: energy: free node '" + n.name
+                        + "' needs a volume to hold the thermal mass");
+            if (n.temperature < 0 && !d.fixed)
+                d.T = tAmb_;
+            else if (n.temperature > 0)
+                d.T = n.temperature;
+            else
+                d.T = tAmb_;
+            if (!(d.T > 0))
+                cfFatal("transient: energy: node '" + n.name
+                        + "' temperature must be positive (K)");
+            d.heat = n.heatInput;
+        }
         // Increment 7: every node carries a per-species concentration sized
         // to the case's tracerCount (empty when the case declares none), and
         // the matching age vector (fresh fluid: age 0).
@@ -403,6 +428,7 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         e.rate = s.rate;
         e.openRate = s.openRate;
         e.fraction = s.fraction;
+        e.temperature = s.temperature; // J4 (5.452)
         e.start = s.start;
         e.end = s.end;
         e.reopenStart = s.reopenStart;
@@ -496,6 +522,7 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         e.J = rc.productivityIndex;
         e.gasFraction = rc.gasFraction;
         e.depth = rc.depth;
+        e.temperature = rc.temperature; // J4 (5.452)
         e.active = nd.pPrev < rc.pressure;
         nd.resIdx = static_cast<int>(reservoirs_.size());
         reservoirs_.push_back(e);
@@ -2248,8 +2275,75 @@ void TransientNetwork::commitStep()
     // advances exactly as before and a declared one adds only its own lines.
     annulusStep(dt);
 
+    // J4 (5.452): the node energy march on the committed flows.
+    if (energyOn_) energyStep(dt);
+
     t_ += dt;
     pending_ = false;
+}
+
+// J4 (5.452): the transient node network energy equation. One implicit
+// Euler step of the lumped mixing balance per free node,
+//   cp (m/dt + sum_in w) T_i' = m cp/dt T_i + sum_in w T_up'
+//                                + sum_s w_s T_s + ua T_amb + Q_i
+// with m = rho * volume the node's (constant, fixed-volume) thermal mass,
+// w = rho * cp * |q| the liquid enthalpy rate of a stream arriving at the
+// committed flow of this step's answer, and w_s the same for a source or
+// reservoir influx whose stream carries its declared temperature (an
+// undeclared one is neutral: it enters at the node's own T). A fixed node
+// is a temperature Dirichlet: it never moves and its outflow carries its
+// value. The system is linear in T' - the row model's properties are
+// temperature-independent - so one dense solve IS the implicit step,
+// unconditionally stable at any dt; the block is triangular against the
+// hydraulic Newton rows (energy reads the flows, nothing in the hydraulic
+// rows reads T), which is the honest v1 boundary: no buoyancy, no
+// viscosity-law feedback, no pipe thermal inventory (the connector advects
+// the upstream node's temperature, the way the Increment 7 tracer does).
+void TransientNetwork::energyStep(double dt)
+{
+    const std::size_t nN = nodes_.size();
+    std::vector<std::vector<double>> A(nN, std::vector<double>(nN, 0.0));
+    std::vector<double> b(nN, 0.0);
+    for (std::size_t i = 0; i < nN; ++i)
+    {
+        const NodeDyn& nd = nodes_[i];
+        if (nd.fixed) { A[i][i] = 1.0; b[i] = nd.T; continue; }
+        const double mc = fluid_.rho * cp_ * nd.volume;
+        A[i][i] = mc / dt + ua_;
+        b[i] = mc / dt * nd.T + ua_ * tAmb_ + nd.heat;
+    }
+    for (const PipeDyn& pd : pipes_)
+    {
+        const double q = pd.qPrev;
+        if (q == 0.0) continue;
+        const std::size_t up = static_cast<std::size_t>(
+            q > 0 ? pd.geo.from : pd.geo.to);
+        const std::size_t dn = static_cast<std::size_t>(
+            q > 0 ? pd.geo.to : pd.geo.from);
+        const double w = fluid_.rho * cp_ * std::fabs(q);
+        A[dn][dn] += w;
+        A[dn][up] -= w;
+    }
+    for (const SourceEntry& e : sourceEntries_)
+    {
+        if (!(e.rate > 0.0) || e.temperature <= 0.0) continue;
+        const std::size_t dn = e.nodeIndex;
+        A[dn][dn] += fluid_.rho * cp_ * e.rate;
+        b[dn] += fluid_.rho * cp_ * e.rate * e.temperature;
+    }
+    for (const ReservoirEntry& r : reservoirs_)
+    {
+        if (!r.active || r.temperature <= 0.0) continue;
+        const NodeDyn& nd = nodes_[r.nodeIndex];
+        const double q = std::max(r.J * (r.pressure - nd.pPrev), 0.0);
+        if (!(q > 0.0)) continue;
+        const std::size_t dn = r.nodeIndex;
+        A[dn][dn] += fluid_.rho * cp_ * q;
+        b[dn] += fluid_.rho * cp_ * q * r.temperature;
+    }
+    // the helper overwrites the right-hand side in place with the solution
+    detail::solveDenseLinear(A, b);
+    for (std::size_t i = 0; i < nN; ++i) nodes_[i].T = b[i];
 }
 
 double TransientNetwork::step(double dt)
@@ -3339,6 +3433,16 @@ std::vector<double> TransientNetwork::hydrateFractions() const
     return h;
 }
 
+// J4 (5.452): empty unless the case declared energy{} (standing traces print
+// exactly what they printed before).
+std::vector<double> TransientNetwork::nodeTemperatures() const
+{
+    if (!energyOn_) return {};
+    std::vector<double> t(nodes_.size(), 0.0);
+    for (std::size_t i = 0; i < nodes_.size(); ++i) t[i] = nodes_[i].T;
+    return t;
+}
+
 TransientSeries runTransient(const TransientCase& c, double dt,
                              double endTime, int reportEvery, double startTime,
                              const std::string& endController)
@@ -3522,6 +3626,39 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
     c.fluid.rho = fd.getScalar("rho");
     c.fluid.mu = fd.getScalar("mu");
 
+    // J4 (5.452): the transient node network energy equation. Every key is
+    // read loudly; the block is inert (and every node row byte-identical)
+    // when it is absent.
+    if (caseDict.has("energy"))
+    {
+        const Dictionary& ed = caseDict.getDict("energy");
+        static const char* kEnergyKeys[] = {"heatCapacity", "ambientTemperature",
+                                            "wallUA"};
+        for (const std::string& k : ed.keys())
+        {
+            bool known = false;
+            for (const char* w : kEnergyKeys)
+                if (k == w) { known = true; break; }
+            if (!known)
+                cfFatal("transient: energy declares unknown key '" + k
+                        + "' (heatCapacity, ambientTemperature, wallUA)");
+        }
+        c.energyOn = true;
+        if (!ed.has("heatCapacity"))
+            cfFatal("transient: energy needs heatCapacity (the node fluid's"
+                    " specific heat, J/(kg K))");
+        if (!ed.has("ambientTemperature"))
+            cfFatal("transient: energy needs ambientTemperature (K) for the"
+                    " wall leak");
+        c.heatCapacity = ed.getScalar("heatCapacity");
+        c.ambientTemperature = ed.getScalar("ambientTemperature");
+        c.wallUA = ed.getScalarOr("wallUA", 0.0);
+        if (!(c.heatCapacity > 0.0))
+            cfFatal("transient: energy heatCapacity must be positive");
+        if (!(c.wallUA >= 0.0))
+            cfFatal("transient: energy wallUA must be non-negative");
+    }
+
     if (!caseDict.has("nodes")) cfFatal("transient: case has no nodes{} block");
     const Dictionary& nodes = caseDict.getDict("nodes");
     for (const std::string& name : nodes.keys())
@@ -3534,6 +3671,9 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
         n.liquidFraction = nd.getScalarOr("liquidFraction", 1.0);
         n.hydrateFraction = nd.getScalarOr("hydrateFraction", 0.0);
         n.hydrateRate = nd.getScalarOr("hydrateRate", 0.0);
+        // J4 (5.452): the node's thermal state, read only under energy{}
+        n.temperature = nd.getScalarOr("temperature", -1.0);
+        n.heatInput = nd.getScalarOr("heatInput", 0.0);
         if (nd.has("fixedPressure"))
         {
             n.pressureFixed = true;
@@ -4258,6 +4398,8 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             s.name = name;
             s.nodeName = sd.getWord("node");
             s.fraction = sd.getScalarOr("fraction", 1.0);
+            // J4 (5.452): the injection temperature, read only under energy{}
+            s.temperature = sd.getScalarOr("temperature", -1.0);
             // ---- Increment 5.405 (T5, §11): the source-side primitive. -----
             // The raw schedule is mirror-imaged BY CONSTRUCTION: sourceRateAt
             // is valveKAt with "open" = 0 (off) and "closed" = openRate (on),
@@ -4589,6 +4731,8 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             r.productivityIndex = rd.getScalar("productivityIndex");
             r.gasFraction = rd.getScalarOr("gasFraction", 0.0);
             r.depth = rd.getScalar("depth");
+            // J4 (5.452): the influx temperature, read only under energy{}
+            r.temperature = rd.getScalarOr("temperature", -1.0);
             if (!(r.pressure > 0))
                 cfFatal("transient: reservoir '" + name + "' pressure must be"
                         " positive");

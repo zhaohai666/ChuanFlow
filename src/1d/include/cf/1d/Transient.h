@@ -39,6 +39,10 @@ struct TransientNodeConfig
     double liquidFraction = 1.0; // initial mobile-liquid fraction of volume
     double hydrateFraction = 0.0;// initial hydrate fraction of total liquid volume
     double hydrateRate = 0.0;    // 1/s, first-order liquid -> hydrate rate
+    // J4 (5.452): initial temperature (K) and heater duty (W), read only
+    // when the case declares energy{}.
+    double temperature = -1;
+    double heatInput = 0;
 };
 
 struct TransientPipeConfig
@@ -537,6 +541,8 @@ struct TransientSource
     std::string nodeName;
     double rate = 0;     // m3/s total injected volume (used when no schedule)
     double fraction = 1; // liquid fraction of the injected volume
+    double temperature = -1; // J4 (5.452): injection temperature (K), read
+                             // only under energy{}; -1 carries the node's own
     // Optional linear ramp schedule, same shape as valveClose / valveOpen on a
     // pipe: rate ramps from 0 to openRate over [start, end], holds at openRate,
     // then ramps back to 0 over [reopenStart, reopenEnd]. start < 0 disables
@@ -658,6 +664,8 @@ struct TransientReservoirConfig
     double productivityIndex = 0; // J, m3/(s Pa) (> 0)
     double gasFraction = 0;    // gas volume fraction of the influx [0,1)
     double depth = 0;          // m, node TVD (> 0); prices the kill-mud report
+    double temperature = -1;   // J4 (5.452): influx temperature (K) under
+                               // energy{}; -1 = the node's own (neutral)
 };
 
 /// The well-control readout of one reservoir at the last committed step. Every
@@ -797,6 +805,15 @@ struct BopReadout
 struct TransientCase
 {
     FluidProperties fluid;
+    // J4 (5.452): the transient node network energy equation, opt-in via
+    // energy{ heatCapacity; ambientTemperature; wallUA; }. Every free node
+    // carries a temperature state marched by an implicit Euler enthalpy
+    // balance on its lumped thermal mass rho*cp*volume: upwind pipe and
+    // source influxes, the node's heater duty and the wall leak to ambient.
+    bool energyOn = false;
+    double heatCapacity = 0;       // J/(kg K)
+    double ambientTemperature = 0; // K
+    double wallUA = 0;             // W/K per node, optional (default 0)
     std::vector<TransientNodeConfig> nodes;
     std::vector<TransientPipeConfig> pipes;
     std::vector<TransientSource> sources;
@@ -1075,6 +1092,12 @@ public:
     std::vector<double> hydrateFractions() const;
     std::vector<double> liquidVolumes() const;
     std::vector<double> hydrateVolumes() const;
+    /// J4 (5.452): the node temperatures (K) after the last committed step;
+    /// the vector is empty when the case declares no energy{}.
+    std::vector<double> nodeTemperatures() const;
+    bool energyOn() const { return energyOn_; }
+    double energyAmbient() const { return tAmb_; }
+    double energyHeatCapacity() const { return cp_; }
 
     /// 5.68 / D5: the Courant rule over the whole network, read off the flows
     /// the last committed step left: target * min_k(L_k A_k / |q_k|) over
@@ -1306,6 +1329,9 @@ private:
         // fractions books each entry's own liquid volume.
         double source = 0, sourceLiquid = 0;
         double rate = 0;
+        // J4 (5.452): the node temperature (K) and heater duty (W), marched
+        // only when the case declares energy{} (0 = never touched).
+        double T = 0, heat = 0;
         // 5.185: index into reservoirs_ (-1 = no reservoir feeds this node).
         int resIdx = -1;
         // Increment 7: the node's flow-weighted per-species concentration and
@@ -1323,6 +1349,8 @@ private:
         std::string name;
         std::size_t nodeIndex = 0;
         double pressure = 0, J = 0, gasFraction = 0, depth = 0;
+        double temperature = -1; // J4 (5.452): influx temperature (K) under
+                                 // energy{}; -1 = the node's own (neutral)
         bool active = false;
         double volume = 0, gasVolume = 0; // cumulative m3 injected
     };
@@ -1370,12 +1398,18 @@ private:
     /// declares none.
     void annulusStep(double dt);
     void bopStep(double tNew);
+    /// J4 (5.452): the implicit Euler node energy march on the committed
+    /// flows of the step (linear in the new temperatures, one dense solve).
+    void energyStep(double dt);
 
     OneDNetwork net_; // node names + resolved pipe endpoints (from/to)
     // Increment 7: the case-level tracer set, copied from the config so the
     // march sizes every concentration vector to it (0 = inert).
     int tracerCount_ = 0;
     std::vector<std::string> tracerNames_;
+    // J4 (5.452): the energy equation parameters (inert when !energyOn_).
+    bool energyOn_ = false;
+    double cp_ = 0, tAmb_ = 0, ua_ = 0;
     std::vector<std::string> pipeNames_;
     std::vector<PipeDyn> pipes_;
     // E7a: one entry per pipe, parallel to pipes_ (kind 0 when undeclared).
@@ -1391,6 +1425,8 @@ private:
                                // target node's name -- the block has none)
         std::size_t nodeIndex = 0;
         double rate = 0, openRate = 0, fraction = 1;
+        double temperature = -1; // J4 (5.452): injection temperature under
+                                 // energy{}; -1 = the node's own (neutral)
         double start = -1, end = -1;
         double reopenStart = -1, reopenEnd = -1;
         // The opt-in multi-segment table: non-empty means rate(t) is read

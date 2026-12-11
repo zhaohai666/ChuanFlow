@@ -3659,6 +3659,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/massTransfer/caseCondense.dict
         ${CMAKE_CURRENT_BINARY_DIR}/massTransfer_tmp)
 
+# 5.452 (J4): the transient node network energy equation. The mixing arm's
+# whole temperature trajectory is replayed frame by frame from the reported
+# committed rates (the implicit Euler balance to machine precision), the
+# fixed point is the flow-weighted mix, the relaxation time is the residence
+# time, the no-energy twin's hydraulics are byte-identical (the block is
+# passive), the resting heater node ramps along the exact closed form, and
+# five refusals (missing cp / missing ambient / cp <= 0 / unknown key / a
+# free node without a volume) are loud.
+add_test(
+    NAME verify.transientEnergy
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_energy.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientEnergy/caseMix.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/transientEnergy_tmp)
+
 # 5.429 (T31): Re/morphology-dependent interfacial drag (Schiller-Naumann) on the
 # dynamic slip closure. Proves the constant-C default is bit-exact, the law reaches
 # the momentum equation, is monotone in droplet diameter (area concentration), brackets

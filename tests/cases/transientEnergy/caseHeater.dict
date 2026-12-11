@@ -1,0 +1,24 @@
+// J4 (5.452): the heater-step arm. A free node sits at the same pressure as
+// its fixed terminal through a line with no elevation, so the network is at
+// rest (every committed rate is zero) while the node's declared heatInput
+// pumps 1 kW into the lumped mass. With no advection and no wall leak the
+// implicit Euler balance is the EXACT linear ramp T_k = T_0 + k dt Q /
+// (rho V cp) - closed form at any dt, re-derived by the checker from the
+// case text alone.
+fluid { rho 850; mu 0.1; }
+
+energy { heatCapacity 2000; ambientTemperature 300; }
+
+nodes
+{
+    S { fixedPressure 3.0e5; volume 1.0; liquidFraction 1; }
+    M { volume 2.0; bulkModulus 2.0e8; pressure 3.0e5; temperature 300;
+        heatInput 1000; }
+}
+
+pipes
+{
+    L { from S; to M; length 100; diameter 0.05; roughness 0; elevation 0; }
+}
+
+time { dt 1.0; endTime 100.0; reportEvery 1; }

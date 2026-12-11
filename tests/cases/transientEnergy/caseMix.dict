@@ -1,0 +1,31 @@
+// J4 (5.452): the transient node network energy equation, mixing arm. Two
+// fixed-pressure reservoirs at 340 K and 310 K feed one free node through
+// identical lines; the free node drains to a terminal. The energy row is the
+// lumped implicit Euler mixing balance on the node's fixed thermal mass
+// rho*cp*volume, with the two inflow streams at the (reported) committed
+// rates - the checker REPLAYS the whole temperature trajectory from the
+// reported pipe rates and the reported node pressures to machine precision,
+// and the analytic truths fall out: the fixed point is the flow-weighted
+// mix T* = (qA TA + qB TB)/(qA + qB) = 325 K (symmetric lines), the
+// relaxation time is the residence time V/(qA + qB).
+fluid { rho 850; mu 0.1; }
+
+energy { heatCapacity 2000; ambientTemperature 300; wallUA 0; }
+
+nodes
+{
+    A { fixedPressure 5.0e5; temperature 340; volume 1.0; liquidFraction 1; }
+    B { fixedPressure 5.0e5; temperature 310; volume 1.0; liquidFraction 1; }
+    M { volume 1.0; bulkModulus 2.0e8; pressure 3.666666666666667e5;
+        temperature 300; }
+    D { fixedPressure 1.0e5; }
+}
+
+pipes
+{
+    PA { from A; to M; length 100; diameter 0.05; roughness 0; elevation 0; }
+    PB { from B; to M; length 100; diameter 0.05; roughness 0; elevation 0; }
+    PD { from M; to D; length 100; diameter 0.05; roughness 0; elevation 0; }
+}
+
+time { dt 1.0; endTime 1000.0; reportEvery 1; }

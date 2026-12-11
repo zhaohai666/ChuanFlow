@@ -164,10 +164,18 @@ int main(int argc, char** argv)
             log::info("t ", num(s.time()));
             const std::vector<double> a = s.liquidFractions();
             const std::vector<double> h = s.hydrateFractions();
+            // J4 (5.452): the node temperature column, only under energy{}
+            const std::vector<double> tE = s.nodeTemperatures();
             for (std::size_t i = 0; i < s.nodeNames().size(); ++i)
             {
-                log::info("node ", s.nodeNames()[i], " p ", num(s.pressure()[i]),
-                          " alpha ", num(a[i]), " hydrate ", num(h[i]));
+                if (tE.empty())
+                    log::info("node ", s.nodeNames()[i], " p ",
+                              num(s.pressure()[i]), " alpha ", num(a[i]),
+                              " hydrate ", num(h[i]));
+                else
+                    log::info("node ", s.nodeNames()[i], " p ",
+                              num(s.pressure()[i]), " alpha ", num(a[i]),
+                              " hydrate ", num(h[i]), " T ", num(tE[i]));
             }
             // 5.185: the well-control readout, one line per declared reservoir
             // (absent when the case declares none, so untouched traces print

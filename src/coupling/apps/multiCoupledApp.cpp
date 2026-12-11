@@ -157,6 +157,9 @@ int main(int argc, char** argv)
         ctl.relax = cd.getScalarOr("relax", ctl.relax);
         ctl.tolerance = cd.getScalarOr("tolerance", ctl.tolerance);
         ctl.accelerate = cd.has("accelerate") && cd.getBool("accelerate");
+        // J5 (5.453): the flow-sign diagram, opt-in; absent = the old
+        // magnitude-only interface, byte-identical.
+        ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
 
         // Each named set is one whole-network run, and it quotes a starting
         // coefficient for every coupled edge at once: a single edge starting far

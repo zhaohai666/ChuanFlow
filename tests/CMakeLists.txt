@@ -3675,6 +3675,27 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientEnergy/caseMix.dict
         ${CMAKE_CURRENT_BINARY_DIR}/transientEnergy_tmp)
 
+# 5.453 (J5): the flow-sign diagram on the partitioned 1D<->3D interface. The
+# steady forward twin is byte-identical to the shipped coupled1d3d lines once
+# the " s 1" column is stripped; the mirror arm (the coupled edge drawn against
+# its flow) converges under the diagram to the forward arm's q and dpBlock with
+# s -1 on every interface line, and stays pinned at residual ~2 / NOT converged
+# without it; the transient reversal latches the sign level by level, reports
+# the crossing level's full |q| + |qPrev| swing, keeps the residual bounded,
+# and its unflagged twin is byte-identical; flowSign with a thermal block
+# exchange is refused loudly.
+add_test(
+    NAME verify.coupledFlowSign
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_flow_sign.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledFlowSign
+        ${CMAKE_CURRENT_BINARY_DIR}/coupledFlowSign_tmp)
+# four steady arms and two ~60-step transient series with a partner block
+# behind every interface pass
+set_tests_properties(verify.coupledFlowSign PROPERTIES TIMEOUT 3600)
+
 # 5.429 (T31): Re/morphology-dependent interfacial drag (Schiller-Naumann) on the
 # dynamic slip closure. Proves the constant-C default is bit-exact, the law reaches
 # the momentum equation, is monotone in droplet diameter (area concentration), brackets

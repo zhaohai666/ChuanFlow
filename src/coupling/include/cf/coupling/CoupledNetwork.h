@@ -723,6 +723,10 @@ struct EdgeExchange
     scalar q = 0;
     scalar dpPa = 0;
     scalar residual = 0;
+    /// J5 (5.453): the sign of the network's rate through this edge under
+    /// the flow-sign diagram (+1 along the drawing, -1 against it); always
+    /// +1 while the diagram is off, so every shipped reading is unchanged.
+    int flowSign = 1;
     label sweeps = 0;
     bool blockConverged = false;
     /// The inertance the 1D momentum row carries for this edge (kg/m4), and so
@@ -850,6 +854,17 @@ struct CoupledControls
     bool accelerate = false;
     label qnHistory = 8;      // secant pairs the operator is built from
     scalar qnLimit = 100.0;   // safeguard: max |step| / |residual|
+
+    /// J5 (5.453): the flow-sign diagram. The partner law is a magnitude
+    /// statement (`lossAt(|q|) > 0`, "it resists the flow whichever way it
+    /// runs"), so on a reversed edge the network's own SIGNED drop must be
+    /// priced against the signed branch of that law or the interface
+    /// residual compares a negative dpTotal to a positive dpBlock forever.
+    /// With this on the interface carries the per-edge sign of the network
+    /// rate and closes the q-dp statement on the side of the diagram the
+    /// flow actually runs. Off (the default) the residual is the old
+    /// magnitude-only comparison, byte-identical for every shipped arm.
+    bool flowSignDiagram = false;
 };
 
 struct CoupledResult
@@ -907,6 +922,15 @@ struct TransientCoupledControls
     bool accelerate = false;
     label qnHistory = 8;
     scalar qnLimit = 100.0;
+
+    /// J5 (5.453): the flow-sign diagram for the transient interface (see
+    /// `CoupledControls::flowSignDiagram`). On top of the signed q-dp
+    /// comparison it gives the reversal itself a continuous convention: the
+    /// edge sign is latched level by level, a rate falling through zero is
+    /// priced at a tiny floor instead of refusing the step, and the step's
+    /// rate change counts the full |q|+|qPrev| when the flow crossed. Off
+    /// (the default) the loop is byte-identical, zero rate included.
+    bool flowSignDiagram = false;
 
     /// Where the detailed region's inertance comes from. Asked of the network
     /// (false, the default) the momentum row uses the coupled pipe's own

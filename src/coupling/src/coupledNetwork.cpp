@@ -1537,17 +1537,24 @@ CoupledResult solveCoupled1d3d(OneDNetwork& net,
                         " pipe '" + pipe.name + "'; a partner cannot be evaluated"
                         " at zero rate");
             const scalar dpBlock = blocks[i]->lossAt(q);
+            // J5 (5.453): the edge runs against the drawing when the network's
+            // own rate is negative; the partner's law is a magnitude, so the
+            // network's SIGNED drop has to be priced on the same side of it.
+            // With the diagram off the comparison is the old one verbatim.
+            const int sgn = ctl.flowSignDiagram
+                                ? (edgeFlow.flowRate < 0 ? -1 : 1) : 1;
 
             EdgeExchange ex;
             ex.edge = edge;
             ex.name = pipe.name;
             ex.resistance = pipe.coupledResistance;
             ex.q = q;
+            ex.flowSign = sgn;
             ex.dpPa = dpBlock;
             // The network's own statement about this edge against the partner's.
             // Both come out of a solver, so this gap is a cross-solver residual and
             // not a number compared with itself.
-            ex.residual = std::abs(edgeFlow.dpTotal - dpBlock)
+            ex.residual = std::abs(edgeFlow.dpTotal * sgn - dpBlock)
                           / std::max(std::abs(dpBlock), 1e-300);
             ex.sweeps = blocks[i]->lastSweeps();
             ex.blockConverged = blocks[i]->lastConverged();
@@ -1626,6 +1633,18 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
                 + fmt(endTime) + ")");
     ctl.thermal.validate();
     const bool thermalOn = ctl.thermal.enabled;
+    // J5 (5.453): the thermal ledger's inlet/outlet stations are fixed by the
+    // mesh, so handing the 1D node's temperature to the region's inlet is only
+    // an upwind statement while the flow runs along the drawing. Closing the
+    // thermal exchange on a reversed edge is not done yet - refuse the
+    // combination loudly instead of reporting a one-sided upwind.
+    if (ctl.flowSignDiagram && thermalOn)
+        cfFatal("coupling: flowSign with a thermal block exchange: the region's"
+                " inlet/outlet stations are mesh-fixed, the thermal upwind is"
+                " not closed on a reversed edge yet (5.453 v1 boundary)");
+    // The edge sign latched level by level: a rate crossing zero mid-level
+    // must not make the step's own history term ambiguous.
+    std::vector<int> signs(edges.size(), 1);
     // The 1D side of D8 increment 1: one lumped thermal node per coupled edge.
     // It starts where the case says and is advanced only at an agreed pass,
     // exactly like the hydraulic coefficients the interface carries.
@@ -1753,7 +1772,13 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
             const std::vector<double> committed = net.pipeFlows();
             for (std::size_t i = 0; i < edges.size(); ++i)
             {
-                qPrev[i] = std::abs(committed[static_cast<std::size_t>(edges[i])]);
+                const double qCom = committed[static_cast<std::size_t>(edges[i])];
+                qPrev[i] = std::abs(qCom);
+                // J5 (5.453): latch the level's edge sign from the committed
+                // rate; an exactly-zero commit keeps the previous side (the
+                // two-sided continuous convention through a crossing).
+                if (ctl.flowSignDiagram && qCom < 0.0) signs[i] = -1;
+                else if (ctl.flowSignDiagram && qCom > 0.0) signs[i] = 1;
                 blocks[i]->beginTimeLevel(dt, qPrev[i]);
             }
         }
@@ -1783,11 +1808,26 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
                 ex.edge = edge;
                 ex.name = net.pipeNames()[static_cast<std::size_t>(edge)];
                 ex.resistance = R[i];
-                ex.q = std::abs(net.pendingPipeFlow(edge));
+                const double qRaw = net.pendingPipeFlow(edge);
+                ex.q = std::abs(qRaw);
+                // J5 (5.453): which side of the flow-sign diagram this trial
+                // runs on (always +1 while the diagram is off, so every
+                // shipped reading and refusal is unchanged).
+                const int sgnTrial = ctl.flowSignDiagram
+                                         ? (qRaw < 0.0 ? -1 : 1) : 1;
+                ex.flowSign = sgnTrial;
                 if (!(ex.q > 0))
-                    cfFatal("coupling: the transient step delivers no rate through"
-                            " coupled pipe '" + ex.name + "'; a partner cannot be"
-                            " evaluated at zero rate");
+                {
+                    if (!ctl.flowSignDiagram)
+                        cfFatal("coupling: the transient step delivers no rate"
+                                " through coupled pipe '" + ex.name + "'; a"
+                                " partner cannot be evaluated at zero rate");
+                    // Two-sided continuous convention through a crossing:
+                    // price the partner at a floor instead of refusing the
+                    // step. Both drops tend to zero with the rate, so the
+                    // residual keeps the ratio it had before the crossing.
+                    ex.q = std::max(1e-9 * qPrev[i], 1e-15);
+                }
                 // D8 increment 1: the temperature this edge's 1D node carries
                 // is the inlet condition the 3D energy solve must answer at.
                 // An undeclared case never calls this hook.
@@ -1796,7 +1836,12 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
                 ex.inertance = net.pipeInertia(edge);
                 ex.unsteady = blocks[i]->unsteadyDrop();
                 ex.qPrev = qPrev[i];
-                ex.dq = ex.q - qPrev[i];
+                // J5 (5.453): on a level where the flow crossed zero the
+                // change is the full |q| + |qPrev|: the difference of
+                // magnitudes would report a step that barely moved while
+                // the signed rate swung through zero.
+                ex.dq = (sgnTrial != signs[i] && qPrev[i] > 0.0)
+                            ? ex.q + qPrev[i] : ex.q - qPrev[i];
                 // What the region's momentum is worth is a claim the row makes,
                 // so it is kept out of the equation the interface iterates on:
                 // the partner's friction is what the resistance is charged with,
@@ -1970,6 +2015,17 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
         // the accepted step is the one solved with the coefficients it reports,
         // and those coefficients are what the next step starts from
         net.commitStep();
+        // J5 (5.453): the accepted step's rates set the next level's diagram.
+        if (ctl.flowSignDiagram)
+        {
+            const std::vector<double> done = net.pipeFlows();
+            for (std::size_t i = 0; i < edges.size(); ++i)
+            {
+                const double q = done[static_cast<std::size_t>(edges[i])];
+                if (q < 0.0) signs[i] = -1;
+                else if (q > 0.0) signs[i] = 1;
+            }
+        }
         step.t = net.time();
         step.passes = passes;
         step.edges = step.history.back().edges;

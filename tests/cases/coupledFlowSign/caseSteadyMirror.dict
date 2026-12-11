@@ -1,0 +1,85 @@
+// J5 (5.453): the mirror arm of the steady 1D-3D interface. The same network,
+// the same partner and the same seeds as the shipped coupled1d3d case - with
+// one change: the coupled edge is DRAWN the other way (X runs J2 -> J1 while
+// the physics sends the flow J1 -> J2), so the network's signed rate and
+// signed drop on that edge are both negative. Without the flow-sign diagram
+// the interface compares that negative drop against the partner's positive
+// magnitude law and never closes (residual pinned near 2, NOT converged -
+// see caseSteadyMirrorNoSign.dict); with `flowSign true;` the q-dp statement
+// is priced on the side of the diagram the flow actually runs on, and the
+// mirror arm converges to the forward arm's |q| and dpBlock - the same
+// physics, the other way round. Verified by tests/check_coupled_flow_sign.py.
+fluid { rho 800; mu 0.1; }
+
+nodes {
+    Src  {};
+    J1   {};
+    J2   {};
+    Snk  { pressure 1.0e6;  }
+}
+
+sources {
+    feed { node Src; rate 2.4e-4; }
+}
+
+pipes {
+    A  { from Src; to J1; length 5.0;  diameter 0.1; }
+
+    // X is the coupled edge, drawn against the flow it carries.
+    X  { from J2; to J1; length 0.5;   diameter 0.02;
+         coupledResistance 3.75e6; }
+
+    By { from J1; to J2; length 1.5;   diameter 0.03; }
+    B  { from J2; to Snk; length 5.0;  diameter 0.1; }
+}
+
+solve { maxIter 200; tol 1e-10; relax 1.0; }
+
+couple {
+    edge X;
+    // the same three starting coefficients as the forward case: the fixed
+    // point must not belong to the initial value here either
+    seeds ( 1.0e6 3.75e6 1.2e7 );
+    relax 1.0;
+    tolerance 1e-4;
+    maxOuterIterations 6;
+    flowSign true;
+}
+
+detail {
+    block {
+        min   (0 0 0);
+        max   (0.5 0.02 0.02);
+        cells (50 20 1);
+
+        xmin  { name inlet;   type inlet;    }
+        xmax  { name outlet;  type outlet;   }
+        ymin  { name bottom;  type wall;     }
+        ymax  { name top;     type wall;     }
+        zmin  { name front;   type symmetry; }
+        zmax  { name back;    type symmetry; }
+    }
+
+    probe { min 0.12; max 0.49; }
+
+    schemes {
+        ddt       steady;
+        div       upwind;
+        laplacian corrected;
+        grad      corrected;
+    }
+
+    simple {
+        maxIterations 300;
+        continuityTol 1e-6;
+        pcorrTol      1e-5;
+        momentumTol   1e-5;
+        relaxU        0.9;
+        relaxP        0.03;
+        pRelaxStart   0.02;
+    }
+}
+
+output {
+    vtk out_coupled_mirror_block.vtu;
+}

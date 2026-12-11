@@ -182,6 +182,9 @@ int main(int argc, char** argv)
         ctl.maxOuterIterations = static_cast<label>(cd.getScalarOr("maxOuterIterations", ctl.maxOuterIterations));
         ctl.relax = cd.getScalarOr("relax", ctl.relax);
         ctl.accelerate = cd.has("accelerate") && cd.getBool("accelerate");
+        // J5 (5.453): the flow-sign diagram, opt-in; absent = the old
+        // magnitude-only interface, byte-identical.
+        ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
         ctl.tolerance = cd.getScalarOr("tolerance", ctl.tolerance);
         // the starting interface coefficients. The legacy scalar list `seeds (
         // R ... )` charges every coupled edge with the same coefficient for
@@ -485,19 +488,47 @@ int main(int argc, char** argv)
                 for (std::size_t i = 0; i < it.edges.size(); ++i)
                 {
                     const EdgeExchange& ex = it.edges[i];
+                    // J5 (5.453): the diagram names the side the edge ran on,
+                    // only when it was declared (shipped lines unchanged).
+                    const bool showSign = ctl.flowSignDiagram;
                     if (multiEdge)
-                        log::info("interface ", armLabel, " iter ", it.iteration,
-                                  " edge ", edgeNames[i],
-                                  " R ", num(ex.resistance), " q ", num(ex.q),
-                                  " dpBlock ", num(ex.dpPa),
-                                  " sweeps ", ex.sweeps,
-                                  " residual ", num(ex.residual));
+                    {
+                        if (showSign)
+                            log::info("interface ", armLabel, " iter ",
+                                      it.iteration, " edge ", edgeNames[i],
+                                      " R ", num(ex.resistance),
+                                      " q ", num(ex.q),
+                                      " dpBlock ", num(ex.dpPa),
+                                      " sweeps ", ex.sweeps,
+                                      " residual ", num(ex.residual),
+                                      " s ", num(ex.flowSign));
+                        else
+                            log::info("interface ", armLabel, " iter ",
+                                      it.iteration, " edge ", edgeNames[i],
+                                      " R ", num(ex.resistance),
+                                      " q ", num(ex.q),
+                                      " dpBlock ", num(ex.dpPa),
+                                      " sweeps ", ex.sweeps,
+                                      " residual ", num(ex.residual));
+                    }
                     else
-                        log::info("interface ", armLabel, " iter ", it.iteration,
-                                  " R ", num(ex.resistance), " q ", num(ex.q),
-                                  " dpBlock ", num(ex.dpPa),
-                                  " sweeps ", ex.sweeps,
-                                  " residual ", num(ex.residual));
+                    {
+                        if (showSign)
+                            log::info("interface ", armLabel, " iter ",
+                                      it.iteration, " R ", num(ex.resistance),
+                                      " q ", num(ex.q),
+                                      " dpBlock ", num(ex.dpPa),
+                                      " sweeps ", ex.sweeps,
+                                      " residual ", num(ex.residual),
+                                      " s ", num(ex.flowSign));
+                        else
+                            log::info("interface ", armLabel, " iter ",
+                                      it.iteration, " R ", num(ex.resistance),
+                                      " q ", num(ex.q),
+                                      " dpBlock ", num(ex.dpPa),
+                                      " sweeps ", ex.sweeps,
+                                      " residual ", num(ex.residual));
+                    }
                 }
             }
 

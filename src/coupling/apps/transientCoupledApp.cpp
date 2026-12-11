@@ -96,6 +96,9 @@ int main(int argc, char** argv)
         ctl.maxSubIterations = static_cast<label>(cd.getScalarOr("maxSubIterations", ctl.maxSubIterations));
         ctl.relax = cd.getScalarOr("relax", ctl.relax);
         ctl.accelerate = cd.has("accelerate") && cd.getBool("accelerate");
+        // J5 (5.453): the flow-sign diagram, opt-in; absent = the old
+        // magnitude-only interface, byte-identical.
+        ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
         ctl.tolerance = cd.getScalarOr("tolerance", ctl.tolerance);
         // the starting interface coefficients: each one runs the whole transient
         // series on its own, so a seed that lands anywhere else is not a
@@ -225,6 +228,11 @@ int main(int argc, char** argv)
                 const TransientCoupledStep& st = res.steps[i];
                 const TransientInterfacePass& p = st.history.back();
                 const EdgeExchange& ex = st.edges[0];
+                // J5 (5.453): the diagram's own columns, only when declared
+                // (empty suffix = the shipped line byte-for-byte).
+                std::string sfx;
+                if (ctl.flowSignDiagram)
+                    sfx = " s " + num(ex.flowSign) + " dq " + num(ex.dq);
                 log::info("transient step ", i + 1, ": t ", num(st.t),
                           " q ", num(ex.q), " dpNetwork ",
                           num(ex.resistance * ex.q),
@@ -232,7 +240,7 @@ int main(int argc, char** argv)
                           " residual ", num(ex.residual),
                           " passes ", st.passes, " subPasses ", st.history.size(),
                           " sweeps ", ex.sweeps, " newton ", num(p.newtonResidual),
-                          " M ", num(ex.inertance),
+                          " M ", num(ex.inertance), sfx,
                           " blockConverged ", (ex.blockConverged ? 1 : 0),
                           (ex.thermalOn ? (" thermal 1 Tin " + num(ex.inletTemperature)
                                            + " T1 " + num(ex.t1d)
@@ -289,12 +297,25 @@ int main(int argc, char** argv)
                           " gdotWall ", num(gn->meanWallShearRate()),
                           " tauWall ", num(gn->meanWallShearPa()));
 
-            log::info("transient coupled seed ", s, ": edge ", edgeName,
-                      " steps ", res.steps.size(), " q ", num(res.state[0].q),
-                      " dp ", num(res.state[0].dpPa),
-                      " R ", num(res.state[0].resistance),
-                      " residual ", num(res.residual),
-                      " t ", num(net.time()));
+            // J5 (5.453): the diagram names the side the edge ran on, only
+            // when it was declared (shipped lines unchanged).
+            if (ctl.flowSignDiagram)
+                log::info("transient coupled seed ", s, ": edge ", edgeName,
+                          " steps ", res.steps.size(), " q ",
+                          num(res.state[0].q),
+                          " dp ", num(res.state[0].dpPa),
+                          " R ", num(res.state[0].resistance),
+                          " residual ", num(res.residual),
+                          " s ", num(res.state[0].flowSign),
+                          " t ", num(net.time()));
+            else
+                log::info("transient coupled seed ", s, ": edge ", edgeName,
+                          " steps ", res.steps.size(), " q ",
+                          num(res.state[0].q),
+                          " dp ", num(res.state[0].dpPa),
+                          " R ", num(res.state[0].resistance),
+                          " residual ", num(res.residual),
+                          " t ", num(net.time()));
 
             if (s + 1 == seeds.size() && caseDict.has("output"))
             {

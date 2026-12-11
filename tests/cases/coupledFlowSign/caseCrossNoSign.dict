@@ -1,0 +1,101 @@
+# J5 (5.453): the transient interface through a flow reversal. The same 3D
+# duct as the shipped transientCoupled1d3d case, on a network whose coupled
+# edge runs at a healthy rate on BOTH sides of the crossing:
+#
+#   Src (fixed 1e6) -- A -- J1 -- { X (3D) || By } -- J2 -- B -- Snk (fixed 1e6)
+#
+# The long thin leads (50 m of 0.05 m) make the parallel section carry ~92% of
+# any rate injected between them, so:
+#   t < 0.5   : J1 is fed 2.4e-4 m3/s; the share that reaches X runs J1 -> J2,
+#               ALONG its drawing (rate ~ +1.4e-4, the shipped case's own
+#               settled magnitude, so every partner solve is a normal one);
+#   t > 0.55  : J2 is additionally fed 5e-4 m3/s; its share running J2 -> J1
+#               exceeds the forward one, and the edge rate crosses zero into
+#               ~ -1.6e-4 - NEGATIVE against the drawing.
+#
+# Under `flowSign true;` the diagram latches the edge sign level by level,
+# prices the partner at a floor instead of refusing a crossing step, and
+# reports the crossing level's rate change as the full swing |q| + |qPrev|.
+# Verified by tests/check_coupled_flow_sign.py.
+fluid { rho 800; mu 0.1; }
+
+nodes {
+    Src  { fixedPressure 1.0e6; }
+    J1   { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    J2   { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    Snk  { fixedPressure 1.0e6; }
+}
+
+sources {
+    fwd { node J1; rate 2.4e-4; }
+}
+
+sourceSchedule {
+    node J2;
+    events {
+        e0 { t 0.0;  rate 0.0; }
+        e1 { t 0.5;  rate 0.0; }
+        e2 { t 0.55; rate 5.0e-4; }
+        e3 { t 1.2;  rate 5.0e-4; }
+    }
+}
+
+pipes {
+    A  { from Src; to J1; length 50.0; diameter 0.05; }
+
+    // X is the coupled edge: drawn J1 -> J2, running WITH the drawing for the
+    // first half of the series and AGAINST it for the second.
+    X  { from J1; to J2; length 0.5;   diameter 0.02;
+         coupledResistance 3.75e6; }
+
+    By { from J1; to J2; length 1.5;   diameter 0.03; }
+    B  { from J2; to Snk; length 50.0; diameter 0.05; }
+}
+
+time { dt 0.02; endTime 1.2; reportEvery 1; }
+
+couple {
+    edge X;
+    seeds ( 3.75e6 );
+    relax 1.0;
+    tolerance 1e-4;
+    maxSubIterations 8;
+}
+
+detail {
+    block {
+        min   (0 0 0);
+        max   (0.5 0.02 0.02);
+        cells (50 20 1);
+
+        xmin  { name inlet;   type inlet;    }
+        xmax  { name outlet;  type outlet;   }
+        ymin  { name bottom;  type wall;     }
+        ymax  { name top;     type wall;     }
+        zmin  { name front;   type symmetry; }
+        zmax  { name back;    type symmetry; }
+    }
+
+    probe { min 0.12; max 0.49; }
+
+    schemes {
+        ddt       steady;
+        div       upwind;
+        laplacian corrected;
+        grad      corrected;
+    }
+
+    simple {
+        maxIterations 300;
+        continuityTol 1e-6;
+        pcorrTol      1e-5;
+        momentumTol   1e-5;
+        relaxU        0.9;
+        relaxP        0.03;
+        pRelaxStart   0.02;
+    }
+}
+
+output {
+    vtk out_cross_nosign_block.vtu;
+}

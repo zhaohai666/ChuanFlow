@@ -1229,6 +1229,10 @@ label OneDNetwork::addNode(const std::string& name)
     // 5.400 (G6f): NaN = the node's temperature is solved by the energy
     // balance; a value is a Dirichlet datum. Read only under thermalCoupling.
     nodeTemperatureFixed.push_back(std::numeric_limits<double>::quiet_NaN());
+    // 5.460 (K2): the stream datum of the same family, sized alongside the node it
+    // belongs to so the two can never drift out of step.
+    nodeGorFixed.push_back(std::numeric_limits<double>::quiet_NaN());
+    nodeWaterCutFixed.push_back(std::numeric_limits<double>::quiet_NaN());
     return static_cast<label>(nodeNames.size()) - 1;
 }
 
@@ -1898,6 +1902,21 @@ void separatorRowOf(const OneDNetwork& net, const NetworkPipe& pipe,
 
 } // namespace
 
+// 5.460 (K2): the black-oil state THIS row is priced with. With both overrides unset -
+// which is every case that has ever run, since only the stream-property fixed point
+// writes them - this returns a field-for-field copy of the network fluid, so the four
+// two-phase call sites below change nothing but where the numbers come from.
+pvt::BlackOilFluid OneDNetwork::effectiveBlackOil(const NetworkPipe& pipe) const
+{
+    pvt::BlackOilFluid f = blackOil;
+    if (pipe.boGorOverride >= 0.0 || pipe.boWaterCutOverride >= 0.0)
+        f = pvt::blackOilAtComposition(f, pipe.boGorOverride, pipe.boWaterCutOverride);
+    // 5.459's temperature pricing is deliberately NOT applied here: that increment
+    // registered the standard-state accounting as a non-change, and the march is the
+    // object that walks the temperature. The row's fluid keeps the declared T.
+    return f;
+}
+
 SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                                        const SteadyControls& ctl)
 {
@@ -2101,7 +2120,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
             PipeFlowResult fr;
             if (net.hasBlackOil)
             {
-                solvePipeFlowTwoPhase(pipe, net.blackOil,
+                solvePipeFlowTwoPhase(pipe, net.effectiveBlackOil(pipe),
                                       pAll[static_cast<std::size_t>(pipe.from)],
                                       pAll[static_cast<std::size_t>(pipe.to)], fr,
                                       net.sigmaOfP ? &net.sigmaOfP : nullptr,
@@ -2489,7 +2508,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                     const double pf = pAll[static_cast<std::size_t>(pipe.from)];
                     const double pt = pAll[static_cast<std::size_t>(pipe.to)];
                     PipeFlowResult fr;
-                    solvePipeFlowTwoPhase(pipe, net.blackOil, pf, pt, fr,
+                    solvePipeFlowTwoPhase(pipe, net.effectiveBlackOil(pipe), pf, pt, fr,
                         net.sigmaOfP ? &net.sigmaOfP : nullptr, qk);
                     if (fr.choked)
                     {
@@ -2669,7 +2688,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
             const double qv = vShut ? 0.0 : pipe.fcvFlow;
             PipeFlowResult& out = res.pipeFlows[k];
             if (net.hasBlackOil)
-                solvePipeFlowTwoPhase(pipe, net.blackOil, pF, pT, out,
+                solvePipeFlowTwoPhase(pipe, net.effectiveBlackOil(pipe), pF, pT, out,
                                       net.sigmaOfP ? &net.sigmaOfP : nullptr,
                                       qv);
             else if (net.hasPvtFluid)
@@ -2683,7 +2702,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         }
         if (net.hasBlackOil)
         {
-            solvePipeFlowTwoPhase(pipe, net.blackOil,
+            solvePipeFlowTwoPhase(pipe, net.effectiveBlackOil(pipe),
                                   res.nodePressure[static_cast<std::size_t>(pipe.from)],
                                   res.nodePressure[static_cast<std::size_t>(pipe.to)],
                                   res.pipeFlows[k],
@@ -5713,6 +5732,26 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                             " kelvin: give the stream's absolute temperature");
                 net.nodeTemperatureFixed[idx] = t;
             }
+            // 5.460 (K2): the node's stream datum, same Dirichlet convention as the
+            // temperature above: a value is a tested wellstream / separator outlet, an
+            // absent key is an unknown the arrival book solves by mixing the phase surface
+            // rates. Declared-and-unread is refused with the block below.
+            if (nd.has("gor"))
+            {
+                const double g = nd.getScalar("gor");
+                if (!(g >= 0.0))
+                    cfFatal("steadyNetwork: node '" + name + "' gor is a surface volume"
+                            " ratio: it cannot be negative");
+                net.nodeGorFixed[idx] = g;
+            }
+            if (nd.has("waterCut"))
+            {
+                const double w = nd.getScalar("waterCut");
+                if (!(w >= 0.0 && w < 1.0))
+                    cfFatal("steadyNetwork: node '" + name + "' waterCut is a liquid"
+                            " volume fraction: it must lie in [0, 1)");
+                net.nodeWaterCutFixed[idx] = w;
+            }
         }
     }
 
@@ -7904,6 +7943,65 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         }
     }
 
+
+    // 5.460 (K2): the stream-property block, and the refusal of a stream datum nobody
+    // reads. It is placed last on purpose: by now `nodes`, `pipes`, `thermalCoupling` and
+    // `pigging` are all known, so the block can say what it actually means - that this
+    // fixed point exists on its own, and that a case asking it to nest inside another outer
+    // loop is asking for something this package does not implement rather than getting a
+    // silently wrong answer.
+    if (caseDict.has("streamTracking"))
+    {
+        const Dictionary& sp = caseDict.getDict("streamTracking");
+        net.streamTracking.on = true;
+        net.streamTracking.maxPasses =
+            static_cast<int>(sp.getScalarOr("maxPasses",
+                                           net.streamTracking.maxPasses));
+        net.streamTracking.tolerance =
+            sp.getScalarOr("tolerance", net.streamTracking.tolerance);
+        net.streamTracking.underRelaxation =
+            sp.getScalarOr("underRelaxation", net.streamTracking.underRelaxation);
+        if (net.streamTracking.maxPasses < 1)
+            cfFatal("steadyNetwork: streamTracking maxPasses must be at least 1");
+        if (!(net.streamTracking.tolerance > 0.0))
+            cfFatal("steadyNetwork: streamTracking tolerance is a relative move of a"
+                    " repriced row; it must be positive");
+        if (!(net.streamTracking.underRelaxation > 0.0)
+            || net.streamTracking.underRelaxation > 1.0)
+            cfFatal("steadyNetwork: streamTracking underRelaxation outside (0, 1]");
+        for (std::size_t i2 = 0; i2 < net.nodeNames.size(); ++i2)
+        {
+            const bool stated = (i2 < net.nodeGorFixed.size()
+                                 && !std::isnan(net.nodeGorFixed[i2]))
+                             || (i2 < net.nodeWaterCutFixed.size()
+                                 && !std::isnan(net.nodeWaterCutFixed[i2]));
+            if (!stated) continue;
+            // a datum on a node no row leaves from would be booked by nothing
+            bool used = false;
+            for (const NetworkPipe& p2 : net.pipes)
+                if (p2.from == static_cast<label>(i2) || p2.to == static_cast<label>(i2))
+                    used = true;
+            if (!used)
+                cfFatal("steadyNetwork: node '" + net.nodeNames[i2] + "' declares a stream"
+                        " datum (gor / waterCut) that no pipe touches: it would be read by"
+                        " nothing");
+        }
+        if (!net.hasBlackOil)
+            cfFatal("steadyNetwork: streamTracking needs a blackoil{} fluid: a"
+                    " single-phase or tabulated row has no gas-oil ratio or water cut to"
+                    " transport, so the block would be read by nothing");
+        for (const NetworkPipe& p : net.pipes)
+            if (p.waxDeclared || p.sandDeclared || net.pigging.on)
+                cfFatal("steadyNetwork: streamTracking composes with the flow-assurance"
+                        " fixed point only by running one inside the other, and that"
+                        " nesting is not in this package");
+        if (net.thermalCoupling.on)
+            cfFatal("steadyNetwork: streamTracking composes with thermalCoupling only by"
+                    " running one inside the other; the transport reads a converged flow"
+                    " field, and a temperature sweep that moves the field moves the"
+                    " composition it was derived from. That nesting is not in this package");
+    }
+
     return net;
 }
 
@@ -8030,6 +8128,189 @@ SteadyTracerField steadyTracerTransport(const OneDNetwork& net,
         if (!isBoundary[i]) out.nodeTracer[i] = nodeC[i];
     out.pipeTracer = pipeC;
     return out;
+}
+
+
+// 5.460 (K2): the stream-property fixed point. See SteadyStreamTracking in Network.h for
+// the law; the short version is that a junction conserves the SURFACE VOLUME RATES of the
+// three phases, so this books (qo, qw, qg) into the node each row empties into, derives
+// gor = qg/qo and waterCut = qw/(qw+qo) from the SUMS, and hands every row the pair its
+// own upstream node leaves with. The pair then reprices the row's black-oil fluid, which
+// moves dp through the same per-segment channel 5.459 opened, which moves the flows, which
+// moves the composition at the next junction. Pass 1 is the plain solve, so a case that
+// declares nothing runs the identical Newton and gets an all-negative override vector back.
+SteadyStreamPropertyReport
+solveSteadyNetworkStreamProperties(const OneDNetwork& net, const SteadyControls& ctl)
+{
+    using std::isnan;
+    SteadyStreamPropertyReport rep;
+    const SteadyStreamTracking& st = net.streamTracking;
+
+    // 1. solve, then decide whether anything is being fed back at all.
+    rep.hydraulic = solveSteadyNetwork(net, ctl);
+    const std::size_t nN = net.nodeNames.size();
+    const std::size_t nP = net.pipes.size();
+    rep.perPipeGor.assign(nP, net.blackOil.gorStd);
+    rep.perPipeWaterCut.assign(nP, net.blackOil.waterCut);
+    rep.perPipeLiquidRate.assign(nP, 0.0);
+    rep.nodeGor.assign(nN, std::numeric_limits<double>::quiet_NaN());
+    rep.nodeWaterCut.assign(nN, std::numeric_limits<double>::quiet_NaN());
+    for (std::size_t k = 0; k < nP; ++k)
+        rep.perPipeLiquidRate[k] = std::abs(rep.hydraulic.pipeFlows[k].flowRate);
+    rep.iterations = 1;
+    rep.tolerance = st.tolerance;
+
+    if (!st.on)
+    {
+        rep.converged = true;   // nothing to iterate: the declared pair IS the answer
+        return rep;             // and it is the solve every existing case ran
+    }
+    if (!net.hasBlackOil)
+        cfFatal("steadyNetwork: streamTracking needs a blackoil{} fluid: a single-phase "
+                "or tabulated row has no gas-oil ratio or water cut to transport, so the "
+                "block would be read by nothing");
+    if (st.maxPasses < 1)
+        cfFatal("steadyNetwork: streamTracking maxPasses must be at least 1");
+    if (!(st.tolerance > 0.0))
+        cfFatal("steadyNetwork: streamTracking tolerance is a relative move of a repriced "
+                "row; it must be positive");
+    if (!(st.underRelaxation > 0.0) || st.underRelaxation > 1.0)
+        cfFatal("steadyNetwork: streamTracking underRelaxation outside (0, 1]");
+    if (rep.hydraulic.pipeFlows.size() != nP)
+        cfFatal("steadyNetwork: streamTracking has no rate for every pipe");
+
+    // The node datum, if the case stated one. A declared value is Dirichlet (a tested
+    // wellstream, a separator outlet) and wins over the arrival book, exactly as a fixed
+    // node temperature does in 5.400; a node that declares nothing falls back to the
+    // fluid's declared pair, which is what the case means today.
+    const auto nodeDatum = [&](std::size_t i, double& gor, double& wc) -> bool {
+        const bool hasG = i < net.nodeGorFixed.size() && !isnan(net.nodeGorFixed[i]);
+        const bool hasW = i < net.nodeWaterCutFixed.size()
+                          && !isnan(net.nodeWaterCutFixed[i]);
+        if (!hasG && !hasW) return false;
+        gor = hasG ? net.nodeGorFixed[i] : net.blackOil.gorStd;
+        wc = hasW ? net.nodeWaterCutFixed[i] : net.blackOil.waterCut;
+        return true;
+    };
+
+    OneDNetwork work = net;
+
+    // The pair a row is CURRENTLY priced with: its override, or the network's declaration.
+    // This reads `work`, not `net`, on purpose - the transport has to see the composition
+    // the previous pass wrote, or the fixed point never feeds back and the loop just
+    // re-derives the same node field 40 times while reporting a move that never shrinks.
+    auto rowPair = [&](std::size_t k) {
+        const NetworkPipe& pipe = work.pipes[k];
+        return std::pair<double, double>(
+            pipe.boGorOverride >= 0.0 ? pipe.boGorOverride : net.blackOil.gorStd,
+            pipe.boWaterCutOverride >= 0.0 ? pipe.boWaterCutOverride
+                                           : net.blackOil.waterCut);
+    };
+
+    rep.converged = false;
+    for (int pass = 1; pass < st.maxPasses; ++pass)
+    {
+        // 2. book each row's phase surface rates into the node it empties into. The
+        // direction is read off the SOLVED sign, so a row that reverses mid-iteration
+        // carries its stream the other way on the very next pass.
+        std::vector<double> qoN(nN, 0.0), qwN(nN, 0.0), qgN(nN, 0.0);
+        std::vector<char> fedN(nN, 0);
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            const NetworkPipe& pipe = work.pipes[k];
+            const double q = rep.hydraulic.pipeFlows[k].flowRate;
+            const std::size_t sink = static_cast<std::size_t>(
+                q >= 0.0 ? pipe.to : pipe.from);
+            const std::pair<double, double> pr = rowPair(k);
+            const double liquid = std::abs(q);
+            const double qo = liquid * (1.0 - pr.second);
+            const double qw = liquid * pr.second;
+            const double qg = qo * pr.first;
+            qoN[sink] += qo; qwN[sink] += qw; qgN[sink] += qg;
+            if (liquid > 0.0) fedN[sink] = 1;
+        }
+        // An injected stream (sources{}) enters at the node's own datum, or at the declared
+        // pair: there is no upstream that could have mixed it. It is booked as a LIQUID
+        // volume rate, because that is what the node balance is measured in: the row flow Q
+        // the same balance conserves is a stock-tank liquid rate, so the injected number
+        // joins it directly and its oil / water legs then split by the node's water cut.
+        // (This is not an assumption: on the verification case R3 - R1 - R2 =
+        // 2.999999999999310e-4 against a declared injection of 3.0e-4, i.e. the source adds
+        // to the liquid balance at full value. Reading it as an oil-only rate instead would
+        // make every junction in the case fail to close by exactly the water cut.)
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            const double q = work.nodeExternalRate[i];
+            if (!(std::abs(q) > 0.0)) continue;
+            double gor = net.blackOil.gorStd, wc = net.blackOil.waterCut;
+            double d1, d2;
+            if (nodeDatum(i, d1, d2)) { gor = d1; wc = d2; }
+            const double liquid = std::abs(q);
+            qoN[i] += liquid * (1.0 - wc);
+            qwN[i] += liquid * wc;
+            qgN[i] += liquid * (1.0 - wc) * gor;
+            fedN[i] = 1;
+        }
+
+        // 3. derive the node field from the sums, then let each row draw its upstream
+        // node's pair. A node that receives oil keeps a ratio; one that receives none has
+        // no gas-oil ratio to state, and saying so is the refusal below.
+        std::vector<double> gorN(nN, net.blackOil.gorStd), wcN(nN, net.blackOil.waterCut);
+        std::vector<char> fixedN(nN, 0);
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            double d1, d2;
+            if (nodeDatum(i, d1, d2)) { gorN[i] = d1; wcN[i] = d2; fixedN[i] = 1; continue; }
+            if (!fedN[i]) continue;   // a node nothing reaches: the declared pair stands
+            if (!(qoN[i] > 0.0))
+                cfFatal("steadyNetwork: streamTracking reaches node '"
+                        + net.nodeNames[i] + "' with no oil, so a gas-oil ratio cannot be"
+                        " formed there; give the node a gor datum or reopen an oil path");
+            gorN[i] = qgN[i] / qoN[i];
+            const double liq = qoN[i] + qwN[i];
+            wcN[i] = liq > 0.0 ? qwN[i] / liq : 0.0;
+            rep.nodeGor[i] = gorN[i];
+            rep.nodeWaterCut[i] = wcN[i];
+        }
+        for (std::size_t i = 0; i < nN; ++i)
+            if (fixedN[i]) { rep.nodeGor[i] = gorN[i]; rep.nodeWaterCut[i] = wcN[i]; }
+
+        double maxMove = 0.0;
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            const NetworkPipe& pipe = work.pipes[k];
+            const double q = rep.hydraulic.pipeFlows[k].flowRate;
+            const std::size_t up = static_cast<std::size_t>(
+                q >= 0.0 ? pipe.from : pipe.to);
+            const double targetG = gorN[up], targetW = wcN[up];
+            const std::pair<double, double> old = rowPair(k);
+            const double newG = old.first + st.underRelaxation * (targetG - old.first);
+            const double newW = old.second + st.underRelaxation * (targetW - old.second);
+            maxMove = std::max(maxMove, std::max(
+                std::abs(newG - old.first) / std::max(std::abs(old.first), 1e-300),
+                std::abs(newW - old.second) / std::max(std::abs(old.second), 1e-300)));
+            work.pipes[k].boGorOverride = newG;
+            work.pipes[k].boWaterCutOverride = newW;
+            rep.perPipeGor[k] = newG;
+            rep.perPipeWaterCut[k] = newW;
+        }
+        rep.maxMove = maxMove;
+
+        // 4. re-solve with the repriced rows. The result IS the state the report prints.
+        rep.hydraulic = solveSteadyNetwork(work, ctl);
+        rep.iterations = pass + 1;
+        for (std::size_t k = 0; k < nP; ++k)
+            rep.perPipeLiquidRate[k] = std::abs(rep.hydraulic.pipeFlows[k].flowRate);
+        if (maxMove <= st.tolerance) { rep.converged = true; break; }
+    }
+
+    // Did the transport actually reprice anything? A single-source line has nothing to
+    // mix, and reporting a moved hydraulic there would be a claim the topology denies.
+    for (std::size_t k = 0; k < nP; ++k)
+        if (std::abs(work.pipes[k].boGorOverride - net.blackOil.gorStd) > 0.0
+            || std::abs(work.pipes[k].boWaterCutOverride - net.blackOil.waterCut) > 0.0)
+            rep.repriced = true;
+    return rep;
 }
 
 } // namespace cf

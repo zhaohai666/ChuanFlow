@@ -1,0 +1,88 @@
+// 5.79 / K2 increment -- a stream's composition travels with the stream.
+//
+// A black-oil network states ONE `gor` and ONE `waterCut` for the whole case. That is the
+// statement that nothing ever mixes: two wellstreams joining at a manifold leave it with a
+// ratio nobody measured, because they never had ratios of their own. 5.424
+// (`steadyTracerTransport`) already propagates a labelled stream across a converged flow
+// field and mixes it at junctions, and its own boundary note says the missing half is
+// repricing the hydraulics from what it transports. This is that half.
+//
+// The law is about what is additive. A mixing point conserves the SURFACE VOLUME RATES of
+// the three phases, so this books (qo, qw, qg) into the node each row empties into and
+// derives
+//
+//     gor = sum(qg) / sum(qo),    waterCut = sum(qw) / (sum(qo) + sum(qw))
+//
+// from the SUMS. A flow-weighted mean of arriving ratios is a different number, and on
+// this case it is 73% off on the first junction (175.6 against 101.35 Sm3/Sm3): gas rides
+// on the OIL rate, so weighting the ratio by the liquid rate double-counts the gas of any
+// stream whose water cut differs from the average. The checker computes both readings and
+// demands the ratio-of-sums one, so the distinction is an anchor instead of an argument.
+//
+// The derived pair then reprices the row's black-oil fluid - Standing's bubble point,
+// Vazquez-Beggs Rs/Bo and the water leg of blackOilLiquid() all read it - and the row is
+// priced through the per-segment channel 5.459 opened, inside the rate solve. So the loop
+// closes in the direction the product needs: composition moves dp, dp moves the flows, the
+// flows move the composition the next junction is made of. A `sources{}` rate joins the node
+// balance as a LIQUID volume rate, which is what that balance is measured in - the checker
+// verifies it rather than trusting it, by asking whether the junction's outflow equals the
+// inflow plus the declared injection.
+//
+// The case is deliberately two junctions deep: W1 (lean, 45 / 0.06) and W2 (gassy and wet,
+// 950 / 0.62) meet at J1, an injected oil stream enters J1 as well, and J1's mixture then
+// meets a third, nearly-all-water condensate line from W3 at J2 before the line reaches E.
+// So the field is a chain of mixtures of mixtures, and the last row is priced on
+// composition that no part of the case declared.
+//
+// verified by tests/check_stream_property_tracking.py (ctest
+// verify.streamPropertyTracking): the whole fixed point is re-run in Python from the
+// reported topology, node pressures and per-row pair, and every row's gor / water cut and
+// every node's mixed pair must reproduce to the reported digits; conservation is checked as
+// an identity (outflow equals the sum of the inflows at each junction); the ratio-of-sums
+// reading is pinned against the wrong mean-of-ratios one; and with the block deleted the
+// case is bit-for-bit the old uniform-composition network.
+
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.72;
+        oilDensity     838;
+        gor            120;      // the fallback: what the case used to mean everywhere
+        waterCut       0.25;
+        temperature    371.4;
+        surfaceTension 0.025;
+    }
+}
+
+nodes
+{
+    W1 { pressure 2.40e6; gor 45;  waterCut 0.06; }
+    W2 { pressure 2.32e6; gor 950; waterCut 0.62; }
+    W3 { pressure 2.15e6; gor 12;  waterCut 0.95; }
+    J1 { }
+    J2 { }
+    E  { pressure 1.15e6; }
+}
+
+pipes
+{
+    R1 { from W1; to J1; length 1500; diameter 0.090; roughness 4.6e-5; }
+    R2 { from W2; to J1; length 1500; diameter 0.090; roughness 4.6e-5; }
+    R3 { from J1; to J2; length 1200; diameter 0.100; roughness 5.0e-5; }
+    R4 { from W3; to J2; length 1000; diameter 0.070; roughness 5.6e-5; }
+    R5 { from J2; to E;  length 2000; diameter 0.110; roughness 5.2e-5; }
+}
+
+sources
+{
+    INJ { node J1; rate 3.0e-4; }
+}
+
+streamTracking
+{
+    maxPasses 40;
+    tolerance 1e-12;
+}
+
+solve { maxIter 300; tol 1e-11; }

@@ -2766,6 +2766,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/blackOilTemperatureFeedback/case.dict)
 
+# K2 (5.460): a stream's composition travels with the stream and reprices the row it is
+# solved with. The checker re-derives the junction field from the reported per-row pair and
+# rate (sum the three phase surface rates, form the ratios), proves it is NOT the mean of
+# arriving ratios, proves each row draws the pair of the node it leaves from, checks liquid
+# conservation at the junctions and the units a sources{} rate is booked in, and shows the
+# mixed composition reaches the accounting: m/Q equals blackOilMassPerOilSm3() at the MIXED
+# pair. Geometry of the fixed point, relaxation freedom, an honestly-reported `repriced no`
+# on a mix-free topology and six refusals complete it.
+add_test(
+    NAME verify.streamPropertyTracking
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_stream_property_tracking.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/streamPropertyTracking/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

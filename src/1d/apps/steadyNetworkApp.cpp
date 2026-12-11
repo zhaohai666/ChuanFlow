@@ -1217,6 +1217,7 @@ int main(int argc, char** argv)
         // ran.
         SteadyThermalCoupledReport coupleRep;
         SteadyFlowAssuranceReport faRep;
+        SteadyStreamPropertyReport spRep; // 5.460 (K2)
         bool faOn = net.pigging.on;
         for (const NetworkPipe& p : net.pipes)
             if (p.waxDeclared || p.sandDeclared) faOn = true;
@@ -1236,6 +1237,14 @@ int main(int argc, char** argv)
                 : solveSteadyNetworkCoupledThermal(net, ctl);
             res = coupleRep.hydraulic;
         }
+        else if (net.streamTracking.on)
+        {
+            // 5.460 (K2): the stream-property fixed point. `res` is the LAST pass, so every
+            // pipe line printed below belongs to the same solve the composition was derived
+            // from - the report can never show an old flow and claim a new one moved it.
+            spRep = solveSteadyNetworkStreamProperties(net, ctl);
+            res = spRep.hydraulic;
+        }
         else
         {
             res = solveSteadyNetwork(net, ctl);
@@ -1244,6 +1253,28 @@ int main(int argc, char** argv)
         for (std::size_t i = 0; i < net.nNodes(); ++i)
         {
             log::info("node ", net.nodeNames[i], " p ", num(res.nodePressure[i]));
+        }
+        if (net.streamTracking.on)
+        {
+            // 5.460 (K2): the fixed point's own bookkeeping, then what each row was priced
+            // with and what each node left with. The row pair is the number the hydraulics
+            // actually used, so a checker can re-derive Standing / Vazquez-Beggs from it;
+            // the node pair is the mixed result, so it can also re-derive the mixing itself.
+            // All new columns are num17, and the whole block is absent unless declared.
+            log::info("streamTracking passes ", spRep.iterations, " maxMove ",
+                      num17(spRep.maxMove), " tolerance ", num17(spRep.tolerance),
+                      " converged ", spRep.converged ? "yes" : "no", " repriced ",
+                      spRep.repriced ? "yes" : "no", " rows ",
+                      static_cast<int>(spRep.perPipeGor.size()));
+            for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                log::info("streamRow ", net.pipes[k].name, " gor ",
+                          num17(spRep.perPipeGor[k]), " waterCut ",
+                          num17(spRep.perPipeWaterCut[k]), " q ",
+                          num17(spRep.perPipeLiquidRate[k]));
+            for (std::size_t i = 0; i < net.nNodes(); ++i)
+                log::info("streamNode ", net.nodeNames[i], " gor ",
+                          num17(spRep.nodeGor[i]), " waterCut ",
+                          num17(spRep.nodeWaterCut[i]));
         }
         if (net.thermalCoupling.on)
         {

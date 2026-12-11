@@ -129,6 +129,23 @@ inline BlackOilFluid blackOilAtTemperature(const BlackOilFluid& fluid,
     return out;
 }
 
+/// 5.460 (K2): the same fluid with a different STREAM. Where 5.459's helper carried the
+/// temperature a march reached, this one carries the composition the flow field delivered:
+/// Standing's bubble point, Vazquez-Beggs' Rs and Bo and the water leg of blackOilLiquid()
+/// all read gorStd / waterCut, so a row that receives a mixed stream must be priced with
+/// the mixed pair or the mixing is a report and not a model. Both fields feed
+/// blackOilMassPerOilSm3() as well, so unlike the temperature case THIS one legitimately
+/// moves the stock-tank mass accounting - a stream with more gas in it does carry more mass
+/// per barrel of oil, and pinning it would be the silent non-change this file warns about.
+inline BlackOilFluid blackOilAtComposition(const BlackOilFluid& fluid, double gorSm3Sm3,
+                                          double waterCut)
+{
+    BlackOilFluid out = fluid;
+    if (gorSm3Sm3 >= 0.0) out.gorStd = gorSm3Sm3;
+    if (waterCut >= 0.0) out.waterCut = waterCut;
+    return out;
+}
+
 /// Invariant mass carried by the stream per sm3 of stock-tank oil, computed
 /// from standard-condition densities only: stock-tank oil + produced gas +
 /// water. Phase volume changes along a pipe redistribute this mass between

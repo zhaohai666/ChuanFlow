@@ -328,6 +328,15 @@ struct NetworkPipe
     /// the switch on a row with no wall to march against is still read by nothing.
     bool pvtTemperatureFeedback = false;
 
+    // 5.460 (K2): the composition THIS row is priced with, when the stream-property
+    // fixed point has decided one. Negative means "unset": the row is priced with the
+    // network's declared pair, exactly as it has always been, and
+    // OneDNetwork::effectiveBlackOil() then returns a value-identical copy. The parser
+    // does not read these - a row's GOR and water cut are an output of where its fluid
+    // came from, which is not knowledge a case can have before the flow is solved.
+    double boGorOverride = -1.0;
+    double boWaterCutOverride = -1.0;
+
     // 5.191 (G7): a positive-displacement machine (PCP / screw pump) on this
     // pipe. Its law is the machine's own, not the centrifugal curve above:
     //   q = n V - C dp    (displacement minus slip),  n rev/s, V m3/rev,
@@ -1152,6 +1161,45 @@ struct SteadyPigging
 /// inside each sweep; the coupling is one loop around it. `underRelaxation`
 /// blends the new temperature field into the old one (1 = pure Picard) for
 /// strongly-coupled cases where the raw sweep oscillates.
+// 5.460 (K2): the stream-property fixed point. Off by default: with `on` false the
+// network never copies its fluid, so every existing number is bit for bit.
+//
+// WHAT IT MAKES MOVABLE. A black-oil network carries ONE declared `gor` and ONE
+// declared `waterCut` for every stream in the case, which is the statement that no
+// mixing ever happens anywhere: two wellstreams joining at a manifold leave it with
+// the average of nothing, because they never had anything of their own. 5.424
+// (`steadyTracerTransport`) already propagates a labelled stream through a converged
+// flow field and mixes it at junctions, but it deliberately propagates a CONSERVED
+// INERT LABEL and writes no equation -- by its own boundary note, repricing the
+// hydraulics from the transported quantity was left out of that package. This is that
+// package.
+//
+// THE LAW. What is additive in a junction is not a ratio: a mixing point conserves the
+// SURFACE VOLUME RATES of the three phases, so the transport carries (qo, qw, qg) and
+// the ratios are DERIVED from the sums --
+//
+//     gor_node = qg / qo,    waterCut_node = qw / (qw + qo)
+//
+// not a flow-weighted mean of the arriving ratios. The difference is not cosmetic: a
+// water-cut average of two equal-rate streams at 0.1 and 0.9 happens to be right for a
+// volume fraction, while a GOR average of two equal-OIL-rate streams at 100 and 1000
+// Sm3/Sm3 is wrong whenever the water cuts differ, because the gas rides on the OIL
+// rate. The checker pins both readings on an asymmetric junction, so the distinction is
+// an anchored fact rather than a comment.
+//
+// The derived pair reprices the row's fluid (Standing / Vazquez-Beggs / Beggs-Robinson
+// all read gorStd and waterCut), and the row is priced the way 5.459 made priceable: per
+// segment, inside the rate solve. So this closes the loop the other way round as well -
+// composition moves dp, dp moves the flows, the flows move the composition at the next
+// junction.
+struct SteadyStreamTracking
+{
+    bool on = false;
+    int maxPasses = 40;           // network solves; 1 = nothing fed back
+    double tolerance = 1e-10;     // worst relative move of a repriced row
+    double underRelaxation = 1.0;
+};
+
 struct SteadyThermalCoupling
 {
     bool on = false;
@@ -1201,8 +1249,25 @@ public:
     // Empty or all-NaN is the uncoupled case: nothing here is read unless
     // `thermalCoupling.on`, so every existing number is bit for bit.
     std::vector<double> nodeTemperatureFixed;
+    // 5.460 (K2): the stream-composition side of the same family. NaN = the node's
+    // gor / water cut are UNKNOWNs the arrival book solves by summing the phase surface
+    // rates of every stream that reaches it; a value = a DIRICHLET datum (a wellstream
+    // test, a separator outlet, the feed). Both are read ONLY under `streamTracking{}`,
+    // and a node that declares neither falls back to the fluid's declared pair, which is
+    // exactly what the case means today: one stream, one composition.
+    std::vector<double> nodeGorFixed;
+    std::vector<double> nodeWaterCutFixed;
     // 5.400 (G6f): the pressure-temperature coupling control. Off by default.
     SteadyThermalCoupling thermalCoupling;
+    // 5.460 (K2): off by default; see SteadyStreamTracking.
+    SteadyStreamTracking streamTracking;
+    /// 5.460 (K2): the black-oil fluid THIS row is priced with. Identical to
+    /// `blackOil` on every case that has ever run (both overrides negative = unset), so
+    /// the four `solvePipeFlowTwoPhase(pipe, net.blackOil, ...)` call sites become a
+    /// value-identical copy rather than a new code path. Only
+    /// `solveSteadyNetworkStreamProperties` writes the overrides; the parser never does,
+    /// because the pair is an output of the flow field, not an input to the case.
+    pvt::BlackOilFluid effectiveBlackOil(const NetworkPipe& pipe) const;
     SteadyPigging pigging; // steady flow assurance: one pig, one pipe; off by
                            // default
     NodeAnalyses analyses; // 5.284-5.289 opt-in; all off by default
@@ -1706,6 +1771,28 @@ struct SteadyFlowAssuranceReport
     bool converged = false;
 };
 
+/// 5.460 (K2): the stream-property fixed point. `iterations` counts the NETWORK solves
+/// (1 = the plain solve, nothing fed back), `maxMove` is the worst relative change of a
+/// row's repriced gor / water cut in the last pass, `repriced` says whether any row ended
+/// up priced at something other than the case's declared pair (it is a fact about the
+/// topology: a single-source line has nothing to mix, and claiming it moved would be a
+/// lie), and `perPipe*` are the values each row was actually solved with -- the numbers a
+/// checker needs in order to re-derive the whole transport from the reported flows alone.
+struct SteadyStreamPropertyReport
+{
+    SteadyNetworkResult hydraulic;
+    int iterations = 0;
+    double maxMove = 0;
+    double tolerance = 0;
+    bool converged = false;
+    bool repriced = false;
+    std::vector<double> perPipeGor;      // [pipe], Sm3/Sm3
+    std::vector<double> perPipeWaterCut; // [pipe], fraction
+    std::vector<double> perPipeLiquidRate;
+    std::vector<double> nodeGor;         // [node], NaN where nothing arrives
+    std::vector<double> nodeWaterCut;    // [node], NaN where nothing arrives
+};
+
 /// Churchill (1977) explicit all-regime friction factor. Re must be > 0;
 /// returns the laminar limit 64/Re for Re -> 0.
 double churchillFriction(double reynolds, double relativeRoughness);
@@ -1825,6 +1912,24 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
 SteadyFlowAssuranceReport
 solveSteadyNetworkFlowAssurance(const OneDNetwork& net,
                                 const SteadyControls& ctl);
+
+/// 5.460 (K2): the stream-property fixed point over a black-oil network. Pass 1 IS
+/// `solveSteadyNetwork(net, ctl)`, so a case that declares nothing runs the identical
+/// Newton; on every later pass the phase surface rates each row carries are booked into
+/// the node it flows to, the ratios are derived from the SUMS, and every row is re-priced
+/// with the pair its own upstream node leaves with. As with the assurance loop above, the
+/// returned hydraulic result is the state of the LAST pass, so the printed pipe lines, the
+/// per-row composition and the node field all belong to one and the same solve - the
+/// report never prints one state and claims another moved it.
+///
+/// Refused, loudly: `streamTracking{}` on a network that is not black oil (a single-phase
+/// or tabulated row has no gas-oil ratio to carry, so the block would be read by nothing);
+/// a pass budget below 1; a non-positive or above-1 tolerance-to-relaxation pair; and a
+/// junction that conserves nothing because a row arriving with oil rate zero is asked to
+/// contribute a ratio.
+SteadyStreamPropertyReport
+solveSteadyNetworkStreamProperties(const OneDNetwork& net,
+                                   const SteadyControls& ctl);
 
 /// The steady flow-assurance WAX profile of one pipe. Reads the pipe's
 /// declared wax{} block and the solved march's temperature profile from

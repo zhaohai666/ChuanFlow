@@ -1,0 +1,58 @@
+# 5.458 (C1): the three-phase (vapour - hydrocarbon liquid - aqueous liquid) TP
+# flash, assembled from the two published primitives the library already had:
+# the PR vapour-liquid flash (batch 2) and the NRTL isoactivity liquid split
+# (5.316 / batch 9). Neither alone answers "oil + water + gas at this (T, p) with
+# a full component set", which is what a compositional flow model needs.
+#
+# The assembly is the textbook SEQUENTIAL decomposition: flash the feed, split the
+# resulting liquid by isoactivity, and compose the three phase amounts from the two
+# balances. The component balance
+#     z_i == betaV*y_i + betaO*xO_i + betaW*xW_i
+# is then exact to rounding because each leg's own balance is exact, and the
+# approximation the scheme makes (the vapour was priced against the water-bearing
+# average liquid, not against the hydrocarbon liquid alone) is REPORTED as the two
+# ln fugacity gaps rather than hidden.
+#
+# Component constants are the real ones for methane / propane / n-hexane / water;
+# the NRTL tau pair (4.0, 4.0) with alpha 0.2 is the classic strongly-immiscible
+# declaration the 5.316 LLE case uses, applied to water against each hydrocarbon.
+# Three pressures are swept on purpose:
+#   0.2 MPa  - light ends above their bubble point: vapour + oil + aqueous
+#   2.0 MPa  - propane pushed into the liquid, methane still carries the vapour
+#   20.0 MPa - compressed hard enough that the vapour leg collapses and the
+#              answer degrades to TWO LIQUIDS (betaV == 0), which is the branch
+#              a two-phase model cannot even represent
+composition {
+    water   { fraction 0.12; Tc 647.1;   Pc 22.06e6; omega 0.344; molarMass 0.018015; }
+    methane { fraction 0.40; Tc 190.56;  Pc 4.599e6; omega 0.011; molarMass 0.016043; }
+    propane { fraction 0.28; Tc 369.89;  Pc 4.2512e6; omega 0.152; molarMass 0.044097; }
+    nHexane { fraction 0.20; Tc 507.6;   Pc 3.025e6; omega 0.301; molarMass 0.086175; }
+}
+temperature 300.0;
+pressures ( 0.2e6 2.0e6 20.0e6 );
+
+activityModels {
+    temperature 300.0;
+    points { p (0.12 0.4 0.28 0.2); }
+    nrtl {
+        tau {
+            water { methane (4.0 0.0); propane (4.0 0.0); nHexane (4.0 0.0); }
+            methane { water (4.0 0.0); }
+            propane   { water (4.0 0.0); }
+            nHexane   { water (4.0 0.0); }
+        }
+        alpha {
+            water { methane 0.2; propane 0.2; nHexane 0.2; }
+        }
+    }
+}
+
+threePhase {
+    temperature 300.0;
+    water water;
+    feed ( 0.12 0.40 0.28 0.20 );
+    pressures ( 0.2e6 2.0e6 20.0e6 );
+    tol 1.0e-10;
+    guessTrials 3;
+    aqueousPurity 1.0;
+}

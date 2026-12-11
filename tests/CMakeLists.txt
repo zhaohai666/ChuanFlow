@@ -2723,6 +2723,32 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/multiphasePumpTransient/case.dict)
 
+# C1 (5.458): the pvt-layer sequential VLE-then-LLE primitive. The checker recomputes
+# the NRTL gammas in Python, re-derives the compound phase amounts from the two legs'
+# own balances, and pins five degenerate twins - among them that an undeclared
+# activityModels block returns the two-phase answer bit for bit, cross-checked against
+# the app's own two-phase report, and that 20 MPa really does collapse to two liquids.
+add_test(
+    NAME verify.pvtThreePhase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_three_phase.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtThreePhase/case.dict)
+
+# C1 (5.458): the same decomposition inside the transient compositional solver. Three
+# runs of one line (no keys / keys without an activity model / full deck) prove the
+# opt-in is byte-neutral when off and exact when it degenerates, then the water row is
+# closed independently here from the reported phase amounts and compositions alone. The
+# along-line aqueous spread is pinned rising with the pressure wave and collapsing to
+# reporting precision as the line relaxes, and the last pair of judgments shows the
+# resolved water actually reaches the momentum equations.
+add_test(
+    NAME verify.threePhaseComposition
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_three_phase_composition.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/threePhaseComposition/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

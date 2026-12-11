@@ -1,0 +1,101 @@
+// 5.458 (C1): a resolved FREE AQUEOUS PHASE inside the transient composition
+// flash. Same pressure-driven line as 5.431 (fixedPressure 5 MPa in, 2 MPa out,
+// wallis slip 0, uniform stationary holdup, ten cells, every cell flashing its own
+// (T, p_i, z_i) every step) with water added to the feed and
+// composition{ threePhase true; waterComponent water; }. The aqueous leg is priced
+// by the case's top-level activityModels{} block through the sequential
+// VLE-then-LLE decomposition of cf/pvt/ThreePhase.h.
+//
+// What this case is meant to show, and what the checker pins:
+//   * threePhase declared WITHOUT an activityModels block returns the two-phase
+//     answer EXACTLY (that is the primitive's documented degenerate route), so
+//     declaring the switch alone cannot move a cell - betaW is identically zero and
+//     every historic column is byte-identical to the same deck without the keys;
+//   * with the model, an aqueous phase appears wherever the cell is hot enough on
+//     the water side, betaV + betaO + betaW closes to one, and the per-cell
+//     component-balance residual (the bcl column) is machine-zero;
+//   * the vapour and hydrocarbon-liquid columns keep their 5.431 meaning: the free
+//     water is a reported partition, NOT a third velocity - the two-equation model
+//     still carries one liquid momentum balance (5.402's waterPhase{} is what gives
+//     water its own motion), and 5.431's no-slip mixture density is still priced
+//     over vapour plus hydrocarbon liquid only.
+fluid
+{
+    rhoL 800;
+    rhoG 13.333333333333334; // = p_out / (gasR * T): initial p = p_out
+    muL  0.005;
+    muG  1e-5;
+    gasR 500;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+}
+
+composition
+{
+    water    0.12;
+    methane  0.40;
+    propane  0.28;
+    nHexane  0.20;
+    flashFeedback true;
+    threePhase true;
+    waterComponent water;
+}
+
+// the liquid-liquid leg: one NRTL pair per (water, hydrocarbon) contact, in the
+// nested `tau { row { col (a b); } }` form loadActivityModels() reads. Water is the
+// aqueous component, so every declared pair names it on one side; a hydrocarbon -
+// hydrocarbon contact is simply absent, which the loader reads as tau = 0 there.
+// tau > 0 is repulsion, so this is a partially-miscible aqueous/oil pair, not a
+// fully-miscible one (which is what a `threePhase` arm has to be able to say).
+activityModels
+{
+    nrtl
+    {
+        tau
+        {
+            water   { methane (3.5 0.0); propane (4.0 0.0); nHexane (5.0 0.0); }
+            methane { water   (3.5 0.0); }
+            propane { water   (4.0 0.0); }
+            nHexane { water   (5.0 0.0); }
+        }
+        alpha
+        {
+            water { methane 0.3; propane 0.2; nHexane 0.2; }
+        }
+    }
+}
+
+pipe
+{
+    length 100;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5e6; alpha 0.5;
+             zInlet (0.12 0.40 0.28 0.20); }
+    outlet { type fixedPressure; p 2e6;  alpha 0.5; }
+}
+
+time
+{
+    dt 0.1;
+    endTime 20;
+    reportEvery 1;
+}

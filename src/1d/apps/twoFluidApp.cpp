@@ -37,6 +37,19 @@ std::string compositionReport(const TwoFluidPipe& s, int i)
 {
     if (!s.compositionOn()) return std::string();
     std::string out = " comp " + num(s.cellVaporFraction()[i]);
+    // 5.458 (C1): the three-phase partition of this cell, appended ONLY when
+    // composition{ threePhase true; } was declared - an undeclared case keeps the
+    // exact historic column list. bO/bW are the hydrocarbon and aqueous liquid mole
+    // fractions (comp = the vapour one), wV/wO/wA the water component's mole
+    // fraction in each of the three phases, bcl the cell's own component-balance
+    // residual, so the closure is checkable from the report alone.
+    if (s.compositionThreePhase())
+    {
+        const TwoFluidPipe::CellPhaseWater pw = s.cellPhaseWater(i);
+        out += " bO " + num17(pw.betaO) + " bW " + num17(pw.betaW)
+             + " wV " + num17(pw.wV) + " wO " + num17(pw.wO)
+             + " wA " + num17(pw.wW) + " bcl " + num17(pw.balance);
+    }
     const int nc = s.compositionCount();
     for (int k = 0; k < nc; ++k)
         out += " z" + std::to_string(k) + " " + num(s.cellComposition(k)[i]);
@@ -292,6 +305,25 @@ int main(int argc, char** argv)
                           num(s.plugMaxShear()), " budget ",
                           num(s.plugBudget()), " failing ",
                           s.plugFailingCount());
+            // 5.458 (C1): the resolved free-water ledger for this frame - how much
+            // aqueous phase the line carries, the wettest cell, the most concentrated
+            // aqueous phase, and the worst component-balance residual. Printed rather
+            // than asserted so the closure is audited from the report itself. Emitted
+            // only when composition{ threePhase true; } is declared.
+            if (s.compositionThreePhase())
+            {
+                double bw = 0.0, bmax = 0.0, cl = 0.0, wa = 0.0;
+                for (int i = 0; i < s.sections(); ++i)
+                {
+                    const TwoFluidPipe::CellPhaseWater pw = s.cellPhaseWater(i);
+                    bw += pw.betaW;
+                    bmax = std::max(bmax, pw.betaW);
+                    cl = std::max(cl, pw.balance);
+                    wa = std::max(wa, pw.wW);
+                }
+                log::info("threePhase aqueous ", num17(bw), " max ", num17(bmax),
+                          " waterMax ", num17(wa), " balance ", num17(cl));
+            }
             // 5.456 (J8): the travelling plugs - one line per lump in flight,
             // carrying the piston balance it was judged on so the checker
             // re-derives stall-vs-extrude from the reported pressures itself

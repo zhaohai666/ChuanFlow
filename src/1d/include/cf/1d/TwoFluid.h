@@ -8,6 +8,7 @@
 
 #include "cf/common/BlockTridiagonal.h"
 #include "cf/common/Dictionary.h"
+#include "cf/pvt/ThreePhase.h"
 
 namespace cf
 {
@@ -1795,6 +1796,21 @@ struct TwoFluidCase
     // conserved phase inventories; it never touches gasMass_ (so it cannot
     // drive the gas-mass guard) and is mass-conserving in the liveFlash sense.
     bool compositionFlashFeedback = false;
+    // 5.458 (C1): resolve a FREE AQUEOUS PHASE inside the per-cell composition
+    // flash. `threePhase true` makes compositionStep price the cell with the
+    // sequential VLE-then-LLE decomposition (cf/pvt/ThreePhase.h): the PR vapour,
+    // the hydrocarbon liquid and an aqueous liquid split by isoactivity on the
+    // case's `activityModels{}` block. Without that block the decomposition returns
+    // the two-phase answer EXACTLY (its documented degenerate route), so declaring
+    // threePhase on its own cannot move a cell - which is what a checker pins.
+    // The flow model still carries ONE liquid momentum balance: the aqueous amount
+    // is a resolved, reported thermodynamic partition, not a third velocity (the
+    // waterPhase{} arm of 5.402 is what gives water its own motion).
+    bool compositionThreePhase = false;
+    std::string compositionWater;          // the declared aqueous component name
+    int compositionWaterIndex = -1;        // its position in compositionNames
+    pvt::ActivityModels compositionActivity;
+    bool compositionActivityOn = false;
     // J3 (5.451): massTransfer{ relaxation tau; } - the flash -> holdup
     // closure. Each cell's gas inventory relaxes toward the PR flash's
     // equilibrium vapour MASS fraction of its own (T, p, z) state; the
@@ -2239,6 +2255,36 @@ public:
     std::vector<double> cellFlashMixtureDensity() const
     {
         return cfg_.compositionOn ? compRhoMix_ : std::vector<double>();
+    }
+    /// 5.458 (C1): true when composition{ threePhase true; } was declared.
+    bool compositionThreePhase() const { return cfg_.compositionThreePhase; }
+    /// The aqueous component's index in the declared composition order, else -1.
+    int compositionWaterIndex() const
+    {
+        return cfg_.compositionThreePhase ? cfg_.compositionWaterIndex : -1;
+    }
+    /// 5.458 (C1): one cell's resolved three-phase state from the last flash;
+    /// all-zero when threePhase is off (the arrays are never even sized).
+    struct CellPhaseWater
+    {
+        double betaV = 0.0, betaO = 0.0, betaW = 0.0; // phase mole fractions
+        double wV = 0.0, wO = 0.0, wW = 0.0;           // water mole fraction per phase
+        double balance = 0.0;                          // component-balance residual
+    };
+    CellPhaseWater cellPhaseWater(int i) const
+    {
+        CellPhaseWater r;
+        if (!cfg_.compositionThreePhase || i < 0
+            || i >= static_cast<int>(compBetaW_.size()))
+            return r;
+        r.betaV = compBeta_[i];
+        r.betaO = compBetaO_[i];
+        r.betaW = compBetaW_[i];
+        r.wV = compWvap_[i];
+        r.wO = compWoil_[i];
+        r.wW = compWaqua_[i];
+        r.balance = compBalance_[i];
+        return r;
     }
     /// Component k of the state at an end (junction mixing); k = N - 1 is
     /// the closed fraction.
@@ -2998,6 +3044,15 @@ private:
     // flash (liveFlash recipe); 0 when feedback is off. mixtureRhoCell()
     // returns this when compositionFlashFeedback is on.
     std::vector<double> compRhoMix_;
+    // 5.458 (C1): the three-phase partition of the last compositionStep. Sized and
+    // filled only when composition{ threePhase true; } is declared, so an
+    // undeclared case never allocates them and every existing column is unchanged.
+    std::vector<double> compBetaO_;    // hydrocarbon liquid mole fraction
+    std::vector<double> compBetaW_;    // aqueous liquid mole fraction
+    std::vector<double> compWvap_;     // water mole fraction in the vapour
+    std::vector<double> compWoil_;     // water mole fraction in the oil
+    std::vector<double> compWaqua_;    // water mole fraction in the aqueous phase
+    std::vector<double> compBalance_;  // per-cell component-balance residual
     // J3 (5.451): the flash's equilibrium vapour MASS fraction per cell
     // (0 when massTransfer is not declared - the array stays empty).
     std::vector<double> compWV_;

@@ -17,6 +17,7 @@ add_library(cf_pvt STATIC
     src/blackOilGen3.cpp
     src/activityModels.cpp
     src/lle.cpp
+    src/threePhase.cpp
     src/whitsonC7plus.cpp
     src/brine.cpp
     src/waxSolubility.cpp

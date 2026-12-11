@@ -34,6 +34,7 @@
 #include "cf/pvt/blackOilGen3.h"
 #include "cf/pvt/activityModels.h"
 #include "cf/pvt/Lle.h"
+#include "cf/pvt/ThreePhase.h"
 #include "cf/pvt/CorrosionDeWaard.h"
 #include "cf/pvt/brine.h"
 #include "cf/pvt/lbcViscosity.h"
@@ -1087,6 +1088,96 @@ int main(int argc, char** argv)
                           " xI ", num17(r.xI[i]), " xII ", num17(r.xII[i]),
                           " gI ", num17(r.gammaI[i]), " gII ", num17(r.gammaII[i]),
                           " lnK ", num17(r.lnK[i]));
+        }
+
+        // 5.458 (C1): the three-phase (vapour - hydrocarbon liquid - aqueous liquid)
+        // TP flash, assembled from the two published primitives above: the PR VLE leg
+        // of batch 2 and the isoactivity liquid split of batch 9. Gated on
+        // `threePhase{}`. The case's `activityModels{}` block is used when present;
+        // when absent the result is the two-phase flash EXACTLY (and says so), which
+        // is what lets this arm stay switched on.
+        if (caseDict.has("threePhase"))
+        {
+            const Dictionary& td = caseDict.getDict("threePhase");
+            const scalar Tt = td.getScalar("temperature");
+            if (!(Tt > 0.0)) cfFatal("pvt: threePhase temperature must be positive");
+            const std::vector<double> zf = td.getScalarList("feed");
+            const std::vector<double> pgrid = td.getScalarList("pressures");
+            if (zf.size() != c.feed.size())
+                cfFatal("pvt: threePhase feed must give one value per component");
+            if (pgrid.empty())
+                cfFatal("pvt: threePhase needs a pressures ( ) list");
+            const std::string waterName = td.getWord("water");
+            std::size_t wi = c.feed.size();
+            for (std::size_t i = 0; i < c.feed.size(); ++i)
+                if (c.feed.components()[i].name == waterName) wi = i;
+            if (wi == c.feed.size())
+                cfFatal("pvt: threePhase water component '" + waterName
+                        + "' is not in the declared composition");
+            ActivityModels am;
+            const ActivityModels* amp = nullptr;
+            if (caseDict.has("activityModels"))
+            {
+                am = loadActivityModels(caseDict.getDict("activityModels"), c.feed);
+                amp = &am;
+            }
+            ThreePhaseControls tc;
+            tc.tol = td.getScalarOr("tol", 1.0e-10);
+            tc.aqueousPurity = td.getScalarOr("aqueousPurity", 1.0 - 1.0e-12);
+            tc.maxOuter = td.getInt("guessTrials");
+            if (tc.maxOuter < 1)
+                cfFatal("pvt: threePhase guessTrials must be at least one");
+            if (!(tc.tol > 0.0)) cfFatal("pvt: threePhase tol must be positive");
+            if (!(tc.aqueousPurity > 0.0 && tc.aqueousPurity <= 1.0))
+                cfFatal("pvt: threePhase aqueousPurity must be in (0,1]");
+            Mixture f = c.feed;
+            f.setFractions(zf);
+            for (std::size_t i = 0; i < c.feed.size(); ++i)
+                for (std::size_t j = 0; j < c.feed.size(); ++j)
+                {
+                    const scalar k = c.feed.binaryInteraction(i, j);
+                    if (k != 0.0) f.setBinaryInteraction(i, j, k);
+                }
+            for (const scalar pp : pgrid)
+            {
+                if (!(pp > 0.0)) cfFatal("pvt: threePhase pressures must be positive");
+                const ThreePhaseResult r = threePhaseFlash(f, wi, Tt, pp, amp, tc);
+                const ThreePhaseConsistency cs = threePhaseConsistency(f, Tt, pp, r);
+                log::info("pvt threePhase T ", num17(Tt), " p ", num17(pp), " route ",
+                          r.aqueousRoute, " conv ", r.converged ? 1 : 0, " trials ",
+                          r.outerIterations, " betaV ", num17(r.betaV), " betaO ",
+                          num17(r.betaO), " betaW ", num17(r.betaW), " bL ",
+                          num17(r.aqueousFractionOfLiquid), " bal ",
+                          num17(r.balanceResidual), " iso ",
+                          num17(r.isoactivityResidual), " vle ", num17(r.vleResidual),
+                          " gapVO ", num17(cs.vapourOil), " gapVW ",
+                          num17(cs.vapourAqueous), " nVO ", cs.vapourOilCount, " nVW ",
+                          cs.vapourAqueousCount, " wV ", num17(r.massFractionVapour),
+                          " wO ", num17(r.massFractionOil), " wW ",
+                          num17(r.massFractionWater), " MW ",
+                          num17(r.aqueousMolarMass), " MO ", num17(r.liquidMolarMass),
+                          " MV ", num17(r.vapourMolarMass),
+                          // 5.458 (C1): the three PR liquid/vapour-root mass densities,
+                          // reported because a flow model prices volume, not moles: the
+                          // aqueous leg's density in particular is NOT an output of the
+                          // activity-model LLE solve (which is composition-only) but a
+                          // fresh PR evaluation on xW, and with no volume translation it
+                          // is the least accurate number on this line. Reporting it is
+                          // what lets a checker keep it visible instead of inherited.
+                          " rhoO ", num17(r.liquidMassDensity), " rhoV ",
+                          num17(r.vapourMassDensity), " rhoW ",
+                          num17(r.aqueousMassDensity), " water ", waterName);
+                for (std::size_t i = 0; i < c.feed.size(); ++i)
+                    log::info("pvt threePhase comp ", c.feed.components()[i].name,
+                              " z ", num17(i < zf.size() ? zf[i] : 0.0), " y ",
+                              num17(i < r.y.size() ? r.y[i] : 0.0), " xO ",
+                              num17(i < r.xO.size() ? r.xO[i] : 0.0), " xW ",
+                              num17(i < r.xW.size() ? r.xW[i] : 0.0), " gO ",
+                              num17(i < r.gammaO.size() ? r.gammaO[i] : 1.0), " gW ",
+                              num17(i < r.gammaW.size() ? r.gammaW[i] : 1.0), " lnK ",
+                              num17(i < r.lnKll.size() ? r.lnKll[i] : 0.0));
+                log::info("pvt threePhase message ", r.message);
+            }
         }
 
         // 5.260 (D7): Whitson C7+ gamma-distribution characterisation, gated

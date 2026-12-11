@@ -561,6 +561,17 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         // J3 (5.451): the equilibrium vapour mass fraction rides every flash
         // the mass-transfer closure consumes
         if (cfg_.massTransferOn) compWV_.assign(n_, 0.0);
+        // 5.458 (C1): the three-phase partition, sized only when declared so an
+        // undeclared case never pays for it and no existing column changes.
+        if (cfg_.compositionThreePhase)
+        {
+            compBetaO_.assign(n_, 0.0);
+            compBetaW_.assign(n_, 0.0);
+            compWvap_.assign(n_, 0.0);
+            compWoil_.assign(n_, 0.0);
+            compWaqua_.assign(n_, 0.0);
+            compBalance_.assign(n_, 0.0);
+        }
         compositionStep(0.0); // the t=0 frame already reports the flash
     }
 
@@ -3416,6 +3427,82 @@ void TwoFluidPipe::compositionStep(double)
         pvt::Mixture feed;
         for (int k = 0; k < nc; ++k)
             feed.add(pvt::requireComponent(cfg_.compositionNames[k]), z[k]);
+        // 5.458 (C1): the three-phase route. Everything this branch writes is a
+        // NEW array except compBeta_/compRhoL_/compRhoG_, which keep their meaning
+        // (vapour mole fraction, PR liquid and vapour mass densities - now of the
+        // HYDROCARBON liquid). No water partition is invented: without an
+        // activityModels{} block the primitive's documented degenerate route returns
+        // the two-phase answer exactly, so betaW is identically zero there.
+        if (cfg_.compositionThreePhase)
+        {
+            const pvt::ThreePhaseControls tpc; // library defaults, no case keys
+            const pvt::ThreePhaseResult tr = pvt::threePhaseFlash(
+                feed, static_cast<std::size_t>(cfg_.compositionWaterIndex),
+                sectionTemperature(i), pi,
+                cfg_.compositionActivityOn ? &cfg_.compositionActivity : nullptr, tpc);
+            const std::size_t wi = static_cast<std::size_t>(cfg_.compositionWaterIndex);
+            if (std::fabs(tr.betaV + tr.betaO + tr.betaW - 1.0) > 1.0e-9)
+                cfFatal("twoFluid: composition threePhase: phase amounts do not"
+                        " close in cell " + std::to_string(i));
+            if (!(tr.liquidMassDensity > 0.0) || !(tr.vapourMassDensity > 0.0))
+                cfFatal("twoFluid: composition threePhase: non-positive phase"
+                        " density in cell " + std::to_string(i));
+            compBeta_[i] = tr.betaV;
+            compBetaO_[i] = tr.betaO;
+            compBetaW_[i] = tr.betaW;
+            compWvap_[i]  = tr.y.size()  == static_cast<std::size_t>(nc) ? tr.y[wi] : 0.0;
+            compWoil_[i]  = tr.xO.size() == static_cast<std::size_t>(nc) ? tr.xO[wi] : 0.0;
+            compWaqua_[i] = tr.xW.size() == static_cast<std::size_t>(nc) ? tr.xW[wi] : 0.0;
+            compBalance_[i] = tr.balanceResidual;
+            compRhoL_[i] = tr.liquidMassDensity;
+            compRhoG_[i] = tr.vapourMassDensity;
+            if (cfg_.massTransferOn)
+            {
+                // the vapour MASS fraction of the whole three-phase inventory: the
+                // aqueous liquid counts in the denominator now, which is the point
+                // of resolving it at all
+                const double mTot = tr.betaV * tr.vapourMolarMass
+                                  + tr.betaO * tr.liquidMolarMass
+                                  + tr.betaW * tr.aqueousMolarMass;
+                if (!(mTot > 0.0))
+                    cfFatal("twoFluid: composition threePhase: zero phase mass in"
+                            " cell " + std::to_string(i));
+                compWV_[i] = tr.betaV * tr.vapourMolarMass / mTot;
+            }
+            if (cfg_.compositionFlashFeedback)
+            {
+                // 5.431's no-slip mixture density, now priced over ALL the phases the
+                // cell resolved: the free aqueous liquid carries real volume, so
+                // ignoring it would make a resolved water partition invisible to the
+                // gravity and inertia terms and the whole arm decorative. The term is
+                // added only when the cell actually resolved an aqueous phase, so the
+                // degenerate (no activity model) route reproduces 5.431 bit for bit.
+                const double beta = tr.betaV;
+                const double wWater = tr.betaW;
+                const double mOil = (1.0 - beta - wWater);
+                const double mL = mOil * tr.liquidMolarMass;
+                const double mV = beta * tr.vapourMolarMass;
+                const double mtot = mL + mV;
+                if (!(mtot > 0.0))
+                    cfFatal("twoFluid: composition threePhase feedback: zero phase"
+                            " mass in cell " + std::to_string(i));
+                double specVol = mL / mtot / tr.liquidMassDensity
+                               + mV / mtot / tr.vapourMassDensity;
+                if (wWater > 0.0)
+                {
+                    if (!(tr.aqueousMassDensity > 0.0))
+                        cfFatal("twoFluid: composition threePhase: an aqueous phase"
+                                " was resolved in cell " + std::to_string(i)
+                                + " without a positive mass density");
+                    const double mW = tr.betaW * tr.aqueousMolarMass;
+                    specVol = (mL / tr.liquidMassDensity + mV / tr.vapourMassDensity
+                               + mW / tr.aqueousMassDensity)
+                            / (mtot + mW);
+                }
+                compRhoMix_[i] = specVol > 0.0 ? 1.0 / specVol : 0.0;
+            }
+            continue;
+        }
         const pvt::FlashResult fr
             = pvt::tpFlash(feed, sectionTemperature(i), pi);
         // the steady liveFlash precedent (5.121) prices the returned
@@ -6569,10 +6656,28 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             else if (w == "false" || w == "off" || w == "no") c.compositionFlashFeedback = false;
             else cfFatal("twoFluid: composition flashFeedback wants true or false, got '" + w + "'");
         }
+        // 5.458 (C1): the three-phase switches are options, not components. The
+        // aqueous component is named by `waterComponent`, deliberately NOT `water`:
+        // a feed is allowed to declare a component called water, and a key that
+        // meant both would make `composition { water 0.1; }` unreadable.
+        if (cd.has("threePhase"))
+        {
+            const Dictionary::Node& tp = cd.find("threePhase");
+            if (tp.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: composition threePhase wants true or false");
+            const std::string w = tp.word;
+            if (w == "true" || w == "on" || w == "yes") c.compositionThreePhase = true;
+            else if (w == "false" || w == "off" || w == "no") c.compositionThreePhase = false;
+            else cfFatal("twoFluid: composition threePhase wants true or false, got '" + w + "'");
+        }
+        if (cd.has("waterComponent"))
+            c.compositionWater = cd.getWord("waterComponent");
         double sum = 0;
         for (const std::string& key : cd.keys())
         {
-            if (key == "flashFeedback") continue; // an option, not a component
+            // options, not components (5.431 / 5.458)
+            if (key == "flashFeedback" || key == "threePhase"
+                || key == "waterComponent") continue;
             const Dictionary::Node& node = cd.find(key);
             if (node.kind != Dictionary::Kind::scalar)
                 cfFatal("twoFluid: composition entry '" + key + "' must be"
@@ -6593,6 +6698,36 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             cfFatal("twoFluid: composition mole fractions must sum to 1"
                     " within 1e-8");
         for (double& z : c.compositionZ0) z /= sum;
+
+        // 5.458 (C1): resolve the aqueous component and, when the case carries one,
+        // load the activity model the liquid-liquid leg needs. An absent
+        // activityModels{} is NOT an error: the decomposition's documented
+        // degenerate route returns the two-phase answer exactly, which is what
+        // makes `threePhase true` alone a provable no-op.
+        if (c.compositionThreePhase)
+        {
+            if (c.compositionWater.empty())
+                cfFatal("twoFluid: composition threePhase needs waterComponent <name>");
+            for (std::size_t k = 0; k < c.compositionNames.size(); ++k)
+                if (c.compositionNames[k] == c.compositionWater)
+                    c.compositionWaterIndex = static_cast<int>(k);
+            if (c.compositionWaterIndex < 0)
+                cfFatal("twoFluid: composition waterComponent '" + c.compositionWater
+                        + "' is not one of the declared components");
+            if (caseDict.has("activityModels"))
+            {
+                pvt::Mixture mix;
+                for (std::size_t k = 0; k < c.compositionNames.size(); ++k)
+                    mix.add(pvt::requireComponent(c.compositionNames[k]),
+                            c.compositionZ0[k]);
+                c.compositionActivity
+                    = pvt::loadActivityModels(caseDict.getDict("activityModels"), mix);
+                c.compositionActivityOn = true;
+            }
+        }
+        else if (!c.compositionWater.empty())
+            cfFatal("twoFluid: composition waterComponent is only read with"
+                    " threePhase true");
     }
 
     // J3 (5.451): the flash -> holdup closure. Every key read loudly; it

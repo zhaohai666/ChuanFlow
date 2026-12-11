@@ -553,6 +553,9 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         compRhoL_.assign(n_, 0.0);
         compRhoG_.assign(n_, 0.0);
         compRhoMix_.assign(n_, 0.0); // 5.431: 0 until a feedback flash sets it
+        // J3 (5.451): the equilibrium vapour mass fraction rides every flash
+        // the mass-transfer closure consumes
+        if (cfg_.massTransferOn) compWV_.assign(n_, 0.0);
         compositionStep(0.0); // the t=0 frame already reports the flash
     }
 
@@ -3419,6 +3422,18 @@ void TwoFluidPipe::compositionStep(double)
         compBeta_[i] = fr.vaporFraction;
         compRhoL_[i] = fr.liquidMassDensity;
         compRhoG_[i] = fr.vapourMassDensity;
+        // J3 (5.451): the same mole->mass reweighting the 5.431 feedback
+        // uses, kept for the mass-transfer closure to consume
+        if (cfg_.massTransferOn)
+        {
+            const double beta = fr.vaporFraction;
+            const double mtot = (1.0 - beta) * fr.liquidMolarMass
+                              + beta * fr.vapourMolarMass;
+            if (!(mtot > 0.0))
+                cfFatal("twoFluid: massTransfer: zero phase mass in cell"
+                        " " + std::to_string(i));
+            compWV_[i] = beta * fr.vapourMolarMass / mtot;
+        }
         // 5.431 (T33): when feedback is on, form the no-slip homogeneous
         // mixture density the SAME way the tested steady liveFlash does
         // (5.194): beta is a MOLE vapour fraction, so weight each phase by
@@ -3441,6 +3456,38 @@ void TwoFluidPipe::compositionStep(double)
                                  + wV / fr.vapourMassDensity;
             compRhoMix_[i] = specVol > 0.0 ? 1.0 / specVol : 0.0;
         }
+    }
+}
+
+// J3 (5.451): the flash -> holdup / interphase mass transfer closure. The
+// per-cell flash (compositionStep, run first on the step's committed state)
+// priced the equilibrium vapour MASS fraction wV of this cell's total
+// inventory; the gas inventory relaxes to mG_eq = wV * mTotal with an
+// implicit Euler point update on Gamma = (mG_eq - mG)/tau:
+//   mG_new = (mG_old + (dt/tau) mG_eq) / (1 + dt/tau)
+// and the transferred mass moves the holdup by its LIQUID volume exactly,
+//   alpha_new = alpha_old - (mG_new - mG_old) / (rhoL dx),
+// so the cell's total mass is invariant to the last bit and alpha stays in
+// [0, 1] for any dt (mG_eq in [0, mTotal] by construction: wV is a mass
+// fraction). The new mG re-prices the EOS pressure, which is the next
+// step's flash input - the closed loop the batch asked for. The
+// linearisation is implicit in mG and one step lagged in mG_eq, the same
+// freezing philosophy as the friction/drag secants; the transferred mass
+// carries no rider composition and no momentum (v1 boundary, like the
+// 5.186 hydrate sink).
+void TwoFluidPipe::massTransferStep(double dt)
+{
+    if (!cfg_.massTransferOn) return;
+    const double r = dt / cfg_.massTransferTau;
+    const double w = r / (1.0 + r);
+    const double rhoL = cfg_.fluid.rhoL;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double mTotal = gasMass_[i] + rhoL * alpha_[i] * dxs_[i];
+        const double mGEq = compWV_[i] * mTotal;
+        const double dM = (mGEq - gasMass_[i]) * w;
+        gasMass_[i] += dM;
+        alpha_[i] -= dM / (rhoL * dxs_[i]);
     }
 }
 
@@ -4018,6 +4065,7 @@ void TwoFluidPipe::step(double dt)
     sandProductionStep(dt); // 5.278: the production readout rides the final
                             // pressure profile (report only)
     compositionStep(dt); // G1: per-cell PR flash diagnostics (reads only)
+    massTransferStep(dt); // J3 (5.451): rides the step's final flash
     thermalStep(dt);
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
     piggingStep(dt); // E6 (5.176): reduced pig rides the final holdup field
@@ -5979,6 +6027,38 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             cfFatal("twoFluid: composition mole fractions must sum to 1"
                     " within 1e-8");
         for (double& z : c.compositionZ0) z /= sum;
+    }
+
+    // J3 (5.451): the flash -> holdup closure. Every key read loudly; it
+    // consumes the per-cell PR flash, so a composition{} feed is required.
+    if (caseDict.has("massTransfer"))
+    {
+        const Dictionary& md = caseDict.getDict("massTransfer");
+        static const char* kMassKeys[] = {"relaxation"};
+        for (const std::string& k : md.keys())
+        {
+            bool known = false;
+            for (const char* w : kMassKeys)
+                if (k == w) { known = true; break; }
+            if (!known)
+                cfFatal("twoFluid: massTransfer declares unknown key '" + k
+                        + "' (relaxation)");
+        }
+        c.massTransferOn = true;
+        c.massTransferTau = md.getScalar("relaxation");
+        if (!(c.massTransferTau > 0.0))
+            cfFatal("twoFluid: massTransfer relaxation needs a positive"
+                    " relaxation time");
+        if (!c.compositionOn)
+            cfFatal("twoFluid: massTransfer closes the composition flash"
+                    " loop: declare a composition{} feed");
+        if (c.networkMode)
+            cfFatal("twoFluid: massTransfer is a serial-row feature: the"
+                    " branch network row carries no comp report columns for"
+                    " the closed loop yet");
+        if (!(c.fluid.gasR > 0))
+            cfFatal("twoFluid: massTransfer re-prices the EOS pressure with"
+                    " the transferred mass: declare the gas EOS (gasR)");
     }
 
     if (caseDict.has("slug"))

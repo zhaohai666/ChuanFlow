@@ -255,6 +255,10 @@ int main(int argc, char** argv)
         // the lagged implicit decks keep their header verbatim
         if (c.sixEquationOn && c.sixEquation.saddlePoint)
             log::info("twoFluid sixEquation saddlePoint: true");
+        // J3 (5.451): the flash -> holdup closure names its own relaxation
+        // time, only when declared (standing decks keep the header verbatim)
+        if (c.massTransferOn)
+            log::info("twoFluid massTransfer: tau ", num(c.massTransferTau));
         // 5.402: the opt-in separated water phase names its own closure
         if (c.waterPhaseOn)
             log::info("twoFluid waterPhase: rhoWater ",

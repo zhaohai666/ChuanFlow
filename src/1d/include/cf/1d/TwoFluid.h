@@ -1589,6 +1589,12 @@ struct TwoFluidCase
     // conserved phase inventories; it never touches gasMass_ (so it cannot
     // drive the gas-mass guard) and is mass-conserving in the liveFlash sense.
     bool compositionFlashFeedback = false;
+    // J3 (5.451): massTransfer{ relaxation tau; } - the flash -> holdup
+    // closure. Each cell's gas inventory relaxes toward the PR flash's
+    // equilibrium vapour MASS fraction of its own (T, p, z) state; the
+    // condensed/evolved mass moves the holdup by its liquid volume.
+    bool massTransferOn = false;
+    double massTransferTau = 0;
     bool slugOn = false;         // slug-body statistics solved (slug{} present)
     TwoFluidSlug slug;
     bool slugTrackingOn = false; // Lagrangian slug tracking solved
@@ -1987,6 +1993,9 @@ public:
     /// G1: true when a composition{} feed was declared (the liquid carries
     /// a transported mole-fraction vector and every cell is PR-flashed).
     bool compositionOn() const { return cfg_.compositionOn; }
+    /// J3 (5.451): the declared interphase mass-transfer relaxation time.
+    bool massTransferOn() const { return cfg_.massTransferOn; }
+    double massTransferTau() const { return cfg_.massTransferTau; }
     int compositionCount() const
     {
         return static_cast<int>(cfg_.compositionNames.size());
@@ -2371,6 +2380,11 @@ private:
     /// (T_i, p_i, z_i) feed into the diagnostic beta/rhoL/rhoG fields -
     /// reads the fields, never writes them
     void compositionStep(double dt);
+    /// J3 (5.451): the flash -> holdup closure step. The gas inventory
+    /// relaxes to the flash's equilibrium vapour mass fraction with an
+    /// implicit Euler point update (unconditionally stable, exactly
+    /// mass-conserving: the holdup moves by the transferred liquid volume).
+    void massTransferStep(double dt);
     void waxStep(double dt);
     void asphalteneStep(double dt);
     void scaleStep(double dt);
@@ -2713,6 +2727,9 @@ private:
     // flash (liveFlash recipe); 0 when feedback is off. mixtureRhoCell()
     // returns this when compositionFlashFeedback is on.
     std::vector<double> compRhoMix_;
+    // J3 (5.451): the flash's equilibrium vapour MASS fraction per cell
+    // (0 when massTransfer is not declared - the array stays empty).
+    std::vector<double> compWV_;
     double flashPRef_ = 0; // fixedPressure boundary pressure used as the
                            // flash pressure where the cell EOS pressure is
                            // unavailable (0 = none declared)

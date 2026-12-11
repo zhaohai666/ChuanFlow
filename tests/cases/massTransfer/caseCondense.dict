@@ -1,0 +1,25 @@
+// J3 (5.451) A: the closed-form condensation rate. A sealed horizontal
+// line at rest (wallis slip 0 keeps the holdup stationary), seeded with a
+// gas inventory at 5 MPa and a heavy nPentane/nHexane feed whose bubble
+// pressure at 300 K is two orders of magnitude below the collapsing cell
+// pressure: the flash says all-liquid (wV = 0) for the whole run, so the
+// transfer law Gamma = (0 - mG)/tau is a LINEAR ODE with the exact
+// discrete solution mG_k = mG_0 / (1 + dt/tau)^k, alpha_k = alpha_0 +
+// (mG_0 - mG_k)/(rhoL dx) and p_k from the EOS - closed form at ANY dt
+// (here dt = 0.5, tau = 3: the implicit point update reproduces the
+// geometric decay to the last bit, and the cell total mass is invariant).
+fluid { rhoL 800; rhoG 33.333333333333336; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+composition { nPentane 0.5; nHexane 0.5; }
+
+massTransfer { relaxation 3.0; }
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

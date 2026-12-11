@@ -3645,6 +3645,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidAccuracy/caseFrozen.dict
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidAccuracy_tmp)
 
+# 5.451 (J3): the flash -> holdup / interphase mass transfer closure. The
+# sealed resting line with an all-liquid feed condenses along the exact
+# discrete geometric decay of Gamma = -mG/tau at any dt (mass invariant,
+# beta 0), the methane feed crosses the bubble point and settles on the
+# closed-loop fixed point, the undeclared twin never transfers, and the
+# refusals (tau <= 0, unknown key, no composition, no gasR) are loud.
+add_test(
+    NAME verify.massTransfer
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_mass_transfer.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/massTransfer/caseCondense.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/massTransfer_tmp)
+
 # 5.429 (T31): Re/morphology-dependent interfacial drag (Schiller-Naumann) on the
 # dynamic slip closure. Proves the constant-C default is bit-exact, the law reaches
 # the momentum equation, is monotone in droplet diameter (area concentration), brackets

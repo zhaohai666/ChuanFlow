@@ -1,0 +1,26 @@
+// J3 (5.451) B: the bubble-point crossing and the closed-loop fixed point.
+// Same sealed resting line, but the feed carries 5 % methane and the seed
+// gas sits at 500 Pa - far below the mixture bubble pressure, so the flash
+// demands more gas than the inventory holds: Gamma > 0, gas evolves, the
+// holdup falls by the transferred liquid volume, and the EOS re-prices the
+// pressure the NEXT flash reads - the flash -> holdup -> pressure -> flash
+// loop the batch asked for. The anchors: the cell total mass is invariant
+// to machine precision every step (the update is exactly conservative),
+// the inventory grows by orders of magnitude, and the relaxation lands on
+// the fixed point of the coupled map (the last step's Gamma is negligible
+// against the inventory, the reported beta settles).
+fluid { rhoL 800; rhoG 0.0033333333333333335; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.9; water 0; temperature 300; }
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+composition { methane 0.05; nHexane 0.95; }
+
+massTransfer { relaxation 5.0; }
+
+time { dt 0.5; endTime 50.0; reportEvery 1; }

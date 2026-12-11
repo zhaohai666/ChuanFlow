@@ -100,7 +100,10 @@ def tagged(out, prefix):
     return [l for l in out.splitlines() if l.startswith('[chflow] ' + prefix)]
 
 
-def run(app, case_text, root, name, expect_ok=True, timeout=180):
+def run(app, case_text, root, name, expect_ok=True, timeout=600):
+    # the slowest steady arm (thick) measured 164 s on a loaded machine
+    # (2026-12-11) -- the old 180 s default left 9 % and lost the serial
+    # ctest rerun; 600 s still fits the 2400 s ctest budget of five arms
     work = os.path.join(root, name)
     os.makedirs(work, exist_ok=True)
     path = os.path.join(work, 'case.dict')

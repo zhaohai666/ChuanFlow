@@ -545,7 +545,9 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_rk2.py
         $<TARGET_FILE:chflow-3d-compressible>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
-set_tests_properties(verify.compressibleRk2 PROPERTIES TIMEOUT 600)
+# the four-arm checker measured 438 s serial (2026-12-11); 600 s did not hold
+# under the -j8 gate's load
+set_tests_properties(verify.compressibleRk2 PROPERTIES TIMEOUT 1200)
 
 # 5.416 (W4): second-order reconstruction on the same density-based kernel. The
 # first-order arm is held bit-identical to the standing Sod run, and the MUSCL
@@ -2836,7 +2838,9 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupled/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupledBo/case.dict)
-set_tests_properties(verify.steadyThermalCoupled PROPERTIES TIMEOUT 600)
+# the checker measured 548 s serial (2026-12-11) -- 91 % of the old 600 s cap,
+# which the -j8 gate load pushed over
+set_tests_properties(verify.steadyThermalCoupled PROPERTIES TIMEOUT 1200)
 
 # 5.426 (T28): the fully-implicit steady T-P solve (reduced-space Newton on the
 # energy residual, pressure implicit inside each evaluation). Proves it reaches the
@@ -4864,4 +4868,6 @@ add_test(
         $<TARGET_FILE:chflow-simple-foam>
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleChannel/case.dict)
-set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 600)
+# the checker measured 670 s with every anchor passing (2026-12-11, the C/D
+# 15360-cell arms dominate) -- the old 600 s cap lost even the serial rerun
+set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 1800)

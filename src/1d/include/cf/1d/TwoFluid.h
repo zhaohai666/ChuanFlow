@@ -217,7 +217,11 @@ namespace cf
 /// control volume) is checked against a_max dt / dx_min every step and
 /// a violation is a cfFatal, not a silent wobble. The undeclared path
 /// (no acoustics{} block, or enable false) never touches the new state
-/// and stays byte-identical.
+/// and stays byte-identical. 5.454 (J6) adds the FINITE-AMPLITUDE arm
+/// (acoustics nonlinear true): the same staggered field advanced as the
+/// barotropic isentropic system of the mixture, so a crest travels faster
+/// than a trough and the front steepens. See TwoFluidAcousticBaro for the
+/// closure and its consistency with the linear wave speed.
 
 struct TwoFluidFluid
 {
@@ -737,7 +741,97 @@ struct TwoFluidAcoustics
     // is still the report-only linear layer; it does not feed momentum,
     // holdup or the EOS density on the undeclared path.
     bool implicitTime = false;
+    // 5.454 (J6): FINITE-AMPLITUDE (nonlinear) pressure wave. false (default,
+    // every existing case) keeps the linear perturbation layer of 5.183/5.432
+    // verbatim - constant-per-cell rho and a, no advective terms, so a
+    // compression and a rarefaction travel at the same speed and a wave shape
+    // never distorts. true advances the SAME staggered cell-pressure /
+    // face-velocity field as the barotropic isentropic system of the mixture:
+    //   du/dt = -(1/rho_f) dp/dx - u du/dx
+    //   drho/dt = -d(rho u)/dx,   p = P(rho) from the cell's own compliance
+    // The barotropic law is the volume-additivity closure of the phases the
+    // cell already holds (isothermal gas p = rhoG gasR T, and a liquid whose
+    // compressibility is the declared liquidSoundSpeed or zero), anchored at
+    // the step-0 mean state - see TwoFluidAcousticBaro. Its small-signal slope
+    // at the anchor is the SAME number the linear arm uses (Wood's mixture
+    // speed, or sqrt(gasR T) for a pure-gas cell), so the nonlinear arm is the
+    // linear one plus amplitude effects, not a different model. Amplitude
+    // effects that the linear layer structurally cannot produce: a crest and a
+    // trough of the same wave travel at different speeds (steepening of the
+    // compressive front, spreading of the rarefaction), and the mixture mass
+    // the acoustic field carries is exactly conserved on a closed cavity.
+    // Boundary, stated: explicit only (the CFL is checked on the LIVE speeds,
+    // declaring implicit true together with nonlinear true is a refusal, not a
+    // silent downgrade), the phase composition (mass fractions, T) is frozen
+    // at the anchor - the acoustic wave does not advect composition or write
+    // back holdup / gas inventory beyond the sixEquation writeBack that the
+    // linear arm already has - and a state the law cannot price (rarefaction
+    // to zero absolute pressure, or compression past the gas-free limit) is a
+    // loud cfFatal, never a clamp.
+    bool nonlinear = false;
+    // 5.454 (J6): openEnd none - BOTH acoustic ends are hard walls (u' = 0), a
+    // closed acoustic cavity: no venting, so the field's mixture mass is
+    // exactly conserved and every wave reflects. Only the nonlinear arm reports
+    // it; the linear arms keep their single vent end (the default outlet).
+    bool sealedCavity = false;
+    // 5.454 (J6): the SHAPE the field starts in. 0 (default, every existing
+    // case) keeps the uniform initialGauge of 5.183 - right for a venting
+    // depressurization, but a uniform perturbation of a static line is an
+    // EQUILIBRIUM of the nonlinear system (dp/dx = 0, so nothing moves), so the
+    // finite-amplitude arm needs a profile to have anything to propagate.
+    // pulseWidth > 0 starts a Gaussian
+    //   p'(x, 0) = initialGauge exp(-((x - pulseCentre L)/(pulseWidth L))^2)
+    // applied to the ABSOLUTE pressure of each cell; the density follows from
+    // the cell's own barotropic law, so the seed is thermodynamically
+    // consistent instead of a density invented at the anchor.
+    double pulseWidth = 0;      // fraction of the line length
+    double pulseCentre = 0.25;  // fraction of the line length
+    // "standing" (default): u' = 0, the hump splits into two counter-running
+    // halves of half amplitude (the plucked-string initial condition).
+    // "traveling": u' is seeded as the RIGHT-GOING simple wave of the same law,
+    //   u = sqrt(C2) ln(p / pbar) - exactly int dp/(rho c), because rho c =
+    //   p/sqrt(C2) for these parcels - which is what a finite-amplitude timing
+    //   anchor wants: the hump runs one way, so each amplitude level can be
+    //   timed against its OWN characteristic speed c(p) + u(p).
+    std::string pulseMode = "standing";
 };
+
+/// 5.454 (J6): the per-cell anchor of the barotropic acoustic law the
+/// finite-amplitude arm uses (the constants are taken once, from the mean
+/// state of the first acoustic step - the layer rides the mean, it does not
+/// re-solve it). Derivation, per unit MASS of mixture with fixed phase masses
+/// (a parcel), volumes additive:
+///   v(p) = x / rhoL(p) + (1 - x) gasR T / p,   v = 1 / rho
+/// with x the LIQUID mass fraction. Linearising the liquid around the anchor
+/// (rhoL(p) = rhoL0 (1 + (p - pbar)/(rhoL0 aL^2))) makes the specific volume
+///   v(p) = E - C1 p + C2 / p
+/// with   C1 = x / (rhoL0^2 aL^2)   (0 for an incompressible liquid: the
+///        kernel invents no liquid EOS)   and   C2 = (1 - x) gasR T.
+/// That is a quadratic in p, so the closure inverts in CLOSED FORM:
+///   C1 p^2 + (1/rho - E) p - C2 = 0
+///   p(rho) = [ (E - 1/rho) + sqrt((E - 1/rho)^2 + 4 C1 C2) ] / (2 C1),
+///   p(rho) = C2 / (1/rho - E)                        when C1 = 0,
+/// and the live wave speed follows from the same law,
+///   c^2 = dp/drho = p^2 / ( rho^2 (C1 p^2 + C2) ).
+/// CONSISTENCY, and this is the anchor that makes the arm honest: evaluated at
+/// the anchor density, c^2 = 1 / ( rho_bar^2 (C1 + C2 / p_bar^2) ), which is
+/// algebraically identical to the Wood homogeneous-mixture compliance the
+/// LINEAR arm uses, 1/(rho a^2) = alpha/(rhoL aL^2) + alphaG/(rhoG gasR T)
+/// (A. B. Wood, "A Textbook of Sound", 1930), because x = alpha rhoL / rho_bar
+/// and (1 - x) gasR T = alphaG p_bar / rho_bar. A pure-gas cell (x = 0, C1 = 0)
+/// degenerates to p = gasR T rho with c = sqrt(gasR T): the density law is
+/// linear there and the only nonlinearity left is the advective transport,
+/// which is exactly the finite-amplitude behaviour the linear layer drops.
+struct TwoFluidAcousticBaro
+{
+    double C1 = 0;   // 1/(rho_L^2 aL^2) per unit liquid mass fraction, s^2/m^4
+    double C2 = 0;   // (1 - x) gasR T, m^5/(kg s^2) - the gas compliance term
+    double E = 0;    // so the specific volume is v(p) = E - C1 p + C2 / p
+    double pbar = 0; // anchor mean pressure, Pa (the p' = 0 baseline)
+    double rho0 = 0; // anchor mean mixture density, kg/m3 (the vent ghost)
+    double a0 = 0;   // anchor small-signal speed: the linear arm's a, m/s
+};
+
 
 /// 5.229 (H1b): six-equation distributed phase momentum. The lumped single
 /// mixture velocity row is replaced by one momentum row PER PHASE per cell
@@ -2112,6 +2206,31 @@ public:
     {
         return cfg_.acousticsOn ? uA_ : std::vector<double>();
     }
+    /// 5.454 (J6): the acoustic field's LIVE mixture density per cell, kg/m3
+    /// (empty unless acoustics{} declares nonlinear true). This is the
+    /// conserved variable of the finite-amplitude arm; on a closed cavity the
+    /// arc-integral of it is invariant to round-off.
+    std::vector<double> cellAcousticDensity() const
+    {
+        return (cfg_.acousticsOn && cfg_.acoustics.nonlinear)
+                   ? rhoA_ : std::vector<double>();
+    }
+    /// 5.454 (J6): the ABSOLUTE pressure of the acoustic parcel, Pa (empty
+    /// unless nonlinear true). pA keeps its meaning as the perturbation; this
+    /// is the total the barotropic law prices the wave speed from.
+    std::vector<double> cellAcousticTotalPressure() const
+    {
+        return (cfg_.acousticsOn && cfg_.acoustics.nonlinear)
+                   ? pTA_ : std::vector<double>();
+    }
+    /// 5.454 (J6): the LIVE small-signal wave speed of the acoustic parcel,
+    /// m/s (empty unless nonlinear true) - c^2 = dp/drho of the cell's own
+    /// barotropic law, equal to the linear arm's Wood speed at the anchor.
+    std::vector<double> cellAcousticSpeed() const
+    {
+        return (cfg_.acousticsOn && cfg_.acoustics.nonlinear)
+                   ? aA_ : std::vector<double>();
+    }
     /// 5.229 (H1b): the per-cell gas phase velocity uG (m/s), the six-equation
     /// momentum row's own state (empty unless sixEquation{} is declared and
     /// enabled). The closure slip `s` column keeps its meaning; these are the
@@ -2368,6 +2487,20 @@ private:
     /// unstable). Reads the fields only; no write-back to the mean
     /// state. Fatals when a_max dt / dx_min exceeds the declared cfl.
     void acousticsStep(double dt);
+    /// 5.454 (J6): the linear perturbation arm (the 5.183 explicit leapfrog /
+    /// 5.432 implicit midpoint body, moved verbatim - no arithmetic changed).
+    void acousticsStepLinear(double dt);
+    /// 5.454 (J6): the finite-amplitude arm - one explicit staggered step of
+    /// the barotropic isentropic system (u rows on the live p and rho, with the
+    /// advective terms; then the cell MASS rows in conservative flux form,
+    /// upwinded, so the cavity's acoustic mass is exactly conserved). Fatals
+    /// when the LIVE speeds violate the declared cfl, when a rarefaction reaches
+    /// zero absolute pressure, or when a compression passes the gas-free limit.
+    void acousticsStepNonlinear(double dt);
+    /// 5.454 (J6): take the per-cell barotropic anchor from the mean state and
+    /// seed rhoA_ from the declared initialGauge. Idempotent: it runs on the
+    /// first nonlinear acoustic step only.
+    void seedAcousticBaro();
     /// Maximal runs of sections with alpha >= alphaThreshold and length >=
     /// minLength, in flow order: the scan slugBodies() reports and the
     /// slug tracking generates from.
@@ -2614,6 +2747,12 @@ private:
                                   // (Pa); allocated only when acoustics on
     std::vector<double> uA_;      // E7c: face acoustic velocity (m/s), one
                                   // entry per face (n_ + 1)
+    // 5.454 (J6): the finite-amplitude arm's own state, allocated only when
+    // acoustics nonlinear is declared - the linear path never sees it.
+    std::vector<double> rhoA_;    // acoustic mixture density per cell, kg/m3
+    std::vector<double> pTA_;     // acoustic ABSOLUTE pressure per cell, Pa
+    std::vector<double> aA_;      // live wave speed per cell, m/s
+    std::vector<TwoFluidAcousticBaro> acBaro_; // the barotropic anchor
     std::vector<double> uG_;      // 5.229: cell gas phase velocity (m/s);
                                   // allocated only when sixEquation on
     std::vector<double> uL_;      // 5.229: cell liquid phase velocity (m/s)

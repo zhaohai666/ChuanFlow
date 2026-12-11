@@ -2882,6 +2882,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticImplicit/case.dict)
 
+# 5.454 (J6): the FINITE-AMPLITUDE pressure wave (acoustics nonlinear true). The
+# arm advances the same staggered field as the barotropic isentropic system, so
+# each level travels at its own c(p)+u(p): the checker re-derives the closure
+# from the declared properties, verifies the reported (rhoA, pT, aA) triples on
+# it, times four amplitude levels against the simple-wave characteristic
+# distance, witnesses the compression/rarefaction asymmetry (and its SIGN), the
+# exact conservation of the cavity's acoustic mass, the linear limit at 0.1%
+# amplitude, and 7 loud refusals.
+add_test(
+    NAME verify.acousticNonlinear
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_acoustic_nonlinear.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticNonlinear/case.dict)
+
 # O4 (5.163): rigorous inhibitor phase equilibrium. The checker replicates
 # the activity-root recursion (aW = 1/(1 + activityK w) on the declared
 # curve) cell by cell on the sealed geothermal line - including the spatial

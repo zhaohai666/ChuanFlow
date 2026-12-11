@@ -425,6 +425,22 @@ int main(int argc, char** argv)
             const std::vector<double> uAc
                 = c.acousticsOn ? s.faceAcousticVelocity()
                                 : std::vector<double>();
+            // 5.454 (J6): the finite-amplitude arm's OWN conserved state -
+            // the live absolute pressure `pT`, mixture density `rhoA` and wave
+            // speed `aA` per cell. Absent unless acoustics nonlinear true, so
+            // every existing acoustic report keeps its bytes.
+            const std::vector<double> pTot
+                = (c.acousticsOn && c.acoustics.nonlinear)
+                      ? s.cellAcousticTotalPressure()
+                      : std::vector<double>();
+            const std::vector<double> rhoAc
+                = (c.acousticsOn && c.acoustics.nonlinear)
+                      ? s.cellAcousticDensity()
+                      : std::vector<double>();
+            const std::vector<double> spdAc
+                = (c.acousticsOn && c.acoustics.nonlinear)
+                      ? s.cellAcousticSpeed()
+                      : std::vector<double>();
             // 5.229 (H1b): the distributed phase velocities ride the cell
             // rows as `uG`/`uL` keys - absent unless sixEquation{} was
             // declared and enabled
@@ -476,6 +492,9 @@ int main(int argc, char** argv)
                           zoned.empty()
                               ? "" : (" zone " + std::to_string(zoned[i])),
                           pAc.empty() ? "" : (" pA " + num(pAc[i])),
+                          pTot.empty() ? "" : (" pT " + num(pTot[i])),
+                          rhoAc.empty() ? "" : (" rhoA " + num(rhoAc[i])),
+                          spdAc.empty() ? "" : (" aA " + num(spdAc[i])),
                           ep.empty() ? "" : (" p " + num(ep[i])),
                           hy.empty() ? "" : (" h " + num(hy[i])),
                           wx.empty() ? "" : (" wax " + num(wx[i])),

@@ -1,0 +1,84 @@
+// 5.454 (J6): the FINITE-AMPLITUDE (nonlinear) pressure wave on the two-fluid
+// EOS acoustics layer (chflow-1d-twofluid).
+//
+// What the linear layer of 5.183/5.432 structurally cannot do: a crest and a
+// trough of the same wave travel at the same speed, so a smooth hump propagates
+// without distorting. acoustics{ nonlinear true; } advances the same staggered
+// cell-pressure / face-velocity field as the barotropic isentropic system of the
+// mixture (du/dt = -(1/rho) dp/dx - u du/dx, drho/dt = -d(rho u)/dx, with
+// p = P(rho) from the cell's own volume-additivity closure anchored at the mean
+// state), so the wave speed and the inertia are the LIVE ones.
+//
+// The medium is an aerated line: alpha = 0.98 (2 % gas by volume), p_bar =
+// rhoG gasR T = 11.61 * 287 * 300 = 1e6 Pa, mixture density 980.2 kg/m3, so the
+// small-signal Wood speed is a = sqrt(p_bar/(alphaG rho_m)) = 225.9 m/s. A bubbly
+// / aerated mixture is the strongly nonlinear acoustic medium par excellence:
+// c(p) ~ p here, so a +5 % crest runs ~5 % faster than its own base and the front
+// steepens while the tail spreads.
+//
+// The field starts as a Gaussian pulse (acoustics pulseWidth / pulseCentre) with
+// the RIGHT-GOING simple-wave velocity seeded on it (pulseMode traveling:
+// u = sqrt(C2) ln(p/pbar) = int dp/(rho c) for these parcels), so the hump runs
+// one way and each amplitude level can be timed against its own characteristic
+// speed c(p) + u(p). openEnd none makes it a closed cavity: both ends hard walls,
+// no venting, so the acoustic mixture mass is exactly conserved - an invariant
+// the linear perturbation layer does not have.
+//
+// dt 9e-4 keeps the explicit CFL (a_max dt/dx = 237 * 9e-4 / 0.5 = 0.426) inside
+// the declared 0.5. The run ends at t = 0.36 s: the crest has moved 81 m and is
+// still 35 m from the outlet wall, so the whole record is reflection-free and the
+// simple-wave solution below is exact on the spreading (trailing) side.
+fluid
+{
+    rhoL 1000;
+    rhoG 11.61;   // p_bar = rhoG gasR T = 1e6 Pa
+    muL  0.01;
+    muG  1e-5;
+    gasR 287;     // aG^2 = gasR T; the liquid is incompressible (no aL)
+}
+
+pipe
+{
+    length 200;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 400;   // dx = 0.5 m
+}
+
+closure
+{
+    model wallis;
+}
+
+initial
+{
+    alpha 0.98;     // 2 % gas by volume: the soft, strongly nonlinear medium
+    water 0;
+    temperature 300;
+}
+
+boundaries
+{
+    inlet { type sealed; }
+    outlet { type sealed; }
+}
+
+acoustics
+{
+    enable true;
+    initialGauge 5e4;       // Pa, the pulse's peak perturbation (+5 % of p_bar)
+    cfl 0.5;                // checked on the LIVE speeds
+    openEnd none;           // 5.454: closed cavity, both ends hard walls
+    nonlinear true;         // 5.454 (J6): finite-amplitude arm
+    pulseWidth 0.04;        // sigma = 8 m
+    pulseCentre 0.3;        // centre at x = 60 m
+    pulseMode traveling;    // right-going simple wave, not a splitting hump
+}
+
+time
+{
+    dt 9e-4;
+    endTime 0.36;
+    reportEvery 10;
+}

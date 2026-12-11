@@ -298,6 +298,11 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     {
         pA_.assign(n_, cfg_.acoustics.initialGauge);
         uA_.assign(n_ + 1, 0.0);
+        // 5.454 (J6): the finite-amplitude arm carries a DENSITY state, and the
+        // starting profile (pulseWidth) plus the simple-wave velocity seed live
+        // there. Seeded after the initial conditions (alpha_, gasMass_) so the
+        // t = 0 frame already reports pT / rhoA / aA.
+        if (cfg_.acoustics.nonlinear) seedAcousticBaro();
     }
 
     // 5.229 (H1b): the six-equation phase velocities start from the declared
@@ -5200,6 +5205,35 @@ void TwoFluidPipe::piggingStep(double dt)
 void TwoFluidPipe::acousticsStep(double dt)
 {
     if (!cfg_.acousticsOn) return;
+    // 5.454 (J6): the finite-amplitude arm replaces the linear update of the
+    // (p', u') pair with the barotropic isentropic system of the same mixture;
+    // the two arms share the staggered template and the write-back tail below,
+    // so undeclared (nonlinear false - every existing case) the dispatcher is
+    // one branch and the linear body runs verbatim.
+    if (cfg_.acoustics.nonlinear) acousticsStepNonlinear(dt);
+    else acousticsStepLinear(dt);
+    // 5.229 (H1b): two-way coupling. With sixEquation{} + writeBack the
+    // acoustic face velocity superposes onto BOTH phase momenta - the cell
+    // takes the average of its two face velocities, weighted by the phase
+    // fractions it carries (the gas rides (1 - alpha), the liquid alpha) -
+    // the slip state rides along and the mixture velocity is re-derived
+    // from the fed-back phase state. Guarded by sixEquationOn, so the
+    // acoustics-only (report-only) path stays byte-identical.
+    if (cfg_.sixEquationOn && cfg_.sixEquation.writeBack)
+    {
+        for (int i = 0; i < n_; ++i)
+        {
+            const double up = 0.5 * (uA_[i] + uA_[i + 1]);
+            uG_[i] += up * (1.0 - alpha_[i]);
+            uL_[i] += up * alpha_[i];
+            slip_[i] = uG_[i] - uL_[i];
+        }
+        vM_ = mixtureVelocityFromPhases();
+    }
+}
+
+void TwoFluidPipe::acousticsStepLinear(double dt)
+{
     const TwoFluidAcoustics& ac = cfg_.acoustics;
 
     // per-cell wave speed and inertia. Default twoPhase path: Wood's
@@ -5303,7 +5337,14 @@ void TwoFluidPipe::acousticsStep(double dt)
             const double df = 0.5 * (dxs_[j - 1] + dxs_[j]);
             H[j] = 0.5 * dt / (rf * df);
         }
-        if (ac.openAtInlet)
+        if (ac.sealedCavity)
+        {
+            // 5.454 (J6): openEnd none - both faces are hard walls, so neither
+            // gets the half-control-volume vent coefficient (the matrix keeps
+            // its strictly dominant unit diagonal: it is I + K, K positive
+            // semi-definite, so the Neumann cavity is still invertible)
+        }
+        else if (ac.openAtInlet)
             H[0] = 0.5 * dt / (rho[0] * 0.5 * dxs_[0]);      // inlet vents
         else
             H[n_] = 0.5 * dt / (rho[n_ - 1] * 0.5 * dxs_[n_ - 1]); // outlet vents
@@ -5343,7 +5384,12 @@ void TwoFluidPipe::acousticsStep(double dt)
         }
         const double pbar0 = (pNew[0] + pA_[0]) - 0.0; // ghost vent p' = 0
         const double pbarN = 0.0 - (pNew[n_ - 1] + pA_[n_ - 1]);
-        if (ac.openAtInlet)
+        if (ac.sealedCavity)
+        {
+            uNew[0] = 0.0; // 5.454: both ends hard walls
+            uNew[n_] = 0.0;
+        }
+        else if (ac.openAtInlet)
         {
             uNew[0] = uA_[0] - H[0] * pbar0;
             uNew[n_] = 0.0; // outlet hard wall
@@ -5374,7 +5420,13 @@ void TwoFluidPipe::acousticsStep(double dt)
             const double df = 0.5 * (dxs_[j - 1] + dxs_[j]);
             uNew[j] = uA_[j] - dt * (pA_[j] - pA_[j - 1]) / (rf * df);
         }
-        if (ac.openAtInlet)
+        if (ac.sealedCavity)
+        {
+            // 5.454 (J6): openEnd none - the cavity keeps both ends pinned
+            uNew[0] = 0.0;
+            uNew[n_] = 0.0;
+        }
+        else if (ac.openAtInlet)
         {
             // inlet vents: ghost p' = 0 left of face 0 (half control volume)
             uNew[0] = uA_[0]
@@ -5395,25 +5447,262 @@ void TwoFluidPipe::acousticsStep(double dt)
     }
     uA_.swap(uNew);
     pA_.swap(pNew);
+}
 
-    // 5.229 (H1b): two-way coupling. With sixEquation{} + writeBack the
-    // acoustic face velocity superposes onto BOTH phase momenta - the cell
-    // takes the average of its two face velocities, weighted by the phase
-    // fractions it carries (the gas rides (1 - alpha), the liquid alpha) -
-    // the slip state rides along and the mixture velocity is re-derived
-    // from the fed-back phase state. Guarded by sixEquationOn, so the
-    // acoustics-only (report-only) path stays byte-identical.
-    if (cfg_.sixEquationOn && cfg_.sixEquation.writeBack)
+// 5.454 (J6): take the per-cell barotropic anchor from the mean state and seed
+// the acoustic density from the declared initialGauge. The closure and its
+// consistency with the linear arm's Wood speed are derived in TwoFluidAcousticBaro
+// (TwoFluid.h); nothing here invents a property - every constant is read off the
+// cell's own mean alpha, its own gas mass (through cellPressure/mixtureRhoCell),
+// the declared gasR and the DECLARED liquid sound speed (absent: an
+// incompressible liquid, zero compliance, exactly as the linear arm assumes).
+void TwoFluidPipe::seedAcousticBaro()
+{
+    const TwoFluidAcoustics& ac = cfg_.acoustics;
+    const std::vector<double> pMean = cellPressure();
+    acBaro_.assign(n_, TwoFluidAcousticBaro());
+    rhoA_.assign(n_, 0.0);
+    pTA_.assign(n_, 0.0);
+    aA_.assign(n_, 0.0);
+    std::vector<double> uCell(n_, 0.0);
+    const bool traveling = ac.pulseMode == "traveling";
+    const bool ventIn = ac.openAtInlet && !ac.sealedCavity;
+    const bool ventOut = !ac.openAtInlet && !ac.sealedCavity;
+    double xc = 0.0; // cell-centre arc position, accumulated from the sections
+    for (int i = 0; i < n_; ++i)
     {
-        for (int i = 0; i < n_; ++i)
+        const double aG2 = cfg_.fluid.gasR * sectionTemperature(i);
+        const double pbar = pMean[i];
+        const double rhoBar = mixtureRhoCell(i);
+        if (!(pbar > 0.0) || !(rhoBar > 0.0))
+            cfFatal("twoFluid: acoustics nonlinear needs a positive cell"
+                    " pressure and mixture density to anchor the barotropic"
+                    " law on (section " + std::to_string(i) + ") - a"
+                    " liquid-only cell has no EOS pressure");
+        TwoFluidAcousticBaro b;
+        b.pbar = pbar;
+        b.rho0 = rhoBar;
+        if (ac.aModel == "eos")
         {
-            const double up = 0.5 * (uA_[i] + uA_[i + 1]);
-            uG_[i] += up * (1.0 - alpha_[i]);
-            uL_[i] += up * alpha_[i];
-            slip_[i] = uG_[i] - uL_[i];
+            // the legacy pure-gas-everywhere path: p = gasR T rho on every
+            // cell, the density law linear, the only nonlinearity left being
+            // the advective transport (which the linear arm drops wholesale)
+            b.C1 = 0.0;
+            b.C2 = aG2;
         }
-        vM_ = mixtureVelocityFromPhases();
+        else
+        {
+            const double rl = liquidRhoCell(i);
+            const double x = alpha_[i] * rl / rhoBar; // LIQUID mass fraction
+            b.C2 = (1.0 - x) * aG2;                   // = alphaG pbar / rhoBar
+            if (ac.liquidSoundSpeed > 0.0)
+                b.C1 = x / (rl * rl * ac.liquidSoundSpeed
+                            * ac.liquidSoundSpeed);
+        }
+        if (!(b.C1 > 0.0 || b.C2 > 0.0))
+            cfFatal("twoFluid: acoustics nonlinear reached a cell with no"
+                    " compliance (alpha = 1 with no liquidSoundSpeed): declare"
+                    " liquidSoundSpeed for a finite liquid wave speed");
+        b.E = 1.0 / rhoBar + b.C1 * pbar - b.C2 / pbar;
+        b.a0 = std::sqrt(1.0
+                         / (rhoBar * rhoBar * (b.C1 + b.C2 / (pbar * pbar))));
+        acBaro_[i] = b;
+        // the starting ABSOLUTE pressure: the uniform declared overpressure
+        // (5.183 behaviour, and what every existing deck declares), or the
+        // Gaussian of pulseWidth - a uniform perturbation of a static line is an
+        // equilibrium of the nonlinear system, so the profile is what gives the
+        // finite-amplitude arm a wave to run at all
+        double p0 = pbar + ac.initialGauge;
+        if (ac.pulseWidth > 0.0)
+        {
+            const double sig = ac.pulseWidth * length_;
+            const double q = (xc + 0.5 * dxs_[i] - ac.pulseCentre * length_)
+                           / sig;
+            p0 = pbar + ac.initialGauge * std::exp(-q * q);
+        }
+        // a state the closure cannot price: the parcel would sit at or below
+        // vacuum. Loud refusal at the seed, not a clamped profile.
+        if (!(p0 > 0.0))
+            cfFatal("twoFluid: acoustics nonlinear cannot price the starting"
+                    " state of section " + std::to_string(i) + " - the"
+                    " perturbation is deeper than the cell's absolute"
+                    " pressure (" + std::to_string(pbar) + " Pa), so the"
+                    " parcel would sit at or below vacuum; reduce the"
+                    " amplitude");
+        // v(p) = E - C1 p + C2 / p, inverted for the seed density
+        rhoA_[i] = 1.0 / (b.E - b.C1 * p0 + b.C2 / p0);
+        // and priced back to the report pair so the t = 0 frame is complete
+        pTA_[i] = p0;
+        aA_[i] = std::sqrt(p0 * p0
+                           / (rhoA_[i] * rhoA_[i]
+                              * (b.C1 * p0 * p0 + b.C2)));
+        if (traveling)
+            uCell[i] = std::sqrt(b.C2) * std::log(p0 / pbar);
+        xc += dxs_[i];
     }
+    pA_.assign(n_, ac.initialGauge);
+    uA_.assign(n_ + 1, 0.0);
+    // the reported perturbation rides the profile the arm actually started on
+    // (uniform when pulseWidth is undeclared, so the 5.183 seed is unchanged)
+    for (int i = 0; i < n_; ++i) pA_[i] = pTA_[i] - pMean[i];
+    if (traveling)
+    {
+        // the right-going simple wave of the SAME law: rho c = p/sqrt(C2), so
+        // int dp/(rho c) = sqrt(C2) ln(p/pbar) - seeded on the faces as the mean
+        // of the two adjacent cells, and pinned to 0 on a hard wall (the wall
+        // condition, which the profile respects because it is away from it)
+        for (int j = 1; j < n_; ++j)
+            uA_[j] = 0.5 * (uCell[j - 1] + uCell[j]);
+        if (!ventIn) uA_[0] = 0.0; else uA_[0] = uCell[0];
+        if (!ventOut) uA_[n_] = 0.0; else uA_[n_] = uCell[n_ - 1];
+    }
+}
+
+// 5.454 (J6): one finite-amplitude acoustic step on the staggered template the
+// linear arm uses (faces carry velocity, cells carry the thermodynamic state;
+// the u rows go first on the current p, the cell rows then on the NEW u - the
+// same symplectic pairing, now applied to the mass instead of the perturbation
+// pressure). The system solved is the barotropic isentropic 1D set
+//   du/dt = -(1/rho_f) dp/dx - u du/dx
+//   drho/dt = -d(rho u)/dx,  p = P(rho) from the cell's anchored law
+// which is what "finite amplitude" means here: the wave speed and the inertia
+// are the LIVE ones, and the transport is advected by the wave itself, so a
+// compression outruns a rarefaction and the front steepens. The mass rows are
+// written in conservative flux form with an upwind density, so on a closed
+// cavity (openEnd none) the arc-integral of rho is invariant to round-off -
+// the linear layer, which integrates a perturbation, has no such invariant.
+// Stability is explicit and loud, checked on the LIVE speeds: nonlinear +
+// implicit is refused at parse time rather than downgraded here.
+void TwoFluidPipe::acousticsStepNonlinear(double dt)
+{
+    const TwoFluidAcoustics& ac = cfg_.acoustics;
+    const int n = n_;
+    if (acBaro_.empty()) seedAcousticBaro();
+
+    // p = P(rho) and c^2 = dp/drho, in closed form (the quadratic in p); the
+    // two roots are picked numerically stably so a deep rarefaction does not
+    // cancel: for D < 0 the large root is 2 C2 / (sqrt(disc) - D).
+    auto price = [this, n](const std::vector<double>& r)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const TwoFluidAcousticBaro& b = acBaro_[i];
+            const double D = b.E - 1.0 / r[i];
+            double p;
+            if (b.C1 > 0.0)
+            {
+                const double disc = std::sqrt(D * D + 4.0 * b.C1 * b.C2);
+                // the two forms of the same positive root, chosen so a deep
+                // rarefaction (D large negative) never cancels
+                p = D >= 0.0 ? 0.5 * (D + disc) / b.C1
+                             : 2.0 * b.C2 / (disc - D);
+            }
+            else
+            {
+                // p = C2 / (1/rho - E): the parcel is at or past the volume it
+                // would occupy with no gas left at all
+                if (!(D < 0.0))
+                    cfFatal("twoFluid: acoustics nonlinear compressed section "
+                            + std::to_string(i) + " past the gas-free limit"
+                            " (the parcel's gas volume vanished) - reduce the"
+                            " amplitude or the step");
+                p = -b.C2 / D;
+            }
+            if (!(p > 0.0))
+                cfFatal("twoFluid: acoustics nonlinear rarefied section "
+                        + std::to_string(i) + " to a non-positive absolute"
+                          " pressure (vacuum) - the arm refuses instead of"
+                          " clamping; reduce initialGauge or the step");
+            pTA_[i] = p;
+            aA_[i] = std::sqrt(p * p
+                               / (r[i] * r[i] * (b.C1 * p * p + b.C2)));
+        }
+    };
+    price(rhoA_);
+
+    // the CFL bound is the same declared number the explicit linear arm uses,
+    // now evaluated on the live speeds (a crest may run well above the anchor a)
+    double aMax = 0.0, dxMin = 1e300;
+    for (int i = 0; i < n; ++i)
+    {
+        if (aA_[i] > aMax) aMax = aA_[i];
+        if (dxs_[i] < dxMin) dxMin = dxs_[i];
+    }
+    const double cflNow = aMax * dt / dxMin;
+    if (cflNow > ac.cfl)
+    {
+        std::ostringstream os;
+        os << std::setprecision(6) << cflNow;
+        cfFatal("twoFluid: nonlinear acoustic CFL violated - a_max dt /"
+                " dx_min = " + os.str() + " exceeds the declared bound "
+                + std::to_string(ac.cfl) + " - reduce dt");
+    }
+
+    const bool ventIn = ac.openAtInlet && !ac.sealedCavity;
+    const bool ventOut = !ac.openAtInlet && !ac.sealedCavity;
+
+    // ---- u rows on the interior faces (both neighbour faces exist) ----
+    std::vector<double> uNew(n + 1, 0.0);
+    for (int j = 1; j < n; ++j)
+    {
+        const double rf = 0.5 * (rhoA_[j - 1] + rhoA_[j]);
+        const double df = 0.5 * (dxs_[j - 1] + dxs_[j]);
+        double dudt = -(pTA_[j] - pTA_[j - 1]) / (rf * df);
+        // centred advection over the face-to-face distance X_{j+1} - X_{j-1}
+        dudt -= uA_[j] * (uA_[j + 1] - uA_[j - 1])
+              / (dxs_[j - 1] + dxs_[j]);
+        uNew[j] = uA_[j] + dt * dudt;
+    }
+    // ---- the end faces ----
+    // A hard wall pins u' = 0 (no flux, nothing to advect). The release face
+    // updates on the HALF control volume against the anchor state outside
+    // (p_ghost = pbar, i.e. p' = 0 - the same pressure-release condition the
+    // linear arm imposes), with the advection taken upwind: inflow comes from
+    // an ambient at rest, outflow is fed by the interior face.
+    if (ventIn)
+    {
+        const double rg = 0.5 * (acBaro_[0].rho0 + rhoA_[0]);
+        double dudt = -(acBaro_[0].pbar - pTA_[0]) / (rg * 0.5 * dxs_[0]);
+        dudt -= uA_[0] * (uA_[0] > 0.0 ? uA_[0] : uA_[0] - uA_[1]) / dxs_[0];
+        uNew[0] = uA_[0] + dt * dudt;
+    }
+    if (ventOut)
+    {
+        const double rg = 0.5 * (acBaro_[n - 1].rho0 + rhoA_[n - 1]);
+        double dudt
+            = -(acBaro_[n - 1].pbar - pTA_[n - 1]) / (rg * 0.5 * dxs_[n - 1]);
+        dudt -= uA_[n] * (uA_[n] > 0.0 ? uA_[n] - uA_[n - 1] : uA_[n])
+              / dxs_[n - 1];
+        uNew[n] = uA_[n] + dt * dudt;
+    }
+
+    // ---- cell mass rows: conservative, upwind density ----
+    std::vector<double> mf(n + 1, 0.0);
+    for (int j = 1; j < n; ++j)
+        mf[j] = uNew[j] * (uNew[j] > 0.0 ? rhoA_[j - 1] : rhoA_[j]);
+    mf[0] = ventIn
+                ? uNew[0] * (uNew[0] > 0.0 ? acBaro_[0].rho0 : rhoA_[0]) : 0.0;
+    mf[n] = ventOut
+                ? uNew[n] * (uNew[n] > 0.0 ? rhoA_[n - 1] : acBaro_[n - 1].rho0)
+                : 0.0;
+    std::vector<double> rhoNew(n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+        rhoNew[i] = rhoA_[i] - dt / dxs_[i] * (mf[i + 1] - mf[i]);
+        if (!(rhoNew[i] > 0.0))
+            cfFatal("twoFluid: acoustics nonlinear emptied section "
+                    + std::to_string(i) + " (a non-positive acoustic density)"
+                      " - reduce the amplitude or the step");
+    }
+    rhoA_.swap(rhoNew);
+    price(rhoA_);
+
+    // pA keeps its meaning for the reader: the perturbation off the MEAN state
+    // the step left behind (identical to the anchor baseline while the mean is
+    // static, which is the regime this layer is for).
+    const std::vector<double> pMean = cellPressure();
+    for (int i = 0; i < n; ++i) pA_[i] = pTA_[i] - pMean[i];
+    uA_.swap(uNew);
 }
 
 namespace
@@ -6332,6 +6621,22 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         // honest applicability boundary live in the TwoFluid.h class
         // documentation; the declared values are validated here, loudly.
         const Dictionary& ad = caseDict.getDict("acoustics");
+        // every key read loudly: a typo in a wave-speed key would otherwise
+        // buy a silently different acoustic medium
+        static const char* kAcKeys[] = {"enable",  "initialGauge", "soundSpeed",
+                                        "aModel",  "liquidSoundSpeed", "cfl",
+                                        "openEnd", "implicit",
+                                        "nonlinear", "pulseWidth",
+                                        "pulseCentre", "pulseMode"};
+        for (const std::string& k : ad.keys())
+        {
+            bool known = false;
+            for (const char* w : kAcKeys)
+                if (k == w) { known = true; break; }
+            if (!known)
+                cfFatal("twoFluid: acoustics declares unknown key '" + k
+                        + "'");
+        }
         bool enable = true;
         if (ad.has("enable"))
         {
@@ -6342,10 +6647,10 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                          " false");
         }
         c.acoustics.initialGauge = ad.getScalarOr("initialGauge", 0.0);
-        if (c.acoustics.initialGauge < 0)
-            cfFatal("twoFluid: acoustics initialGauge must be positive"
-                    " (a negative acoustic overpressure is not a"
-                    " depressurization)");
+        // 5.454 (J6): the sign rule moved down into the enable guard, because a
+        // NEGATIVE amplitude is legitimate as a rarefaction PULSE on the
+        // nonlinear arm (and that deck is exactly where the linear layer's sign
+        // symmetry fails); a negative UNIFORM perturbation is still nonsense.
         c.acoustics.soundSpeed = ad.getScalarOr("soundSpeed", 0.0);
         if (c.acoustics.soundSpeed < 0)
             cfFatal("twoFluid: acoustics soundSpeed must be positive"
@@ -6407,8 +6712,12 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             const std::string oe = ad.getWord("openEnd");
             if (oe == "outlet") c.acoustics.openAtInlet = false;
             else if (oe == "inlet") c.acoustics.openAtInlet = true;
+            // 5.454 (J6): a closed acoustic cavity - both ends hard walls, no
+            // vent, so the field reflects at both ends and its mass is conserved
+            else if (oe == "none") c.acoustics.sealedCavity = true;
             else cfFatal("twoFluid: unknown acoustics openEnd '" + oe
-                         + "' (outlet or inlet)");
+                         + "' (outlet or inlet, or none for a closed"
+                           " cavity)");
         }
         // 5.432 (T34): implicit-in-time acoustic pressure (default explicit).
         if (ad.has("implicit"))
@@ -6418,6 +6727,45 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             else if (w == "false") c.acoustics.implicitTime = false;
             else cfFatal("twoFluid: acoustics implicit must be true or false");
         }
+        // 5.454 (J6): finite-amplitude (nonlinear) pressure wave. Default false
+        // keeps the linear perturbation layer of 5.183/5.432 verbatim.
+        if (ad.has("nonlinear"))
+        {
+            const std::string w = ad.getWord("nonlinear");
+            if (w == "true") c.acoustics.nonlinear = true;
+            else if (w == "false") c.acoustics.nonlinear = false;
+            else cfFatal("twoFluid: acoustics nonlinear must be true or false");
+        }
+        // 5.454 (J6): the initial PULSE (fractions of the line, so the deck
+        // stays grid-independent). A profile is a nonlinear-arm feature: the
+        // linear arms of 5.183/5.432 seed a uniform field in the constructor and
+        // this declaration must not change what they start from, so a pulse on a
+        // linear deck is refused rather than quietly ignored.
+        if (ad.has("pulseWidth"))
+        {
+            c.acoustics.pulseWidth = ad.getScalar("pulseWidth");
+            if (!(c.acoustics.pulseWidth > 0.0))
+                cfFatal("twoFluid: acoustics pulseWidth must be positive - it"
+                        " is the Gaussian sigma as a FRACTION of the line"
+                        " length (omit the key to keep the uniform"
+                        " initialGauge of 5.183)");
+        }
+        if (ad.has("pulseCentre"))
+        {
+            c.acoustics.pulseCentre = ad.getScalar("pulseCentre");
+            if (!(c.acoustics.pulseCentre >= 0.0
+                  && c.acoustics.pulseCentre <= 1.0))
+                cfFatal("twoFluid: acoustics pulseCentre must be a fraction of"
+                        " the line length in [0, 1]");
+        }
+        if (ad.has("pulseMode"))
+        {
+            const std::string w = ad.getWord("pulseMode");
+            if (w == "standing") c.acoustics.pulseMode = "standing";
+            else if (w == "traveling") c.acoustics.pulseMode = "traveling";
+            else cfFatal("twoFluid: unknown acoustics pulseMode '" + w
+                         + "' (standing or traveling)");
+        }
         if (enable)
         {
             // the wave speed is the density derivative of the kernel's
@@ -6426,10 +6774,66 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 cfFatal("twoFluid: acoustics needs the gas EOS (fluid"
                         " gasR > 0): the wave speed is the EOS density"
                         " derivative");
-            if (!(c.acoustics.initialGauge > 0))
+            // 5.454 (J6): a negative amplitude is only a state on a PROFILED
+            // nonlinear deck (a rarefaction pulse whose own absolute pressure
+            // stays positive - the seed guard prices that); a negative UNIFORM
+            // perturbation would be a negative absolute pressure, and the
+            // linear arms of 5.183/5.432 keep requiring a positive gauge
+            const bool rarefactionPulse = c.acoustics.nonlinear
+                                          && c.acoustics.pulseWidth > 0.0;
+            if (rarefactionPulse)
+            {
+                if (c.acoustics.initialGauge == 0.0)
+                    cfFatal("twoFluid: a profiled nonlinear pulse needs a"
+                            " non-zero initialGauge (the profile is the"
+                            " amplitude)");
+            }
+            else if (c.acoustics.initialGauge == 0.0)
                 cfFatal("twoFluid: enabled acoustics needs a positive"
                         " initialGauge (the linear field vents from"
                         " it)");
+            else if (c.acoustics.initialGauge < 0)
+                cfFatal("twoFluid: acoustics initialGauge must be positive"
+                        " (a negative gauge is a state only on a profiled"
+                        " nonlinear deck - declare nonlinear true and a"
+                        " pulseWidth)");
+            // 5.454 (J6): the two arms are different time integrators of
+            // different systems, and a combined declaration has no honest
+            // implementation - refuse loudly instead of silently picking one.
+            // The implicit midpoint of 5.432 eliminates u against CONSTANT E0 /
+            // F0 (the linear system); the finite-amplitude system needs those
+            // coefficients re-priced inside the solve, i.e. a Newton iteration
+            // on the coupled (u, rho) block - a larger piece of engineering,
+            // not a flag combination.
+            if (c.acoustics.nonlinear && c.acoustics.implicitTime)
+                cfFatal("twoFluid: acoustics nonlinear is an EXPLICIT arm - it"
+                        " cannot be combined with implicit true (the implicit"
+                        " midpoint of 5.432 prices the linear system with"
+                        " constant coefficients; a finite-amplitude implicit"
+                        " step needs a Newton solve of the coupled rows)");
+            // a declared constant speed has no amplitude dependence to resolve,
+            // so the nonlinear arm would silently be the linear one plus
+            // advection - the wave-speed model has to come from the mixture
+            if (c.acoustics.nonlinear && c.acoustics.soundSpeed > 0)
+                cfFatal("twoFluid: acoustics nonlinear needs a model-derived"
+                        " wave speed - soundSpeed is a constant, which leaves"
+                        " no amplitude dependence to price (declare aModel"
+                        " twoPhase / eos / wood instead)");
+            // the profile and the simple-wave velocity seed only exist on the
+            // nonlinear arm: the linear arms keep their uniform constructor
+            // seed byte for byte, so a pulse on a linear deck is refused rather
+            // than quietly ignored
+            if (!c.acoustics.nonlinear && c.acoustics.pulseWidth > 0.0)
+                cfFatal("twoFluid: acoustics pulseWidth is a nonlinear-arm"
+                        " feature - declare nonlinear true (the linear layer of"
+                        " 5.183/5.432 always starts from the uniform"
+                        " initialGauge)");
+            if (c.acoustics.pulseMode == "traveling"
+                && !(c.acoustics.pulseWidth > 0.0))
+                cfFatal("twoFluid: acoustics pulseMode traveling seeds the"
+                        " simple-wave velocity of a PROFILE - declare a"
+                        " positive pulseWidth (a uniform perturbation with a"
+                        " uniform velocity is not a traveling wave)");
         }
         c.acousticsOn = enable;
     }

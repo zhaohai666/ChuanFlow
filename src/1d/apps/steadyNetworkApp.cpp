@@ -1711,10 +1711,27 @@ int main(int argc, char** argv)
                 && f.marchSegX.size() == f.marchSegPressure.size())
             {
                 for (std::size_t k = 0; k < f.marchSegX.size(); ++k)
+                {
+                    std::string extra;
+                    // 5.459 (K1): when the black-oil march priced its state at its own
+                    // temperature, publish the numbers it priced with - the density and
+                    // viscosity the row marched on, plus the solution GOR and oil FVF
+                    // they came from. A checker recomputes Standing / Vazquez-Beggs /
+                    // Beggs-Robinson in Python from this segment's own (p, T) and
+                    // demands the same digits, so "the march used a temperature-
+                    // dependent state" becomes an audited claim instead of a comment.
+                    // Absent on every path that does not price this way.
+                    if (k < f.marchSegRhoL.size() && k < f.marchSegMuL.size()
+                        && k < f.marchSegRs.size() && k < f.marchSegBo.size())
+                        extra = " rhoL " + num17(f.marchSegRhoL[k])
+                              + " muL " + num17(f.marchSegMuL[k])
+                              + " rs " + num17(f.marchSegRs[k])
+                              + " bo " + num17(f.marchSegBo[k]);
                     log::info("thermal ", f.name, " pt ", k, " x ",
                               num(f.marchSegX[k]), " p ",
                               num(f.marchSegPressure[k]), " T ",
-                              num(f.marchSegTemperature[k]));
+                              num(f.marchSegTemperature[k]), extra);
+                }
                 // 5.188: the march's own exit point, so the outlet is read
                 // off the same integration rather than off the node pressure
                 // (which the outer solve may still be a tolerance away from).

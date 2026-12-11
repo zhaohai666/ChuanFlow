@@ -474,6 +474,13 @@ struct BeggsBrillMarchOut
     int regimeOutlet = 0;
     double nfrOutlet = 0;
     double l1Outlet = 0, l2Outlet = 0, l3Outlet = 0, l4Outlet = 0;
+    // 5.459 (K1): the properties the black-oil march ACTUALLY priced each segment
+    // with, one entry per segment, filled ONLY when SteadyThermal asks for
+    // temperature-priced properties. Empty otherwise, so an undeclared case reports
+    // and allocates exactly as before - and where they are filled, a checker can
+    // recompute Standing/Vazquez-Beggs/Beggs-Robinson in Python from the segment's own
+    // (p, T) and demand the same numbers, instead of trusting the march.
+    std::vector<double> segRhoL, segMuL, segRs, segBo;
     // 5.88 (D4 increment 2): what the map itself said at the outlet segment.
     // Equal to regimeOutlet unless a forced regime overrode it, in which case
     // the difference is the override's footprint on the readout.
@@ -564,6 +571,14 @@ struct SteadyThermal
     // 5.299 (G6e): the heat exchangers on this pipe, segment-resolved. Null /
     // empty is the 5.144 march bit for bit.
     const std::vector<HeatExchangerSpec>* exchangers = nullptr;
+    // 5.459 (K1): black-oil ONLY. With this on, each march segment prices its
+    // Vazquez-Beggs / Standing / Beggs-Robinson / Lee / DAK state at the
+    // temperature the march has REACHED instead of at the stream's single declared
+    // temperature, so a pipe that cools along its length also thickens and densifies
+    // its oil and the profile it reports is the one its own thermal history produced.
+    // False (the default, and the only possibility before this increment) leaves every
+    // number bit for bit: the march keeps evaluating the undeclared copy of `fluid`.
+    bool propertiesFromTemperature = false;
 };
 
 /// 5.144 (G6): one thermal segment step, shared by the black-oil and the

@@ -110,6 +110,25 @@ struct BlackOilState
 
 BlackOilState evaluateBlackOil(const BlackOilFluid& fluid, double pPa);
 
+/// 5.459 (K1): the same stream answered at another temperature. The layer was
+/// described as "isothermal by construction", which is only half true: Standing's
+/// bubble point, Vazquez-Beggs Rs and Bo, Beggs-Robinson dead-oil viscosity, Lee's
+/// gas viscosity and the Dranchuk-Abou-Kassem deviation factor are all published as
+/// functions of temperature, and `evaluateBlackOil` already feeds them
+/// `fluid.temperature`. What the layer lacks is not the T-dependence but a way to
+/// be ASKED at the temperature a march has reached. Copying the struct is the whole
+/// mechanism - `temperature` is the only place the layer stores it, so the returned
+/// fluid answers every (p, T) question at T and nothing else moves. A non-positive
+/// `temperatureK` keeps the fluid's own datum, which is what every existing caller
+/// passes implicitly.
+inline BlackOilFluid blackOilAtTemperature(const BlackOilFluid& fluid,
+                                           double temperatureK)
+{
+    BlackOilFluid out = fluid;
+    if (temperatureK > 0.0) out.temperature = temperatureK;
+    return out;
+}
+
 /// Invariant mass carried by the stream per sm3 of stock-tank oil, computed
 /// from standard-condition densities only: stock-tank oil + produced gas +
 /// water. Phase volume changes along a pipe redistribute this mass between

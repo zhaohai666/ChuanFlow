@@ -2036,6 +2036,11 @@ BeggsBrillMarchOut marchBeggsBrillPipe(const pvt::BlackOilFluid& fluid,
     // 5.144 (G6): the passive temperature state; 0 when no thermal march
     // was declared, and nothing below reads it in that case.
     double t = thermal ? thermal->temperatureIn : 0.0;
+    // 5.459 (K1): the march's thermal state may now price the fluid. Captured once,
+    // outside the segment loop, because the invariant mass below must stay booked on
+    // the stream's own declared standard state - re-pricing the standard-condition
+    // densities at the marched T would silently change the conserved quantity.
+    const bool priceFromT = thermal && thermal->propertiesFromTemperature;
     double lastHoldup = 0, lastLambda = 0, lastVm = 0, lastFTp = 0;
     int lastRegime = 0;
     int lastRegimeMap = 0;
@@ -2052,9 +2057,14 @@ BeggsBrillMarchOut marchBeggsBrillPipe(const pvt::BlackOilFluid& fluid,
                                    : sinTheta;
         const double angleDeg = std::asin(std::clamp(sinI, -1.0, 1.0))
                               * 180.0 / M_PI;
-        const pvt::BlackOilState st = pvt::evaluateBlackOil(fluid, p);
+        // 5.459 (K1): with the switch the state is answered at the temperature this
+        // segment has reached; without it the very same function is called with the
+        // very same object, so the arithmetic cannot drift.
+        const pvt::BlackOilFluid priced
+            = (priceFromT && t > 0.0) ? pvt::blackOilAtTemperature(fluid, t) : fluid;
+        const pvt::BlackOilState st = pvt::evaluateBlackOil(priced, p);
         double rhoL = 0, muL = 0;
-        pvt::blackOilLiquid(fluid, st, rhoL, muL);
+        pvt::blackOilLiquid(priced, st, rhoL, muL);
         // in-situ volumetric rates at p: oil Bo, water 1, free gas bg
         const double ql = qoStd * st.bo + qoStd * wor;
         const double qg = qoStd * st.freeGas * st.bg;
@@ -2122,6 +2132,13 @@ BeggsBrillMarchOut marchBeggsBrillPipe(const pvt::BlackOilFluid& fluid,
                                   : staticRhoM);
         out.segRegime.push_back(g.regime);
         out.segTemperature.push_back(t);
+        if (priceFromT)
+        {
+            out.segRhoL.push_back(rhoL);
+            out.segMuL.push_back(muL);
+            out.segRs.push_back(st.rs);
+            out.segBo.push_back(st.bo);
+        }
         // 5.188 (G6b): absolute position of this point, filled only on a
         // thermal march so the isothermal path keeps an empty vector.
         if (thermal) out.segX.push_back(static_cast<double>(i) * ds);

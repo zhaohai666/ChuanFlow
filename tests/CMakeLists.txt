@@ -2749,6 +2749,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/threePhaseComposition/case.dict)
 
+# K1 (5.459): a black-oil row stops being isothermal in practice. The checker re-derives
+# the entire priced state - Standing bubble point, Vazquez-Beggs Rs and Bo with its
+# published co(p), Beggs-Robinson dead/live oil viscosity, DAK Z on Standing
+# pseudo-criticals with the same bracket and iteration count - in Python from the (p, T)
+# the report publishes, and demands the same digits at all 24 stations of all 3 rows.
+# Then it proves the direction actually reversed: the rate solve moves, dpMoved flips to
+# yes (structurally impossible on black oil before), the standard-state accounting m/Q
+# does not move, a colder wall moves the outlet monotonically, the junction mixes the
+# arriving m*cp-weighted temperature that the next row pays its first segment with, and
+# the two refusals left behind refuse an unread declaration rather than the physics.
+add_test(
+    NAME verify.blackOilTemperatureFeedback
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_blackoil_temperature_feedback.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/blackOilTemperatureFeedback/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

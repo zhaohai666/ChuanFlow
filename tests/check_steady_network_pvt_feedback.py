@@ -42,8 +42,12 @@ kernel's flash:
   P5. THE GRAMMAR IS REFUSED. Four malformed declarations must fail loudly:
       a non-boolean word, feedback on a fluid without a live flash (a
       tabulated rho(p)/mu(p) is one temperature's snapshot), feedback on a
-      black-oil network (its layer is isothermal by construction), and
-      feedback with no heat declared at all (inert).
+      black-oil row that has no thermal march to price from, and feedback
+      with no heat declared at all (inert). (5.459 / K1: the second entry
+      used to be "feedback on a black-oil network" at large, refused because
+      the layer was said to be isothermal by construction. The correlations
+      do take T, so the switch is honoured there now - and this file's
+      witness for it moved to the acceptance block below.)
 
 usage: check_steady_network_pvt_feedback.py <exe> <case.dict>
 """
@@ -487,13 +491,56 @@ pipes
         from A; to B;
         length 1000; diameter 0.1; roughness 4.6e-5;
         jouleThomson 2.0e-6; heatCapacity 2000;
+        wallHeatTransfer 12; wallTemperature 300;
         temperatureFeedback true;
     }
 }
 
 solve { maxIter 100; tol 1e-10; }
 """
-refuse("feedback on a black-oil network", BO, "black-oil layer is isothermal")
+# 5.459 (K1): this used to be the fifth refusal - "feedback on a black-oil
+# network", justified by the claim that the black-oil layer is isothermal by
+# construction. That claim does not hold (Standing / Vazquez-Beggs /
+# Beggs-Robinson / Lee / DAK all take T, and evaluateBlackOil() already passes
+# fluid.temperature to them), so the switch is now HONOURED on a black-oil row
+# that has a march to follow. The witness therefore moves from "refused" to
+# "accepted and actually coupled": the same deck run with and without the key
+# must report different flows, and the only refusal that remains is the one
+# this codebase has always meant - a switch that would be read by nothing.
+def accept(label, text):
+    """Run a deck that must PARSE and SOLVE, returning its report."""
+    d = tempfile.mkdtemp()
+    try:
+        path = os.path.join(d, "case.dict")
+        open(path, "w").write(text)
+        rc, out = run(path, cwd=d)
+        check(f"accepted: {label}", rc == 0, f"rc={rc} :: "
+              + (out.strip().splitlines()[-1] if out.strip() else ""))
+        return rc, out
+    finally:
+        shutil.rmtree(d)
+
+
+_rc, _out = accept("feedback on a black-oil row with a march", BO)
+_rc2, _out2 = accept(
+    "the same row without it", BO.replace("        temperatureFeedback true;\n", ""))
+_q_on = float(re.search(r"pipe P Q ([0-9.eE+-]+)", _out).group(1))
+_q_off = float(re.search(r"pipe P Q ([0-9.eE+-]+)", _out2).group(1))
+check("the switch moves the rate solve", _q_on != _q_off,
+      f"Q on {_q_on!r} vs off {_q_off!r}")
+check("the priced profile is published with it", " rhoL " in _out,
+      "no rhoL column on the thermal profile")
+check("and never without it", " rhoL " not in _out2,
+      "rhoL column present on the passive march")
+
+# Stripping the heat keys as well leaves a row that marches nothing, and THAT is
+# the declaration this codebase cannot honour: read by nothing. (Removing only
+# the wall pair would still leave heatCapacity, which the 5.188 guard rejects
+# first as a wall key without exchange - a different sentence, same discipline.)
+BO_NO_MARCH = re.sub(r"\n *(?:jouleThomson|heatCapacity|wallHeatTransfer|wallTemperature)[^\n]*",
+                     "", BO)
+refuse("feedback on a black-oil row with no march", BO_NO_MARCH,
+       "no thermal block to march")
 
 print()
 if fails:

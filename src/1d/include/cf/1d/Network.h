@@ -307,14 +307,25 @@ struct NetworkPipe
     /// fluid. Until now the temperature march was PASSIVE: it priced T along
     /// the pressure profile and nothing read the result back, so rho and mu
     /// were always the feed's single-temperature snapshot. With this switch
-    /// (thermal{ temperatureFeedback true; }) every segment evaluates its
+    /// (the flat pipe key `temperatureFeedback true;`, alongside a wall) every
+    /// segment evaluates its
     /// rho/mu/sigma at (p, T) with the T the march has reached, and the mass
     /// rate is booked at the entry state (pUp, T_in). That is a COUPLED
     /// march: T now moves dp, and dp moves T, which is why this needs a
-    /// statement in the case rather than being always on. Only the
-    /// compositional live-flash path can honour it -- a tabulated rho(p)/mu(p)
-    /// table is one temperature's snapshot, and the black-oil layer is
-    /// isothermal -- so the parser refuses it there instead of pretending.
+    /// statement in the case rather than being always on. What still cannot
+    /// honour it is a tabulated rho(p)/mu(p) table: that really is one
+    /// temperature's snapshot, and inverting a temperature out of it would be
+    /// inventing a model, so the parser refuses it there instead of pretending.
+    ///
+    /// The black-oil refusal that used to sit in this comment was retired by
+    /// 5.459 (K1). Its premise - "the black-oil layer is isothermal" - conflated
+    /// two different things: the correlations never take a T ARGUMENT from the
+    /// march, and the correlations cannot see T at all. They can; blackOil.cpp
+    /// passes fluid.temperature to Standing's bubble point, to Vazquez-Beggs Rs
+    /// and Bo, to Beggs-Robinson viscosity, to Lee and to DAK. What was missing
+    /// was a caller that walked to a new temperature and asked, which is now the
+    /// march itself. The remaining black-oil refusal is therefore the honest one:
+    /// the switch on a row with no wall to march against is still read by nothing.
     bool pvtTemperatureFeedback = false;
 
     // 5.191 (G7): a positive-displacement machine (PCP / screw pump) on this
@@ -1548,6 +1559,11 @@ struct PipeFlowResult
     std::vector<double> marchSegRhoM;
     std::vector<int> marchSegRegime;
     std::vector<double> marchSegTemperature;
+    // 5.459 (K1): on a black-oil row that prices its state at the temperature the march
+    // reached, the rho_L / mu_L / Rs / Bo it actually used at each segment inlet. Empty
+    // on every other path (a passive thermal march, a live flash, a constant-property
+    // line), so no existing report or anchor sees them.
+    std::vector<double> marchSegRhoL, marchSegMuL, marchSegRs, marchSegBo;
     // 5.188 (G6b): the per-segment ABSOLUTE position of the march, filled only
     // on a thermal pipe: x in metres from the pipe inlet, one entry per
     // point (the N segment inlets plus the outlet), so a report can print

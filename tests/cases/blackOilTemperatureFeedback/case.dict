@@ -1,0 +1,99 @@
+// 5.79 / K1 increment -- the black-oil row stops being isothermal in practice.
+//
+// The gap this closes was recorded against 5.194, which widened
+// `temperatureFeedback true` to the tabulated-pvt and live-flash rows but
+// REFUSED it on a black-oil network. The stated reason was that the black-oil
+// layer is isothermal by construction. That reason is only half a fact and this
+// increment retires it: blackOil.cpp hands fluid.temperature to Standing's
+// bubble point, to Vazquez-Beggs Rs and Bo, to Beggs-Robinson dead/live-oil
+// viscosity, to Lee's gas viscosity and to the DAK deviation factor. The layer
+// could always answer a (p, T) question; what it never had was a caller that
+// walked to a new T and asked. The passive march was already doing exactly that
+// (beggsBrill.cpp steps `t` segment by segment and pushes segTemperature) while
+// evaluateBlackOil() kept pricing at the fluid's one declared temperature - so
+// the row reported a temperature profile that its own hydraulics had never seen
+// (network.cpp: "the pressure numbers above never saw t").
+//
+// Now, with the key declared, the march prices each segment at the temperature
+// it reached, and it prices it in the SAME place the network Newton reads the
+// row: twoPhaseRateForDrop's secant, and the 5.425 conductance probes. That
+// matters - a coupled final march over an isothermal rate solve would make the
+// network solve one pipe and publish another, which is the failure mode this
+// codebase refuses rather than rounds.
+//
+// THE DELIBERATE NON-CHANGE: out.massRate stays qoStd *
+// blackOilMassPerOilSm3(fluid), i.e. booked at the standard stock-tank state,
+// not repriced at the reached T. The standard condition is where the mass
+// actually is; silently re-pricing it would move a conservation quantity along
+// with a friction number. The checker therefore asserts m/Q is the SAME number
+// with and without the key, to 12 digits - the coupling is allowed to move the
+// flow, not the accounting.
+//
+// The case is three black-oil rows through one junction, each with a wall cold
+// enough to pull 60-90 K off the stream: L1 and L2 arrive at M, M mixes their
+// temperatures by arriving flow, and L3 carries the mixture on. Every row
+// declares the key, so the junction pressure, all three rates and all three
+// temperature profiles move together. `thermalCoupling` is declared as well,
+// because its report carries the `dpMoved` token - on a black-oil network that
+// token used to be structurally unreachable, since only a compositional live
+// flash could re-price a row. It is now the cleanest statement that the
+// direction has actually been reversed.
+//
+// verified by tests/check_blackoil_temperature_feedback.py
+// (ctest verify.blackOilTemperatureFeedback):
+//   - every segment's rhoL / muL / rs / bo is re-derived in Python from the
+//     published (p, T) through the published correlations, 24 stations x 3 rows;
+//   - with the key deleted the same run reproduces the pre-5.459 numbers and
+//     publishes no priced column at all; `false` is byte-identical to deleted;
+//   - the rate solve moves (Q, v, HL and the node pressure all change), and
+//     m/Q - the standard-state bookkeeping - does not;
+//   - dpMoved flips to yes, which no black-oil network could report before;
+//   - a colder wall (larger U) cools the outlet and changes the rate in the
+//     same direction across a sweep, so the coupling is a monotone function of
+//     the heat it is given, not a perturbation;
+//   - the two refusals that remain are refusals of an unread declaration, not of
+//     the physics: the key on a black-oil row with nothing marched, and the key
+//     on a tabulated pvt table, which really is one temperature's snapshot.
+
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.72;
+        oilDensity     838;
+        gor            118.5;
+        waterCut       0.35;
+        temperature    371.4;
+        surfaceTension 0.025;
+    }
+}
+
+nodes
+{
+    A { pressure 2.31e6; }
+    B { pressure 2.05e6; }
+    M { }                 // the junction: temperature and pressure both mixed
+    E { pressure 1.18e6; }
+}
+
+pipes
+{
+    L1 { from A; to M; length 1400; diameter 0.095; roughness 4.6e-5;
+         wallHeatTransfer 31.5; wallTemperature 297.5; heatCapacity 2010;
+         temperatureFeedback true; }
+    L2 { from B; to M; length  900; diameter 0.075; roughness 6.1e-5;
+         wallHeatTransfer 18.5; wallTemperature 315.5; heatCapacity 2150;
+         temperatureFeedback true; }
+    L3 { from M; to E; length 2100; diameter 0.108; roughness 5.2e-5;
+         wallHeatTransfer 44.5; wallTemperature 286.5; heatCapacity 1960;
+         temperatureFeedback true; }
+}
+
+thermalCoupling
+{
+    maxSweeps 120;
+    tolerance 1e-7;
+    referenceHeatCapacity 2400;
+}
+
+solve { maxIter 300; tol 1e-11; }

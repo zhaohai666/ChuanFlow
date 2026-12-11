@@ -2915,7 +2915,19 @@ solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
         }
         // A fluid that cannot read a temperature cannot move dp by construction;
         // saying so is the report's job, not the caller's guess.
-        if (!net.hasPvtFluid || !net.pvtFluid.liveFlash) rep.dpMoved = false;
+        // 5.459 (K1): "temperature moved the hydraulics" used to be reservable to a
+    // compositional live flash, the only fluid whose properties a march could
+    // re-price. A black-oil network whose rows declare temperatureFeedback now
+    // qualifies too, so the gate follows the capability instead of the fluid class.
+    {
+        bool anyBoFeedback = false;
+        for (const NetworkPipe& q : net.pipes)
+            if (q.pvtTemperatureFeedback && q.thermalOn()) anyBoFeedback = true;
+        if (net.hasBlackOil && !anyBoFeedback) rep.dpMoved = false;
+        else if (!net.hasBlackOil
+                 && (!net.hasPvtFluid || !net.pvtFluid.liveFlash))
+            rep.dpMoved = false;
+    }
         if (move <= tc.tolerance)
         {
             rep.converged = true;
@@ -3149,7 +3161,19 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
     for (std::size_t i = 0; i < n && !rep.dpMoved; ++i)
         if (std::abs(res.nodePressure[i] - passive.nodePressure[i]) > 0.0)
             rep.dpMoved = true;
-    if (!net.hasPvtFluid || !net.pvtFluid.liveFlash) rep.dpMoved = false;
+    // 5.459 (K1): "temperature moved the hydraulics" used to be reservable to a
+    // compositional live flash, the only fluid whose properties a march could
+    // re-price. A black-oil network whose rows declare temperatureFeedback now
+    // qualifies too, so the gate follows the capability instead of the fluid class.
+    {
+        bool anyBoFeedback = false;
+        for (const NetworkPipe& q : net.pipes)
+            if (q.pvtTemperatureFeedback && q.thermalOn()) anyBoFeedback = true;
+        if (net.hasBlackOil && !anyBoFeedback) rep.dpMoved = false;
+        else if (!net.hasBlackOil
+                 && (!net.hasPvtFluid || !net.pvtFluid.liveFlash))
+            rep.dpMoved = false;
+    }
     rep.converged = converged;
     rep.hydraulic.thermalConverged = converged;
     return rep;
@@ -3231,7 +3255,16 @@ double twoPhaseRateForDrop(const NetworkPipe& pipe,
                            const Rheology& liquidRheology,
                            const std::function<double(double)>* sigmaOfP = nullptr,
                            double pigConst = 0.0, double pigC = 0.0,
-                           double dpDevice = 0.0)
+                           double dpDevice = 0.0,
+                           // 5.459 (K1): on a black-oil row that asks to be priced at
+                           // the temperature it marches to, the RATE SOLVE has to see
+                           // the same physics as the profile it is reporting - a secant
+                           // that found q from an isothermal dp while the row published
+                           // a thermal one would leave the network Newton solving a
+                           // different pipe than the one it prints. Null (every case
+                           // before this increment, and every case that leaves the
+                           // switch off) keeps the rate solve isothermal, bit for bit.
+                           const SteadyThermal* thermal = nullptr)
 {
     choked = false;
     const double area = pipeArea(pipe);
@@ -3246,7 +3279,7 @@ double twoPhaseRateForDrop(const NetworkPipe& pipe,
         const BeggsBrillMarchOut m = marchBeggsBrillPipe(
             fluid, q, pUp, pipe.length, pipeBore(pipe), pipe.roughness,
             sinFlow, 24, liquidRheology, pipe.flowPattern, sigmaOfP,
-            pipe.correlation, nullptr, pipe.hbGriffith, segSin, pipe.variant,
+            pipe.correlation, thermal, pipe.hbGriffith, segSin, pipe.variant,
             pipe.userHoldup, pipe.flowPatternMap);
         // the pig's series drop is folded into the target the march has to
         // reach: a constant seal friction (moving) plus a term quadratic in
@@ -3434,6 +3467,46 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         pipe.surveyOn ? surveySegSinOf(pipe, 24) : std::vector<double>();
     SteadyThermal th;
     const SteadyThermal* pth = nullptr;
+    // 5.459 (K1): the two direction-variants of the thermal state, assembled once
+    // before any rate solve so the secant and the published profile price the same
+    // physics. Field-for-field these are the state 5.144 built; the only difference
+    // is which node supplies the entering temperature (5.400).
+    SteadyThermal thF, thB;
+    auto buildThermalStates = [&]()
+    {
+        if (!pipe.thermalOn()) return;
+        th.jouleThomson = pipe.jouleThomson;
+        th.wallHeatTransfer = pipe.wallHeatTransfer;
+        th.segmentU = pipe.wallHeatTransferSegments.empty()
+                          ? nullptr
+                          : &pipe.wallHeatTransferSegments;
+        th.wallModel = pipe.wallModel;
+        th.wallTemperature = pipe.wallTemperature;
+        th.surfaceTemperature = pipe.surfaceTemperature;
+        th.geothermalGradient = pipe.geothermalGradient;
+        th.heatCapacity = pipe.heatCapacity;
+        // 5.194's switch, widened to the black-oil path by 5.459: the march may now
+        // price its own state instead of only reporting it.
+        th.propertiesFromTemperature = pipe.pvtTemperatureFeedback;
+        // 5.189: an EOS-derived coefficient needs a composition, and the black-oil
+        // fluid does not carry one (the parser refuses this at read time; the guard
+        // here keeps the invariant local to the march).
+        if (pipe.jouleThomsonFromEos)
+            cfFatal("steadyNetwork: black-oil march cannot price "
+                    "jouleThomson from the EOS: no composition");
+        if (pipe.heatExchangerOn()) th.exchangers = &hxSpecs;
+        // 5.400 (G6f): the march enters at the temperature of the node its flow came
+        // FROM. Uncoupled, both ends are 0 and the datum stands.
+        thF = th;
+        thB = th;
+        thF.temperatureIn = pipe.thermalFromTemperature > 0.0
+                                ? pipe.thermalFromTemperature
+                                : fluid.temperature;
+        thB.temperatureIn = pipe.thermalToTemperature > 0.0
+                                ? pipe.thermalToTemperature
+                                : fluid.temperature;
+    };
+    buildThermalStates();
     double dpPig = 0.0;
     BeggsBrillMarchOut m;
 
@@ -3452,9 +3525,14 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         }
         else if (dp >= 0.0)
         {
+            // 5.459 (K1): this row's drop is prescribed, so the secant below IS the
+            // rate solve, and the march it evaluates is the forward one - hence the
+            // forward thermal state, not the (still undecided) `pth`. A passive march
+            // leaves propertiesFromTemperature false and this changes nothing.
             q = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
                                     liquidRheology, sigmaOfP, pigConst, pigC,
-                                    dpDev);
+                                    dpDev, pipe.pvtTemperatureFeedback ? &thF
+                                                                       : pth);
         }
         else
         {
@@ -3467,11 +3545,11 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
             const double qF = twoPhaseRateForDrop(pipe, fluid, pFrom, pTo,
                                                   sinFwd, chokedF,
                                                   liquidRheology, sigmaOfP,
-                                                  pigConst, pigC, dpDev);
+                                                  pigConst, pigC, dpDev, &thF);
             const double qB = twoPhaseRateForDrop(pipe, fluid, pTo, pFrom,
                                                   -sinFwd, chokedB,
                                                   liquidRheology, sigmaOfP,
-                                                  pigConst, pigC, dpDev);
+                                                  pigConst, pigC, dpDev, &thB);
             forward = qF > qB;
             if (forward)
             {
@@ -3489,45 +3567,27 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         sinFlow = forward ? sinFwd : -sinFwd;
         dpPig = pigConst + pigC * q * q;
 
-        // 5.144 (G6): the PASSIVE thermal march rides the pressure profile
-        // the hydraulics above already produced. Nothing declared -> null
-        // pointer -> the isothermal march, bit for bit. The rate solve (g
-        // above) is NOT handed the thermal: T never feeds dp, so threading
-        // it through the secant would be pure overhead with no number to
-        // show for it.
+        // 5.144 (G6): the thermal march rides the pressure profile the
+        // hydraulics above produced. Nothing declared -> null pointer -> the
+        // isothermal march, bit for bit.
+        //
+        // 5.459 (K1): the state used to be assembled HERE, after the rate solve,
+        // because a passive temperature could not move dp and threading it through
+        // the secant would have been pure overhead with no number to show for it.
+        // That premise is what this increment retires: once the black-oil row prices
+        // rho/mu at the temperature it marches to, the secant MUST see the same
+        // physics, or the network Newton solves one pipe and publishes another. So
+        // both direction-variants of the state are built up front (they differ in
+        // exactly one field: which end the stream enters at) and only the choice
+        // between them stays here, where the direction is known.
         pth = nullptr;
         if (pipe.thermalOn())
         {
-            // 5.400 (G6f): the march enters at the temperature of the node
-            // its flow came FROM. Uncoupled, both ends are 0 and the datum
-            // stands.
-            th.temperatureIn = (forward ? pipe.thermalFromTemperature
-                                        : pipe.thermalToTemperature) > 0.0
-                                   ? (forward ? pipe.thermalFromTemperature
-                                              : pipe.thermalToTemperature)
-                                   : fluid.temperature;
+            pth = forward ? &thF : &thB;
+            // 5.400 (G6f): unchanged reporting - the march's inlet temperature is
+            // only a statement when the network actually handed it an end datum.
             if (pipe.thermalFromTemperature > 0.0 || pipe.thermalToTemperature > 0.0)
-                out.marchInletTemperature = th.temperatureIn;
-            th.jouleThomson = pipe.jouleThomson;
-            th.wallHeatTransfer = pipe.wallHeatTransfer;
-            th.segmentU = pipe.wallHeatTransferSegments.empty()
-                              ? nullptr
-                              : &pipe.wallHeatTransferSegments;
-            th.wallModel = pipe.wallModel;
-            th.wallTemperature = pipe.wallTemperature;
-            th.surfaceTemperature = pipe.surfaceTemperature;
-            th.geothermalGradient = pipe.geothermalGradient;
-            th.heatCapacity = pipe.heatCapacity;
-            // 5.189: an EOS-derived coefficient needs a composition, and
-            // the black-oil fluid does not carry one (the parser refuses
-            // this at read time; the guard here keeps the invariant local
-            // to the march).
-            if (pipe.jouleThomsonFromEos)
-                cfFatal("steadyNetwork: black-oil march cannot price "
-                        "jouleThomson from the EOS: no composition");
-            if (pipe.heatExchangerOn())
-                th.exchangers = &hxSpecs;
-            pth = &th;
+                out.marchInletTemperature = pth->temperatureIn;
         }
         m = marchBeggsBrillPipe(
             fluid, q, pUp, pipe.length, pipeBore(pipe), pipe.roughness,
@@ -3617,6 +3677,13 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
     out.marchSegRhoM = m.segRhoM;
     out.marchSegRegime = m.segRegime;
     out.marchSegTemperature = m.segTemperature;
+    // 5.459 (K1): the state the black-oil march priced each segment with, when it was
+    // asked to price at its own temperature. Empty on every other path, so no existing
+    // report line or anchor sees them.
+    out.marchSegRhoL = m.segRhoL;
+    out.marchSegMuL = m.segMuL;
+    out.marchSegRs = m.segRs;
+    out.marchSegBo = m.segBo;
     // 5.188 (G6b): the profile's own x grid and the coefficient it priced, so
     // the report can print "at this distance, this p and this T" without
     // re-deriving the march. Both stay empty / 0 on the isothermal path.
@@ -3656,7 +3723,7 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         }
         const double qDeep = twoPhaseRateForDrop(
             pipe, fluid, pUp, std::max(pLow - h, 1.0), sinFlow, ch2,
-            liquidRheology, sigmaOfP, pigConst, pigC, dpDevDeep);
+            liquidRheology, sigmaOfP, pigConst, pigC, dpDevDeep, pth);
         c = (qDeep - q) / h;
     }
     if (!(c > 0.0))
@@ -3682,7 +3749,7 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
             const double probeLow = std::max(dead.pOutlet - 0.01 * pUp, 1.0);
             const double qProbe = twoPhaseRateForDrop(
                 pipe, fluid, pUp, probeLow, sinFlow, ch2,
-                liquidRheology, sigmaOfP, pigConst, pigC, dpDevice);
+                liquidRheology, sigmaOfP, pigConst, pigC, dpDevice, pth);
             c = qProbe / std::max(pLow + pigConst + dpDevice - probeLow, 1.0);
         }
         if (!(c > 0.0)) c = 1e-6; // keep the network Jacobian nonsingular
@@ -6262,8 +6329,18 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         // declaration read by nothing:
         //   - a tabulated pvt table is ONE temperature's snapshot (rho(p), mu(p)),
         //     and inverting a temperature out of it would be inventing a model;
-        //   - the black-oil layer is isothermal by construction (its density /
-        //     viscosity correlations never see T).
+        //   - (5.459 / K1) a black-oil row with no thermal block, because with
+        //     nothing marched there is no reached temperature either.
+        // The second entry used to read "the black-oil layer is isothermal by
+        // construction (its density / viscosity correlations never see T)". That
+        // premise was wrong, and the increment retires it: Standing's bubble point,
+        // Vazquez-Beggs' Rs and Bo, Beggs-Robinson's dead-oil viscosity, Lee's gas
+        // viscosity and the DAK deviation factor are all functions of T, and
+        // evaluateBlackOil() already hands every one of them fluid.temperature. The
+        // layer was isothermal only in the sense that it stored one temperature, not
+        // in the sense that it could not answer a (p, T) question - so a black-oil
+        // row with a march to follow is now priced segment by segment at that march,
+        // the same physics the network Newton's rate solve sees.
         // `false` is accepted and means the quiet default, exactly like
         // hbGriffith above: the key exists to be stated, not to be guessed.
         p.pvtTemperatureFeedback = false;
@@ -6277,14 +6354,28 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                         " must be true or false");
             if (p.pvtTemperatureFeedback)
             {
-                if (net.hasBlackOil)
+                // 5.459 (K1): the refusal this line used to raise on a black-oil
+                // network rested on a premise that does not hold. The black-oil
+                // correlations are NOT temperature-blind: Standing's bubble point,
+                // Vazquez-Beggs Rs and Bo, Beggs-Robinson dead-oil viscosity, Lee's
+                // gas viscosity and the DAK deviation factor are all functions of T,
+                // and evaluateBlackOil() already hands them fluid.temperature. The
+                // layer was isothermal only because it stored ONE temperature, not
+                // because it could not answer a (p, T) question - so here the switch
+                // is honoured instead of refused. What still cannot be honoured is the
+                // switch on a row with no thermal block: with nothing marched there is
+                // no reached temperature to price at, and the declaration would be read
+                // by nothing, exactly the case the old refusal was really protecting.
+                if (net.hasBlackOil && !p.thermalOn())
                     cfFatal("steadyNetwork: pipe '" + name + "' declares "
-                            "temperatureFeedback on a black-oil network: the "
-                            "black-oil layer is isothermal by construction "
-                            "(rho and mu are functions of p at the stream's "
-                            "one declared temperature), so the switch would "
-                            "be read by nothing");
-                if (!net.pvtFluid.liveFlash)
+                            "temperatureFeedback on a black-oil row with no thermal"
+                            " block to march: there is no reached temperature to price"
+                            " at, so the switch would be read by nothing");
+                // 5.459 (K1): the black-oil branch above answers the (p, T)
+                // question through evaluateBlackOil(), so the "one temperature's
+                // snapshot" objection - which is about a TABULATED table - does
+                // not reach it.
+                if (!net.hasBlackOil && !net.pvtFluid.liveFlash)
                     cfFatal("steadyNetwork: pipe '" + name + "' declares "
                             "temperatureFeedback on a fluid without a live "
                             "flash: a tabulated rho(p)/mu(p) table is one "

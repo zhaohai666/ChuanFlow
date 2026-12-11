@@ -103,6 +103,13 @@ function findChromeExe() {
   throw e;
 }
 
+// SIGKILL 后 Chrome 的 helper 进程还会向 user-data-dir 异步写几拍，
+// 裸 rmSync 会以 ENOTEMPTY 抢跑失败，把真正的启动错误盖掉——重试到
+// helper 落盘为止（maxRetries 只对 ENOTEMPTY/EBUSY 这类竞态错误生效）。
+function rmDir(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+
 /** 启动 headless Chrome（随机调试端口），返回 {port, kill}。 */
 export async function launchChrome({ timeoutMs = 20000 } = {}) {
   const exe = findChromeExe();
@@ -145,7 +152,7 @@ export async function launchChrome({ timeoutMs = 20000 } = {}) {
     });
   }).catch((e) => {
     child.kill('SIGKILL');
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    rmDir(userDataDir);
     throw e;
   });
 
@@ -153,7 +160,7 @@ export async function launchChrome({ timeoutMs = 20000 } = {}) {
     port,
     kill: () => {
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      fs.rmSync(userDataDir, { recursive: true, force: true });
+      rmDir(userDataDir);
     },
   };
 }
@@ -242,14 +249,27 @@ class Cdp {
   close() { try { this.ws.close(); } catch { /* noop */ } }
 }
 
-/** 连接调试端口，附着到唯一的 page target。 */
-export async function connectCdp(port) {
-  const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-  if (!res.ok) throw new Error(`/json/list HTTP ${res.status}`);
-  const targets = await res.json();
-  const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  if (!page) throw new Error('CDP /json/list 里没有 page target');
-  return Cdp.connect(page.webSocketDebuggerUrl);
+/** 连接调试端口，附着到唯一的 page target。
+ *
+ * 「DevTools listening」打在 stderr 只代表端口已绑定，/json 与 WS 握手线程
+ * 还要再启动几拍——机器负载高时这段可超过 10s，一次性的 fetch/握手会间歇性
+ * 超时。故整个「列 target → 开 WS」在截止时间内重试，每轮 fetch 自身限时 8s。 */
+export async function connectCdp(port, { deadlineMs = 60000 } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`,
+        { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`/json/list HTTP ${res.status}`);
+      const targets = await res.json();
+      const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (!page) throw new Error('CDP /json/list 里没有 page target');
+      return await Cdp.connect(page.webSocketDebuggerUrl);
+    } catch (e) {
+      if (Date.now() - t0 > deadlineMs) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
 }
 
 /** 应用就绪判据：文档完成 + 项目树渲染 + 状态区「就绪」文案。 */

@@ -1,6 +1,7 @@
 #include "cf/1d/Network.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -2958,6 +2959,11 @@ solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
     return rep;
 }
 
+// 5.461 (K3): the analytic walk takes the row's entry density from
+// PvtFluid::density(pUp) directly, which IS pvtEntryDensity()'s answer whenever the
+// row declares no temperatureFeedback -- and the gate above refuses the case before
+// this point if any row does. No forward declaration is needed for a class member.
+
 // 5.426 (T28): the fully-implicit steady T-P solve. Reduced-space damped Newton on
 // the node energy residual of the 5.400 mixing rule, with the pressure field solved
 // implicitly (solveSteadyNetwork, untouched) inside every residual and Jacobian
@@ -2974,6 +2980,9 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
     const std::size_t np = net.pipes.size();
     SteadyThermalCoupledReport rep;
     rep.mode = "implicit";
+    // 5.461 (K3): the wall clock of this solve, so the fd and the analytic path can
+    // be timed on the same case from two runs of the same file.
+    const auto k3Clock = std::chrono::steady_clock::now();
     rep.nodeTemperature.assign(n, 0.0);
     rep.nodeOrigin.assign(n, 2);
     rep.pipeInlet.assign(np, 0.0);
@@ -3008,6 +3017,45 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
         rep.nodeOrigin[i] = has ? 0 : 2;
     }
 
+    // 5.461 (K3): is the analytic matrix legal here? The walk it prices needs the
+    // segment pressure profile the row walked to be a function of the PRESSURE
+    // field only -- otherwise a perturbed inlet temperature would have marched a
+    // different line, and an affine slope on a frozen profile would be the slope of
+    // a march that does not exist. Every case below is refused out loud instead of
+    // being priced as a cheap approximation of itself.
+    bool analytic = false;
+    rep.jacobianMode = tc.jacobian.empty() ? "fd" : tc.jacobian;
+    if (tc.jacobian == "analytic")
+    {
+        if (net.hasBlackOil)
+            cfFatal("steadyNetwork: thermalCoupling jacobian analytic on a"
+                    " black-oil network: the walk prices the single-phase march,"
+                      " and a two-phase row's profile moves with its own phase"
+                      " distribution");
+        if (!net.hasPvtFluid)
+            cfFatal("steadyNetwork: thermalCoupling jacobian analytic with no pvt"
+                    " fluid: a constant-property line runs no thermal march, so"
+                      " there is no profile for a slope to be walked along");
+        if (net.pvtFluid.liveFlash)
+            cfFatal("steadyNetwork: thermalCoupling jacobian analytic on a"
+                    " live-flash fluid: the flash prices density at the temperature"
+                      " the march reached, so the segment profile is a function of"
+                      " the very unknowns this Newton solves for. It is the same"
+                      " reason the parser forbids `temperatureFeedback` without a"
+                      " live flash: on a tabulated row the march is the only thing"
+                      " that reads a temperature at all");
+        for (const NetworkPipe& pipe : net.pipes)
+        {
+            if (pipe.jouleThomsonFromEos)
+                cfFatal("steadyNetwork: thermalCoupling jacobian analytic with row"
+                        " '" + pipe.name + "' asking for a jouleThomson from the"
+                        " EOS: the coefficient reads the local (T,p), so the segment"
+                        " map is no longer affine in the stream temperature");
+        }
+        analytic = true;
+        rep.jacobianMode = "analytic";
+    }
+
     // A tight, deterministic inner pressure solve so the finite-difference
     // Jacobian of the energy residual is smooth (no Newton noise leaking through
     // the Schur complement). Warm-started from the previous iterate.
@@ -3027,7 +3075,11 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
     // node nothing arrives at is pinned to the datum (s_i = datum - T_i) so the
     // system stays well posed and matches the Picard's "seed stands" origin.
     std::vector<double> s(n, 0.0);
+    // 5.461 (K3): the cost ledger. Every call below is a WHOLE network pressure
+    // Newton; the passive twin above is one too, so the count starts at 1.
+    long hydSolves = 1;
     auto energy = [&](const std::vector<double>& nodeT) -> SteadyNetworkResult {
+        ++hydSolves;
         OneDNetwork work = net;
         for (NetworkPipe& pipe : work.pipes)
         {
@@ -3095,18 +3147,115 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
         return res;
     };
 
+    // 5.461 (K3): the data an analytic walk of one row needs. The thermal state
+    // prototype is assembled from the SAME NetworkPipe fields the pvt row assembles
+    // its own from (5.144's field list, in the same order), and the walk replays the
+    // segment pressures the row RECORDED for the pressure solve just done -- so it is
+    // the same law, on the same profile, at a new inlet temperature, with no
+    // hydraulic number recomputed. If that ever stops being true, the replay probe
+    // below (walk at the current inlet must reproduce the marched outlet) says so and
+    // the solve stops instead of pricing a slope that belongs to no march.
+    struct RowWalk
+    {
+        SteadyThermal proto;
+        std::vector<HeatExchangerSpec> hx;
+        std::vector<double> segSin;
+        const PipeFlowResult* fr = nullptr;
+        double massRate = 0;
+        double ds = 0;
+        double sinFwd = 0;
+        int nSeg = 0;
+    };
+    auto walkRow = [&](const RowWalk& w, double tIn) -> double
+    {
+        SteadyThermal th = w.proto;
+        th.temperatureIn = tIn;
+        if (!w.hx.empty()) th.exchangers = &w.hx;
+        const std::vector<double>& sp = w.fr->marchSegPressure;
+        double t = tIn;
+        for (int i = 0; i < w.nSeg; ++i)
+        {
+            const double pOld = sp[static_cast<std::size_t>(i)];
+            const double pNew = (i + 1 < w.nSeg)
+                ? sp[static_cast<std::size_t>(i + 1)]
+                : w.fr->marchOutletPressure;
+            const double sinI = w.segSin.empty()
+                ? w.sinFwd : w.segSin[static_cast<std::size_t>(i)];
+            t = steadyThermalAdvance(th, t, pOld, pNew, i, w.ds, sinI, w.massRate);
+        }
+        return t;
+    };
+    auto buildRowWalk = [&](std::size_t k, const SteadyNetworkResult& hyd)
+        -> RowWalk
+    {
+        const NetworkPipe& pipe = net.pipes[k];
+        const PipeFlowResult& fr = hyd.pipeFlows[k];
+        RowWalk w;
+        w.fr = &fr;
+        w.nSeg = static_cast<int>(fr.marchSegPressure.size());
+        w.ds = pipe.length / static_cast<double>(w.nSeg);
+        w.sinFwd = pipe.elevation / pipe.length;
+        if (pipe.surveyOn) w.segSin = surveySegSinOf(pipe, w.nSeg);
+        w.proto = SteadyThermal();
+        w.proto.jouleThomson = pipe.jouleThomson;
+        w.proto.wallHeatTransfer = pipe.wallHeatTransfer;
+        w.proto.segmentU = pipe.wallHeatTransferSegments.empty()
+                               ? nullptr : &pipe.wallHeatTransferSegments;
+        w.proto.wallModel = pipe.wallModel;
+        w.proto.wallTemperature = pipe.wallTemperature;
+        w.proto.surfaceTemperature = pipe.surfaceTemperature;
+        w.proto.geothermalGradient = pipe.geothermalGradient;
+        w.proto.heatCapacity = pipe.heatCapacity;
+        // the two fields the gate above refused, restated so the walk can never
+        // inherit them from a case the gate did not look at
+        w.proto.jtOfState = nullptr;
+        w.proto.propertiesFromTemperature = false;
+        for (std::size_t i = 0; i < pipe.hxPosition.size(); ++i)
+        {
+            HeatExchangerSpec s;
+            int seg = static_cast<int>(pipe.hxPosition[i] / pipe.length * 24.0);
+            if (seg < 0) seg = 0;
+            if (seg > 23) seg = 23;
+            s.segment = seg;
+            s.capacity = pipe.hxCapacity[i];
+            s.setpoint = pipe.hxSetpoint[i];
+            s.controlled = pipe.hxControlled[i] != 0;
+            w.hx.push_back(s);
+        }
+        const bool forward = fr.flowRate >= 0.0;
+        const label iUp = forward ? pipe.from : pipe.to;
+        const double pUp = hyd.nodePressure[static_cast<std::size_t>(iUp)];
+        // the mass rate the MARCH booked (its ENTRY state, not the downstream node
+        // the energy balance mixes at): rho(pUp) * |q|. The gate above refused a
+        // live-flash fluid, and the parser forbids `temperatureFeedback` on a
+        // tabulated row, so this is exactly pvtEntryDensity(pipe, fluid, pUp, thermal)
+        // -- the march's own helper -- for every row that can reach this walk.
+        w.massRate = net.pvtFluid.density(pUp) * std::abs(fr.flowRate);
+        return w;
+    };
+
     std::vector<label> freeIdx;
     for (std::size_t i = 0; i < n; ++i)
         if (!nodeFixed[i]) freeIdx.push_back(static_cast<label>(i));
     const int m = static_cast<int>(freeIdx.size());
 
-    energy(rep.nodeTemperature);
-    SteadyNetworkResult res = passive;
+    // 5.461 (K3): the same evaluation the 5.426 loop started with, now with its
+    // hydraulic result KEPT: the analytic matrix is assembled from the profile that
+    // residual was priced on. `res` is overwritten by the final consistent
+    // evaluation either way, so the fd path reads the identical numbers.
+    SteadyNetworkResult res = energy(rep.nodeTemperature);
     int it = 0;
     bool converged = false;
     double maxMove = 0;
     // no temperature unknowns: the field is fully Dirichlet/datum, one evaluation.
     if (m == 0) { res = energy(rep.nodeTemperature); converged = true; }
+
+    // 5.461 (K3): ledger of the analytic path.
+    long matrixSolves = 0;   // pressure solves spent ON the matrix
+    long walks = 0;          // profile walks spent on it
+    long rowsWalked = 0, rowsExact = 0, rowsSkipped = 0;
+    double worstReplay = 0, worstProbe = 0;
+    if (analytic) { rep.rowSlope.assign(np, 0.0); rep.rowOffset.assign(np, 0.0); }
 
     std::vector<std::vector<double>> J;
     std::vector<double> sP, neg, step;
@@ -3118,19 +3267,178 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
         if (maxs <= tc.newtonTol) { converged = true; break; }
 
         J.assign(m, std::vector<double>(m, 0.0));
+        // 5.461 (K3): the analytic block, assembled once per step from the profile
+        // `res` carries. Two facts make it closed-form:
+        //   s_i = acc_i/wgt_i - T_i  =>  d s_i / d T_i = -1 (also for an unfed node,
+        //         whose residual is `datum - T_i`), and
+        //   T_out_k = a_k * T_up(k) + b_k (the march is affine in its inlet along a
+        //         frozen profile) =>  d s_j / d T_i = mdot_k cp_k a_k / wgt_j.
+        // So only a_k is needed at all; b_k is replayed for the report and priced
+        // against the marched outlet as the drift guard.
+        if (analytic)
+        {
+            for (int v = 0; v < m; ++v) J[v][v] += -1.0;
+            struct Term { int row; int col; std::size_t dn; double w; };
+            std::vector<Term> terms;
+            for (std::size_t k = 0; k < np; ++k)
+            {
+                const NetworkPipe& pipe = net.pipes[k];
+                const PipeFlowResult& fr = res.pipeFlows[k];
+                const bool forward = fr.flowRate >= 0.0;
+                const label iUp = forward ? pipe.from : pipe.to;
+                const label iDn = forward ? pipe.to : pipe.from;
+                const double mdot = std::abs(rep.pipeMassRate[k]);
+                const double cp = rep.pipeHeatCapacity[k];
+                if (!(mdot > 0.0) || !(cp > 0.0)) { ++rowsSkipped; continue; }
+                int col = -1, row = -1;
+                for (int u = 0; u < m; ++u)
+                {
+                    if (freeIdx[u] == iUp) col = u;
+                    if (freeIdx[u] == iDn) row = u;
+                }
+                // a row whose SOURCE node is a temperature datum moves no unknown,
+                // and a row whose SINK node is one contributes no energy equation:
+                // either way its slope is not part of this matrix, and no entry is
+                // made for it (a row with both ends pinned carries no derivative).
+                if (col < 0 || row < 0) { ++rowsSkipped; continue; }
+                const double t0 = rep.nodeTemperature[iUp];
+                const double tOutRep = fr.temperature > 0.0 ? fr.temperature : t0;
+                double a = 1.0, b = 0.0;
+                if (pipe.thermalOn() && !fr.marchSegPressure.empty())
+                {
+                    if (fr.marchSegPressure.size() != 24u
+                        || fr.marchSegX.size() != fr.marchSegPressure.size()
+                        || fr.marchSegTemperature.size()
+                            != fr.marchSegPressure.size())
+                        cfFatal("steadyNetwork: thermalCoupling jacobian analytic"
+                                " cannot walk row '" + pipe.name + "': its march"
+                                " recorded "
+                                + std::to_string(fr.marchSegPressure.size())
+                                + " segments against the 24 the row solves with (a"
+                                " march that hit its pressure floor stops early, so"
+                                " the profile has no tail to walk)");
+                    const RowWalk w = buildRowWalk(k, res);
+                    const double h = 1e-2 * std::max(1.0, std::abs(t0));
+                    const double t0w = walkRow(w, t0);
+                    const double tp = walkRow(w, t0 + h);
+                    const double tm = walkRow(w, t0 - h);
+                    walks += 3;
+                    const double scale = 1e-9 * std::max(1.0, std::abs(t0w));
+                    const double replay = std::abs(t0w - tOutRep);
+                    const double probe = std::abs(tp + tm - 2.0 * t0w);
+                    if (replay > worstReplay) worstReplay = replay;
+                    if (probe > worstProbe) worstProbe = probe;
+                    if (replay > scale)
+                    {
+                        char why[384];
+                        std::snprintf(why, sizeof(why),
+                                      "steadyNetwork: thermalCoupling jacobian"
+                                      " analytic on row '%s': walking the recorded"
+                                      " profile at the inlet temperature the row used"
+                                      " gives %.17g K where the march reported"
+                                      " %.17g K (off by %.6g K, tolerance %.6g K):"
+                                      " the profile is not the one the walk priced, so"
+                                      " an affine slope on it would be a slope of"
+                                      " nothing",
+                                      pipe.name.c_str(), t0w, tOutRep, replay, scale);
+                        cfFatal(why);
+                    }
+                    if (probe > scale)
+                    {
+                        char why[384];
+                        std::snprintf(why, sizeof(why),
+                                      "steadyNetwork: thermalCoupling jacobian"
+                                      " analytic on row '%s': the march is not affine"
+                                      " in its inlet temperature (the three-point"
+                                      " probe is %.6g K against tolerance %.6g K): a"
+                                      " segment map that reads T nonlinearly - a"
+                                      " setpoint card switching its capacity clamp is"
+                                      " the usual cause - has no single slope, and this"
+                                      " kernel refuses to pretend one",
+                                      pipe.name.c_str(), probe, scale);
+                        cfFatal(why);
+                    }
+                    a = (tp - tm) / (2.0 * h);
+                    b = t0w - a * t0;
+                    ++rowsWalked;
+                }
+                else
+                {
+                    // no march on this row: the outlet temperature IS the inlet
+                    // node's, so the slope is 1 by identity, not by approximation.
+                    a = 1.0; b = 0.0;
+                    ++rowsExact;
+                }
+                rep.rowSlope[k] = a;
+                rep.rowOffset[k] = b;
+                if (row >= 0) terms.push_back({row, col, static_cast<std::size_t>(iDn),
+                                               mdot * cp * a});
+            }
+            // the mixing weights are the ones energy() booked, so the row is divided
+            // by the same wgt_j the residual uses (a first pass has to see them all)
+            std::vector<double> wgtA(n, 0.0);
+            for (std::size_t k = 0; k < np; ++k)
+            {
+                const PipeFlowResult& fr = res.pipeFlows[k];
+                const label iDn = fr.flowRate >= 0.0 ? net.pipes[k].to
+                                                     : net.pipes[k].from;
+                const double mdot = std::abs(rep.pipeMassRate[k]);
+                const double cp = rep.pipeHeatCapacity[k];
+                if (mdot > 0.0 && cp > 0.0) wgtA[static_cast<std::size_t>(iDn)]
+                    += mdot * cp;
+            }
+            for (const Term& t : terms)
+            {
+                if (!(wgtA[t.dn] > 0.0)) continue;
+                J[t.row][t.col] += t.w / wgtA[t.dn];
+            }
+        }
+
         // base residual of the current iterate, rows = free nodes
         std::vector<double> sBase(m);
         for (int v = 0; v < m; ++v) sBase[v] = s[freeIdx[v]];
-        for (int u = 0; u < m; ++u)
+        // 5.461 (K3): the finite-difference columns. Left exactly as 5.426 wrote it
+        // -- it is the default path, and it is the reference the audit compares the
+        // analytic block against -- but only run when something consumes it.
+        if (!analytic || tc.jacobianAudit)
         {
-            const label node = freeIdx[u];
-            const double tOld = rep.nodeTemperature[node];
-            const double dT = std::max(1e-4 * std::abs(tOld), 1e-3);
-            rep.nodeTemperature[node] = tOld + dT;
-            energy(rep.nodeTemperature);
-            for (int v = 0; v < m; ++v)
-                J[v][u] = (s[freeIdx[v]] - sBase[v]) / dT;
-            rep.nodeTemperature[node] = tOld;
+            std::vector<std::vector<double>> Jf
+                = analytic ? std::vector<std::vector<double>>(
+                      m, std::vector<double>(m, 0.0)) : J;
+            for (int u = 0; u < m; ++u)
+            {
+                const label node = freeIdx[u];
+                const double tOld = rep.nodeTemperature[node];
+                const double dT = std::max(1e-4 * std::abs(tOld), 1e-3);
+                rep.nodeTemperature[node] = tOld + dT;
+                energy(rep.nodeTemperature);
+                matrixSolves += 1;   // one WHOLE network pressure Newton per column
+                for (int v = 0; v < m; ++v)
+                    Jf[v][u] = (s[freeIdx[v]] - sBase[v]) / dT;
+                rep.nodeTemperature[node] = tOld;
+            }
+            if (!analytic) J = std::move(Jf);
+            else
+            {
+                double mad = 0, mfd = 0;
+                int ent = 0;
+                for (int v = 0; v < m; ++v)
+                    for (int u = 0; u < m; ++u)
+                    {
+                        const double d = std::abs(J[v][u] - Jf[v][u]);
+                        if (d > mad) mad = d;
+                        if (std::abs(Jf[v][u]) > mfd) mfd = std::abs(Jf[v][u]);
+                        ++ent;
+                    }
+                // worst step wins: the claim a checker grades is the least
+                // favourable one the analytic block was ever used in
+                if (mad > rep.auditMaxAbsDiff)
+                {
+                    rep.auditMaxAbsDiff = mad;
+                    rep.auditMaxAbsFd = mfd;
+                }
+                rep.auditEntries = ent;
+            }
         }
         // restore the base residual (the perturbation loop overwrote s)
         res = energy(rep.nodeTemperature);
@@ -3169,6 +3477,21 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
 
     rep.outerIterations = it;
     rep.sweeps = it;
+    // 5.461 (K3): the cost ledger. `hydraulicSolves` is EVERY network pressure
+    // Newton this function ran (the passive twin included); the matrix column solves
+    // are counted separately so the fd and the analytic paths can be told apart from
+    // one run of the same case.
+    rep.hydraulicSolves = static_cast<int>(hydSolves);
+    rep.hydraulicSolvesForMatrix = static_cast<int>(matrixSolves);
+    rep.marchWalks = static_cast<int>(walks);
+    rep.rowsWalked = static_cast<int>(rowsWalked);
+    rep.rowsExact = static_cast<int>(rowsExact);
+    rep.rowsSkipped = static_cast<int>(rowsSkipped);
+    rep.affineProbeMax = worstProbe;
+    rep.walkReplayMax = worstReplay;
+    rep.auditRelDiff = rep.auditMaxAbsDiff / std::max(1.0, rep.auditMaxAbsFd);
+    rep.elapsedMs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - k3Clock).count() / 1000.0;
     rep.maxMoveK = maxMove;
     rep.hydraulic = res;
     rep.hydraulic.nodeTemperature = rep.nodeTemperature;
@@ -5764,11 +6087,13 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         {
             if (k != "enabled" && k != "maxSweeps" && k != "tolerance"
                 && k != "underRelaxation" && k != "referenceHeatCapacity"
-                && k != "mode" && k != "newtonMaxIter" && k != "newtonTol")
+                && k != "mode" && k != "newtonMaxIter" && k != "newtonTol"
+                && k != "jacobian" && k != "jacobianAudit")
                 cfFatal("steadyNetwork: thermalCoupling key '" + k
                         + "' is not one of enabled / maxSweeps / tolerance /"
                           " underRelaxation / referenceHeatCapacity / mode /"
-                          " newtonMaxIter / newtonTol");
+                          " newtonMaxIter / newtonTol / jacobian /"
+                          " jacobianAudit");
         }
         const std::string en = tc.getWordOr("enabled", "true");
         if (en == "true") net.thermalCoupling.on = true;
@@ -5831,6 +6156,43 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                 cfFatal("steadyNetwork: thermalCoupling newtonTol is a positive"
                         " kelvin step");
         }
+        // 5.461 (K3): the matrix builder. Absent, `fd` is the 5.426 path and no
+        // new key is read at all.
+        if (tc.has("jacobian"))
+        {
+            net.thermalCoupling.jacobian = tc.getWord("jacobian");
+            if (net.thermalCoupling.jacobian != "fd"
+                && net.thermalCoupling.jacobian != "analytic")
+                cfFatal("steadyNetwork: thermalCoupling jacobian must be fd or"
+                        " analytic, got '" + net.thermalCoupling.jacobian + "'");
+        }
+        if (tc.has("jacobianAudit"))
+        {
+            const std::string ja = tc.getWord("jacobianAudit");
+            if (ja == "true") net.thermalCoupling.jacobianAudit = true;
+            else if (ja == "false") net.thermalCoupling.jacobianAudit = false;
+            else
+                cfFatal("steadyNetwork: thermalCoupling jacobianAudit wants true"
+                        " or false, got '" + ja + "'");
+        }
+        if (net.thermalCoupling.jacobianAudit
+            && net.thermalCoupling.jacobian != "analytic")
+            cfFatal("steadyNetwork: thermalCoupling declares jacobianAudit with"
+                    " jacobian '" + net.thermalCoupling.jacobian
+                    + "': the audit compares the analytic matrix against the"
+                      " finite-difference one it replaces, so it is a switch on"
+                      " `jacobian analytic`");
+        if (net.thermalCoupling.jacobian == "analytic"
+            && net.thermalCoupling.mode != "implicit")
+            cfFatal("steadyNetwork: thermalCoupling declares jacobian analytic"
+                    " with mode '" + net.thermalCoupling.mode
+                    + "': the analytic matrix belongs to the reduced-space Newton"
+                      " that only `mode implicit` runs; the Picard loop has no"
+                      " matrix to build");
+        if (!net.thermalCoupling.on
+            && (tc.has("jacobian") || tc.has("jacobianAudit")))
+            cfFatal("steadyNetwork: thermalCoupling declares a matrix builder"
+                    " with enabled false: nothing would read it");
         if (!net.thermalCoupling.on && tc.has("maxSweeps"))
             cfFatal("steadyNetwork: thermalCoupling declares maxSweeps with"
                     " enabled false: the sweep budget is read by a coupling"

@@ -1235,6 +1235,40 @@ struct SteadyThermalCoupling
     std::string mode = "picard";
     int newtonMaxIter = 20;      // damped-Newton iterations for mode implicit
     double newtonTol = 1e-9;     // K, max energy-residual-weighted temperature step
+
+    // 5.461 (K3): how the Newton step of `mode implicit` gets its matrix.
+    // Empty (never declared, the default) or `fd` = the 5.426 path every existing
+    // case runs, bit for bit: the node energy residual is differenced by finite
+    // differences, ONE EXTRA FULL NETWORK PRESSURE SOLVE per free temperature
+    // unknown per Newton step. `analytic` assembles the same matrix in closed form. It is legal
+    // because, on a single-phase network whose rows do not re-price their state at
+    // the temperature the march reached, the segment pressure profile the march
+    // walked is a function of the pressure field ONLY: it is already in hand once
+    // the pressure solve is done, and `steadyThermalAdvance` is AFFINE in the
+    // stream temperature (the wall term is `Tw + (T-Tw)*exp(-U ds/(mdot cp))`, the
+    // constant-Joule-Thomson term is a pure additive step, a controlled heat
+    // exchanger is a constant, an unclamped setpoint card is `T*exp-term + const`).
+    // So each row's outlet temperature is `a_k * T_inletNode + b_k` with
+    // a_k = product of the per-segment exp factors, and one walk of the profile at
+    // three inlet temperatures yields the whole row derivative at ZERO hydraulic
+    // cost. The matrix is then read off the 5.400 mixing rule analytically.
+    //
+    // Refused, loudly, rather than silently degraded to a wrong slope: a
+    // black-oil network (the row law this walk prices is the single-phase march),
+    // a live-flash fluid or any row declaring `temperatureFeedback` (both make the
+    // PROFILE a function of temperature, so the frozen profile is not the one a
+    // perturbed inlet temperature would walk), any row asking for an EOS-derived
+    // Joule-Thomson (the coefficient reads (T,p) -> the segment map is no longer
+    // affine), and a row whose three-point probe shows the march is not affine
+    // within tolerance (a setpoint card crossing its capacity clamp does exactly
+    // that). The residual is still the untouched `energy()`, so the FIXED POINT is
+    // whatever the mixing rule says it is; the analytic matrix only chooses the
+    // step, and `jacobianAudit` proves element-for-element how far it is from the
+    // finite-difference one it replaces.
+    std::string jacobian = "";
+    bool jacobianAudit = false;  // build both matrices at every step and report
+                                 // the elementwise difference (costs the FD solve it
+                                 // is measuring, so it is a checker switch only)
 };
 
 class OneDNetwork
@@ -1879,6 +1913,28 @@ struct SteadyThermalCoupledReport
     // path reaches the SAME coupled (p, T) fixed point with FEWER outer steps.
     std::string mode = "picard";
     int outerIterations = 0;
+
+    // 5.461 (K3): the cost ledger of the matrix the Newton step used, plus the
+    // numbers that prove the analytic block is the matrix the solution was walked
+    // with and not a decoration. All zero / empty unless `thermalCoupling
+    // { jacobian analytic }` (or `jacobianAudit`) is declared, so every existing
+    // report line is untouched.
+    std::string jacobianMode = "fd";
+    int hydraulicSolves = 0;        // EVERY network pressure solve the implicit path ran
+    int hydraulicSolvesForMatrix = 0; // the subset spent building the matrix
+    int marchWalks = 0;             // thermal profile walks spent on the matrix
+    int rowsWalked = 0;             // rows whose slope came from a walk
+    int rowsExact = 0;              // rows with no thermal march: slope 1 by identity
+    int rowsSkipped = 0;            // rows priced nothing this step (dead flow / pinned up)
+    double elapsedMs = 0;           // wall clock of the whole implicit Newton phase
+    double affineProbeMax = 0;      // worst |T(T0+h)+T(T0-h)-2T(T0)| over walked rows
+    double walkReplayMax = 0;       // worst |walk(T0) - the marched outlet| over walked rows
+    double auditMaxAbsDiff = 0;     // max |J_analytic - J_fd| elementwise
+    double auditMaxAbsFd = 0;       // scale: max |J_fd|
+    double auditRelDiff = 0;        // auditMaxAbsDiff / max(auditMaxAbsFd, 1)
+    int auditEntries = 0;           // matrix entries compared
+    std::vector<double> rowSlope;   // per pipe, a_k = dT_out/dT_inletNode
+    std::vector<double> rowOffset;  // per pipe, b_k = T_out - a_k T_inletNode
 };
 SteadyThermalCoupledReport
 solveSteadyNetworkCoupledThermal(const OneDNetwork& net,

@@ -1289,6 +1289,35 @@ int main(int argc, char** argv)
                       // 5.426 (T28): the coupling method + its outer step count
                       " mode ", coupleRep.mode,
                       " outer ", num17(coupleRep.outerIterations));
+            // 5.461 (K3): the matrix ledger, printed only when the case declared a
+            // matrix builder at all, so every existing report is line for line the
+            // same file. Every number here is checkable against the same case run
+            // with the other builder: `pressureSolves` is the whole Newton phase's
+            // count of network pressure solves, `matrixPressureSolves` the part of
+            // it spent ON the matrix, `marchWalks` the profile walks that stand in
+            // for those solves, and the two probes are the kernel's own guards.
+            if (!net.thermalCoupling.jacobian.empty())
+            {
+                log::info("thermalJacobian mode ", coupleRep.jacobianMode,
+                          " pressureSolves ", num17(coupleRep.hydraulicSolves),
+                          " matrixPressureSolves ",
+                          num17(coupleRep.hydraulicSolvesForMatrix),
+                          " marchWalks ", num17(coupleRep.marchWalks),
+                          " rowsWalked ", num17(coupleRep.rowsWalked),
+                          " rowsExact ", num17(coupleRep.rowsExact),
+                          " rowsSkipped ", num17(coupleRep.rowsSkipped),
+                          " walkReplayMax ", num17(coupleRep.walkReplayMax),
+                          " affineProbeMax ", num17(coupleRep.affineProbeMax),
+                          " auditEntries ", num17(coupleRep.auditEntries),
+                          " auditMaxAbsDiff ", num17(coupleRep.auditMaxAbsDiff),
+                          " auditMaxAbsFd ", num17(coupleRep.auditMaxAbsFd),
+                          " auditRelDiff ", num17(coupleRep.auditRelDiff),
+                          " elapsedMs ", num17(coupleRep.elapsedMs));
+                for (std::size_t k = 0; k < coupleRep.rowSlope.size(); ++k)
+                    log::info("thermalRow ", net.pipes[k].name, " a ",
+                              num17(coupleRep.rowSlope[k]), " b ",
+                              num17(coupleRep.rowOffset[k]));
+            }
             for (std::size_t i = 0; i < net.nNodes(); ++i)
                 log::info("thermalNode ", net.nodeNames[i], " T ",
                           num17(coupleRep.nodeTemperature[i]), " origin ",

@@ -1,0 +1,52 @@
+// 5.461 (K3) twin deck: the SAME single-phase tabulated march as case.dict, but a
+// nine-row series chain, so the implicit Newton carries NINE free temperature unknowns.
+// It exists to make the cost claim scale-visible rather than anecdotal: the
+// finite-difference matrix pays one whole network pressure Newton per unknown per step
+// (18 of them over its two steps), the analytic matrix pays none (24 profile walks, 3 per
+// walked row per step), and the two paths still land on one coupled temperature field.
+// The checker reads both files and prints the ledger it compared.
+fluid
+{
+    pvt
+    {
+        pressure ( 0.5e6 1.0e6 2.0e6 3.0e6 4.0e6 );
+        rho      ( 60    95    150    205    255   );
+        mu       ( 1.1e-5 1.2e-5 1.3e-5 1.4e-5 1.5e-5 );
+        temperature 330.0;
+    }
+}
+thermalCoupling
+{
+    mode implicit;
+    jacobian analytic;
+    tolerance 1e-8;
+    referenceHeatCapacity 2100;
+    newtonMaxIter 20;
+    newtonTol 1e-10;
+}
+nodes
+{
+    F0 { pressure 3.0e6; temperature 380.0; }
+    N1 { }
+    N2 { }
+    N3 { }
+    N4 { }
+    N5 { }
+    N6 { }
+    N7 { }
+    N8 { }
+    NOUT { pressure 0.6e6; }
+}
+pipes
+{
+    P1 { from F0; to N1; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P2 { from N1; to N2; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P3 { from N2; to N3; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P4 { from N3; to N4; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P5 { from N4; to N5; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P6 { from N5; to N6; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P7 { from N6; to N7; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P8 { from N7; to N8; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+    P9 { from N8; to NOUT; length 600; diameter 0.05; roughness 1.0e-5; elevation 40; wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200; jouleThomson 5.0e-7; }
+}
+solve { maxIter 200; tol 1e-11; }

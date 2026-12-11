@@ -2956,6 +2956,28 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyThermalCoupledBo/case.dict)
 set_tests_properties(verify.thermalImplicit PROPERTIES TIMEOUT 300)
 
+# 5.461 (K3): the analytic implicit T-P Jacobian on a single-phase tabulated
+# network. The checker re-derives every affine row T_out = a_k T_up + b_k in
+# Python (entry-state density mass rate, not the downstream mixing rate),
+# assembles the 4x4 case matrix and the 9x9 chain matrix, builds its own
+# finite-difference Jacobian of the Python residual, and compares against the
+# kernel audit. It proves the analytic block is the matrix actually stepped
+# (audit run and pure analytic run share the bit-identical maxMove), that it
+# spends zero pressure solves on the matrix versus one whole network Newton per
+# unknown per fd step, that both paths land on the same fixed point, that the
+# undeclared deck is byte-identical to the fd reference, and pins eleven
+# refusals (unknown key/word, audit-on-fd, analytic under Picard, disabled
+# coupling, black-oil, no pvt fluid, live flash, pressure-floor march,
+# non-affine setpoint clamp, EOS Joule-Thomson) plus two clamped duties that
+# stay inside the saturated branch and are accepted.
+add_test(
+    NAME verify.thermalJacobianAnalytic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_thermal_jacobian_analytic.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/thermalJacobianAnalytic/case.dict)
+set_tests_properties(verify.thermalJacobianAnalytic PROPERTIES TIMEOUT 300)
+
 # E7c (5.183): linear along-the-line EOS acoustics - the depressurization
 # pressure-wave transient. The checker re-derives the wave speed
 # (a^2 = gasR T, the exact density derivative of the kernel's own gas law),

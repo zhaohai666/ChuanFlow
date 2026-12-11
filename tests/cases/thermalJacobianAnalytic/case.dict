@@ -1,0 +1,115 @@
+// 5.461 (K3): the analytic T-P Jacobian of the implicit steady thermal solve, on a
+// SINGLE-PHASE tabulated network -- deliberately the twin of tests/cases/
+// steadyThermalCoupled (a live flash whose rows reprice their state at the temperature
+// they march) with the temperature-dependence of the PRESSURE FIELD taken away:
+//
+//   fluid  : a plain pvt table, rho(p) / mu(p) only, no compositional, no liveFlash
+//   pipes  : no temperatureFeedback, a constant declared jouleThomson
+//
+// so the segment profile each march walked is a function of the solved pressures alone.
+// That is exactly the hypothesis the closed-form step needs:
+//
+//   T_out,row = a_row * T_upstreamNode + b_row      (a_row = prod_i exp(-U_i ds/(m cp)))
+//
+// which turns the m+2 network pressure solves of a finite-difference Newton step into
+// one solve plus three walks of a recorded profile per row.
+//
+//   F1 (2.0 MPa, 360 K) --A--> J1 --C--> J2 --D--> TK (1.0 MPa)
+//   F2 (1.6 MPa, 300 K) --B--> J1        J2 --E--> S2 (1.1 MPa)
+//
+// Four free temperature unknowns (J1, J2, TK, S2) so the matrix is 4x4 and a real
+// chain: J1 mixes two arriving streams (A forward, B forward), C carries the MIXED J1
+// temperature down to J2 (so J2's row must see a_C, the product of 24 per-segment
+// factors, not 1), D adds a controlled heat exchanger (an affine constant), B walks a
+// per-segment U list (a product of DIFFERENT factors) and E carries no thermal physics
+// at all -- its slope is 1 by identity and T(S2) == T(J2) exactly, the same closed-form
+// anchor 5.400 put on its BARE line.
+//
+// The reference heat capacity is booked because E declares no c_p of its own; without
+// it the junction that mixes E is a refusal, not a silent 1.
+
+fluid
+{
+    pvt
+    {
+        pressure ( 0.5e6 1.0e6 2.0e6 3.0e6 4.0e6 );
+        rho      ( 60    95    150    205    255   );
+        mu       ( 1.1e-5 1.2e-5 1.3e-5 1.4e-5 1.5e-5 );
+        temperature 330.0;
+    }
+}
+
+thermalCoupling
+{
+    mode implicit;
+    jacobian analytic;
+    tolerance 1e-8;
+    referenceHeatCapacity 2100;
+    newtonMaxIter 20;
+    newtonTol 1e-10;
+}
+
+nodes
+{
+    F1 { pressure 2.0e6; temperature 360.0; }
+    F2 { pressure 1.6e6; temperature 300.0; }
+    J1 { }
+    J2 { }
+    TK { pressure 1.0e6; }
+    S2 { pressure 1.1e6; }
+}
+
+pipes
+{
+    A
+    {
+        from F1; to J1;
+        length 500; diameter 0.05; roughness 1.0e-5; elevation 120;
+        wallHeatTransfer 4; wallTemperature 275; heatCapacity 2200;
+        jouleThomson 6.0e-7;
+    }
+
+    B
+    {
+        from F2; to J1;
+        length 500; diameter 0.05; roughness 1.0e-5; elevation -60;
+        // one U per march segment: 24 entries, alternating, so a_row is a product of
+        // factors that are NOT all the same number
+        wallHeatTransferSegments
+            ( 6 2 6 2 6 2 6 2 6 2 6 2 6 2 6 2 6 2 6 2 6 2 6 2 );
+        wallTemperature 275; heatCapacity 2200;
+        jouleThomson 6.0e-7;
+    }
+
+    C
+    {
+        from J1; to J2;
+        length 1200; diameter 0.06; roughness 1.0e-5; elevation 0;
+        wallModel geothermal; surfaceTemperature 285; geothermalGradient 0.03;
+        wallHeatTransfer 5; heatCapacity 2200;
+        jouleThomson 6.0e-7;
+    }
+
+    D
+    {
+        from J2; to TK;
+        length 900; diameter 0.06; roughness 1.0e-5; elevation 200;
+        wallHeatTransfer 5; wallTemperature 280; heatCapacity 2200;
+        jouleThomson 6.0e-7;
+        heatExchanger
+        {
+            label cooler;
+            type controlled;
+            capacity -2.0e5;
+            absPosition 500;
+        }
+    }
+
+    E
+    {
+        from J2; to S2;
+        length 400; diameter 0.06; roughness 1.0e-5; elevation 0;
+    }
+}
+
+solve { maxIter 200; tol 1e-11; }

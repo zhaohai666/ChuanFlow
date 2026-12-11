@@ -1,0 +1,32 @@
+// J1 (5.449): the full pressure-velocity saddle point on the CFL-violating
+// coarse arm. Same deck as caseBig (dx = 0.5 m, dt = 0.5 s: holdup Courant ~2,
+// acoustic CFL c dt/dx = sqrt(470*300)*0.5/0.5 ~ 375) with the live-iterate
+// pressure p(alpha, gasMass) and its exact momentum-row derivative columns
+// inside the Newton system. The lagged arm (caseBig) already runs past the
+// holdup CFL; the saddle arm additionally carries the acoustic stiffness
+// without losing convergence - the momentum rows and the EOS closure are
+// solved simultaneously, which is the OLGA-style implicit pressure-velocity
+// coupling the lagged variant only approximates.
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; waterFraction 0.4; }
+    outlet { type fixedPressure; p 5.4e6; }
+}
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+    saddlePoint true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

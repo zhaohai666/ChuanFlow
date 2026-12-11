@@ -1773,7 +1773,8 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                                       std::vector<double>& R,
                                       BlockTridiagonal& J,
                                       std::vector<double>& dvR,
-                                      std::vector<double>& dvX) const
+                                      std::vector<double>& dvX,
+                                      bool saddle) const
 {
     const TwoFluidFluid& f = cfg_.fluid;
     const int n = n_;
@@ -1795,30 +1796,72 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         rhoX[i] = mX[i] / (agX[i] * dxs_[i]);
     }
 
-    // ---- the LAGGED (old-time) pressure gradient ----
-    // 5.433 (T35): the task keeps the pressure an old-time ideal-gas closure
-    // (p = mG_old gasR T / (ag_old dx)); the implicit coupling is the velocity
-    // and the holdup/gas-mass transport, not the acoustic wave. Pricing dpdx
-    // with the new-iterate p would put the acoustic stiffness (dt c/dx, c =
-    // sqrt(gasR T)) into the Newton system and re-impose the acoustic CFL the
-    // implicit arm is meant to lift - measured: the coarse arm diverges. So
-    // dpdx is a known forcing per step and the momentum rows carry no
-    // pressure-derivative columns into alpha/mG.
-    std::vector<double> pLag(n);
-    for (int i = 0; i < n; ++i)
+    // ---- the pressure gradient: LAGGED (old-time) or LIVE (saddle point) ----
+    // 5.433 (T35): the lagged task keeps the pressure an old-time ideal-gas
+    // closure (p = mG_old gasR T / (ag_old dx)); the implicit coupling is the
+    // velocity and the holdup/gas-mass transport, not the acoustic wave.
+    // J1 (5.449): the saddle arm instead prices dpdx from the LIVE iterate
+    // p(alpha, mG) = mG gasR T / (ag dx) and carries the exact pressure-
+    // derivative columns into the momentum rows, so the acoustic stiffness
+    // (dt c/dx, c = sqrt(gasR T)) sits INSIDE the Newton system - the earlier
+    // coarse-dt divergence of the naive new-p variant was the inconsistent
+    // Jacobian (new-p residual, no pressure columns), not the stiffness: with
+    // the columns the residual and its derivative agree and the damped Newton
+    // on the frozen-coefficient problem converges at acoustic CFL > 1.
+    std::vector<double> pS(n), dpda(n, 0.0), dpdm(n, 0.0);
+    if (saddle)
     {
-        const double ag0 = std::max(1.0 - Xold[4 * i + 2], kAgFloor);
-        pLag[i] = Xold[4 * i + 3] * f.gasR * sectionTemperature(i)
-                / (ag0 * dxs_[i]);
+        for (int i = 0; i < n; ++i)
+        {
+            pS[i] = mX[i] * f.gasR * sectionTemperature(i)
+                  / (agX[i] * dxs_[i]);
+            // d p / d alpha vanishes where the gas share sits on the floor
+            // (the same regularisation convention as the dag multiplier below)
+            if (1.0 - aX[i] > kAgFloor)
+                dpda[i] = mX[i] * f.gasR * sectionTemperature(i)
+                        / (agX[i] * agX[i] * dxs_[i]);
+            dpdm[i] = f.gasR * sectionTemperature(i) / (agX[i] * dxs_[i]);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double ag0 = std::max(1.0 - Xold[4 * i + 2], kAgFloor);
+            pS[i] = Xold[4 * i + 3] * f.gasR * sectionTemperature(i)
+                    / (ag0 * dxs_[i]);
+        }
     }
     // face pressure template (identical stencil to the explicit row)
     std::vector<double> dpdx(n);
     std::vector<double> Pf(n + 1);
     for (int j = 0; j <= n; ++j)
-        Pf[j] = j == 0 ? pLag[0]
-              : (j == n ? pLag[n - 1] : 0.5 * (pLag[j - 1] + pLag[j]));
+        Pf[j] = j == 0 ? pS[0]
+              : (j == n ? pS[n - 1] : 0.5 * (pS[j - 1] + pS[j]));
     for (int i = 0; i < n; ++i)
         dpdx[i] = (Pf[i + 1] - Pf[i]) / dxs_[i];
+    // d dpdx_i / d state_k through the face stencil (zero columns in the
+    // lagged mode: dpda/dpdm are identically 0 there). The boundary faces
+    // carry the single adjacent cell, interior faces the neighbour average -
+    // exactly the Pf template above.
+    auto dPfA = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpda[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpda[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpda[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpda[j] : 0.0);
+    };
+    auto dPfM = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpdm[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpdm[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpdm[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpdm[j] : 0.0);
+    };
+    auto dpdxA = [&](int i, int k) -> double
+    { return (dPfA(i + 1, k) - dPfA(i, k)) / dxs_[i]; };
+    auto dpdxM = [&](int i, int k) -> double
+    { return (dPfM(i + 1, k) - dPfM(i, k)) / dxs_[i]; };
 
     // ---- frozen coefficients at Xc ----
     std::vector<double> aC(n), mC(n), uGC(n), uLC(n), slipC(n);
@@ -1986,10 +2029,11 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         const double grav = kGravity * sinT_[i];
         const double mEff = std::max(m, mFloor * dx);
 
-        // R1/R2 momentum rows (or the no-gas / no-liquid exact limits). The
-        // pressure gradient is lagged, so these rows carry no alpha/mG
-        // pressure-derivative columns (only the ag multiplier on the known
-        // dpdx and the frozen wall-friction secant).
+        // R1/R2 momentum rows (or the no-gas / no-liquid exact limits). In
+        // the lagged mode dpdx is a known forcing per step, so these rows
+        // carry no alpha/mG pressure-derivative columns (only the ag
+        // multiplier on the known dpdx and the frozen wall-friction secant);
+        // the saddle mode adds the exact live-pressure columns below.
         if (noGas[i])
         {
             R[4 * i + 0] = uG - uL;
@@ -2004,6 +2048,23 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             J.D(i, 0, 1) = -dt * Kc[i];
             J.D(i, 0, 2) = dt * dag * (dpdx[i] + cG[i] * uG);
             J.D(i, 0, 3) = (uG - uG0) / dx + dt * grav / dx;
+            if (saddle)
+            {
+                // the live-pressure columns: ag * d dpdx / d state through
+                // the same face stencil (the ag multiplier rides the row)
+                J.D(i, 0, 2) += dt * ag * dpdxA(i, i);
+                J.D(i, 0, 3) += dt * ag * dpdxM(i, i);
+                if (i > 0)
+                {
+                    J.L(i, 0, 2) = dt * ag * dpdxA(i, i - 1);
+                    J.L(i, 0, 3) = dt * ag * dpdxM(i, i - 1);
+                }
+                if (i + 1 < n)
+                {
+                    J.U(i, 0, 2) = dt * ag * dpdxA(i, i + 1);
+                    J.U(i, 0, 3) = dt * ag * dpdxM(i, i + 1);
+                }
+            }
         }
         if (noLiq[i])
         {
@@ -2020,6 +2081,21 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             J.D(i, 1, 2) = f.rhoL * (uL - uL0)
                          + dt * (dpdx[i] + f.rhoL * grav + cL[i] * uL);
             J.D(i, 1, 3) = 0.0;
+            if (saddle)
+            {
+                J.D(i, 1, 2) += dt * a * dpdxA(i, i);
+                J.D(i, 1, 3) = dt * a * dpdxM(i, i);
+                if (i > 0)
+                {
+                    J.L(i, 1, 2) = dt * a * dpdxA(i, i - 1);
+                    J.L(i, 1, 3) = dt * a * dpdxM(i, i - 1);
+                }
+                if (i + 1 < n)
+                {
+                    J.U(i, 1, 2) = dt * a * dpdxA(i, i + 1);
+                    J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
+                }
+            }
         }
 
         // R3 holdup row: alpha - alpha0 + dt/dx (F_{i+1} - F_i)
@@ -2189,14 +2265,21 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
     // pressure lagged there is no acoustic stiffness in the system, so a
     // single linearly-implicit solve per step is the consistent scheme; the
     // earlier outer Picard re-freeze only mattered for the new-p variant and
-    // oscillated on the coefficient drift here. J (plus the rank-one vM
+    // oscillated on the coefficient drift here. J1 (5.449) saddlePoint mode
+    // prices dpdx from the live iterate instead: the acoustic stiffness enters
+    // the system, J carries the matching pressure columns so the residual and
+    // its derivative stay consistent (the naive new-p divergence was the
+    // missing columns), and the same Armijo Newton lifts the acoustic CFL -
+    // the wall/drag secants and flux branches stay frozen at Xold on this
+    // path too. J (plus the rank-one vM
     // carrier, whose dvX rides the live iterate) is the exact derivative of
     // G, so the Newton direction is a descent direction and the Armijo line
     // search on ||R(Xt; Xold)|| cannot stall.
     std::vector<double> R, Rt, dX, dvR, dvX, dvRt, dvXt, x0, y;
     BlockTridiagonal J, Jt;
     const std::vector<double> Xc = X;
-    assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX);
+    const bool saddle = se.saddlePoint;
+    assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX, saddle);
     double S[4] = {1e-30, 1e-30, 1e-30, 1e-30};
     for (int i = 0; i < n; ++i)
         for (int r = 0; r < 4; ++r)
@@ -2262,7 +2345,8 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
                                              1.0 - 1e-6);
                     Xt[4 * i + 3] = std::max(Xt[4 * i + 3], 0.0);
                 }
-                assembleImplicitPV(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt);
+                assembleImplicitPV(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt,
+                                   saddle);
                 if (normR(Rt) <= (1.0 - 1e-4 * lam) * phi0) break;
                 lam *= 0.5;
                 if (ls == 5) lam = 0.0; // stall: no admissible decrease
@@ -2275,7 +2359,7 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
                 for (int k = 0; k < 4; ++k)
                     step = std::max(step, std::abs(lam * dX[4 * i + k]) / sc[k]);
             X.swap(Xt);
-            assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX);
+            assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX, saddle);
             if (step < se.newtonTol || normR(R) < 10.0 * se.newtonTol)
             {
                 conv = true;
@@ -6883,7 +6967,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         const Dictionary& sd = caseDict.getDict("sixEquation");
         static const char* kSixKeys[] = {
             "enable", "writeBack", "uG0", "uL0",
-            "implicitPV", "newtonTol", "newtonMaxIter"};
+            "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -6892,7 +6976,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             if (!known)
                 cfFatal("twoFluid: sixEquation declares unknown key '" + k
                         + "' (enable, writeBack, uG0, uL0, implicitPV,"
-                        + " newtonTol, newtonMaxIter)");
+                        + " newtonTol, newtonMaxIter, saddlePoint)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -6954,6 +7038,26 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                 cfFatal("twoFluid: sixEquation newtonMaxIter needs at least"
                         " 1 Newton iteration");
         }
+        // J1 (5.449): the full pressure-velocity saddle point. Same word
+        // parsing as implicitPV; it needs the implicit correction (the saddle
+        // columns only exist inside the Newton system).
+        c.sixEquation.saddlePoint = false;
+        if (sd.has("saddlePoint"))
+        {
+            const std::string w = sd.getWord("saddlePoint");
+            if (w == "true") c.sixEquation.saddlePoint = true;
+            else if (w == "false") c.sixEquation.saddlePoint = false;
+            else cfFatal("twoFluid: sixEquation saddlePoint must be true or"
+                         " false");
+        }
+        if (!enable && c.sixEquation.saddlePoint)
+            cfFatal("twoFluid: sixEquation saddlePoint needs the six-equation"
+                    " rows: enable false leaves no phase momenta to couple"
+                    " the pressure into");
+        if (c.sixEquation.saddlePoint && !c.sixEquation.implicitPV)
+            cfFatal("twoFluid: sixEquation saddlePoint needs implicitPV true:"
+                    " the acoustic pressure columns enter the Newton system"
+                    " that implicitPV builds");
         if (!enable && c.sixEquation.writeBack)
             cfFatal("twoFluid: sixEquation writeBack needs the six-equation"
                     " rows: enable false leaves no phase momenta to feed"

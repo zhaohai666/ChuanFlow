@@ -276,6 +276,97 @@ int main()
                   << " fd " << wFd << " an " << wAn << "\n";
     }
 
+    // ---- anchor 3b (J1 / 5.449): the saddle-point assembly ----
+    // (i) the live-pressure columns are structurally present on the interior
+    // cells (the lagged mode leaves them exactly zero);
+    // (ii) the saddle Jacobian is re-derived by central differences of the
+    // saddle residual - the exact derivative of the frozen-coefficient
+    // problem G(X) = R(X; Xold, Xc) with the pressure priced at the LIVE
+    // iterate.
+    {
+        std::vector<double> Rl, Rs, dvR, dvX;
+        BlockTridiagonal Jl, Js;
+        sim.assembleImplicitPV(dt, X, Xold, X, Rl, Jl, dvR, dvX, false);
+        sim.assembleImplicitPV(dt, X, Xold, X, Rs, Js, dvR, dvX, true);
+        bool cols = false;
+        bool laggedZero = true;
+        for (int i = 1; i + 1 < n; ++i)
+        {
+            if (Js.L(i, 0, 3) != 0.0 && Js.L(i, 1, 3) != 0.0) cols = true;
+            if (Jl.L(i, 0, 3) != 0.0 || Jl.L(i, 1, 3) != 0.0
+                || Jl.L(i, 0, 2) != 0.0 || Jl.L(i, 1, 2) != 0.0)
+                laggedZero = false;
+        }
+        CHECK(cols, "saddle momentum rows carry the neighbour pressure "
+                    "columns into alpha and mG");
+        CHECK(laggedZero, "lagged momentum rows carry no pressure columns");
+        const double dx = c.pipes.front().length / n;
+        const double mScale = std::max(1e-6, c.fluid.rhoG * dx);
+        // the rank-one vM carrier rides the LIVE iterate too in the saddle
+        // mode: snapshot it at the base state X (the FD assembles overwrite
+        // dvR/dvX), the exact derivative is Js + dvRb dvXb^T
+        const std::vector<double> dvRb = dvR, dvXb = dvX;
+        double worst = 0.0;
+        int wRow = -1, wCol = -1, wR = -1, wK = -1;
+        double wFd = 0.0, wAn = 0.0;
+        std::vector<double> rowScale(4 * n, 0.0);
+        for (int row = 0; row < n; ++row)
+            for (int col = std::max(0, row - 1);
+                 col <= std::min(n - 1, row + 1); ++col)
+                for (int r = 0; r < 4; ++r)
+                    for (int k = 0; k < 4; ++k)
+                        rowScale[4 * row + r] = std::max(
+                            rowScale[4 * row + r],
+                            std::abs(jEntry(Js, row, col, r, k))
+                            + std::abs(dvRb[4 * row + r])
+                            * std::abs(dvXb[4 * col + k]));
+        for (int col = 0; col < n; ++col)
+            for (int k = 0; k < 4; ++k)
+            {
+                const double base = X[4 * col + k];
+                const double s = k == 0 || k == 1
+                                     ? std::max(1.0, std::abs(base))
+                                 : k == 2 ? 1.0 : mScale;
+                const double h = 1e-6 * s;
+                std::vector<double> Xp = X, Xm = X;
+                Xp[4 * col + k] += h;
+                Xm[4 * col + k] -= h;
+                std::vector<double> Rp, Rm;
+                BlockTridiagonal Jt;
+                sim.assembleImplicitPV(dt, Xp, Xold, X, Rp, Jt, dvR, dvX,
+                                       true);
+                sim.assembleImplicitPV(dt, Xm, Xold, X, Rm, Jt, dvR, dvX,
+                                       true);
+                for (int row = std::max(0, col - 1);
+                     row <= std::min(n - 1, col + 1); ++row)
+                    for (int r = 0; r < 4; ++r)
+                    {
+                        const double fd
+                            = (Rp[4 * row + r] - Rm[4 * row + r]) / (2 * h);
+                        const double an = jEntry(Js, row, col, r, k)
+                                        + dvRb[4 * row + r]
+                                        * dvXb[4 * col + k];
+                        const double tol = 1e-6 * std::max(std::abs(fd),
+                                                           std::abs(an))
+                                         + 1e-9 * rowScale[4 * row + r]
+                                         + 1e-12 * std::abs(Rs[4 * row + r]) / h;
+                        const double err = std::abs(fd - an) / tol;
+                        if (err > worst)
+                        {
+                            worst = err;
+                            wRow = row; wCol = col; wR = r; wK = k;
+                            wFd = fd; wAn = an;
+                        }
+                    }
+            }
+        CHECK(worst < 1.0, "saddle Jacobian (pressure columns included) "
+                           "matches FD");
+        std::cout << "  worst saddle FD ratio (tol=1): " << worst
+                  << " at row " << wRow << " col " << wCol
+                  << " r " << wR << " k " << wK
+                  << " fd " << wFd << " an " << wAn << "\n";
+    }
+
     // ---- anchor 4 (increment C): the implicit content riders on the coarse
     // CFL-violating arm stay bounded and their transported budgets close ----
     {

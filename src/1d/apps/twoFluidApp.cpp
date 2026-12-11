@@ -251,6 +251,10 @@ int main(int argc, char** argv)
             log::info("twoFluid sixEquation implicitPV: tol ",
                       num(c.sixEquation.newtonTol), " maxIter ",
                       c.sixEquation.newtonMaxIter);
+        // J1 (5.449): the saddle point names itself only when declared, so
+        // the lagged implicit decks keep their header verbatim
+        if (c.sixEquationOn && c.sixEquation.saddlePoint)
+            log::info("twoFluid sixEquation saddlePoint: true");
         // 5.402: the opt-in separated water phase names its own closure
         if (c.waterPhaseOn)
             log::info("twoFluid waterPhase: rhoWater ",

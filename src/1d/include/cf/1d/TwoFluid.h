@@ -764,6 +764,17 @@ struct TwoFluidSixEquation
     bool implicitPV = false;
     double newtonTol = 1e-8;     // scaled |dX| Newton stopping tolerance
     int newtonMaxIter = 15;      // Newton iteration cap (then a loud refusal)
+    /// J1 (5.449): the full pressure-velocity SADDLE POINT. With implicitPV the
+    /// momentum rows drive on the LAGGED old-time pressure; saddlePoint prices
+    /// dpdx from the LIVE iterate p(alpha, gasMass) and adds the exact
+    /// pressure-derivative columns ddpdx/dalpha, ddpdx/dmG to the momentum
+    /// rows, so the acoustic stiffness dt*c/dx enters the Newton system and
+    /// the acoustic CFL bound is lifted (the lagged variant's measured coarse
+    /// dt divergence was the inconsistent Jacobian: new-p residual, no
+    /// pressure columns). Needs implicitPV; the wall/drag secants and the
+    /// flux/upwind branches stay frozen at the old time level. Undeclared
+    /// (false), the lagged implicit path is byte-identical.
+    bool saddlePoint = false;
 };
 
 struct TwoFluidPigEvent
@@ -1754,6 +1765,9 @@ public:
     /// Degenerate cells (no liquid / no gas at Xc) carry the exact-limit
     /// replacement rows (uL-uG = 0 / uG-uL = 0, mG = 0).
     /// Public as the FD Jacobian test seam; no solver path calls it yet.
+    /// saddle true (J1 / 5.449) prices dpdx from the LIVE iterate
+    /// p(alpha, gasMass) and adds the exact momentum-row pressure columns;
+    /// saddle false keeps the lagged old-time pressure verbatim.
     void assembleImplicitPV(double dt,
                             const std::vector<double>& X,
                             const std::vector<double>& Xold,
@@ -1761,7 +1775,8 @@ public:
                             std::vector<double>& R,
                             BlockTridiagonal& J,
                             std::vector<double>& dvR,
-                            std::vector<double>& dvX) const;
+                            std::vector<double>& dvX,
+                            bool saddle = false) const;
     /// Hydrate volume fraction of the liquid+hydrate slurry per section;
     /// zeros unless the hydrate{} block is present.
     std::vector<double> cellHydrate() const { return hydrate_; }

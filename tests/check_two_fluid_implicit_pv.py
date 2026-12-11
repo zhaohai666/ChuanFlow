@@ -29,6 +29,13 @@ Anchors:
      in [0, holdup]) and its budget closes per frame against the reported
      implicit face fluxes - the riders ride the Newton's fluxes, not the
      warm-up's.
+  9. J1 (5.449) saddle point: saddlePoint false is byte-identical to the
+     lagged arm; saddlePoint true runs the same acoustic-CFL-375 coarse deck
+     to the end realisable with the conservation budgets closed; and at fine
+     dt the saddle/lagged gap shrinks O(dt) under dt/2 (both discretise the
+     same initial-boundary problem, the lagged one with an old-time pressure).
+ 10. J1 loud refusals: saddlePoint without implicitPV, non-boolean
+     saddlePoint.
 """
 import re
 import subprocess
@@ -330,6 +337,73 @@ def main():
            "    implicitPV true;")
     refuse("iterZero", "implicitPV true;\n    newtonMaxIter 0;",
            "    implicitPV true;")
+
+    # ---- 9. J1 (5.449): the full pressure-velocity saddle point ----------
+    saddle = CASE_DIR / "caseSaddle.dict"
+    SB = saddle.read_text()
+    # 9a. saddlePoint false is byte-identical to the lagged coarse arm (caseBig)
+    pS0 = TMP / "case_saddle_off.dict"
+    pS0.write_text(SB.replace("    saddlePoint true;\n",
+                              "    saddlePoint false;\n"))
+    rcS0, outS0 = run(pS0)
+    ok("saddlePoint false exits 0", rcS0 == 0, f"rc={rcS0}")
+    ok("saddlePoint false is byte-identical to the lagged coarse arm",
+       outS0 == outB)
+
+    # 9b. the saddle coarse arm (acoustic CFL ~375) runs to the end realisable
+    rcS, outS = run(saddle)
+    ok("saddle coarse arm exits 0", rcS == 0,
+       (outS.splitlines()[-1] if outS else "no output"))
+    frS = parse(outS)
+    boundedS = True
+    PS = params(saddle)
+    for f in frS:
+        for d in f["cells"].values():
+            if not (0.0 - 1e-12 <= d["alpha"] <= 1.0 + 1e-12):
+                boundedS = False
+            if not (d["p"] == d["p"] and abs(d["p"]) < 1e18):
+                boundedS = False
+        mgS = gasMass(f, PS)
+        if any(v < -1e-9 for v in mgS.values()):
+            boundedS = False
+    ok("saddle coarse arm stays realisable (alpha in [0,1], finite p, "
+       "gas mass >= 0)", boundedS)
+    conservation("saddle arm", outS, PS)
+
+    # 9c. at fine dt the saddle/lagged gap shrinks O(dt) under dt/2
+    def dtEnd(txt, dt, end):
+        t = re.sub(r"dt [0-9.eE+-]+;", f"dt {dt};", txt)
+        return re.sub(r"endTime [0-9.eE+-]+;", f"endTime {end};", t)
+
+    gaps = {}
+    for dt in (0.01, 0.005):
+        pSf = TMP / f"case_saddle_fine_{dt}.dict"
+        pSf.write_text(dtEnd(SB, dt, 2.0))
+        pLf = TMP / f"case_lagged_fine_{dt}.dict"
+        pLf.write_text(dtEnd(big.read_text(), dt, 2.0))
+        rcs, outs = run(pSf)
+        rcl, outl = run(pLf)
+        ok(f"fine saddle/lagged arms exit 0 at dt={dt}",
+           rcs == 0 and rcl == 0, f"rc={rcs},{rcl}")
+        fs, fl = parse(outs)[-1], parse(outl)[-1]
+        gaps[dt] = max(
+            abs(fs["cells"][i]["alpha"] - fl["cells"][i]["alpha"])
+            for i in fs["cells"])
+    ok("saddle and lagged discretise the same problem (gap shrinks O(dt))",
+       gaps[0.005] < gaps[0.01] < 0.05, str(gaps))
+
+    # ---- 10. J1 loud refusals -------------------------------------------
+    def refuseS(tag, new, old):
+        q = TMP / f"case_saddlereject_{tag}.dict"
+        q.write_text(SB.replace(old, new))
+        rc, out = run(q)
+        ok("refuses " + tag, rc != 0 and "sixEquation" in out,
+           out.splitlines()[-1] if out else "no output")
+
+    refuseS("saddleNoImplicit",
+            "    implicitPV false;\n    saddlePoint true;",
+            "    implicitPV true;\n    saddlePoint true;")
+    refuseS("saddleNonBoolean", "saddlePoint yes", "saddlePoint true")
 
     print()
     print("checks:", checks, "failures:", len(failures))

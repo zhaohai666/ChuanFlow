@@ -3582,6 +3582,8 @@ void TwoFluidPipe::refreshDepositDiameter(double dt)
     // consumes the same dEff_ channel - the area occlusion simply adds to the
     // deposit term below instead of subtracting a thickness from the bore.
     if (cfg_.blockageOn && cfg_.blockage.plug.on) hydratePlugStep(dt);
+    if (cfg_.blockageOn && cfg_.blockage.plug.on
+        && cfg_.blockage.plug.propagate) plugPropagateStep(dt);
     if (cfg_.hydrateDepositOn) hydrateDepositStep(dt);
     if (cfg_.waxDepositOn) waxDepositStep(dt);
     if (cfg_.scaleDepositOn) scaleDepositStep(dt);
@@ -3678,6 +3680,141 @@ void TwoFluidPipe::hydratePlugStep(double dt)
         plug_[i] = newPhi;
         hydrate_[i] = alpha_[i] > 1e-12 ? hy / alpha_[i] : 0.0;
         if (alpha_[i] <= 1e-12 && dphi < 0.0) hydrate_[i] = 0.0;
+    }
+}
+
+double TwoFluidPipe::plugMoved() const { return plugTravel_; }
+
+// 5.456 (J8): a plug that has filled its section is a solid piston, and the
+// 5.411 lifecycle left it exactly where it formed. This step lets it let go.
+//
+// DETACHMENT: a cell whose occlusion reaches `detachFraction` releases a
+// full-bore lump of length phi * dx and its own bore opens again - the ledger
+// unit of the lump is therefore the same metre-of-solid the per-cell occlusion
+// is measured in.
+//
+// MOBILIZATION: the piston balance dp * pi D^2/4 = tau * pi D L priced on the
+// plug's OWN length, i.e. dp_mob = 4 criticalShear L / D, using the same
+// `criticalShear` the burst latch already carries (no new strength parameter).
+// dp is the reported EOS pressure of the cell behind the lump minus the cell
+// ahead of it. Short of the balance the plug does not move at all and the line
+// keeps loading it; that stall, not a smooth creep, is the behaviour a blocked
+// flowline actually shows.
+//
+// EXTRUSION: past the balance the plug advances at vM_. Behind a full-bore
+// piston the fluid has no other cross-section to go through, so the column and
+// the plug move together - the mixture velocity IS the plug velocity, and the
+// checker reads it off the reported (vsl + vsg).
+//
+// EXCHANGE: while it travels the lump scavenges `gatherRate` of the occlusion
+// of the cell its front stands in and returns `dissolveRate` of itself to the
+// slurry of the cell at its rear (or to that cell's wall occlusion where there
+// is no liquid to carry it). Every leg moves the same inventory between the
+// per-cell occlusion, the travelling lumps and the 5.411 slurry, so
+// sum((plug + alpha * hydrate) dx) + sum(lump length) is invariant.
+void TwoFluidPipe::plugPropagateStep(double dt)
+{
+    if (dt <= 0) return;
+    const TwoFluidPlug& pg = cfg_.blockage.plug;
+    const double total = length_;
+    const std::vector<double> p = cellPressure();
+    auto cellAt = [&](double arc)
+    {
+        int idx = 0;
+        double acc = 0.0;
+        for (int i = 0; i < n_; ++i)
+        {
+            acc += dxs_[i];
+            idx = i;
+            if (arc < acc) return i;
+        }
+        return idx;
+    };
+    for (int i = 0; i < n_; ++i)
+    {
+        if (plug_[i] < pg.detachFraction) continue;
+        double endArc = 0.0;
+        for (int j = 0; j <= i; ++j) endArc += dxs_[j];
+        TwoFluidPlugTraveller t;
+        t.front = endArc;
+        t.volume = plug_[i] * dxs_[i];
+        t.active = true;
+        t.fromCell = i;
+        plug_[i] = 0.0;
+        plugFailing_[i] = 0;
+        plugFailDepth_[i] = 0.0;
+        bool placed = false;
+        for (std::size_t k = 0; k < plugTravellers_.size(); ++k)
+            if (!plugTravellers_[k].active)
+            {
+                plugTravellers_[k] = t;
+                placed = true;
+                break;
+            }
+        if (!placed) plugTravellers_.push_back(t);
+    }
+    for (std::size_t k = 0; k < plugTravellers_.size(); ++k)
+    {
+        TwoFluidPlugTraveller& t = plugTravellers_[k];
+        if (!t.active) continue;
+        t.gathered = 0.0;
+        t.dissolved = 0.0;
+        double rear = t.front - t.volume;
+        if (rear < 0.0) rear = 0.0;
+        const int ri = cellAt(rear);
+        const int fi = cellAt(t.front);
+        // the drive is read from the cell holding the rear face to the cell just
+        // DOWNSTREAM of the front face: a piston shorter than the grid step
+        // cannot feel a sub-grid differential, and the cells it stands in are
+        // open bore (detaching emptied them), so the first cell ahead of it is
+        // the shortest span the model can honestly price the push over
+        const int di = std::min(fi + 1, n_ - 1);
+        t.dp = p[ri] - p[di];
+        t.dpMob = 4.0 * pg.criticalShear * t.volume
+                / std::max(1e-12, diameter_);
+        t.mobilized = t.dp >= t.dpMob;
+        t.speed = t.mobilized ? vM_ : 0.0;
+        // the two exchange legs are booked on the cells the lump occupied
+        // DURING the step, so the ledger cells are the ones just priced
+        if (pg.gatherRate > 0.0 && fi != ri && plug_[fi] > 0.0)
+        {
+            double g = std::min(pg.gatherRate * plug_[fi] * dxs_[fi] * dt,
+                                plug_[fi] * dxs_[fi]);
+            if (g > 0.0)
+            {
+                plug_[fi] -= g / dxs_[fi];
+                t.volume += g;
+                t.gathered = g;
+                t.gSum += g;
+            }
+        }
+        if (pg.dissolveRate > 0.0 && t.volume > 0.0)
+        {
+            double d = std::min(pg.dissolveRate * t.volume * dt, t.volume);
+            if (d > 0.0)
+            {
+                if (alpha_[ri] > 1e-12)
+                    hydrate_[ri] += d / (alpha_[ri] * dxs_[ri]);
+                else
+                    plug_[ri] += d / dxs_[ri];
+                t.volume -= d;
+                t.dissolved = d;
+                t.dSum += d;
+            }
+        }
+        double adv = t.speed * dt;
+        if (t.front + adv > total) adv = total - t.front;   // parked at the exit
+        if (adv < 0.0) adv = 0.0;
+        t.front += adv;
+        plugTravel_ += adv;   // the ledger pays out advance, never piston length
+        if (t.front < t.volume) t.front = t.volume;    // cannot leave upstream
+        if (t.volume <= 1e-14)
+        {
+            t.active = false;
+            t.volume = 0.0;
+            t.speed = 0.0;
+            t.mobilized = false;
+        }
     }
 }
 
@@ -7148,7 +7285,9 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             const Dictionary& pd = bk.getDict("plug");
             static const char* kPlugKeys[] = {
                 "criticalShear", "cohesionGrowth", "shearBreak",
-                "maxFraction", "releaseFraction"};
+                "maxFraction", "releaseFraction",
+                // 5.456 (J8): the propagation arm
+                "propagate", "detachFraction", "gatherRate", "dissolveRate"};
             for (const std::string& k : pd.keys())
             {
                 bool known = false;
@@ -7188,6 +7327,43 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 cfFatal("twoFluid: blockage plug maxFraction must sit inside"
                         " (0, 1): at 1 the bore closes and the section has no"
                         " velocity to price shear with");
+            // 5.456 (J8): the detached-piston arm. Opt-in; declaring it off (or
+            // not at all) leaves the 5.411 lifecycle byte-identical.
+            if (pd.has("propagate"))
+            {
+                const std::string w = pd.getWord("propagate");
+                if (w == "true") c.blockage.plug.propagate = true;
+                else if (w == "false") c.blockage.plug.propagate = false;
+                else cfFatal("twoFluid: blockage plug propagate must be true"
+                             " or false");
+            }
+            c.blockage.plug.detachFraction
+                = pd.getScalarOr("detachFraction", 0.0);
+            c.blockage.plug.gatherRate = pd.getScalarOr("gatherRate", 0.0);
+            c.blockage.plug.dissolveRate = pd.getScalarOr("dissolveRate", 0.0);
+            if (c.blockage.plug.propagate)
+            {
+                if (c.blockage.plug.detachFraction <= 0.0)
+                    c.blockage.plug.detachFraction = c.blockage.plug.maxFraction;
+                if (!(c.blockage.plug.detachFraction
+                      <= c.blockage.plug.maxFraction))
+                    cfFatal("twoFluid: blockage plug detachFraction cannot"
+                            " exceed maxFraction - the occlusion is clamped at"
+                            " maxFraction, so a deeper detach depth would"
+                            " release a plug that can never form");
+                if (!(c.blockage.plug.gatherRate >= 0.0)
+                    || !(c.blockage.plug.dissolveRate >= 0.0))
+                    cfFatal("twoFluid: blockage plug gatherRate/dissolveRate"
+                            " must not be negative (0 keeps that leg inert)");
+                // (the bore the piston balance is priced on is validated by the
+                // pipe block itself, which is parsed after the feature blocks)
+            }
+            else if (pd.has("detachFraction") || pd.has("gatherRate")
+                     || pd.has("dissolveRate"))
+                cfFatal("twoFluid: blockage plug detachFraction/gatherRate/"
+                        "dissolveRate belong to propagate true - the 5.411"
+                        " stationary lifecycle has no travelling plug to"
+                        " exchange with");
         }
         if (!c.hydrateOn)
             cfFatal("twoFluid: blockage{} charges the hydrate fraction to the"

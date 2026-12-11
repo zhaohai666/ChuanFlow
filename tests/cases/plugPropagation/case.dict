@@ -1,0 +1,72 @@
+// 5.456 (J8): hydrate plug PROPAGATION - the 5.411 lifecycle left a detached plug
+// sitting in the cell that made it. This deck lets it let go and travel.
+//
+// 100 m over 50 sections, so dx = 2 m and the piston released at
+// detachFraction = 0.15 is 0.3 m of solid - a third of a cell, which is what
+// keeps the exchange legs readable frame by frame (reportEvery 1, dt = 4 ms).
+//
+// The hydrate CREATION kinetics are off on purpose (growthRate = 0,
+// dissociationRate = 0): the plug machinery is then the only thing that moves
+// hydrate inventory, so the per-frame identities
+// tests/check_plug_propagation.py closes on the piston ledger have no other
+// contributor to hide behind.
+//
+// cohesionGrowth runs at 40 /s: a section turns its own slurry into occlusion inside
+// ten steps and drains it, so pistons are released early and the line keeps re-loading
+// them as the flow carries fresh hydrate in.
+//
+// criticalShear = 20 Pa sits far above the 5.3 Pa open-bore throat shear, so the
+// 5.411 burst latch never fires (`failing 0` end to end) and the occlusion reaches
+// its release depth instead of yielding. The SAME number is the wall shear in the
+// piston balance dp_mob = 4 criticalShear V / D = 480 Pa for the V = 0.3 m lump,
+// against a ~1 kPa per-cell gradient this line only beats sometimes - so the trace
+// carries both verdicts (stalled, then extruded at the mixture velocity), a piston
+// that reaches the exit and parks there, and the gather/dissolve legs in between.
+fluid { rhoL 900; rhoG 60; muL 0.05; muG 1e-5; gasR 400; cL 2000; cG 2200; }
+
+pipes { line { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 50; } }
+
+closure {
+    model wallis;
+    // 5.415: the plug anchors were taken on the pre-5.415 default closure; the
+    // layer closure is now the default on near-horizontal sections, so opt out.
+    stratified off;
+}
+
+thermal { wallHeatTransfer 10; ambient 285; }
+
+hydrate {
+    curveA 35.2;
+    curveB -5684;
+    growthRate 0;         // the ledger must have exactly one owner
+    dissociationRate 0;
+    gasContent 122;
+    latentHeat 4.2e8;
+    initial 0.9;          // slurry alpha * hydrate = 0.45 of the bore
+}
+
+blockage {
+    packingFraction 0.95;
+    depositionRate 0;
+    erosionRate 0;
+    plug {
+        criticalShear 20;
+        cohesionGrowth 40;
+        shearBreak 5;
+        maxFraction 0.8;
+        releaseFraction 0.55;
+        detachFraction 0.15;
+        propagate true;
+        gatherRate 0.5;    // 1/s of the invaded cell's own occlusion
+        dissolveRate 0.02; // 1/s of the lump's own length
+    }
+}
+
+initial { alpha 0.5; temperature 285; }
+
+boundaries {
+    inlet  { type phaseRates; vsl 0.3; vsg 1.0; temperature 285; }
+    outlet { type fixedPressure; p 8e6; temperature 285; }
+}
+
+time { dt 4.0e-3; endTime 6; reportEvery 1; }

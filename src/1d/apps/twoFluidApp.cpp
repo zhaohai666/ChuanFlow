@@ -292,6 +292,29 @@ int main(int argc, char** argv)
                           num(s.plugMaxShear()), " budget ",
                           num(s.plugBudget()), " failing ",
                           s.plugFailingCount());
+            // 5.456 (J8): the travelling plugs - one line per lump in flight,
+            // carrying the piston balance it was judged on so the checker
+            // re-derives stall-vs-extrude from the reported pressures itself
+            if (s.plugPropagates())
+            {
+                const std::vector<TwoFluidPlugTraveller> tv = s.plugTravellers();
+                log::info("plug travel ", tv.size(), " moving ",
+                          num17(s.plugMoved()));
+                for (std::size_t k = 0; k < tv.size(); ++k)
+                    if (tv[k].active)
+                        log::info("plug lump ", k, " front ",
+                                  num17(tv[k].front), " vol ",
+                                  num17(tv[k].volume), " dp ",
+                                  num17(tv[k].dp), " mob ",
+                                  num17(tv[k].dpMob),
+                                  tv[k].mobilized ? " MOBILE" : " STALLED",
+                                  " u ", num17(tv[k].speed), " g ",
+                                  num17(tv[k].gathered), " d ",
+                                  num17(tv[k].dissolved), " gsum ",
+                                  num17(tv[k].gSum), " dsum ",
+                                  num17(tv[k].dSum), " from ",
+                                  std::to_string(tv[k].fromCell));
+            }
             if (s.stratLiveCells() > 0)
                 log::info("stratified sections ", s.stratLiveCells(), " of ",
                           s.sections(), " us ", num(s.stratMaxSlip()),
@@ -375,6 +398,13 @@ int main(int argc, char** argv)
             const std::vector<double> bl
                 = c.blockageOn ? s.cellBlockageThickness()
                                : std::vector<double>();
+            // 5.456 (J8): the per-section plug occlusion rides the cell rows as a
+            // gated `phi` column - the invariant sum((phi + alpha * hydrate) dx)
+            // + sum(lump length) is assembled from it, so it prints at full
+            // precision and only when the propagation arm is live
+            const std::vector<double> ph
+                = (c.blockageOn && c.blockage.plug.propagate)
+                      ? s.cellPlug() : std::vector<double>();
             // 5.230: the scheduled wall temperature the step saw, gated on
             // ambientSchedule{}
             const std::vector<double> wt
@@ -501,6 +531,7 @@ int main(int argc, char** argv)
                           ws.empty() ? "" : (" waxSat " + num17(ws[i])),
                           de.empty() ? "" : (" dEff " + num(de[i])),
                           bl.empty() ? "" : (" blk " + num(bl[i])),
+                          ph.empty() ? "" : (" phi " + num17(ph[i])),
                           az.empty() ? "" : (" asph " + num(az[i])),
                           sc.empty() ? "" : (" scale " + num(sc[i])),
                           ent.empty() ? "" : (" entr " + num(ent[i])),

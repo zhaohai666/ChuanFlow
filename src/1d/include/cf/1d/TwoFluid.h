@@ -1360,7 +1360,56 @@ struct TwoFluidPlug
     // the plug parks at the marginal size, and the four-stage sequence dies at
     // stage three: blockage and pressure rise, no burst, no re-flow.
     double releaseFraction = 0.5;
+    // 5.456 (J8): plug PROPAGATION. A plug grown to `detachFraction` of the bore
+    // is no longer a roughness on the wall, it is a solid piston, and 5.411's
+    // lifecycle left it parked in the cell that made it. `propagate true` lets
+    // it DETACH (the cell's occlusion becomes a travelling lump of length
+    // V = phi dx at full bore) and move when the differential pressure across
+    // it beats the piston balance
+    //     dp_mob = 4 criticalShear V / D
+    // - the same `criticalShear` the burst latch uses, now read as the wall
+    // shear the plug can carry over its own wetted length (force balance
+    // dp * pi D^2/4 = tau * pi D L), so the increment adds no new strength
+    // parameter. Short of that the plug sits still and the line keeps loading
+    // it (the observed behaviour of a blocked flowline); once it gives, the
+    // plug is extruded AT THE MIXTURE VELOCITY - the fluid behind a full-bore
+    // piston has nowhere else to go, so the front advances with vM and the
+    // checker reads it straight off the reported (vsl + vsg). While it travels
+    // it can gather the occlusion it passes over at a declared rate
+    // (`gatherRate`, 1/s, times that cell's own depth) and re-dissolve into the
+    // slurry at the cell behind it at a declared rate (`dissolveRate`, 1/s).
+    // All three legs move ONE inventory between three reservoirs - per-cell
+    // occlusion, the travelling lumps, and the slurry the 5.411 law already
+    // conserves - so plugBudget() * sections + sum(lump length) stays an exact
+    // invariant, which is the same budget the 5.411 checker already pins.
+    // Undeclared, the 5.411 lifecycle stands byte for byte.
+    bool propagate = false;
+    double detachFraction = 0; // occlusion a cell must reach (0 = maxFraction)
+    double gatherRate = 0;     // 1/s, scavenging of the invaded cell's occlusion
+    double dissolveRate = 0;   // 1/s, return of the lump to the rear slurry
     bool on = false;            // declared at all
+};
+
+/// 5.456 (J8): one detached, travelling hydrate plug. `volume` is metres of
+/// full-bore solid (the occlusion-length the cell gave up), so the lump spans
+/// [front - volume, front] and the ledger units match the per-cell occlusion
+/// exactly. `mobilized` is the piston balance's verdict on the last step, `dp`
+/// the differential it was weighed against, and the two sums are the
+/// scavenging / dissolution books.
+struct TwoFluidPlugTraveller
+{
+    double front = 0;      // m along the chain, arc of the plug's downstream face
+    double volume = 0;     // m of full-bore solid
+    bool active = false;   // in flight
+    bool mobilized = false;// the last step's piston verdict
+    double dp = 0;         // Pa, p(rear cell) - p(front cell) it was judged on
+    double dpMob = 0;      // Pa, 4 criticalShear V / D it was judged against
+    double speed = 0;      // m/s, the velocity the last step advanced it by
+    double gathered = 0;   // m taken from the invaded cell during the last step
+    double dissolved = 0;  // m returned to the slurry during the last step
+    double gSum = 0;       // m, cumulative scavenging
+    double dSum = 0;       // m, cumulative dissolution
+    int fromCell = -1;     // the cell that released it (diagnostic)
 };
 
 struct TwoFluidBlockage
@@ -2724,6 +2773,7 @@ private:
     double stratRelRough(int cell) const;
     void refreshStratified();
     void hydratePlugStep(double dt);   // 5.411 (T4)
+    void plugPropagateStep(double dt); // 5.456 (J8)
 public:
     // 5.410 (T3): how many sections carry a live layer solution this
     // step (0 when the closure is off or nowhere stratified)
@@ -2737,6 +2787,20 @@ public:
     double plugMaxShear() const; // Pa, the largest wall shear the plug saw
     int plugFailingCount() const; // sections in the failure branch right now
     double plugBudget() const;   // mean (plug + alpha * hydrate)
+    // 5.456 (J8): the propagation arm. plugPropagates() gates the report
+    // columns; cellPlug() is the per-section occlusion the invariant is
+    // assembled from; plugTravellers() is the moving inventory.
+    bool plugPropagates() const
+    {
+        return cfg_.blockage.plug.on && cfg_.blockage.plug.propagate;
+    }
+    std::vector<double> cellPlug() const { return plug_; }
+    std::vector<TwoFluidPlugTraveller> plugTravellers() const
+    {
+        return plugTravellers_;
+    }
+    // m of solid per m2 of bore currently travelling (sum of active lumps)
+    double plugMoved() const;
     // the widest solved slip and the mean layer gradient of the last refresh,
     // reported so a run can prove the closure is actually driving the solve
     // rather than merely being parsed (5.410 / T3 checker group F)
@@ -2852,6 +2916,11 @@ private:
     std::vector<double> dEff_;     // 5.98: effective wall-shear diameter;
                                    // D when feedback is off, D sqrt(1-w) when
                                    // on (area()/transport still use D)
+    std::vector<TwoFluidPlugTraveller> plugTravellers_; // 5.456 (J8): detached
+    double plugTravel_ = 0.0;  // 5.456 (J8): metres of piston advance the line
+                         // has actually paid out (the reported `plug travel`)
+                                   // full-bore plugs in flight (front arc,
+                                   // length of solid, piston verdict)
     std::vector<double> plug_;   // 5.411 (T4): bore area fraction occluded by
                                  // a consolidated hydrate plug (0..maxFraction)
     std::vector<double> plugShear_; // the wall shear the plug felt last step

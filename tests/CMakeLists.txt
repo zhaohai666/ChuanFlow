@@ -2692,6 +2692,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/terrainSlugMechanistic/case.dict)
 
+# 5.456 (J8): hydrate plug PROPAGATION along the line. The checker releases the
+# 5.411 piston from the cell that made it, re-derives the mobilisation balance
+# dp_mob = 4 criticalShear V / D and the drive dp off the reported pressure profile,
+# the MOBILE/STALLED verdict from those two, the extrusion speed off the front cell's
+# vsl + vsg, and closes the occlusion ledger with the geometric gather identity
+# sum(g) == dx * phi * ((1 - gatherRate*dt)^-N - 1), frame by frame and to the last
+# printed digit. It pins the travel headline against the per-frame advances, the two
+# degenerate legs, the release depth that gates the arm, and six refusals.
+add_test(
+    NAME verify.plugPropagation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_plug_propagation.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/plugPropagation/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

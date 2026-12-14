@@ -1,0 +1,60 @@
+// 5.464 (D2): closed-form device slopes on the registered steady machine
+// families, audited against a device-only finite difference.
+//
+// Each row carries one registered machine curve; the checker re-derives the
+// law and its analytic derivative from this deck text alone:
+//   * centrifugal pump  H = stages[s^2 h0 - (h0-h1) q^2/q1^2],
+//                        dH/dq = stages[-2(h0-h1) q/q1^2]
+//   * PCP               H = (nV - q)/(C rho g),  dH/dq = -1/(C rho g)
+//   * jet pump          H = vn^2/(m^2 g) B(r), r=(q-qn)/qn,
+//                        B = s^2/(m-1) - 0.5 fLine(1+r)^2, s=m-1-r,
+//                        dB/dr = -2s/(m-1) - fLine(1+r), dH/dq=dB/dr/qn
+//   * valve local loss  dp = K rho |q| q/(2 A^2), d(dp)/dq = K rho |q|/A^2
+// The compressor ratio law ratio = shut - (shut-ratio)(q/qRated)^2 and its
+// slope are audited formula-side; this liquid deck carries no gas row.
+//
+// The row friction / march slope is NOT closed-form across rheologies, so the
+// retained row conductance probe still prices that term; this audit grades the
+// device contribution only.
+// verified by tests/check_device_analytic_deriv.py (ctest verify.deviceAnalyticDeriv).
+fluid
+{
+    rho 850; mu 0.1;
+}
+
+nodes
+{
+    Su { pressure 1.0e5; }
+    Di { pressure 1.0e5; }
+    Sa { pressure 1.0e5; }
+    Da { pressure 1.0e5; }
+    Sj { pressure 1.0e5; }
+    Dj { pressure 1.0e5; }
+    S3 { }
+    T { pressure 1.0e5; }
+}
+
+pipes
+{
+    // Closed loop: equal node pressures, the pump rise balances the wall.
+    M1 { from Su; to Di; length 1000; diameter 0.05; roughness 0;
+         pumpHead 25; pumpRate 3.0e-4; pumpShutoffHead 40; }
+    // PCP closed loop: the slip line balances the wall.
+    M2 { from Sa; to Da; length 1000; diameter 0.05; roughness 0;
+         pcp { displacement 1.2e-5; speed 8.333333333333333; slip 1.0e-12; } }
+    // Jet closed loop: the throat balance balances the wall.
+    M3 { from Sj; to Dj; length 5; diameter 0.05; roughness 0;
+         jetPump { motiveRate 8.0e-4; nozzleArea 1.0e-4; throatArea 4.0e-4;
+                   throatLength 0.2; frictionFactor 0.02; } }
+    // Rate-fed valve row: the source fixes the rate, the valve drop is read
+    // off the free node's pressure.
+    V1 { from S3; to T; length 200; diameter 0.05; roughness 0;
+         valve 5000; }
+}
+
+sources
+{
+    s3 { node S3; rate 2.0e-4; }
+}
+
+solve { maxIter 100; tol 1e-12; }

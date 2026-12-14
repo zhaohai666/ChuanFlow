@@ -2242,6 +2242,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/deviceNetwork/case.dict)
 
+# 5.464 (D2): closed-form device slopes for the registered steady machine
+# families (centrifugal pump / PCP / jet pump / valve loss, plus the
+# compressor ratio law formula-side), each audited against a device-only
+# finite difference with tangent-vs-secant pinned on the pump quadratic. The
+# row friction / march slope stays on the retained conductance probe; this
+# audit grades the device contribution only.
+add_test(
+    NAME verify.deviceAnalyticDeriv
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_device_analytic_deriv.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/deviceAnalytic/case.dict)
+
 # 5.74 / A2 gel strength and sub-threshold creep in the transient row: the
 # gel arm opens exactly on the latch recursion's predicted layer (22 layers
 # after the plain twin -- the restart pressure as calendar), the creep arms

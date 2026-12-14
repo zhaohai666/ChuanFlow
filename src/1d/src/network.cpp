@@ -710,6 +710,106 @@ double compressorRatioOf(const NetworkPipe& p, double q)
     return shutoff - (shutoff - p.compressorRatio) * x * x;
 }
 
+// 5.464 (D2): closed-form d(head)/dq for the registered algebraic machine
+// families -- derivatives of the laws above, no new physics. A clamped / stalled
+// branch carries slope 0. These are the analytic device slopes the checker
+// audits against a device-only finite difference; the row friction / march slope
+// is a separate term the existing probe still prices.
+
+// Centrifugal pump: H = stages·[s²h0 − (h0−h1) q²/q1²], times the declared
+// gas-interference multiplier M (constant in q). dH/dq = M·[−2 stages(h0−h1)
+// q/q1²]; the shutoff-only branch and the clamped-at-zero branch are flat.
+double pumpHeadSlope(const NetworkPipe& p, double q)
+{
+    if (!(p.pumpHead > 0.0)) return 0.0;
+    const double h0 = p.pumpShutoffHead > 0.0 ? p.pumpShutoffHead : p.pumpHead;
+    const double stages = p.pumpStages;
+    const double s2 = p.pumpSpeed * p.pumpSpeed;
+    double baseH, baseD;
+    if (!(p.pumpRate > 0.0))
+    {
+        baseH = stages * s2 * h0;
+        baseD = 0.0;
+    }
+    else
+    {
+        baseH = stages * (s2 * h0
+                - (h0 - p.pumpHead) * q * q / (p.pumpRate * p.pumpRate));
+        baseD = stages * (-2.0 * (h0 - p.pumpHead) * q
+                          / (p.pumpRate * p.pumpRate));
+    }
+    double mult = 1.0;
+    if (p.pumpGasFraction > 0.0)
+    {
+        const double r = p.pumpGasFraction / (1.0 - p.pumpGasFraction);
+        const double psi = p.pumpIntakePressure / kPascalPerPsi;
+        const double a1 = (346430.0 / (psi * psi)) * r - 410.0 / psi;
+        mult = std::exp(-a1 * r);
+    }
+    if (mult * baseH <= 0.0) return 0.0; // stalled clamp: flat branch
+    return mult * baseD;
+}
+
+// PCP: H = (nV − q)/(C ρ g), linear; dH/dq = −1/(C ρ g). Stalled (nV ≤ q)
+// branch is flat.
+double pcpHeadSlope(const NetworkPipe& p, double q, double rho)
+{
+    if (!p.pcpOn) return 0.0;
+    const double ideal = p.pcpSpeed * p.pcpDisplacement;
+    if (!(ideal - q > 0.0)) return 0.0;
+    return -1.0 / (p.pcpSlip * rho * kGravity);
+}
+
+// Jet: H(q) = vn²/(m² g)·B(r), r=(q−qn)/qn clamped [0,m−1], s=m−1−r,
+// B = s²/(m−1) − ½ fLine(1+r)². dB/dr = −2s/(m−1) − fLine(1+r), dH/dq =
+// vn²/(m² g)·dB/dr·(1/qn). A clamped envelope branch (r at an end) is flat.
+double jetHeadSlope(const NetworkPipe& p, double q, double rho)
+{
+    if (!p.jetOn) return 0.0;
+    const double m = p.jetThroatArea / p.jetNozzleArea;
+    const double vn = p.jetMotiveRate / p.jetNozzleArea;
+    const double dt = std::sqrt(4.0 * p.jetThroatArea / M_PI);
+    const double fLine = p.jetFrictionFactor * p.jetThroatLength / dt;
+    double ratio = (q - p.jetMotiveRate) / p.jetMotiveRate;
+    const bool atLo = ratio <= 0.0;
+    const bool atHi = ratio >= m - 1.0;
+    if (atLo) ratio = 0.0;
+    if (atHi) ratio = m - 1.0;
+    if (atLo || atHi) return 0.0;
+    const double s = m - 1.0 - ratio;
+    const double dbdr = -2.0 * s / (m - 1.0) - fLine * (1.0 + ratio);
+    (void)rho;
+    return vn * vn / (m * m * kGravity) * dbdr / p.jetMotiveRate;
+}
+
+// Compressor ratio: ratio = shut − (shut−ratio)(q/qRated)²; dRatio/dq =
+// −2(shut−ratio) q/qRated².
+double compressorRatioSlope(const NetworkPipe& p, double q)
+{
+    if (!(p.compressorRatio > 0.0)) return 0.0;
+    const double shutoff = p.compressorShutoffRatio > 0.0
+                             ? p.compressorShutoffRatio
+                             : p.compressorRatio;
+    return -2.0 * (shutoff - p.compressorRatio) * q
+           / (p.compressorRatedRate * p.compressorRatedRate);
+}
+
+// Valve local loss: dp = valveK ρ |q|q/(2A²); d(dp)/dq = valveK ρ |q|/A².
+double valveDropSlope(const NetworkPipe& p, double q, double rho)
+{
+    if (!(p.valveK > 0.0)) return 0.0;
+    const double A = pipeArea(p);
+    return p.valveK * rho * std::abs(q) / (A * A);
+}
+
+// Sum of the machine head slopes (pump + PCP + jet), the analytic counterpart
+// of machineHeadOf.
+double machineHeadSlope(const NetworkPipe& p, double q, double rho)
+{
+    return pumpHeadSlope(p, q) + pcpHeadSlope(p, q, rho)
+         + jetHeadSlope(p, q, rho);
+}
+
 /// The Reynolds number a rheology is reported with.
 ///
 /// Newtonian (nothing declared): rho u d / mu. Yielded with an index: the

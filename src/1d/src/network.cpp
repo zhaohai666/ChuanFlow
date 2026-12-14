@@ -1000,6 +1000,28 @@ double meterDropSlope(const NetworkPipe& p, double q, double rho)
     return rho * q / (denom * denom);
 }
 
+/// 5.463 (D1): shared completion series-resistance aggregate, priced once and
+/// reused by the constant row (pipeLossAt) and the pvt-table row so the law is
+/// implemented in exactly one place. Each family is zero on a row that did not
+/// declare it. The slope is the closed-form d(drop)/dq used by the analytic
+/// conductance arm.
+double completionSeriesDrop(const NetworkPipe& p, double q, double rho)
+{
+    double d = 0.0;
+    if (p.icdOn) d += icdDropPa(p, q);
+    if (p.perfOn) d += perfDropPa(p, q, rho);
+    if (p.meterOn) d += meterDropPa(p, q, rho);
+    return d;
+}
+double completionSeriesSlope(const NetworkPipe& p, double q, double rho)
+{
+    double s = 0.0;
+    if (p.icdOn) s += icdDropSlope(p, q);
+    if (p.perfOn) s += perfDropSlope(p, q, rho);
+    if (p.meterOn) s += meterDropSlope(p, q, rho);
+    return s;
+}
+
 /// Friction + valve loss (Pa, positive) at an imposed rate magnitude q: the
 /// wall-law drop from pipeFrictionPa -- which the transient row also calls --
 /// plus the local loss. A yielded pipe answers with the wall-stress solution,
@@ -6114,25 +6136,32 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     // flips the line to the direction it actually pushes. dpDevice 0 (no
     // declaration) leaves every branch the original statement, bit for bit.
     double dpDevice = 0.0;
+    // 5.463 (D1): completion series drop and ESP rise folded into the pvt rate
+    // solve through the same dpDev offset the user device uses. The completion
+    // drop adds to the target pressure; the ESP rise lowers it (booster).
+    double dpCompletion = 0.0;
+    double espRiseVal = 0.0;
     CfDeviceOut dev{};
     auto priceRate = [&](double dpDev)
     {
         choked = false;
-        if (pFrom * pr0 - dpDev >= pTo)
+        // net series offset: user device drop + completion drop - ESP rise.
+        const double net = dpDev + dpCompletion - espRiseVal;
+        if (pFrom * pr0 - net >= pTo)
         {
             forward = true;
             boostUp = pipe.compressorRatio > 0.0;
             q = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd, choked,
-                               boostUp, pthF, dpDev);
+                               boostUp, pthF, net);
         }
         else
         {
             bool chokedF = false, chokedB = false;
             const bool boostF = pipe.compressorRatio > 0.0;
             const double qF = pvtRateForDrop(pipe, fluid, pFrom, pTo, sinFwd,
-                                             chokedF, boostF, pthF, dpDev);
+                                             chokedF, boostF, pthF, net);
             const double qB = pvtRateForDrop(pipe, fluid, pTo, pFrom, -sinFwd,
-                                             chokedB, false, pthB, dpDev);
+                                             chokedB, false, pthB, net);
             forward = qF > qB;
             if (forward)
             {
@@ -6148,6 +6177,37 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
         }
     };
     priceRate(0.0);
+    // 5.463 (D1): fixed point for the completion series drop and ESP rise on the
+    // pvt row. Both ride the entry-state density the march booked its mass at;
+    // the curves are monotone in q, so the small bracket converges like the
+    // existing user-device fixed point. Off a row without one, this never runs
+    // and every number is bit for bit as before.
+    if (pipe.icdOn || pipe.perfOn || pipe.meterOn || pipe.espOn)
+    {
+        double off = 0.0;
+        for (int it = 0; it < 20; ++it)
+        {
+            const double pUpI = forward ? pFrom : pTo;
+            const double rhoI = pvtEntryDensity(
+                pipe, fluid, pUpI, forward ? pthF : pthB);
+            const double D = completionSeriesDrop(pipe, std::fabs(q), rhoI);
+            const EspRow er = pipe.espOn
+                ? espRowOf(pipe, q, rhoI) : EspRow{};
+            const double net = D - er.rise;
+            if (std::abs(net - off) <= 1e-9 * std::max(pUpI, 1.0))
+            {
+                off = net;
+                break;
+            }
+            off = net;
+            priceRate(off);
+        }
+        const double pUpI = forward ? pFrom : pTo;
+        const double rhoI = pvtEntryDensity(
+            pipe, fluid, pUpI, forward ? pthF : pthB);
+        dpCompletion = completionSeriesDrop(pipe, std::fabs(q), rhoI);
+        espRiseVal = pipe.espOn ? espRowOf(pipe, q, rhoI).rise : 0.0;
+    }
     if (pipe.deviceOn)
     {
         // adaptive fixed point, same rule as the black-oil row above
@@ -6283,6 +6343,11 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
         out.jetFlowRatio = jr.ratio;
         out.jetState = jr.state;
     }
+    // 5.463 (D1): completion series drop and ESP rise on the pvt row, reported
+    // on the same slots the constant row uses. The completion drop rides the
+    // dpDevice slot only when no arbitrary user device owns it.
+    if (!pipe.deviceOn) out.dpDevice = dpCompletion;
+    if (pipe.espOn) out.dpEsp = -espRiseVal;
 
     // 5.156 (P10): the compressor's own statement, read from the hydraulic
     // state it was priced with -- never fed back into it (§5.144's passive

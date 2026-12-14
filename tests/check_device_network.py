@@ -352,6 +352,24 @@ refuse("esp gvf>0 without gas density",
        lambda t: t.replace("gvf 0.0;", "gvf 0.3;"),
        "positive gas density when GVF > 0")
 
+# ------------------------------------------------- pvt-table row (shared law)
+PVT_CASE = os.path.join(HERE, "cases", "deviceNetworkPvt", "case.dict")
+if os.path.exists(PVT_CASE):
+    pvt_text = open(PVT_CASE).read()
+    rc_pvt, out_pvt = run(pvt_text)
+    check("pvt row deck runs", rc_pvt == 0, f"rc={rc_pvt}\n{out_pvt}")
+    check("pvt row reports completion drop", "dpCompletion" in out_pvt, "")
+    # the pvt row prices the ICD at the entry-state density; the source fixes
+    # q = 2.0e-4, gvf below the switch, so the law closes to the same dp.
+    m_q = re.search(r"P1 Q (" + ROWS_FLOAT + r")", out_pvt)
+    m_dp = re.search(r"dpCompletion (" + ROWS_FLOAT + r")", out_pvt)
+    if m_q and m_dp:
+        q_pvt, dp_pvt = float(m_q.group(1)), float(m_dp.group(1))
+        a_pvt, b_pvt = 1.0e8, 2.0e9
+        dp_law = a_pvt * q_pvt + b_pvt * q_pvt * q_pvt
+        check("pvt row completion closes", rel(dp_pvt, dp_law) <= 1e-6,
+              f"dp {dp_pvt:.4e} vs {dp_law:.4e}")
+
 print()
 print(f"accepted criteria: {accept}; refusals pinned: {refuse_n}")
 if fails:

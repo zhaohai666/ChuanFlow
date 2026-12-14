@@ -1,0 +1,29 @@
+// 5.463 (D1): completion devices on a pvt-table row. Same shared law as the
+// constant row; the completion drop and ESP rise are folded into the pvt rate
+// solve through the entry-state density the march booked its mass at.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e5 5.0e5 1.0e6 2.0e6 4.0e6 );
+        rho      ( 80.0  90.0 100.0 110.0 120.0 );
+        mu       ( 1.0e-3 1.05e-3 1.15e-3 1.3e-3 1.5e-3 );
+    }
+}
+
+nodes
+{
+    W  {}
+    T  { pressure 1.0e5; }
+}
+
+pipes
+{
+    P1 { from W; to T; length 200; diameter 0.05; roughness 0;
+         icd { linearCoeff 1.0e8; quadraticCoeff 2.0e9;
+               gasSwitchGvf 0.5; gasQuadraticFactor 5.0; flowingGvf 0.2; } }
+}
+
+sources { feed { node W; rate 2.0e-4; } }
+
+solve { maxIter 100; tol 1e-11; }

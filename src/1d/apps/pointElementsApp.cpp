@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "cf/1d/BeamPump.h"
 #include "cf/1d/ChokeValve.h"
@@ -17,6 +19,7 @@
 #include "cf/1d/PlungerGasLift.h"
 #include "cf/1d/ProgressiveCavityPump.h"
 #include "cf/1d/Separator.h"
+#include "cf/1d/StrictChoke.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -74,6 +77,7 @@ int main(int argc, char** argv)
         const Dictionary& chokes = *section(caseDict, "chokes");
         const Dictionary& tpChokes = *section(caseDict, "twoPhaseChokes");
         const Dictionary& apiChokes = *section(caseDict, "apiChokes");
+        const Dictionary& strictChokes = *section(caseDict, "strictChokes");
         const Dictionary& mpumps = *section(caseDict, "multiphasePumpMaps");
         const Dictionary& tps = *section(caseDict, "transientPumps");
         const Dictionary& tptime = *section(caseDict, "time");
@@ -90,6 +94,7 @@ int main(int argc, char** argv)
                   " esp pumps, ", recips.keys().size(), " recip compressors, ",
                   chokes.keys().size(), " chokes, ",
                   apiChokes.keys().size(), " api chokes, ",
+                  strictChokes.keys().size(), " strict two-phase chokes, ",
                   icds.keys().size(),
                   " icds, ", perfs.keys().size(), " perforations, ",
                   meters.keys().size(), " flow meters, ", glvs.keys().size(),
@@ -427,6 +432,53 @@ int main(int argc, char** argv)
             log::info("apiChoke ", name, " theory ", theoryName, " q ",
                       num(f.rate), " choked ", num(f.choked ? 1.0 : 0.0),
                       " pstar ", num(f.criticalDownstreamPressure));
+        }
+
+        for (const std::string& name : strictChokes.keys())
+        {
+            const Dictionary& d = strictChokes.getDict(name);
+            static const std::vector<std::string> allowed = {
+                "model", "area", "diameter", "dischargeCoeff",
+                "upstreamPressure", "downstreamPressure", "upstreamTemperature",
+                "compressibility", "gasMolarMass", "vaporQuality", "kappa",
+                "gasSpecificHeat", "liquidSpecificHeat", "liquidDensity",
+                "oilFraction", "waterFraction", "oilDensity", "waterDensity"};
+            for (const std::string& k : d.keys())
+                if (std::find(allowed.begin(), allowed.end(), k) == allowed.end())
+                    cfFatal("strictChoke: unknown key '" + k + "'");
+
+            StrictChoke v;
+            StrictChoke::Model model;
+            const std::string modelName = d.getWordOr("model", "perkins");
+            if (!strictChokeParseModel(modelName, model))
+                cfFatal("strictChoke: unknown model '" + modelName + "'");
+            v.model = model;
+            v.area = d.getScalarOr("area", 0.0);
+            v.diameter = d.getScalarOr("diameter", 0.0);
+            v.dischargeCoeff = d.getScalarOr("dischargeCoeff", 0.0);
+            v.upstreamPressure = d.getScalar("upstreamPressure");
+            v.downstreamPressure = d.getScalarOr("downstreamPressure", 0.0);
+            v.upstreamTemperature = d.getScalar("upstreamTemperature");
+            v.compressibility = d.getScalarOr("compressibility", 1.0);
+            v.gasMolarMass = d.getScalar("gasMolarMass");
+            v.vaporQuality = d.getScalar("vaporQuality");
+            v.kappa = d.getScalarOr("kappa", 1.3);
+            v.gasSpecificHeat = d.getScalar("gasSpecificHeat");
+            v.liquidSpecificHeat = d.getScalar("liquidSpecificHeat");
+            v.liquidDensity = d.getScalar("liquidDensity");
+            v.oilFraction = d.getScalarOr("oilFraction", 0.0);
+            v.waterFraction = d.getScalarOr("waterFraction", 0.0);
+            v.oilDensity = d.getScalarOr("oilDensity", 0.0);
+            v.waterDensity = d.getScalarOr("waterDensity", 0.0);
+
+            const StrictChokeFlow f = strictChokeSolve(v);
+            log::info("strictChoke ", name, " model ", modelName, " W ",
+                      num17(f.massRate), " pstar ",
+                      num17(f.criticalDownstreamPressure), " choked ",
+                      num17(f.choked ? 1.0 : 0.0), " ratio ",
+                      num17(f.pressureRatio), " yc ", num17(f.criticalRatio),
+                      " n ", num17(f.polytropicExponent), " rhoThroat ",
+                      num17(f.throatDensity));
         }
 
         for (const std::string& name : mpumps.keys())

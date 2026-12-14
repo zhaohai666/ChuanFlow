@@ -127,6 +127,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/apiChokes/case.dict)
 
+# 5.466 (CH): strict two-phase choke flow -- Perkins 1993 (SPE-20633-PA) and
+# Sachdeva 1986 (SPE 15657-MS). Both are homogeneous, no-slip, frozen-flow
+# models with an implicit critical pressure ratio (fixed point) and a mass rate
+# priced from the upstream state AND the downstream pressure; the checker
+# recomputes W/yc/n/rhoThroat independently from the public equations, anchors
+# the x->1 gas arm to the 5.281 isentropic nozzle and the x->0 liquid arm to
+# Bernoulli, checks yc monotonicity, the choked plateau, subcritical
+# continuity and the area/pressure directions, and exercises the refusals.
+add_test(
+    NAME verify.strictChokes
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_strict_choke.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/strictChokes/case.dict)
+
 # 5.281 family (batch 18): the Framo multiphase pump map. The vendor's
 # pump model maps duty (FQ/DP/POW) on a GVF x FN grid; the reproducible
 # mechanism is the bilinear table read with edge clamping and the gas-lock

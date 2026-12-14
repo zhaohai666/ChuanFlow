@@ -19,6 +19,7 @@ add_library(cf1d STATIC
     src/beamPump.cpp
     src/espPump.cpp
     src/chokeValve.cpp
+    src/strictChoke.cpp
     src/multiphasePumpMap.cpp
     src/multiphasePumpTransient.cpp
     src/icdPerforation.cpp

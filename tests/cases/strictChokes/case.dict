@@ -1,0 +1,104 @@
+// 5.466 (CH): strict two-phase choke flow -- Perkins 1993 (SPE-20633-PA) and
+// Sachdeva 1986 (SPE 15657-MS). Both are homogeneous, no-slip, frozen-flow
+// models with an implicit critical pressure ratio; the mass rate is priced
+// from the upstream state AND the downstream pressure, unlike the 5.281
+// Gilbert family (critical flow only).
+// Verified by tests/check_strict_choke.py (ctest verify.strictChokes).
+strictChokes
+{
+    // Perkins, mixed charge, choked: p2 = 0.
+    PERK_MIX
+    {
+        model perkins; diameter 0.01; dischargeCoeff 0.826;
+        upstreamPressure 1.0e7; downstreamPressure 0.0;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+    }
+    // Perkins, subcritical: p2/p1 = 0.8 > yc.
+    PERK_SUB
+    {
+        model perkins; diameter 0.01; dischargeCoeff 0.826;
+        upstreamPressure 1.0e7; downstreamPressure 8.0e6;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+    }
+    // Sachdeva, three-phase mixed charge, choked: oil 0.6 / water 0.2 / gas 0.2.
+    SACH_MIX
+    {
+        model sachdeva; diameter 0.01; dischargeCoeff 0.85;
+        upstreamPressure 1.0e7; downstreamPressure 0.0;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+        oilFraction 0.6; waterFraction 0.2; oilDensity 850.0; waterDensity 1000.0;
+    }
+    // Sachdeva, subcritical: p2/p1 = 0.8.
+    SACH_SUB
+    {
+        model sachdeva; diameter 0.01; dischargeCoeff 0.85;
+        upstreamPressure 1.0e7; downstreamPressure 8.0e6;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+        oilFraction 0.6; waterFraction 0.2; oilDensity 850.0; waterDensity 1000.0;
+    }
+    // Gas arm anchor, Perkins: x = 1 must recover the 5.281 isentropic nozzle.
+    GAS_PERK
+    {
+        model perkins; diameter 0.01; dischargeCoeff 0.826;
+        upstreamPressure 1.0e7; downstreamPressure 3.0e6;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 1.0; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+    }
+    // Gas arm anchor, Sachdeva: same closed-form nozzle at the Sachdeva Cd.
+    GAS_SACH
+    {
+        model sachdeva; diameter 0.01; dischargeCoeff 0.85;
+        upstreamPressure 1.0e7; downstreamPressure 3.0e6;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 1.0; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+        oilFraction 0.0; waterFraction 0.0; oilDensity 850.0; waterDensity 1000.0;
+    }
+    // Liquid arm anchor, Sachdeva: x = 0 must recover the Bernoulli bore.
+    LIQ_SACH
+    {
+        model sachdeva; diameter 0.01; dischargeCoeff 0.85;
+        upstreamPressure 1.0e7; downstreamPressure 5.0e6;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.0; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+        oilFraction 1.0; waterFraction 0.0; oilDensity 800.0; waterDensity 1000.0;
+    }
+    // Doubled bore (area monotonicity arm), Perkins choked.
+    PERK_WIDE
+    {
+        model perkins; diameter 0.01414213562373095; dischargeCoeff 0.826;
+        upstreamPressure 1.0e7; downstreamPressure 0.0;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+    }
+    // Doubled upstream pressure (p1 monotonicity arm), Perkins choked.
+    PERK_HP
+    {
+        model perkins; diameter 0.01; dischargeCoeff 0.826;
+        upstreamPressure 2.0e7; downstreamPressure 0.0;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+    }
+    // Sachdeva with the disturbed-upstream Cd 0.75 (S1: 0.85 clean / 0.75 disturbed).
+    SACH_CD75
+    {
+        model sachdeva; diameter 0.01; dischargeCoeff 0.75;
+        upstreamPressure 1.0e7; downstreamPressure 0.0;
+        upstreamTemperature 300.0; compressibility 1.0;
+        gasMolarMass 0.017; vaporQuality 0.2; kappa 1.3;
+        gasSpecificHeat 1250.0; liquidSpecificHeat 4180.0; liquidDensity 800.0;
+        oilFraction 0.6; waterFraction 0.2; oilDensity 850.0; waterDensity 1000.0;
+    }
+}

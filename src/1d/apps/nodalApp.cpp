@@ -3,6 +3,7 @@
 #include <sstream>
 #include <string>
 
+#include "cf/1d/GasLiftPhysical.h"
 #include "cf/1d/Nodal.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
@@ -17,6 +18,15 @@ std::string num(double v)
 {
     std::ostringstream os;
     os << std::setprecision(12) << v;
+    return os.str();
+}
+
+// 17 significant digits: a full double round-trip, so the checker rebuilds
+// the per-well q_i(g) curves from these readouts without losing bits.
+std::string num17(double v)
+{
+    std::ostringstream os;
+    os << std::setprecision(17) << v;
     return os.str();
 }
 
@@ -110,6 +120,58 @@ int main(int argc, char** argv)
         log::info("nodal solved: iterations=", r.iterations,
                   " flows=", r.flows ? "true" : "false",
                   r.converged ? " (converged)" : " (NOT converged)");
+
+        // 5.467 (GL): physics-based continuous gas-lift response and
+        // constrained allocation. Opt-in; a case without the block prints
+        // nothing extra and is byte-identical to the standing nodal report.
+        if (caseDict.has("gasLiftPhysical"))
+        {
+            GasLiftPhysicalInput glIn = loadGasLiftPhysical(
+                caseDict.getDict("gasLiftPhysical"));
+            GasLiftPhysicalReport glRep = solveGasLiftPhysical(glIn);
+            log::info("gasLiftPhysical budget ", num17(glRep.budget),
+                      " wells ", glRep.wells.size());
+            for (const GasLiftPhysicalWellResult& w : glRep.wells)
+            {
+                const char* state = w.valveState == 0 ? "closed"
+                                    : w.valveState == 1 ? "open" : "runsOpen";
+                log::info("gasLiftPhysical well ", w.name,
+                          " gas ", num17(w.gas),
+                          " q ", num17(w.rate),
+                          " pwf ", num17(w.bottomHolePressure),
+                          " pValve ", num17(w.valvePressure),
+                          " gorEff ", num17(w.gorEffective),
+                          " marginal ", num17(w.marginal),
+                          " guf ", num17(w.guf),
+                          " igor ", num17(w.igor),
+                          " valveDp ", num17(w.valveDp),
+                          " rhoUp ", num17(w.valveRhoUp),
+                          " choked ", w.choked ? 1 : 0,
+                          " valve ", state,
+                          " power ", num17(w.compressorPower),
+                          " specPowerGas ", num17(w.specificPowerGas),
+                          " specPowerOil ", num17(w.specificPowerOil),
+                          " box ", w.boxBoundMin ? "min"
+                              : w.boxBoundMax ? "max" : "free");
+            }
+            if (glIn.reportCurves)
+            {
+                for (const GasLiftPhysicalWellResult& w : glRep.wells)
+                {
+                    for (std::size_t k = 0; k < w.curveG.size(); ++k)
+                        log::info("gasLiftPhysical curve ", w.name, " g ",
+                                  num17(w.curveG[k]), " q ",
+                                  num17(w.curveQ[k]), " pwf ",
+                                  num17(w.curveBh[k]), " pValve ",
+                                  num17(w.curveValve[k]));
+                }
+            }
+            log::info("gasLiftPhysical totalGas ", num17(glRep.totalGas),
+                      " totalOil ", num17(glRep.totalOil),
+                      " slack ", num17(glRep.slack),
+                      " lambda ", num17(glRep.lambda),
+                      " marginalScatter ", num17(glRep.marginalScatter));
+        }
 
         return r.converged ? 0 : 1;
     }

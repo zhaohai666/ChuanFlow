@@ -15,6 +15,7 @@ add_library(cf1d STATIC
     src/plungerGasLift.cpp
     src/separator.cpp
     src/slugCatcher.cpp
+    src/gasLiftPhysical.cpp
     src/compressor.cpp
     src/beamPump.cpp
     src/espPump.cpp

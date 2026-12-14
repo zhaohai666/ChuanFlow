@@ -1,0 +1,68 @@
+// 5.468 (HM) canonical match case.
+//
+// This fits DECLARED synthetic observations: the node pressures and one pipe
+// pressure drop below are the forward solve readout at a known truth parameter
+// vector. They are NOT field history. The adjustable parameters span geometry
+// (two branch pipe diameters) and the fluid property (viscosity).
+//
+// Topology mirrors tests/cases/steadyNetwork/case.dict: two rate-specified wells
+// feed a manifold that drains to a fixed-pressure terminal. The flow here is
+// turbulent.
+
+fluid
+{
+    rho 850;
+    mu  0.001;
+}
+
+nodes
+{
+    W1 {};
+    W2 {};
+    M {};
+    Outlet { pressure 1.0e6; }
+}
+
+pipes
+{
+    P1 { from W1; to M;    length 1000; diameter 0.05; roughness 2.0e-5; elevation 5; }
+    P2 { from W2; to M;    length 1500; diameter 0.05; roughness 2.0e-5; elevation 10; }
+    P3 { from M;  to Outlet; length 800; diameter 0.05; roughness 2.0e-5; elevation 0; }
+}
+
+sources
+{
+    well1 { node W1; rate 0.01; }
+    well2 { node W2; rate 0.005; }
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-12;
+}
+
+historyMatch
+{
+    observations
+    {
+        o1 { target node; name W1; value 12055723.2862; sigma 2.0e4; }
+        o2 { target node; name W2; value 9708670.94981; sigma 2.0e4; }
+        o3 { target node; name M;  value 7991460.79882; sigma 2.0e4; }
+        o4 { target pipe; name P1; field dp; value 4064262.48743; sigma 2.0e4; }
+    }
+    parameters
+    {
+        p1 { name d1; quantity diameter; ref P1; init 0.035; lo 0.02; hi 0.08; step 1.0e-3; }
+        p2 { name d2; quantity diameter; ref P2; init 0.035; lo 0.02; hi 0.08; step 1.0e-3; }
+        p3 { name mu; quantity viscosity; init 0.0014; lo 4.0e-4; hi 2.0e-3; step 1.0e-3; }
+    }
+    maxIter 60;
+    tol 1.0e-10;
+    lambda0 1.0e-3;
+    lambdaFactor 10.0;
+    rankEps 1.0e-10;
+    condMax 1.0e8;
+    dumpJacobian true;
+    monteCarlo { N 100; seed 12345; band 0.35; }
+}

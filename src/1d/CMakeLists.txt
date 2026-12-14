@@ -28,6 +28,7 @@ add_library(cf1d STATIC
     src/userCorrelation.cpp
     src/userDevice.cpp
     src/nodeAnalysis.cpp
+    src/historyMatch.cpp
     ${CF1D_STEADY_SRCS}
     ${CF1D_TRANSIENT_SRCS}
 )

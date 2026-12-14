@@ -1246,6 +1246,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadySlugCatcher/case.dict)
 
+# 5.468 (HM): multi-parameter history match / constrained local design. The
+# checker independently re-derives the normal-equation spectrum, posterior
+# sigma, condition number and correlation from the dumped residual and Jacobian
+# in pure Python (hand-written elimination + Jacobi eigen), replays the LM
+# iterate from the same start and damping law, and grades the identifiability
+# verdict, the seeded Monte-Carlo self-consistency, the step-size robustness,
+# the enumeration cross-check, the block-removal byte identity and the refusal
+# set.
+add_test(
+    NAME verify.historyMatch
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_history_match.py
+        $<TARGET_FILE:chflow-1d-historymatch>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/historyMatch/case.dict)
+
 # 5.330 (gap close-out): the steady SCALE_DEPOSIT profile (scaleReport{}).
 # The checker re-derives omega/delta/gm-per-m/lb-per-ft from the printed
 # segment pressure and the declared chemistry, pins the equilibrium twin

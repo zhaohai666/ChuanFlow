@@ -410,6 +410,23 @@ struct NetworkPipe
     double meterCd = 0;
     double meterKappa = 0;        // kappa (gas); 0 selects the liquid arm
 
+    // 5.463 (D1) -- ESP booster as its own row slot (not folded into the
+    // pump/PCP/jet machine merge). The head curve is the declared BEP-anchored
+    // quadratic mapped through the affinity laws; the pressure rise is priced
+    // on the homogeneous mixture density rho_mix = rho_L(1-GVF) + rho_G GVF.
+    // GVF is a declared row constant, so d rho_mix/dq == 0 is provable; the
+    // parse-time probe re-evaluates rho_mix under a q perturbation and refuses
+    // loud if it moves. The liquid density is the row's own upstream state;
+    // the gas density is declared.
+    bool espOn = false;
+    double espRatedSpeed = 0;     // rpm the curve is declared at
+    double espOperatingSpeed = 0; // rpm the duty runs at
+    double espBepFlow = 0;        // m3/s at rated speed
+    double espBepHead = 0;         // m at rated speed
+    double espShutoffHead = 0;    // m at rated speed, >= bepHead
+    double espGvf = 0;            // declared GVF, [0,1) -- a row constant
+    double espGasDensity = 0;     // kg/m3, required when espGvf > 0
+
     // 5.231 (H3): the separator AS a network row (the Separator.h point
     // element, now iterated). The row carries THREE nodes -- the inlet (the
     // pipe's `from`), the liquid outlet (the pipe's `to`) and the declared
@@ -1707,6 +1724,7 @@ struct PipeFlowResult
     // without thermal physics.
     double dpPcp = 0;           // Pa, the PCP's own contribution (5.191)
     double dpJet = 0;           // Pa, the jet pump's own rise (5.192)
+    double dpEsp = 0;           // Pa, the ESP rise rho_mix g H(q) (5.463 D1)
     double jetFlowRatio = 0;    // r = q_s/q_n the row settled on (5.192)
     int jetState = -1;          // -1 none, 0 PUMPING, 1 NO-SUCTION, 2 FREE-JET
     // 5.231 (H3): the separator row's own statement -- the same numbers the

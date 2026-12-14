@@ -643,6 +643,59 @@ double machineHeadOf(const NetworkPipe& p, double q, double rho)
     return pumpHeadOf(p, q) + pcpHeadOf(p, q, rho) + jetHeadOf(p, q, rho);
 }
 
+/// 5.463 (D1): ESP booster as its own row slot, kept out of the pump/PCP/jet
+/// merge. The BEP-anchored quadratic head curve is mapped through the affinity
+/// laws; the pressure rise is priced on the homogeneous mixture density.
+///   r = n/n_rated;  H(q) = r²[H_sh - (H_sh-H_bep)(q/(r Q_bep))²]
+///   rho_mix = rho_L(1-GVF) + rho_G GVF,  rise = rho_mix g H(q)
+/// GVF is a declared row constant, so rho_mix does not ride q: d rho_mix/dq == 0
+/// is provable. The closed-form head derivative dH/dq = -2(H_sh-H_bep) q/Q_bep²
+/// (r cancels), and dRise/dq = rho_mix g dH/dq. The curve is clamped at H=0,
+/// same "never sucks" convention as the other machine rows.
+struct EspRow
+{
+    double rise = 0;     // Pa, pressure rise the booster delivers
+    double head = 0;     // m, H(q)
+    double rhoMix = 0;   // kg/m3, homogeneous mixture density
+    double dRiseDq = 0;  // Pa·s/m3, closed-form d(rise)/dq
+    int state = -1;      // -1 none, 0 BOOSTING, 1 STALLED (H clamped to 0)
+};
+
+EspRow espRowOf(const NetworkPipe& p, double q, double rhoRow)
+{
+    EspRow e;
+    if (!p.espOn) return e;
+    const double r = p.espOperatingSpeed / p.espRatedSpeed;
+    const double rhoL = rhoRow;
+    const double rhoG = p.espGasDensity;
+    e.rhoMix = rhoL * (1.0 - p.espGvf) + rhoG * p.espGvf;
+    const double x = q / (r * p.espBepFlow);
+    const double hRated = p.espShutoffHead
+                        - (p.espShutoffHead - p.espBepHead) * x * x;
+    e.head = std::max(r * r * hRated, 0.0);
+    const bool stalled = hRated <= 0.0;
+    e.rise = e.rhoMix * kGravity * e.head;
+    // r cancels out of the head derivative; the stalled clamp carries slope 0.
+    const double dHdq = stalled ? 0.0
+        : -2.0 * (p.espShutoffHead - p.espBepHead) * q
+          / (p.espBepFlow * p.espBepFlow);
+    e.dRiseDq = e.rhoMix * kGravity * dHdq;
+    e.state = stalled ? 1 : 0;
+    return e;
+}
+
+/// 5.463 (D1): the d rho_mix/dq == 0 self-check. rho_mix is a declared-GVF
+/// mixture of the row's upstream liquid density and the declared gas density,
+/// neither of which rides q, so re-evaluating it at q and q + dq must agree to
+/// the tolerance. Returns the absolute |rho_mix(q+dq) - rho_mix(q)|; a caller
+/// that refuses on a delta above tol pins the premise in the kernel itself.
+double espMixtureDrift(const NetworkPipe& p, double rhoRow, double q)
+{
+    const EspRow a = espRowOf(p, q, rhoRow);
+    const EspRow b = espRowOf(p, q + 1e-6, rhoRow);
+    return std::abs(b.rhoMix - a.rhoMix);
+}
+
 /// P10 (5.156): the pressure ratio a pipe's compressor reads at rate q. The
 /// curve is the same quadratic family as pumpHeadOf, read in ratio instead
 /// of metres of head. A pipe without a compressor returns 1, so every
@@ -1035,9 +1088,14 @@ double pipeFrictionReport(const NetworkPipe& pipe, const FluidProperties& fluid,
 RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
                       double dpTotal, double& Hq)
 {
+    // 5.463 (D1): the ESP rise is its own booster slot, subtracted alongside
+    // the pump/PCP/jet head. Its rise is already in Pa (rho_mix g H), so it is
+    // NOT multiplied by the row liquid density a second time.
+    auto espRise = [&](double q) { return espRowOf(pipe, q, fluid.rho).rise; };
     const bool forward = fluid.rho * kGravity * pipe.elevation
                        - fluid.rho * kGravity
                              * machineHeadOf(pipe, 0.0, fluid.rho)
+                       - espRise(0.0)
                        - dpTotal <= 0.0;
     auto g = [&](double x) // residual along the chosen branch, |q| = x >= 0
     {
@@ -1048,6 +1106,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
                     + pigDropPa(pipe, x, fluid.rho))
              + fluid.rho * kGravity * pipe.elevation
              - fluid.rho * kGravity * machineHeadOf(pipe, x, fluid.rho)
+             - espRise(x)
             - dpTotal;
     };
 
@@ -1056,7 +1115,8 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     const double pScale = std::max(std::abs(dpTotal),
                                    fluid.rho * kGravity
                                      * (std::abs(pipe.elevation)
-                                        + machineHeadOf(pipe, 0.0, fluid.rho)));
+                                        + machineHeadOf(pipe, 0.0, fluid.rho))
+                                   + espRise(0.0));
     const double xSeed = std::max(1e-3 * pipeArea(pipe), 1e-8);
     double xLo = 0.0, fLo = g(0.0);
 
@@ -1880,6 +1940,12 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
         out.dpJet = -fluid.rho * kGravity * jr.head;
         out.jetFlowRatio = jr.ratio;
         out.jetState = jr.state;
+    }
+    // 5.463 (D1): the ESP rise on its own slot, priced on the solved rate.
+    if (pipe.espOn)
+    {
+        const EspRow er = espRowOf(pipe, out.flowRate, fluid.rho);
+        out.dpEsp = -er.rise;
     }
     out.reynolds = r.reynolds;
     out.frictionFactor = r.friction;
@@ -7176,6 +7242,59 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                 cfFatal("steadyNetwork: pipe '" + name + "' declares a"
                         " jetPump beside another machine: one row carries one"
                         " machine curve");
+        }
+        // 5.463 (D1): ESP booster as its own row slot. The head curve is the
+        // BEP-anchored quadratic mapped through the affinity laws; GVF is a
+        // declared row constant, so the mixture density does not ride q.
+        if (pd.has("esp"))
+        {
+            const Dictionary& ed = pd.getDict("esp");
+            p.espOn = true;
+            p.espRatedSpeed = ed.getScalarOr("ratedSpeed", 0.0);
+            p.espOperatingSpeed = ed.getScalarOr("operatingSpeed", 0.0);
+            p.espBepFlow = ed.getScalarOr("bepFlow", 0.0);
+            p.espBepHead = ed.getScalarOr("bepHead", 0.0);
+            p.espShutoffHead = ed.getScalarOr("shutoffHead", 0.0);
+            p.espGvf = ed.getScalarOr("gvf", 0.0);
+            p.espGasDensity = ed.getScalarOr("gasDensity", 0.0);
+            if (!(p.espRatedSpeed > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp needs a"
+                        " positive rated speed (rpm)");
+            if (!(p.espOperatingSpeed > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp needs a"
+                        " positive operating speed (rpm)");
+            if (!(p.espBepFlow > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp needs a"
+                        " positive BEP flow (m3/s) at rated speed");
+            if (!(p.espBepHead > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp needs a"
+                        " positive BEP head (m) at rated speed");
+            if (!(p.espShutoffHead >= p.espBepHead))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp shutoff head"
+                        " sits below the BEP head: a machine that boosts"
+                        " harder at rated than at shutoff is not a pump");
+            if (!(p.espGvf >= 0.0 && p.espGvf < 1.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp GVF must be"
+                        " in [0,1)");
+            if (p.espGvf > 0.0 && !(p.espGasDensity > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp needs a"
+                        " positive gas density when GVF > 0");
+            if (p.pumpHead > 0 || p.pcpOn || p.jetOn
+                || p.rodPlungerDiameter > 0)
+                cfFatal("steadyNetwork: pipe '" + name + "' declares an esp"
+                        " beside another machine: one row carries one"
+                        " machine curve");
+            // d rho_mix/dq == 0 self-check: re-evaluate the mixture density
+            // under a q perturbation and refuse if it moves. The probe rides
+            // any representative liquid density; the drift is identically zero
+            // because neither mixture density feeds off q.
+            const double espDrift = espMixtureDrift(p, 900.0, p.espBepFlow);
+            if (!(espDrift <= 1e-12))
+                cfFatal("steadyNetwork: pipe '" + name + "' esp mixture"
+                        " density drifted under a q perturbation (|"
+                        + std::to_string(espDrift)
+                        + "|): the homogeneous mixture must be a row"
+                        " constant, not a slip/flash solution");
         }
         // 5.463 (D1): completion series drops on the row bore. These are
         // resistances (not machines), so several may stack on one line; the

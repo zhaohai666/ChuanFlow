@@ -15,6 +15,8 @@ nodes
     S1 {}
     S2 {}
     S3 {}
+    Su { pressure 1.0e5; }
+    Di { pressure 1.0e5; }
     T { pressure 1.0e5; }
 }
 
@@ -27,6 +29,12 @@ pipes
          perforation { holeDiameter 0.008; holeCount 12; dischargeCoeff 0.6; } }
     P3 { from S3; to T; length 200; diameter 0.10; roughness 0;
          meter { beta 0.5; dischargeCoeff 0.61; kappa 0.0; } }
+    // ESP closed loop: both nodes pinned at equal pressure, so the machine
+    // settles its rise against the wall loss, the same reference the PCP row
+    // uses. The ESP rise rho_mix g H(q) is read on the dpEsp slot.
+    P4 { from Su; to Di; length 200; diameter 0.05; roughness 0;
+         esp { ratedSpeed 3000; operatingSpeed 3000; bepFlow 5.0e-4;
+               bepHead 30; shutoffHead 45; gvf 0.0; } }
 }
 
 sources

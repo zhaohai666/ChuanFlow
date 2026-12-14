@@ -1647,6 +1647,8 @@ int main(int argc, char** argv)
             // the two streams are only legible if q_n, q_s and r are printed
             // beside the combined rate on the pipe line.
             if (f.jetState >= 0) line += " dpJet " + num(f.dpJet);
+            // 5.463 (D1): the ESP rise on its own slot.
+            if (f.dpEsp != 0) line += " dpEsp " + num(f.dpEsp);
             // 5.463 (D1): completion series drops (ICD / perforation / meter)
             // priced on the row's solved rate. Zero-read on a row without one.
             if (pipe.icdOn || pipe.perfOn || pipe.meterOn)

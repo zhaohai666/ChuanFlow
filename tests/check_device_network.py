@@ -123,7 +123,7 @@ if pm:
         j += 1
     for name, bl in top_blocks(t[pm.end():j]):
         dev = {"diameter": scalar(bl, "diameter", 0.10)}
-        for kind in ("icd", "perforation", "meter"):
+        for kind in ("icd", "perforation", "meter", "esp"):
             dm = re.search(r"\b" + kind + r"\s*\{", bl)
             if dm:
                 seg = bl[dm.end():]
@@ -142,12 +142,20 @@ if pm:
 rc, out = run(TEXT)
 check("deck runs", rc == 0, f"rc={rc}\n{out}")
 
+ROWS_FLOAT = r"[-+]?(?:[0-9]*\.?[0-9]+)(?:[eE][-+]?[0-9]+)?"
 rows = {}
 for line in out.splitlines():
-    m = re.match(r"\[chflow\] pipe (\S+) Q ([0-9.eE+-+]+).*dpCompletion ([0-9.eE+-+]+)",
-                 line)
-    if m:
-        rows[m.group(1)] = {"q": float(m.group(2)), "dp": float(m.group(3))}
+    m = re.match(r"\[chflow\] pipe (\S+) Q (" + ROWS_FLOAT + r")", line)
+    if not m:
+        continue
+    row = {"q": float(m.group(2))}
+    mc = re.search(r"dpCompletion (" + ROWS_FLOAT + r")", line)
+    if mc:
+        row["dp"] = float(mc.group(1))
+    me = re.search(r"dpEsp (" + ROWS_FLOAT + r")", line)
+    if me:
+        row["dpEsp"] = float(me.group(1))
+    rows[m.group(1)] = row
 
 
 # ------------------------------------------------------------- device re-deriv
@@ -192,6 +200,26 @@ def meter_denom(par):
 def meter_dp(par, q):
     den = meter_denom(par)
     return rho * q * q / (2.0 * den * den), den
+
+
+def esp_params(bl):
+    return dict(rated=scalar(bl, "ratedSpeed"), op=scalar(bl, "operatingSpeed"),
+                qbep=scalar(bl, "bepFlow"), hbep=scalar(bl, "bepHead"),
+                hsh=scalar(bl, "shutoffHead"), gvf=scalar(bl, "gvf", 0.0),
+                rhog=scalar(bl, "gasDensity", 0.0))
+
+
+def esp_rise(par, q, rhoL):
+    r = par["op"] / par["rated"]
+    rhoMix = rhoL * (1.0 - par["gvf"]) + par["rhog"] * par["gvf"]
+    x = q / (r * par["qbep"])
+    hRated = par["hsh"] - (par["hsh"] - par["hbep"]) * x * x
+    head = max(r * r * hRated, 0.0)
+    rise = rhoMix * 9.80665 * head
+    dHdq = 0.0 if hRated <= 0 else \
+        -2.0 * (par["hsh"] - par["hbep"]) * q / (par["qbep"] ** 2)
+    dRise = rhoMix * 9.80665 * dHdq
+    return rise, rhoMix, dRise
 
 
 max_rel = 0.0
@@ -251,13 +279,32 @@ for name, dev in pipes.items():
         max_rel = max(max_rel, rel(g_an, g_fd))
         check(f"meter {name}: analytic conductance vs FD",
               rel(g_an, g_fd) <= 1e-6, f"g {g_an:.4e} / {g_fd:.4e}")
+    elif "esp" in dev:
+        par = esp_params(dev["esp"])
+        rise, rhoMix, dRise = esp_rise(par, q, rho)
+        rise_row = -row["dpEsp"]
+        check(f"esp {name}: rise closes", rel(rise_row, rise) <= 1e-6,
+              f"rise {rise_row:.4e} vs {rise:.4e}")
+        # closed-form d(rise)/dq vs central difference on the rise law
+        dq = 1e-6 * max(abs(q), 1e-9)
+        rp, _, _ = esp_rise(par, q + dq, rho)
+        rm, _, _ = esp_rise(par, q - dq, rho)
+        dRise_fd = (rp - rm) / (2.0 * dq)
+        max_rel = max(max_rel, rel(dRise, dRise_fd))
+        check(f"esp {name}: analytic dRise/dq vs FD",
+              rel(dRise, dRise_fd) <= 1e-6,
+              f"dRise {dRise:.4e} / {dRise_fd:.4e}")
+        # tangent dRise/dq != secant rise/q on the quadratic head curve
+        sec = rise / q
+        check(f"esp {name}: tangent != secant",
+              rel(dRise, sec) > 1e-3, f"tan {dRise:.4e} sec {sec:.4e}")
 
 print(f"      max analytic-vs-FD conductance relative diff: {max_rel:.3e}")
 
 # --------------------------------------------------- opt-in twin: no tokens
 def strip_devices(text):
     out = text
-    for kind in ("icd", "perforation", "meter"):
+    for kind in ("icd", "perforation", "meter", "esp"):
         out = re.sub(r"\b" + kind + r"\s*\{[^}]*\}", "", out)
     return out
 
@@ -265,7 +312,7 @@ def strip_devices(text):
 rc_def, out_def = run(strip_devices(TEXT))
 check("undeclared twin runs", rc_def == 0, f"rc={rc_def}")
 check("undeclared twin prints no completion token",
-      "dpCompletion" not in out_def, "")
+      "dpCompletion" not in out_def and "dpEsp" not in out_def, "")
 
 
 # ------------------------------------------------------------------ refusals
@@ -295,6 +342,15 @@ refuse("meter beta out of range",
 refuse("meter Cd above 1",
        lambda t: t.replace("dischargeCoeff 0.61;", "dischargeCoeff 1.5;"),
        "meter Cd lies in (0, 1]")
+refuse("esp shutoff below BEP",
+       lambda t: t.replace("shutoffHead 45;", "shutoffHead 20;"),
+       "shutoff head sits below the BEP head")
+refuse("esp gvf out of range",
+       lambda t: t.replace("gvf 0.0;", "gvf 1.5;"),
+       "GVF must be in [0,1)")
+refuse("esp gvf>0 without gas density",
+       lambda t: t.replace("gvf 0.0;", "gvf 0.3;"),
+       "positive gas density when GVF > 0")
 
 print()
 print(f"accepted criteria: {accept}; refusals pinned: {refuse_n}")

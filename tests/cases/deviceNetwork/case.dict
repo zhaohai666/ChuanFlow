@@ -1,0 +1,39 @@
+// 5.463 (D1): completion devices brought onto the steady network row.
+// A rate-fed line runs each completion element to a pinned outlet; the source
+// fixes the volume rate, so the element's own series drop is read off the free
+// node's pressure. The checker re-derives ICD dp = a q + b q^2, perforation
+// dp = rho q^2/(2 (Cd A_p)^2) and the meter Bernoulli independently and
+// compares the analytic conductance to a device-only finite difference.
+// verified by tests/check_device_network.py (ctest verify.deviceNetwork).
+fluid
+{
+    rho 900; mu 0.001;
+}
+
+nodes
+{
+    S1 {}
+    S2 {}
+    S3 {}
+    T { pressure 1.0e5; }
+}
+
+pipes
+{
+    P1 { from S1; to T; length 200; diameter 0.05; roughness 0;
+         icd { linearCoeff 1.0e8; quadraticCoeff 2.0e9;
+               gasSwitchGvf 0.5; gasQuadraticFactor 5.0; flowingGvf 0.2; } }
+    P2 { from S2; to T; length 200; diameter 0.05; roughness 0;
+         perforation { holeDiameter 0.008; holeCount 12; dischargeCoeff 0.6; } }
+    P3 { from S3; to T; length 200; diameter 0.10; roughness 0;
+         meter { beta 0.5; dischargeCoeff 0.61; kappa 0.0; } }
+}
+
+sources
+{
+    s1 { node S1; rate 2.0e-4; }
+    s2 { node S2; rate 3.0e-4; }
+    s3 { node S3; rate 4.0e-4; }
+}
+
+solve { maxIter 100; tol 1e-12; }

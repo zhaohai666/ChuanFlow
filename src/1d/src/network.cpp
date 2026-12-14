@@ -878,6 +878,75 @@ double yieldedTurbulentFriction(double rePlastic, double hedstrom)
     return 8.0 * hedstrom * beta / (rePlastic * rePlastic);
 }
 
+// 5.463 (D1): completion device laws on the row bore. Each returns the series
+// drop at the imposed rate magnitude q; the slope helpers are the closed-form
+// d(dp)/dq the analytic conductance folds into the row Jacobian. All switch
+// off when the corresponding device is not declared, so a plain row answers
+// bit-for-bit as before.
+
+// ICD: dp = a q + b' q^2; b' = b * gasFactor above the switch GVF (AICD).
+double icdActiveQuadratic(const NetworkPipe& p)
+{
+    return (p.icdSwitchGvf > 0.0 && p.icdGvf > p.icdSwitchGvf)
+               ? p.icdQuadratic * p.icdGasFactor
+               : p.icdQuadratic;
+}
+double icdDropPa(const NetworkPipe& p, double q)
+{
+    const double b = icdActiveQuadratic(p);
+    return p.icdLinear * q + b * q * q;
+}
+double icdDropSlope(const NetworkPipe& p, double q)
+{
+    const double b = icdActiveQuadratic(p);
+    return p.icdLinear + 2.0 * b * q;
+}
+
+// Perforation set: dp = rho q^2 / (2 (Cd A_p)^2), A_p = n π/4 d².
+double perfBoreArea(const NetworkPipe& p)
+{
+    return static_cast<double>(p.perfHoleN) * 0.25 * M_PI
+         * p.perfHoleD * p.perfHoleD;
+}
+double perfDropPa(const NetworkPipe& p, double q, double rho)
+{
+    const double ca = p.perfCd * perfBoreArea(p);
+    return rho * q * q / (2.0 * ca * ca);
+}
+double perfDropSlope(const NetworkPipe& p, double q, double rho)
+{
+    const double ca = p.perfCd * perfBoreArea(p);
+    return rho * q / (ca * ca);
+}
+
+// DP meter: q = Cd·approach·eps·A_b·sqrt(2 rho1 dp)/rho1, so at the row's
+// density rho1 the drop is dp = rho1 q^2 / (2 (Cd approach eps A_b)^2).
+// approach = 1/sqrt(1-beta^4), A_b = π/4 beta² D². The liquid arm (kappa 0)
+// has eps = 1; the gas arm holds eps and its dp-derivative closed-form in the
+// PVT row commit.
+double meterBoreArea(const NetworkPipe& p)
+{
+    return 0.25 * M_PI * p.meterBeta * p.meterBeta
+         * p.diameter * p.diameter;
+}
+double meterApproach(const NetworkPipe& p)
+{
+    const double b4 = p.meterBeta * p.meterBeta * p.meterBeta * p.meterBeta;
+    return 1.0 / std::sqrt(1.0 - b4);
+}
+double meterDropPa(const NetworkPipe& p, double q, double rho)
+{
+    const double ab = meterBoreArea(p);
+    const double denom = p.meterCd * meterApproach(p) * ab;
+    return rho * q * q / (2.0 * denom * denom);
+}
+double meterDropSlope(const NetworkPipe& p, double q, double rho)
+{
+    const double ab = meterBoreArea(p);
+    const double denom = p.meterCd * meterApproach(p) * ab;
+    return rho * q / (denom * denom);
+}
+
 /// Friction + valve loss (Pa, positive) at an imposed rate magnitude q: the
 /// wall-law drop from pipeFrictionPa -- which the transient row also calls --
 /// plus the local loss. A yielded pipe answers with the wall-stress solution,
@@ -898,8 +967,14 @@ double pipeLossAt(const NetworkPipe& pipe, const FluidProperties& fluid,
 
     // One call, both laws, the same parentheses the transient row uses; the
     // valve term is the only thing the steady kernel adds on top.
-    return pipeFrictionPa(pipe, fluid, q)
-         + pipe.valveK * fluid.rho * v * v / 2.0;
+    double loss = pipeFrictionPa(pipe, fluid, q)
+                + pipe.valveK * fluid.rho * v * v / 2.0;
+    // 5.463 (D1): the completion series drops, priced on the same |q| the
+    // valve loss uses. Each is zero on a row that did not declare it.
+    if (pipe.icdOn) loss += icdDropPa(pipe, q);
+    if (pipe.perfOn) loss += perfDropPa(pipe, q, fluid.rho);
+    if (pipe.meterOn) loss += meterDropPa(pipe, q, fluid.rho);
+    return loss;
 }
 
 /// Friction factor to report for a solved rate: the Churchill number for the
@@ -1782,6 +1857,16 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     out.dpPump = -fluid.rho * kGravity * Hq;
     out.velocity = r.velocity;
     out.flowRate = r.velocity * pipeArea(pipe);
+    // 5.463 (D1): the completion series drops on this row, priced on the
+    // solved magnitude. Zero on every row that did not declare one.
+    {
+        const double qAbs = std::abs(out.flowRate);
+        double dev = 0.0;
+        if (pipe.icdOn) dev += icdDropPa(pipe, qAbs);
+        if (pipe.perfOn) dev += perfDropPa(pipe, qAbs, fluid.rho);
+        if (pipe.meterOn) dev += meterDropPa(pipe, qAbs, fluid.rho);
+        out.dpDevice = dev;
+    }
     // 5.191: the PCP's own share of that rise, reported on the rate this row
     // actually carries, so a checker can read dpPcp against (nV - q)/C itself.
     if (pipe.pcpOn)
@@ -7091,6 +7176,66 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                 cfFatal("steadyNetwork: pipe '" + name + "' declares a"
                         " jetPump beside another machine: one row carries one"
                         " machine curve");
+        }
+        // 5.463 (D1): completion series drops on the row bore. These are
+        // resistances (not machines), so several may stack on one line; the
+        // parameters are checked here and the laws are priced in the row law.
+        if (pd.has("icd"))
+        {
+            const Dictionary& id = pd.getDict("icd");
+            p.icdOn = true;
+            p.icdLinear = id.getScalarOr("linearCoeff", 0.0);
+            p.icdQuadratic = id.getScalarOr("quadraticCoeff", 0.0);
+            p.icdSwitchGvf = id.getScalarOr("gasSwitchGvf", 0.0);
+            p.icdGasFactor = id.getScalarOr("gasQuadraticFactor", 1.0);
+            p.icdGvf = id.getScalarOr("flowingGvf", 0.0);
+            if (!(p.icdLinear >= 0.0) || !(p.icdQuadratic >= 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' icd coefficients"
+                        " are non-negative: dp = a q + b q^2");
+            if (!(p.icdLinear > 0.0 || p.icdQuadratic > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' icd needs a"
+                        " positive linear or quadratic coefficient");
+            if (p.icdGvf < 0.0 || p.icdGvf > 1.0 || p.icdSwitchGvf < 0.0
+                || p.icdSwitchGvf > 1.0)
+                cfFatal("steadyNetwork: pipe '" + name + "' icd GVF and switch"
+                        " lie in [0, 1]");
+            if (!(p.icdGasFactor >= 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' icd gas factor is"
+                        " non-negative");
+        }
+        if (pd.has("perforation"))
+        {
+            const Dictionary& pf = pd.getDict("perforation");
+            p.perfOn = true;
+            p.perfHoleD = pf.getScalarOr("holeDiameter", 0.0);
+            p.perfHoleN = static_cast<int>(pf.getScalarOr("holeCount", 0.0));
+            p.perfCd = pf.getScalarOr("dischargeCoeff", 0.0);
+            if (!(p.perfHoleD > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' perforation needs a"
+                        " positive hole diameter");
+            if (!(p.perfHoleN >= 1))
+                cfFatal("steadyNetwork: pipe '" + name + "' perforation needs"
+                        " at least one hole");
+            if (!(p.perfCd > 0.0 && p.perfCd <= 1.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' perforation Cd lies"
+                        " in (0, 1]");
+        }
+        if (pd.has("meter"))
+        {
+            const Dictionary& md = pd.getDict("meter");
+            p.meterOn = true;
+            p.meterBeta = md.getScalarOr("beta", 0.0);
+            p.meterCd = md.getScalarOr("dischargeCoeff", 0.0);
+            p.meterKappa = md.getScalarOr("kappa", 0.0);
+            if (!(p.meterBeta > 0.0 && p.meterBeta < 1.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' meter beta lies in"
+                        " (0, 1)");
+            if (!(p.meterCd > 0.0 && p.meterCd <= 1.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' meter Cd lies in"
+                        " (0, 1]");
+            if (!(p.meterKappa >= 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' meter kappa is"
+                        " non-negative");
         }
         // Gas-lift valve (5.89, D1 increment 3). The port bore is `diameter`;
         // liftDomePressure is the switch, and addPipe owns the parameter scope.

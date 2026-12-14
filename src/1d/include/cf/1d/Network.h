@@ -385,6 +385,31 @@ struct NetworkPipe
     double jetThroatLength = 0;  // m, L_t
     double jetFrictionFactor = 0;// Darcy f on the throat wall
 
+    // 5.463 (D1) -- completion inflow devices brought onto the network row.
+    // Algebraic series drops on the bore; every switch defaults off, so an
+    // undeclared row stays bit-for-bit identical to the pre-D1 statement.
+    // ICD (inflow control device): dp = a q + b' q^2, where the AICD gas
+    // arm multiplies b by gasQuadraticFactor above the switch GVF.
+    bool icdOn = false;
+    double icdLinear = 0;        // a, Pa·s/m3
+    double icdQuadratic = 0;     // b, Pa·s²/m6
+    double icdSwitchGvf = 0;      // gas switch, free-gas volume fraction
+    double icdGasFactor = 1.0;   // b' = b * factor above the switch
+    double icdGvf = 0;           // declared flowing GVF (constant; the
+                                 // d rho_mix/dq == 0 premise for the ESP arm)
+    // Perforation set: dp = rho q^2 / (2 (Cd A_p)^2), A_p = n π/4 d².
+    bool perfOn = false;
+    double perfHoleD = 0;        // m, d
+    int perfHoleN = 0;           // n, open holes
+    double perfCd = 0;           // discharge coefficient
+    // DP meter (orifice/venturi): q = Cd·approach·eps·A_b·sqrt(2 rho1 dp)/rho1,
+    // approach = 1/sqrt(1-beta^4), A_b = π/4 beta² D²; the expansibility
+    // eps and its pressure derivative are held closed-form on the gas arm.
+    bool meterOn = false;
+    double meterBeta = 0;         // beta = d/D
+    double meterCd = 0;
+    double meterKappa = 0;        // kappa (gas); 0 selects the liquid arm
+
     // 5.231 (H3): the separator AS a network row (the Separator.h point
     // element, now iterated). The row carries THREE nodes -- the inlet (the
     // pipe's `from`), the liquid outlet (the pipe's `to`) and the declared

@@ -1647,6 +1647,10 @@ int main(int argc, char** argv)
             // the two streams are only legible if q_n, q_s and r are printed
             // beside the combined rate on the pipe line.
             if (f.jetState >= 0) line += " dpJet " + num(f.dpJet);
+            // 5.463 (D1): completion series drops (ICD / perforation / meter)
+            // priced on the row's solved rate. Zero-read on a row without one.
+            if (pipe.icdOn || pipe.perfOn || pipe.meterOn)
+                line += " dpCompletion " + num(f.dpDevice);
             // 5.156 (P10): the compressor's passive readouts. Absent (ratio
             // 1) on every other path, so no existing line gains a token.
             if (f.compressorRatio != 1)

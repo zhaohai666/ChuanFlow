@@ -2231,6 +2231,17 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyFlowMeter/case.dict)
 
+# 5.463 (D1): completion devices (ICD / perforation / DP meter) brought onto
+# the steady network row; closed-form conductance audited against a device-only
+# finite difference, tangent-vs-secant pinned on the ICD quadratic, and the
+# out-of-range declarations refused loud.
+add_test(
+    NAME verify.deviceNetwork
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_device_network.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/deviceNetwork/case.dict)
+
 # 5.74 / A2 gel strength and sub-threshold creep in the transient row: the
 # gel arm opens exactly on the latch recursion's predicted layer (22 layers
 # after the plain twin -- the restart pressure as calendar), the creep arms

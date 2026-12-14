@@ -1653,6 +1653,15 @@ int main(int argc, char** argv)
             // priced on the row's solved rate. Zero-read on a row without one.
             if (pipe.icdOn || pipe.perfOn || pipe.meterOn)
                 line += " dpCompletion " + num(f.dpDevice);
+            // 5.464 (D2): two-arm conductance audit. Printed only on a row that
+            // declared analyticDeriv, so every undeclared line stays bit-identical.
+            if (pipe.analyticDeriv)
+                line += " condAnalytic " + num17(f.conductanceAnalytic)
+                      + " condFd " + num17(f.conductanceFd)
+                      + " probeMarches " + num(f.probeMarches)
+                      + " floorHits " + num(f.floorHits)
+                      + " frSlope " + num17(f.frSlopeDbg)
+                      + " devRes " + num17(f.devResDbg);
             // 5.156 (P10): the compressor's passive readouts. Absent (ratio
             // 1) on every other path, so no existing line gains a token.
             if (f.compressorRatio != 1)

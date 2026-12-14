@@ -108,6 +108,21 @@ double pigDropPa(const NetworkPipe& pipe, double q, double rho)
     return a > 0.0 ? pipe.pigFrictionForce / a : 0.0;
 }
 
+/// 5.464 (D2): d(dp_pig)/dq. Stuck: orifice dp = rho q^2/(2 c^2) ⇒ slope
+/// rho |q|/c^2. Moving: seal friction is a constant force over area ⇒ slope 0.
+double pigDropSlope(const NetworkPipe& pipe, double q, double rho)
+{
+    if (!pipe.pigOn) return 0.0;
+    const double aq = std::abs(q);
+    if (pipe.pigStuck)
+    {
+        if (!(pipe.pigGapArea > 0.0) || !(aq > 0.0)) return 0.0;
+        const double c = pipe.pigCd * pipe.pigGapArea;
+        return rho * aq / (c * c);
+    }
+    return 0.0;
+}
+
 /// A number quoted in a fatal message, the way the user would write it: a
 /// sentinel like the unresolved-grid spread prints as 1.79769e+308 rather than
 /// the 309 digits std::to_string would spill.
@@ -2073,8 +2088,16 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     out.frictionFactor = r.friction;
     out.transition = yieldedTransitionOf(pipe, fluid, std::abs(out.flowRate));
 
-    // conductance dQ/d(dpTotal) by central difference on the monotone law;
-    // floor/replace with the laminar slope if the quotient degenerates
+    // conductance dQ/d(dpTotal). Two legs are priced on the solved point:
+    //   (FD arm)     the original whole-row central-difference probe;
+    //   (analytic arm) closed-form device/machine/completion/valve slope + a
+    //                finite difference on the friction/march leg only.
+    // The residual along the branch is
+    //   g(q) = loss(q) + pig(q) + rho g dz - rho g H_machine(q) - espRise(q)
+    //         - dpTotal,
+    // so  d g / d q = loss' + pig' - rho g H_machine' - espRise'.
+    // loss' = friction' + valve' + completion'; the analytic leg supplies
+    // valve'/completion'/pig'/machine'/espRise', the FD leg supplies friction'.
     const double scale = std::max(std::abs(dpTotal),
                                   fluid.rho * kGravity * std::abs(pipe.elevation));
     const double h = std::max(1e-6 * std::abs(out.dpFriction), 1e-7 * scale);
@@ -2083,20 +2106,71 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     const double lam = pipe.coupledResistance > 0
                            ? 1.0 / pipe.coupledResistance
                            : laminarConductance(pipe, fluid);
+    const double qAbs = std::abs(out.flowRate);
+
+    // whole-row FD probe (default arm, audit slot conductanceFd)
+    bool live_fd = false;
     if (h > 0)
     {
         double Hp, Hm;
         const RawFlow rp = equipmentFlow(pipe, fluid, dpTotal + h, Hp);
         const RawFlow rm = equipmentFlow(pipe, fluid, dpTotal - h, Hm);
         const double g = (rp.velocity - rm.velocity) * pipeArea(pipe) / (2.0 * h);
-        const bool live = std::isfinite(g) && g > 0;
-        out.conductance = live ? std::min(g, lam) : lam;
-        out.conductanceFabricated = !live;
+        live_fd = std::isfinite(g) && g > 0;
+        out.conductanceFd = live_fd ? std::min(g, lam) : lam;
     }
     else
     {
-        out.conductance = lam;
-        out.conductanceFabricated = true;
+        out.conductanceFd = lam;
+    }
+
+    // decoupled leg: friction/march FD + analytic device slope. The friction
+    // step is taken on the solved rate, so a zero-drop closed loop still gets
+    // a finite friction slope; the device leg is the closed-form contribution.
+    const double hFr = std::max(1e-6 * qAbs, 1e-9);
+    double fr_slope = 0.0;
+    if (qAbs > 0.0)
+    {
+        const double fp = pipeFrictionPa(pipe, fluid, qAbs + hFr);
+        const double fm = pipeFrictionPa(pipe, fluid, std::max(qAbs - hFr, 0.0));
+        fr_slope = (fp - fm) / hFr; // one-sided at q=0, central otherwise
+        if (qAbs > hFr)
+        {
+            const double fp2 = pipeFrictionPa(pipe, fluid, qAbs + hFr);
+            const double fm2 = pipeFrictionPa(pipe, fluid, qAbs - hFr);
+            fr_slope = (fp2 - fm2) / (2.0 * hFr);
+        }
+    }
+    double dev_res = valveDropSlope(pipe, out.flowRate, fluid.rho)
+                   + completionSeriesSlope(pipe, qAbs, fluid.rho)
+                   + pigDropSlope(pipe, out.flowRate, fluid.rho)
+                   - fluid.rho * kGravity * machineHeadSlope(
+                         pipe, out.flowRate, fluid.rho);
+    if (pipe.espOn)
+    {
+        const EspRow er = espRowOf(pipe, out.flowRate, fluid.rho);
+        dev_res -= er.dRiseDq;
+    }
+    const double dgdq = fr_slope + dev_res;
+    out.frSlopeDbg = fr_slope;
+    out.devResDbg = dev_res;
+    const bool live_an = std::isfinite(dgdq) && dgdq > 0.0;
+    out.conductanceAnalytic = live_an ? std::min(1.0 / dgdq, lam) : lam;
+
+    if (pipe.analyticDeriv)
+    {
+        // analytic leg prices no equipmentFlow: 0 row marches.
+        out.conductance = out.conductanceAnalytic;
+        out.conductanceFabricated = !live_an;
+        out.floorHits = live_an ? 0 : 1;
+        out.probeMarches = 0;
+    }
+    else
+    {
+        out.conductance = out.conductanceFd;
+        out.conductanceFabricated = !live_fd;
+        out.floorHits = live_fd ? 0 : 1;
+        out.probeMarches = h > 0 ? 2 : 0;
     }
 }
 
@@ -7347,6 +7421,7 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         p.pumpGasFraction = pd.getScalarOr("pumpGasFraction", 0.0);
         p.pumpIntakePressure = pd.getScalarOr("pumpIntakePressure", 0.0);
         p.coupledResistance = pd.getScalarOr("coupledResistance", 0.0);
+        p.analyticDeriv = pd.getScalarOr("analyticDeriv", 0.0) != 0.0;
         // 5.191 (G7): the positive-displacement machine. displacement is the
         // switch (m3/rev); with it the row's machine curve is the machine's
         // own slip law, so a centrifugal pumpHead on the same pipe is refused

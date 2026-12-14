@@ -820,6 +820,13 @@ struct NetworkPipe
     /// geometry, used for the reported velocity and Reynolds number.
     double coupledResistance = 0; // Pa/(m3/s), i.e. Pa.s/m3
 
+    // 5.464 (D2): opt-in analytic device leg. When true the constant-row
+    // conductance assembles the closed-form device/machine/completion/valve
+    // slope analytically and finite-differences only the friction/march leg;
+    // when false (the default) the whole row keeps the original FD probe,
+    // bit-identical to before this increment.
+    bool analyticDeriv = false;
+
     /// The fluid of a coupled edge's PARTNER region. A case declares it with
     /// the same `flowIndex` / `consistency` / `yieldStress` keys a wall-law
     /// pipe uses, but the 1D row never evaluates it: this pipe's loss is the
@@ -1628,6 +1635,16 @@ struct PipeFlowResult
     // Jacobian counts a real slope from a pinned neighbour, and keeps only the
     // first fabricated one per row so a flat row still gets a finite step.
     bool conductanceFabricated = false;
+    // 5.464 (D2): audit slots for the two-arm conductance comparison. The FD
+    // whole-row probe and the decoupled analytic-device / FD-friction leg are
+    // both priced on the solved point; probeMarches counts equipmentFlow
+    // evaluations, floorHits counts nonsingular-floor substitutions on this row.
+    double conductanceFd = 0;     // whole-row FD probe conductance (audit)
+    double conductanceAnalytic = 0; // decoupled leg conductance (audit)
+    int probeMarches = 0;
+    int floorHits = 0;
+    double frSlopeDbg = 0;
+    double devResDbg = 0;
     YieldedTransition transition; // the locus, for a Bingham pipe only
     RodPumpReadout card;          // the dynamometer card, for a rod pump only
     double holdup = 0;      // two-phase: outlet liquid volume fraction

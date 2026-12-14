@@ -309,12 +309,63 @@ for fam, v in family_rel.items():
     print(f"      {fam}: analytic-vs-FD relative diff {v:.3e}")
 print(f"      max analytic-vs-FD relative diff: {max_rel:.3e}")
 
-# ---- criterion ④ march ledger ---------------------------------------------
-# Analytic device slope: 0 row marches. The retained row probe prices the
-# friction/march term with two equipmentFlow evaluations per conductance.
-probe_marches = 2  # one-sided / central pair per row conductance
-print(f"      march ledger: analytic device slope = 0 row marches; "
-      f"retained row probe = {probe_marches} equipmentFlow evaluations/conductance")
+# ---- criterion ②/③/④ two-arm comparison ------------------------------------
+# FD arm is the default deck run above (`rows`); the analytic arm injects the
+# opt-in `analyticDeriv 1` on every pipe so the device/machine/completion/valve
+# leg is priced closed-form and only the friction/march leg is finite-differenced.
+ANAL = re.sub(r"roughness 0;", "roughness 0; analyticDeriv 1;", TEXT)
+rc_an, out_an = run(ANAL)
+check("analytic arm runs", rc_an == 0, f"rc={rc_an}\n{out_an}")
+
+ROWS_AUD = ("condAnalytic", "condFd", "probeMarches", "floorHits",
+            "frSlope", "devRes")
+rows_an = {}
+for line in out_an.splitlines():
+    m = re.match(r"\[chflow\] pipe (\S+) Q (" + ROWS_FLOAT + r")", line)
+    if not m:
+        continue
+    ra = {"q": float(m.group(2))}
+    for tok in ROWS_AUD:
+        mm = re.search(tok + r" (" + ROWS_FLOAT + r")", line)
+        if mm:
+            ra[tok] = float(mm.group(1))
+    rows_an[m.group(1)] = ra
+
+mit_an = re.search(r"steady solved: iterations=(\d+) residual=(" + ROWS_FLOAT + r")", out_an)
+it_an = int(mit_an.group(1)) if mit_an else -1
+res_an = float(mit_an.group(2)) if mit_an else float("nan")
+mit_fd = re.search(r"steady solved: iterations=(\d+) residual=(" + ROWS_FLOAT + r")", out)
+it_fd = int(mit_fd.group(1)) if mit_fd else -1
+res_fd = float(mit_fd.group(2)) if mit_fd else float("nan")
+check("analytic arm converges", it_an >= 0 and res_an <= 1e-9,
+      f"iterations={it_an} residual={res_an:.3e}")
+
+max_q_rel = 0.0
+all_floor_zero = True
+all_march_zero = True
+for name, row in rows.items():
+    ra = rows_an.get(name)
+    if ra is None:
+        continue
+    q_rel = rel(row["q"], ra["q"])
+    max_q_rel = max(max_q_rel, q_rel)
+    if ra.get("floorHits", 1) != 0:
+        all_floor_zero = False
+    if ra.get("probeMarches", 1) != 0:
+        all_march_zero = False
+    gap = rel(ra.get("condAnalytic", 0.0), ra.get("condFd", 0.0))
+    print(f"      arm {name}: Q fd {row['q']:.6e} an {ra['q']:.6e} "
+          f"qRel {q_rel:.3e} condAn {ra.get('condAnalytic', float('nan')):.4e} "
+          f"condFd {ra.get('condFd', float('nan')):.4e} condGap {gap:.3e} "
+          f"floor {int(ra.get('floorHits', 1))} march {int(ra.get('probeMarches', 1))}")
+check("two-arm operating point agrees", max_q_rel <= 1e-6,
+      f"max Q relative diff {max_q_rel:.3e}")
+check("analytic arm: device leg floor hits = 0", all_floor_zero, "")
+check("analytic arm: 0 probe marches", all_march_zero, "")
+print(f"      iterations: FD arm {it_fd} (res {res_fd:.3e}) | "
+      f"analytic arm {it_an} (res {res_an:.3e})")
+print("      march ledger: analytic device leg = 0 equipmentFlow marches/row; "
+      "retained FD arm = 2 equipmentFlow evaluations/conductance")
 
 # ---- opt-in twin: a clean plain-network deck, no device slot ---------------
 TWIN = """

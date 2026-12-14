@@ -1356,8 +1356,6 @@ int main(int argc, char** argv)
             // for bit; mode implicit reaches the same fixed point quadratically.
             coupleRep = net.thermalCoupling.mode == "implicit"
                 ? solveSteadyNetworkThermalImplicit(net, ctl)
-                : net.thermalCoupling.mode == "monolithic"
-                ? solveSteadyNetworkMonolithic(net, ctl)
                 : solveSteadyNetworkCoupledThermal(net, ctl);
             res = coupleRep.hydraulic;
         }

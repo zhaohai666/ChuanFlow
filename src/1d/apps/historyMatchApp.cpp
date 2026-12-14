@@ -543,75 +543,114 @@ int main(int argc, char** argv)
                     t[j] = std::max(par[j].lo, std::min(par[j].hi, t[j]));
             };
 
-            double objCur = 0.0;
-            double rawCur = 0.0;
-            std::vector<double> slackCur;
-            designEval(theta, objCur, slackCur, rawCur);
-            double lambda = ctrl.lambda0;
-            bool converged = false;
-            int iters = 0;
-
-            for (int iter = 0; iter < ctrl.maxIter; ++iter)
+            // Central-difference gradient of a scalar the evaluator returns.
+            // includePenalty selects whether the penalty term is folded in.
+            auto gradientOf = [&](const std::vector<double>& t, bool includePenalty,
+                                 std::vector<double>& g)
             {
-                // Central-difference gradient of the scalar objective.
-                std::vector<double> grad(par.size(), 0.0);
+                g.assign(par.size(), 0.0);
                 for (std::size_t j = 0; j < par.size(); ++j)
                 {
-                    const double h = par[j].step * std::max(std::abs(theta[j]), 1.0e-6);
-                    std::vector<double> tp = theta, tm = theta;
+                    const double h = par[j].step * std::max(std::abs(t[j]), 1.0e-6);
+                    std::vector<double> tp = t, tm = t;
                     tp[j] += h;
                     tm[j] -= h;
                     project(tp);
                     project(tm);
                     double op, om, rp, rm;
                     std::vector<double> sp, sm;
-                    designEval(tp, op, sp, rp);
-                    designEval(tm, om, sm, rm);
-                    grad[j] = (op - om) / (2.0 * h);
+                    designEval(tp, op, sp, rp, includePenalty);
+                    designEval(tm, om, sm, rm, includePenalty);
+                    g[j] = (op - om) / (2.0 * h);
                 }
+            };
+
+            double objCur = 0.0;
+            double rawCur = 0.0;
+            std::vector<double> slackCur;
+            designEval(theta, objCur, slackCur, rawCur);
+
+            double g0norm = 0.0;
+            {
+                std::vector<double> g0;
+                gradientOf(theta, true, g0);
+                for (double g : g0) g0norm += g * g;
+                g0norm = std::sqrt(g0norm);
+            }
+            const double feasTol = 1.0e-6 * std::max(1.0, rawCur);
+            auto isFeasible = [&]()
+            {
+                for (double s : slackCur)
+                    if (s < -feasTol) return false;
+                return true;
+            };
+            bool feasible = isFeasible();
+
+            bool converged = false;
+            int iters = 0;
+
+            for (int iter = 0; iter < ctrl.maxIter; ++iter)
+            {
+                std::vector<double> grad;
+                gradientOf(theta, true, grad);
                 double gnorm = 0.0;
                 for (double g : grad) gnorm += g * g;
                 gnorm = std::sqrt(gnorm);
 
+                // Stationarity gate: relative gradient norm at the accepted
+                // point, plus constraint feasibility. This measures an actual
+                // KKT stationarity residual (interior: raw gradient ~ 0); it is
+                // not an unreachable objective-reduction threshold.
+                feasible = isFeasible();
+                if (gnorm <= ctrl.tol * std::max(1.0, g0norm) && feasible)
+                {
+                    converged = true;
+                    iters = iter;
+                    break;
+                }
+
+                // Normalized steepest-descent direction with Armijo backtracking.
+                std::vector<double> dir(par.size(), 0.0);
+                if (gnorm > 1.0e-12)
+                    for (std::size_t j = 0; j < par.size(); ++j)
+                        dir[j] = -grad[j] / gnorm;
+
                 bool accepted = false;
                 std::vector<double> trial;
                 double objTrial = objCur;
+                double rawTrial = rawCur;
                 std::vector<double> slackTrial;
-                for (int inner = 0; inner < 30; ++inner)
+                double alpha = 0.02;
+                constexpr double c1 = 1.0e-4;
+                for (int inner = 0; inner < 25; ++inner)
                 {
-                    std::vector<double> step(par.size(), 0.0);
-                    for (std::size_t j = 0; j < par.size(); ++j)
-                    {
-                        const double diag = std::max(std::abs(grad[j]), 1.0e-12);
-                        step[j] = -grad[j] / (diag + lambda * diag);
-                    }
                     trial = theta;
-                    for (std::size_t j = 0; j < par.size(); ++j) trial[j] += step[j];
+                    for (std::size_t j = 0; j < par.size(); ++j)
+                        trial[j] += alpha * dir[j];
                     project(trial);
-                    double rawTrial = 0.0;
-                    designEval(trial, objTrial, slackTrial, rawTrial);
-                    if (objTrial < objCur) { accepted = true; break; }
-                    lambda *= ctrl.lambdaFactor;
-                    if (lambda > 1.0e18) break;
+                    double rp;
+                    designEval(trial, objTrial, slackTrial, rp);
+                    rawTrial = rp;
+                    if (objTrial <= objCur - c1 * alpha * gnorm)
+                    {
+                        accepted = true;
+                        break;
+                    }
+                    alpha *= 0.5;
                 }
-                if (accepted)
-                {
-                    const double rel = std::abs(objCur - objTrial) / std::max(1.0, objCur);
-                    theta = trial;
-                    objCur = objTrial;
-                    slackCur = slackTrial;
-                    lambda = std::max(ctrl.lambda0 / 100.0, lambda / ctrl.lambdaFactor);
-                    iters = iter + 1;
-                    if (rel < ctrl.tol) { converged = true; break; }
-                }
-                else
+                if (!accepted)
                 {
                     break;
                 }
+                theta = trial;
+                objCur = objTrial;
+                rawCur = rawTrial;
+                slackCur = slackTrial;
+                iters = iter + 1;
             }
 
             log::info("design converged ", converged ? "yes" : "no", " iterations ",
-                      iters, " objective ", num17(rawObj), " penalized ",
+                      iters, " objective ", num17(rawCur), " penalized ",
                       num17(objCur));
             for (std::size_t j = 0; j < par.size(); ++j)
             {
@@ -634,31 +673,21 @@ int main(int argc, char** argv)
                           num17(value), bound, " slack ", num17(slackCur[c]),
                           " active ", active ? "yes" : "no");
             }
-            // KKT stationarity residual: gradient norm at the accepted point.
-            double gnorm = 0.0;
+            // KKT stationarity residual: both the penalty-excluded raw objective
+            // gradient and the penalized-objective gradient norm at the accepted
+            // point; constraint feasibility is the reported slack above.
+            double rawGnorm = 0.0, penGnorm = 0.0;
             {
-                std::vector<double> grad(par.size(), 0.0);
-                for (std::size_t j = 0; j < par.size(); ++j)
-                {
-                    const double h = par[j].step * std::max(std::abs(theta[j]), 1.0e-6);
-                    std::vector<double> tp = theta, tm = theta;
-                    tp[j] += h;
-                    tm[j] -= h;
-                    project(tp);
-                    project(tm);
-                    double op, om, rp, rm;
-                    std::vector<double> sp, sm;
-                    designEval(tp, op, sp, rp, false);
-                    designEval(tm, om, sm, rm, false);
-                    // KKT proxy: gradient of the raw design objective (penalty
-                    // excluded) at the accepted point; constraint feasibility
-                    // is the reported slack below.
-                    grad[j] = (rp - rm) / (2.0 * h);
-                }
-                for (double g : grad) gnorm += g * g;
-                gnorm = std::sqrt(gnorm);
+                std::vector<double> rg, pg;
+                gradientOf(theta, false, rg);
+                gradientOf(theta, true, pg);
+                for (double g : rg) rawGnorm += g * g;
+                for (double g : pg) penGnorm += g * g;
+                rawGnorm = std::sqrt(rawGnorm);
+                penGnorm = std::sqrt(penGnorm);
             }
-            log::info("design kkt rawGradientNorm ", num17(gnorm));
+            log::info("design kkt rawGradientNorm ", num17(rawGnorm),
+                      " penaltyGradientNorm ", num17(penGnorm));
         }
     }
     catch (const cf::Error& e)

@@ -1288,6 +1288,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyOptimize/diameter.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyOptimize/gasLift.dict)
 
+# 5.467 (GL): physics-based continuous gas-lift response and constrained
+# allocation. The per-well q(g) curve is the two-leg VLP chain (no declared
+# response law); the valve arm prices the gas that passes the IPO nozzle; the
+# group allocation solves the box-constrained equal-marginal problem. The
+# checker re-derives the two-leg chain, the nozzle limits and the independent
+# equal-marginal / knapsack re-solve in Python, and exercises the refusal
+# set and the block-removal byte identity.
+add_test(
+    NAME verify.gasLiftPhysical
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_gas_lift_physical.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalGasLift/case.dict)
+set_tests_properties(verify.gasLiftPhysical PROPERTIES TIMEOUT 600)
+
 # partitioned steady 1D<->3D coupling: the same duct solved in 3D replaces the
 # analytic law of edge X, so the checker compares the interface against the
 # closed-form network (branch split, pressure chain), the block against planar

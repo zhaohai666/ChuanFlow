@@ -1231,6 +1231,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRiskSlug/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyRiskSlug/caseThermal.dict)
 
+# 5.465 (SC): the slug-catcher volume design. The checker re-derives the
+# black-oil outlet state and the whole design law in Python - residence
+# V_ret=Q_L.t_res, the JPT 2014 surge recurrence peak x f_s beside the
+# simplified inventory, and the Souders-Brown gas capacity v_max/A_gas - and
+# pins the governing verdict and vessel/finger geometry to that independent
+# recomputation. Three scenarios put surge, residence and gas each in control;
+# the recurrence-vs-simple difference, monotonicity, the block-removal byte
+# identity and seventeen inert/impossible declaration shapes are checked.
+add_test(
+    NAME verify.slugCatcherDesign
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_slug_catcher.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadySlugCatcher/case.dict)
+
 # 5.330 (gap close-out): the steady SCALE_DEPOSIT profile (scaleReport{}).
 # The checker re-derives omega/delta/gm-per-m/lb-per-ft from the printed
 # segment pressure and the declared chemistry, pins the equilibrium twin

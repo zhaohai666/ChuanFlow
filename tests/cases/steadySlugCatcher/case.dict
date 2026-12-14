@@ -1,0 +1,85 @@
+// 5.465 (SC): slug-catcher volume design on a steady black-oil gathering line
+// over a V-shaped terrain. P1 declares a slugPrediction trajectory (one dip:
+// 3000 m downhill at -3 deg into 3000 m uphill at +3 deg, net elevation 0);
+// the slugCatcher{} block reads the march's own pooled dip inventory as the
+// conservative surge proxy and prices the three catcher criteria together -
+// residence / degassing, surge inventory, Souders-Brown gas capacity - and
+// reports which one sets the vessel geometry. P2 carries the same flow with
+// no declaration and is the byte-identity control. The catcher is a post-solve
+// design layer: it writes no hydraulic equation and is not part of the network
+// solve. Physics checks live in tests/check_slug_catcher.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.75;
+        oilDensity     850;
+        gor            300;
+        waterCut       0;
+        temperature    340;
+        surfaceTension 0.025;
+    }
+}
+
+nodes
+{
+    W {};
+    M {};
+    Outlet { pressure 4.0e6; }
+}
+
+pipes
+{
+    //  W --(down 3 deg, then up 3 deg: one dip at s = 3000 m)--> M
+    P1
+    {
+        from W;
+        to M;
+        length 6000;
+        diameter 0.3;
+        roughness 4.6e-5;
+        elevation 0;
+        slugPrediction
+        {
+            fillThreshold 0.5;
+            trajectory
+            {
+                D1 { length 3000; angleDeg -3; }
+                D2 { length 3000; angleDeg 3; }
+            }
+        }
+    }
+    //  M ------------------> terminal, undeclared control pipe
+    P2 { from M; to Outlet; length 3000; diameter 0.3; roughness 4.6e-5;
+         elevation 0; }
+}
+
+sources
+{
+    well { node W; rate 0.001; }
+}
+
+// 5.465 (SC): top-level design block. It names the pipe whose march readout
+// supplies the pooled dip inventory; the in-situ rates and densities are read
+// from that pipe's solved state.
+slugCatcher
+{
+    pipe P1;
+    residenceTimeMin 1.0;   // t_res, min (declared; no hidden default)
+    separationK      0.10;  // S-B K, m/s (declared; no hidden default)
+    surgeFactorFs    1.25;  // f_s (declared; no hidden default)
+    drainRate        0.006;  // q_drain, m3/s
+    bufferVolume     0.2;    // V_buffer, m3
+    slugPeriodS      100;    // spacing of the network dip train, s
+    slugVolume       0.6;    // design slug for the simplified inventory
+    slugDurationS    120;    // t_slug, s
+    type vessel;
+    vesselLength     10;     // m
+    maxFillFraction  0.75;
+}
+
+solve
+{
+    maxIter 100;
+    tol     1e-10;
+}

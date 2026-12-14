@@ -13,6 +13,7 @@
 #include "cf/1d/JetPump.h"
 #include "cf/1d/Network.h"
 #include "cf/1d/Nodal.h"
+#include "cf/1d/SlugCatcher.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -1094,6 +1095,127 @@ void runPumpDesign(const Dictionary& pd, const OneDNetwork& net,
 }
 
 // ---------------------------------------------------------------------------
+// 5.465 (SC): the slug-catcher volume design. A post-solve design layer on the
+// converged network: it reads the pipe's own solved in-situ rates/densities and
+// the march's pooled dip inventory (slugReadoutOf, 5.158) and prices the three
+// catcher criteria together - residence / degassing, surge inventory,
+// Souders-Brown gas capacity - reporting which one sets the geometry. The
+// block writes no hydraulic equation; an undeclared case gains no byte.
+// ---------------------------------------------------------------------------
+void runSlugCatcher(const Dictionary& sd, const OneDNetwork& net,
+                    const SteadyNetworkResult& res)
+{
+    rejectUnknownKeys(sd, {"pipe", "residenceTimeMin", "separationK",
+                           "surgeFactorFs", "drainRate", "bufferVolume",
+                           "slugPeriodS", "slugVolume", "slugDurationS",
+                           "type", "vesselLength", "fingerCount",
+                           "fingerLength", "fingerDiameter", "maxFillFraction",
+                           "slugs"},
+                      "slugCatcher{}:");
+    if (!net.hasBlackOil)
+        cfFatal("steadyNetwork: slugCatcher{} needs a black-oil network: the "
+                "in-situ gas/liquid rates and densities are priced on the "
+                "march's own state");
+    if (!sd.has("pipe"))
+        cfFatal("steadyNetwork: slugCatcher{} has no pipe");
+    const std::string pn = sd.getWord("pipe");
+    const std::size_t pi = pipePosOf(net, pn, "slugCatcher{}:");
+    const NetworkPipe& pipe = net.pipes[pi];
+    const PipeFlowResult& f = res.pipeFlows[pi];
+
+    // Price the arriving stream at the downstream node's solved pressure.
+    const std::size_t ti = net.nodeIndex(pipe.toName);
+    const pvt::BlackOilState st =
+        pvt::evaluateBlackOil(net.blackOil, res.nodePressure[ti]);
+    const double wor = net.blackOil.waterCut > 0.0
+        ? net.blackOil.waterCut / (1.0 - net.blackOil.waterCut) : 0.0;
+    SlugCatcherInput in;
+    in.qL = f.flowRate * (st.bo + wor);
+    in.qG = f.flowRate * st.freeGas * st.bg;
+    in.rhoL = (st.rhoOil * st.bo + st.rhoWater * wor) / (st.bo + wor);
+    in.rhoG = st.rhoGas;
+    in.residenceTimeS = sd.has("residenceTimeMin")
+        ? sd.getScalar("residenceTimeMin") * 60.0 : 0.0;
+    in.separationK = sd.getScalarOr("separationK", 0.0);
+    in.surgeFactorFs = sd.getScalarOr("surgeFactorFs", 0.0);
+    in.drainRate = sd.getScalarOr("drainRate", 0.0);
+    in.bufferVolume = sd.getScalarOr("bufferVolume", 0.0);
+    in.slugVolume = sd.getScalarOr("slugVolume", 0.0);
+    in.slugDurationS = sd.getScalarOr("slugDurationS", 0.0);
+    in.type = sd.getWordOr("type", "vessel");
+    in.vesselLength = sd.getScalarOr("vesselLength", 0.0);
+    in.fingerCount = sd.getScalarOr("fingerCount", 0.0);
+    in.fingerLength = sd.getScalarOr("fingerLength", 0.0);
+    in.fingerDiameter = sd.getScalarOr("fingerDiameter", 0.0);
+    in.maxFillFraction = sd.getScalarOr("maxFillFraction", 0.0);
+
+    if (sd.has("slugs"))
+    {
+        const Dictionary& tl = sd.getDict("slugs");
+        if (tl.keys().empty())
+            cfFatal("steadyNetwork: slugCatcher slugs{} declares no arrivals");
+        double tPrev = 0.0;
+        for (const std::string& an : tl.keys())
+        {
+            const Dictionary& a = tl.getDict(an);
+            rejectUnknownKeys(a, {"time", "volume"},
+                              "slugCatcher arrival '" + an + "':");
+            const double t = a.getScalarOr("time", tPrev);
+            const double v = a.getScalar("volume");
+            in.train.push_back(SlugArrival{t, v});
+            tPrev = t;
+        }
+    }
+    else
+    {
+        // Conservative proxy: the march's own pooled dip inventory (dossier
+        // sec. 2.6: terrain/severe slug has no closed form; the pooled dip
+        // volume is the accepted steady-state surrogate).
+        if (!pipe.slugDeclared)
+            cfFatal("steadyNetwork: slugCatcher pipe '" + pn
+                    + "' has no slugPrediction readout: declare slugs{} "
+                    "explicitly or attach a slugPrediction{} trajectory");
+        const SlugReadout sl = slugReadoutOf(pipe, f);
+        if (sl.dips.empty())
+            cfFatal("steadyNetwork: slugCatcher pipe '" + pn
+                    + "' pools no dip liquid: the surge basis is empty");
+        const double period = sd.getScalarOr("slugPeriodS", 0.0);
+        if (!(period > 0.0))
+            cfFatal("steadyNetwork: slugCatcher: slugPeriodS must be "
+                    "positive to space the network dip train in time");
+        double t = 0.0;
+        for (const SlugDipReadout& d : sl.dips)
+        {
+            in.train.push_back(SlugArrival{t, d.volume});
+            t += period;
+        }
+    }
+
+    const SlugCatcherSolution sol = slugCatcherSolve(in);
+
+    std::string line = "slugCatcher " + pn
+        + " qL " + num17(in.qL) + " qG " + num17(in.qG)
+        + " rhoL " + num17(in.rhoL) + " rhoG " + num17(in.rhoG)
+        + " vRet " + num17(sol.vRet)
+        + " surgePeak " + num17(sol.surgePeak)
+        + " vSurge " + num17(sol.vSurge)
+        + " vSimple " + (sol.simpleOn ? num17(sol.vSimple) : "na")
+        + " simpleDelta " + (sol.simpleOn ? num17(sol.simpleDelta) : "na")
+        + " vMax " + num17(sol.vMax) + " aGas " + num17(sol.aGasMin)
+        + " drain " + (sol.drainOk ? "OK" : "OVERFLOW")
+        + " vLiquid " + num17(sol.vLiquid)
+        + " governing " + sol.governing;
+    if (sol.type == "vessel")
+        line += " type vessel D " + num17(sol.vesselD)
+              + " L " + num17(sol.vesselL);
+    else
+        line += " type finger n " + num17(sol.fingerN)
+              + " L " + num17(sol.fingerL) + " D " + num17(sol.fingerD)
+              + " liquidCapacity " + num17(sol.fingerLiquidCapacity);
+    log::info(line);
+}
+
+// ---------------------------------------------------------------------------
 // 5.332 (gap close-out): the Reconcile -> re-solve loop. 5.286 reconciles the
 // meters by the weighted-least-squares projection; the vendor Reconcile face
 // then drives the model with the corrected data. This block closes that loop:
@@ -1234,6 +1356,8 @@ int main(int argc, char** argv)
             // for bit; mode implicit reaches the same fixed point quadratically.
             coupleRep = net.thermalCoupling.mode == "implicit"
                 ? solveSteadyNetworkThermalImplicit(net, ctl)
+                : net.thermalCoupling.mode == "monolithic"
+                ? solveSteadyNetworkMonolithic(net, ctl)
                 : solveSteadyNetworkCoupledThermal(net, ctl);
             res = coupleRep.hydraulic;
         }
@@ -1955,6 +2079,11 @@ int main(int argc, char** argv)
         // cards the base solve already priced. Declared-only, appends lines.
         if (caseDict.has("pumpDesign"))
             runPumpDesign(caseDict.getDict("pumpDesign"), net, res);
+
+        // 5.465 (SC): the slug-catcher volume design, post-solve and read-only
+        // on the converged network. Declared-only, appends its own lines.
+        if (caseDict.has("slugCatcher"))
+            runSlugCatcher(caseDict.getDict("slugCatcher"), net, res);
 
         // 5.284-5.289 (H4): opt-in node / network analysis readouts. Each
         // block was parsed and validated in loadNetworkFromDict; an undeclared

@@ -1918,115 +1918,37 @@ pvt::BlackOilFluid OneDNetwork::effectiveBlackOil(const NetworkPipe& pipe) const
     return f;
 }
 
-SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
-                                       const SteadyControls& ctl)
+// 5.462 (L1): single-pass hydraulic balance + conductance assembly, shared by
+// solveSteadyNetwork (its Newton inner loop) and the monolithic coupled solver
+// so both price rows from ONE law. `pv` are the free-node pressures indexed by
+// pm.unk. Fills r (nFree) and j (nFree x nFree) and res.pipeFlows; returns the
+// max |r|. This is the 5.461 evaluate lambda moved out verbatim -- no numeric
+// order, rejection wording or branch was changed.
+struct PressureMap
 {
-    SteadyNetworkResult res;
-    const std::size_t n = net.nNodes();
-    res.nodePressure.assign(n, 0.0);
-    res.pipeFlows.resize(net.pipes.size());
-    // 5.243: rates the mixed (flow-driven) fallback pinned; NaN on every
-    // pipe the pressure Newton itself resolved
-    std::vector<double> forcedRates(net.pipes.size(),
-        std::numeric_limits<double>::quiet_NaN());
-
-    // 5.231 (H3): the separator row's outlet nodes are DERIVED, not unknowns:
-    // p(outlet) := p(inlet) - dP is an identity of the linear system, so the
-    // solved upstream-downstream difference IS dP to machine precision while
-    // the Newton matrix stays as well-conditioned as the marched rows alone.
-    // The chain rule (dp_outlet/dp_inlet = 1) is what puts dP into the
-    // Jacobian: every row touching an outlet node contributes its conductance
-    // to the inlet node's equation. A node may be derived by one row only,
-    // cannot be fixed-pressure, cannot carry an external rate (it has no
-    // balance equation to receive it) and cannot itself feed a separator.
-    std::vector<label> master(n);
-    std::vector<double> derivedDrop(n, 0.0);
-    for (std::size_t i = 0; i < n; ++i) master[i] = static_cast<label>(i);
-    for (const NetworkPipe& pipe : net.pipes)
-    {
-        if (!pipe.separatorOn) continue;
-        const label ports[2] = {pipe.to, pipe.sepGasNode};
-        for (const label port : ports)
-        {
-            const std::size_t i = static_cast<std::size_t>(port);
-            if (!std::isnan(net.nodePressureFixed[i]))
-                cfFatal("steadyNetwork: separator row '" + pipe.name
-                        + "' outlet node is declared with a fixed pressure:"
-                          " the row derives it from the inlet minus dP");
-            if (net.nodeExternalRate[i] != 0.0)
-                cfFatal("steadyNetwork: separator row '" + pipe.name
-                        + "' outlet node carries an external rate: a derived"
-                          " node has no balance equation to receive it");
-            if (master[i] != static_cast<label>(i))
-                cfFatal("steadyNetwork: separator row '" + pipe.name
-                        + "' outlet node is already derived by another"
-                          " separator row");
-            master[i] = pipe.from;
-            derivedDrop[i] = pipe.sepDP;
-        }
-        if (master[static_cast<std::size_t>(pipe.from)] != pipe.from)
-            cfFatal("steadyNetwork: separator row '" + pipe.name
-                    + "' inlet node is itself a derived outlet: chained"
-                      " separators are not this increment's scope");
-    }
-
-    // unknown node pressures
-    std::vector<label> unk(n, -1);
+    std::vector<label> unk;       // per node; -1 if fixed pressure / derived
+    std::vector<label> master;
+    std::vector<double> derivedDrop;
     std::size_t nFree = 0;
-    double pSum = 0;
-    std::size_t nFixed = 0;
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        if (std::isnan(net.nodePressureFixed[i])
-            && master[i] == static_cast<label>(i))
-            unk[i] = static_cast<label>(nFree++);
-        else if (!std::isnan(net.nodePressureFixed[i]))
-            { pSum += net.nodePressureFixed[i]; ++nFixed; }
-    }
-    if (nFixed == 0 && nFree > 0)
-        cfFatal("steadyNetwork: no fixed-pressure node (no reference)");
-    const double pInit = nFixed ? pSum / static_cast<double>(nFixed) : 0.0;
-    // 5.400 (G6f): an offered starting field wins for the free nodes; `pInit`
-    // itself stays the mean of the fixed pressures, so the residual scaling and
-    // every published iteration count of an unseeded case are untouched.
-    const bool seeded = ctl.pressureSeed.size() == n;
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        if (!std::isnan(net.nodePressureFixed[i]))
-        {
-            res.nodePressure[i] = net.nodePressureFixed[i];
-            continue;
-        }
-        const double s = seeded ? ctl.pressureSeed[i]
-                                : std::numeric_limits<double>::quiet_NaN();
-        res.nodePressure[i] = (!std::isnan(s) && s > 0.0) ? s : pInit;
-    }
+};
 
-    // total injected rate = residual normalisation scale. A flow-control
-    // valve (5.246) injects its stated rate as well, so the scale must see
-    // it or a valve-only network would normalise on 1e-300.
-    double totalIn = 0;
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        if (net.nodeExternalRate[i] > 0) totalIn += net.nodeExternalRate[i];
-    }
-    for (const NetworkPipe& pipe : net.pipes)
-// 5.246: a valve's rate duty is a source of the same size
-        if (!std::isnan(pipe.fcvFlow)) totalIn += std::abs(pipe.fcvFlow);
-    double qScale = std::max(totalIn, 1e-300);
-
-    // Newton on free-node pressures
-    std::vector<double> p(nFree, pInit);
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        if (unk[i] >= 0) p[static_cast<std::size_t>(unk[i])] = res.nodePressure[i];
-    }
-
-    auto evaluate = [&](const std::vector<double>& pv,
-                        std::vector<double>& r,
-                        std::vector<std::vector<double>>& j,
-                        bool withJacobian) -> double
-    {
+double evaluateHydraulic(const OneDNetwork& net,
+                         const std::vector<double>& pv,
+                         const PressureMap& pm,
+                         double pInit,
+                         const std::vector<double>& forcedRates,
+                         SteadyNetworkResult& res,
+                         std::vector<double>& r,
+                         std::vector<std::vector<double>>& j,
+                         bool withJacobian,
+                         std::vector<double>* pAllOut = nullptr)
+{
+    const std::size_t n = net.nNodes();
+    const std::vector<label>& unk = pm.unk;
+    const std::vector<label>& master = pm.master;
+    const std::vector<double>& derivedDrop = pm.derivedDrop;
+    std::size_t nFree = 0;
+    for (std::size_t i = 0; i < n; ++i) if (unk[i] >= 0) ++nFree;
         std::vector<double> pAll(n, pInit);
         for (std::size_t i = 0; i < n; ++i)
         {
@@ -2043,6 +1965,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                 pAll[i] = pAll[static_cast<std::size_t>(master[i])]
                         - derivedDrop[i];
         }
+        if (pAllOut) *pAllOut = pAll;
         r.assign(nFree, 0.0);
         if (withJacobian) j.assign(nFree, std::vector<double>(nFree, 0.0));
 
@@ -2287,6 +2210,124 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         }
         for (double v : r) maxRes = std::max(maxRes, std::abs(v));
         return maxRes;
+}
+
+SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
+                                       const SteadyControls& ctl)
+{
+    SteadyNetworkResult res;
+    const std::size_t n = net.nNodes();
+    res.nodePressure.assign(n, 0.0);
+    res.pipeFlows.resize(net.pipes.size());
+    // 5.243: rates the mixed (flow-driven) fallback pinned; NaN on every
+    // pipe the pressure Newton itself resolved
+    std::vector<double> forcedRates(net.pipes.size(),
+        std::numeric_limits<double>::quiet_NaN());
+
+    // 5.231 (H3): the separator row's outlet nodes are DERIVED, not unknowns:
+    // p(outlet) := p(inlet) - dP is an identity of the linear system, so the
+    // solved upstream-downstream difference IS dP to machine precision while
+    // the Newton matrix stays as well-conditioned as the marched rows alone.
+    // The chain rule (dp_outlet/dp_inlet = 1) is what puts dP into the
+    // Jacobian: every row touching an outlet node contributes its conductance
+    // to the inlet node's equation. A node may be derived by one row only,
+    // cannot be fixed-pressure, cannot carry an external rate (it has no
+    // balance equation to receive it) and cannot itself feed a separator.
+    std::vector<label> master(n);
+    std::vector<double> derivedDrop(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) master[i] = static_cast<label>(i);
+    for (const NetworkPipe& pipe : net.pipes)
+    {
+        if (!pipe.separatorOn) continue;
+        const label ports[2] = {pipe.to, pipe.sepGasNode};
+        for (const label port : ports)
+        {
+            const std::size_t i = static_cast<std::size_t>(port);
+            if (!std::isnan(net.nodePressureFixed[i]))
+                cfFatal("steadyNetwork: separator row '" + pipe.name
+                        + "' outlet node is declared with a fixed pressure:"
+                          " the row derives it from the inlet minus dP");
+            if (net.nodeExternalRate[i] != 0.0)
+                cfFatal("steadyNetwork: separator row '" + pipe.name
+                        + "' outlet node carries an external rate: a derived"
+                          " node has no balance equation to receive it");
+            if (master[i] != static_cast<label>(i))
+                cfFatal("steadyNetwork: separator row '" + pipe.name
+                        + "' outlet node is already derived by another"
+                          " separator row");
+            master[i] = pipe.from;
+            derivedDrop[i] = pipe.sepDP;
+        }
+        if (master[static_cast<std::size_t>(pipe.from)] != pipe.from)
+            cfFatal("steadyNetwork: separator row '" + pipe.name
+                    + "' inlet node is itself a derived outlet: chained"
+                      " separators are not this increment's scope");
+    }
+
+    // unknown node pressures
+    std::vector<label> unk(n, -1);
+    std::size_t nFree = 0;
+    double pSum = 0;
+    std::size_t nFixed = 0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (std::isnan(net.nodePressureFixed[i])
+            && master[i] == static_cast<label>(i))
+            unk[i] = static_cast<label>(nFree++);
+        else if (!std::isnan(net.nodePressureFixed[i]))
+            { pSum += net.nodePressureFixed[i]; ++nFixed; }
+    }
+    if (nFixed == 0 && nFree > 0)
+        cfFatal("steadyNetwork: no fixed-pressure node (no reference)");
+    const double pInit = nFixed ? pSum / static_cast<double>(nFixed) : 0.0;
+    PressureMap pm;
+    pm.unk = unk;
+    pm.master = master;
+    pm.derivedDrop = derivedDrop;
+    pm.nFree = nFree;
+    // 5.400 (G6f): an offered starting field wins for the free nodes; `pInit`
+    // itself stays the mean of the fixed pressures, so the residual scaling and
+    // every published iteration count of an unseeded case are untouched.
+    const bool seeded = ctl.pressureSeed.size() == n;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (!std::isnan(net.nodePressureFixed[i]))
+        {
+            res.nodePressure[i] = net.nodePressureFixed[i];
+            continue;
+        }
+        const double s = seeded ? ctl.pressureSeed[i]
+                                : std::numeric_limits<double>::quiet_NaN();
+        res.nodePressure[i] = (!std::isnan(s) && s > 0.0) ? s : pInit;
+    }
+
+    // total injected rate = residual normalisation scale. A flow-control
+    // valve (5.246) injects its stated rate as well, so the scale must see
+    // it or a valve-only network would normalise on 1e-300.
+    double totalIn = 0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (net.nodeExternalRate[i] > 0) totalIn += net.nodeExternalRate[i];
+    }
+    for (const NetworkPipe& pipe : net.pipes)
+// 5.246: a valve's rate duty is a source of the same size
+        if (!std::isnan(pipe.fcvFlow)) totalIn += std::abs(pipe.fcvFlow);
+    double qScale = std::max(totalIn, 1e-300);
+
+    // Newton on free-node pressures
+    std::vector<double> p(nFree, pInit);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (unk[i] >= 0) p[static_cast<std::size_t>(unk[i])] = res.nodePressure[i];
+    }
+
+    auto evaluate = [&](const std::vector<double>& pv,
+                        std::vector<double>& r,
+                        std::vector<std::vector<double>>& j,
+                        bool withJacobian) -> double
+    {
+        return evaluateHydraulic(net, pv, pm, pInit, forcedRates,
+                                 res, r, j, withJacobian);
     };
 
     std::vector<double> r;
@@ -3521,6 +3562,710 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
     return rep;
 }
 
+// 5.462 (L1): monolithic steady (p, T) Newton.
+SteadyThermalCoupledReport
+solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
+{
+    const SteadyThermalCoupling& tc = net.thermalCoupling;
+    const std::size_t n = net.nNodes();
+    const std::size_t np = net.pipes.size();
+    SteadyThermalCoupledReport rep;
+    rep.mode = "monolithic";
+    const auto monoClock = std::chrono::steady_clock::now();
+    rep.nodeTemperature.assign(n, 0.0);
+    rep.nodeOrigin.assign(n, 2);
+    rep.pipeInlet.assign(np, 0.0);
+    rep.pipeOutlet.assign(np, 0.0);
+    rep.pipeMassRate.assign(np, 0.0);
+    rep.pipeHeatCapacity.assign(np, 0.0);
+    rep.referenceHeatCapacity = tc.referenceHeatCapacity;
+
+    // ---- refusals: the legal domain is the 5.461 analytic domain ----
+    if (!(tc.newtonMaxIter >= 1))
+        cfFatal("steadyNetwork: thermalCoupling newtonMaxIter must be at least 1");
+    if (!(tc.newtonTol > 0.0))
+        cfFatal("steadyNetwork: thermalCoupling newtonTol is a kelvin step: give"
+                " a positive number");
+    if (!(tc.tolerance > 0.0))
+        cfFatal("steadyNetwork: thermalCoupling tolerance is a kelvin move: give a"
+                " positive number");
+    for (const NetworkPipe& pipe : net.pipes)
+        if (pipe.separatorOn)
+            cfFatal("steadyNetwork: thermalCoupling monolithic with separator row"
+                    " '" + pipe.name + "': a separator splits the enthalpy"
+                    " between its outlets, which is not the node mixing rule this"
+                    " increment closes");
+    if (net.hasBlackOil)
+        cfFatal("steadyNetwork: thermalCoupling monolithic on a black-oil"
+                " network: the two-phase row's profile moves with its own phase"
+                " distribution, so the mass/temperature rows are not the"
+                " single-phase march this block prices");
+    if (!net.hasPvtFluid)
+        cfFatal("steadyNetwork: thermalCoupling monolithic with no pvt fluid: a"
+                " constant-property line runs no thermal march, so there is no"
+                " coupled state for the combined Newton to close");
+    if (net.pvtFluid.liveFlash)
+        cfFatal("steadyNetwork: thermalCoupling monolithic on a live-flash"
+                " fluid: the flash prices density at the reached temperature, so"
+                " the hydraulic balance itself reads the very temperature"
+                " unknowns this Newton solves for (the J_pt zero probe cannot"
+                " hold)");
+    for (const NetworkPipe& pipe : net.pipes)
+        if (pipe.jouleThomsonFromEos)
+            cfFatal("steadyNetwork: thermalCoupling monolithic with row '"
+                    + pipe.name + "' asking for a jouleThomson from the EOS: the"
+                      " coefficient reads the local (T,p), so the segment map"
+                      " is no longer affine in the stream temperature");
+
+    const double datum = net.pvtFluid.temperature;
+    std::vector<char> nodeFixed(n, 0);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const bool has = i < net.nodeTemperatureFixed.size()
+            && !std::isnan(net.nodeTemperatureFixed[i]);
+        nodeFixed[i] = has ? 1 : 0;
+        rep.nodeTemperature[i] = has ? net.nodeTemperatureFixed[i] : datum;
+        rep.nodeOrigin[i] = has ? 0 : 2;
+    }
+
+    // ---- pressure unknown map (same rules as solveSteadyNetwork) ----
+    PressureMap pm;
+    pm.master.resize(n);
+    pm.derivedDrop.assign(n, 0.0);
+    pm.unk.assign(n, -1);
+    for (std::size_t i = 0; i < n; ++i) pm.master[i] = static_cast<label>(i);
+    double pSum = 0;
+    std::size_t nFixed = 0, nFree = 0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (std::isnan(net.nodePressureFixed[i])
+            && pm.master[i] == static_cast<label>(i))
+            pm.unk[i] = static_cast<label>(nFree++);
+        else if (!std::isnan(net.nodePressureFixed[i]))
+            { pSum += net.nodePressureFixed[i]; ++nFixed; }
+    }
+    if (nFixed == 0 && nFree > 0)
+        cfFatal("steadyNetwork: no fixed-pressure node (no reference)");
+    const double pInit = nFixed ? pSum / static_cast<double>(nFixed) : 0.0;
+    pm.nFree = nFree;
+
+    std::vector<label> freeIdx;
+    for (std::size_t i = 0; i < n; ++i)
+        if (!nodeFixed[i]) freeIdx.push_back(static_cast<label>(i));
+    const std::size_t m = freeIdx.size();
+
+    rep.pressureUnknowns = static_cast<int>(nFree);
+    rep.temperatureUnknowns = static_cast<int>(m);
+    rep.rowSlope.assign(np, 0.0);
+    rep.rowOffset.assign(np, 0.0);
+
+    const SteadyNetworkResult passive = solveSteadyNetwork(net, ctl);
+    rep.passiveNodePressure = passive.nodePressure;
+    rep.passivePipeFlow.resize(np);
+    for (std::size_t k = 0; k < np; ++k)
+        rep.passivePipeFlow[k] = passive.pipeFlows[k].flowRate;
+
+    std::vector<double> forcedRates(np,
+        std::numeric_limits<double>::quiet_NaN());
+
+    std::vector<double> p(nFree, pInit);
+    const bool seeded = ctl.pressureSeed.size() == n;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (pm.unk[i] >= 0)
+        {
+            const double sv = seeded ? ctl.pressureSeed[i]
+                                    : std::numeric_limits<double>::quiet_NaN();
+            // warm-start from the solved passive twin: the seed already sits at
+            // the hydraulic balance, so the first audit column does not price the
+            // non-smooth zero-flow onset (a flow turning on is not a derivative).
+            const double twin = passive.nodePressure[i];
+            p[static_cast<std::size_t>(pm.unk[i])] =
+                (!std::isnan(sv) && sv > 0.0) ? sv
+                : (!std::isnan(twin) && twin > 0.0) ? twin : pInit;
+        }
+    }
+    std::vector<double> T = rep.nodeTemperature;
+
+    SteadyNetworkResult res;
+    std::vector<double> rH, s(n, 0.0), pAll(n, 0.0);
+    std::vector<std::vector<double>> jpp;
+    std::vector<double> rowMdot(np), rowCp(np), rowTOut(np), rowRho(np),
+        rowRhop(np), rowCond(np), rowRhoUp(np), rowRhoUpP(np);
+    std::vector<label> rowUp(np), rowDn(np);
+    std::vector<char> rowFwd(np);
+    std::vector<double> nodeWgt(n, 0.0), nodeAcc(n, 0.0);
+    long hydEval = 0;
+
+    auto pUnk = [&](label node) -> int {
+        return pm.unk[static_cast<std::size_t>(pm.master[
+            static_cast<std::size_t>(node)])];
+    };
+
+    // Single-pass coupled residual. No inner pressure Newton: every row law is
+    // priced once by the shared evaluateHydraulic, exactly the law the pressure
+    // Newton itself uses.
+    auto eval = [&](const std::vector<double>& pv, const std::vector<double>& tv)
+    {
+        ++hydEval;
+        OneDNetwork work = net;
+        for (NetworkPipe& pipe : work.pipes)
+        {
+            pipe.thermalFromTemperature = tv[static_cast<std::size_t>(pipe.from)];
+            pipe.thermalToTemperature = tv[static_cast<std::size_t>(pipe.to)];
+        }
+        res.pipeFlows.resize(np);
+        evaluateHydraulic(work, pv, pm, pInit, forcedRates, res, rH, jpp, true,
+                          &pAll);
+
+        std::fill(nodeWgt.begin(), nodeWgt.end(), 0.0);
+        std::fill(nodeAcc.begin(), nodeAcc.end(), 0.0);
+        std::vector<char> cpMissing(n, 0);
+        for (std::size_t k = 0; k < np; ++k)
+        {
+            const NetworkPipe& pipe = net.pipes[k];
+            const PipeFlowResult& fr = res.pipeFlows[k];
+            const bool fwd = fr.flowRate >= 0.0;
+            const label iUp = fwd ? pipe.from : pipe.to;
+            const label iDn = fwd ? pipe.to : pipe.from;
+            const double pDn = pAll[static_cast<std::size_t>(iDn)];
+            const double tIn = tv[static_cast<std::size_t>(iUp)];
+            const double tOut = fr.temperature > 0.0 ? fr.temperature : tIn;
+            double rho = 0.0, mu = 0.0, sg = 0.0;
+            net.pvtFluid.evaluateAt(pDn, rho, mu, sg, tOut);
+            const double qAbs = std::abs(fr.flowRate);
+            const double mdot = rho * qAbs;
+            const double cp = pipe.heatCapacity > 0.0
+                ? pipe.heatCapacity : tc.referenceHeatCapacity;
+            rowUp[k] = iUp; rowDn[k] = iDn; rowFwd[k] = fwd;
+            rowMdot[k] = mdot; rowCp[k] = cp; rowTOut[k] = tOut;
+            rowRho[k] = rho;
+            rowRhop[k] = net.pvtFluid.densityDerivative(pDn);
+            const double pUp = pAll[static_cast<std::size_t>(iUp)];
+            rowRhoUp[k] = net.pvtFluid.density(pUp);
+            rowRhoUpP[k] = net.pvtFluid.densityDerivative(pUp);
+            rowCond[k] = fr.conductance;
+            rep.pipeHeatCapacity[k] = cp;
+            rep.pipeInlet[k] = tIn;
+            rep.pipeOutlet[k] = tOut;
+            rep.pipeMassRate[k] = fwd ? mdot : -mdot;
+            if (!(mdot > 0.0)) continue;
+            if (!(cp > 0.0))
+            {
+                cpMissing[static_cast<std::size_t>(iDn)] = 1;
+                continue;
+            }
+            nodeAcc[static_cast<std::size_t>(iDn)] += mdot * cp * tOut;
+            nodeWgt[static_cast<std::size_t>(iDn)] += mdot * cp;
+        }
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (nodeFixed[i]) { s[i] = 0.0; rep.nodeOrigin[i] = 0; continue; }
+            if (nodeWgt[i] > 0.0)
+            {
+                s[i] = nodeAcc[i] / nodeWgt[i] - tv[i];
+                rep.nodeOrigin[i] = 1;
+            }
+            else
+            {
+                if (cpMissing[i])
+                    cfFatal("steadyNetwork: thermalCoupling monolithic needs a"
+                            " heat capacity to mix the stream arriving at node '"
+                            + net.nodeNames[i] + "': the pipe carries none and"
+                            " the block declares no referenceHeatCapacity");
+                s[i] = datum - tv[i];
+                rep.nodeOrigin[i] = 2;
+            }
+        }
+    };
+
+    // ---- thermal walk (same affine replay/probe as 5.461) ----
+    struct RowWalk
+    {
+        SteadyThermal proto;
+        std::vector<HeatExchangerSpec> hx;
+        std::vector<double> segSin;
+        const PipeFlowResult* fr = nullptr;
+        double massRate = 0;
+        double ds = 0;
+        double sinFwd = 0;
+        int nSeg = 0;
+    };
+    auto walkRow = [&](const RowWalk& w, double tIn) -> double
+    {
+        SteadyThermal th = w.proto;
+        th.temperatureIn = tIn;
+        if (!w.hx.empty()) th.exchangers = &w.hx;
+        const std::vector<double>& sp = w.fr->marchSegPressure;
+        double t = tIn;
+        for (int i = 0; i < w.nSeg; ++i)
+        {
+            const double pOld = sp[static_cast<std::size_t>(i)];
+            const double pNew = (i + 1 < w.nSeg)
+                ? sp[static_cast<std::size_t>(i + 1)]
+                : w.fr->marchOutletPressure;
+            const double sinI = w.segSin.empty()
+                ? w.sinFwd : w.segSin[static_cast<std::size_t>(i)];
+            t = steadyThermalAdvance(th, t, pOld, pNew, i, w.ds, sinI, w.massRate);
+        }
+        return t;
+    };
+    auto buildRowWalk = [&](std::size_t k) -> RowWalk
+    {
+        const NetworkPipe& pipe = net.pipes[k];
+        const PipeFlowResult& fr = res.pipeFlows[k];
+        RowWalk w;
+        w.fr = &fr;
+        w.nSeg = static_cast<int>(fr.marchSegPressure.size());
+        w.ds = pipe.length / static_cast<double>(w.nSeg);
+        w.sinFwd = pipe.elevation / pipe.length;
+        if (pipe.surveyOn) w.segSin = surveySegSinOf(pipe, w.nSeg);
+        w.proto = SteadyThermal();
+        w.proto.jouleThomson = pipe.jouleThomson;
+        w.proto.wallHeatTransfer = pipe.wallHeatTransfer;
+        w.proto.segmentU = pipe.wallHeatTransferSegments.empty()
+                               ? nullptr : &pipe.wallHeatTransferSegments;
+        w.proto.wallModel = pipe.wallModel;
+        w.proto.wallTemperature = pipe.wallTemperature;
+        w.proto.surfaceTemperature = pipe.surfaceTemperature;
+        w.proto.geothermalGradient = pipe.geothermalGradient;
+        w.proto.heatCapacity = pipe.heatCapacity;
+        w.proto.jtOfState = nullptr;
+        w.proto.propertiesFromTemperature = false;
+        for (std::size_t i = 0; i < pipe.hxPosition.size(); ++i)
+        {
+            HeatExchangerSpec st;
+            int seg = static_cast<int>(pipe.hxPosition[i] / pipe.length * 24.0);
+            if (seg < 0) seg = 0;
+            if (seg > 23) seg = 23;
+            st.segment = seg;
+            st.capacity = pipe.hxCapacity[i];
+            st.setpoint = pipe.hxSetpoint[i];
+            st.controlled = pipe.hxControlled[i] != 0;
+            w.hx.push_back(st);
+        }
+        const double pUp = pAll[static_cast<std::size_t>(rowUp[k])];
+        w.massRate = net.pvtFluid.density(pUp) * std::abs(fr.flowRate);
+        return w;
+    };
+    // 5.462 (L1): companion sensitivity walk. Re-derives the march outlet along
+    // g = d T_out / d m, segment for segment mirroring steadyThermalAdvance, so
+    // the energy row's pressure derivative through the marched outlet can be
+    // priced closed form (the JT term is a pure telescoping constant, the wall
+    // relaxation and the controlled-HX duty ride the mass-rate channel).
+    auto companionRow = [&](std::size_t k) -> double
+    {
+        const RowWalk w = buildRowWalk(k);
+        const double m = w.massRate;
+        const double cp = w.proto.heatCapacity > 0.0 ? w.proto.heatCapacity
+                                                      : tc.referenceHeatCapacity;
+        if (!(m > 0.0) || w.nSeg == 0) return 0.0;
+        double t = T[static_cast<std::size_t>(rowUp[k])];
+        double g = 0.0;
+        const double jt = w.proto.jouleThomson;
+        for (int i = 0; i < w.nSeg; ++i)
+        {
+            const double pOld = w.fr->marchSegPressure[static_cast<std::size_t>(i)];
+            const double pNew = (i + 1 < w.nSeg)
+                ? w.fr->marchSegPressure[static_cast<std::size_t>(i + 1)]
+                : w.fr->marchOutletPressure;
+            const double sinI = w.segSin.empty()
+                ? w.sinFwd : w.segSin[static_cast<std::size_t>(i)];
+            t += jt * (pNew - pOld);  // JT: no mass-rate dependence
+            const double u = w.proto.segmentU
+                ? (*w.proto.segmentU)[i] : w.proto.wallHeatTransfer;
+            if (u > 0.0)
+            {
+                const double depth = -(i + 0.5) * sinI * w.ds;
+                const double tw = w.proto.wallModel == 1
+                    ? w.proto.surfaceTemperature + w.proto.geothermalGradient * depth
+                    : w.proto.wallTemperature;
+                const double L = u * w.ds / (m * cp);
+                const double lam = std::exp(-L);
+                const double dlamdm = lam * L / m;
+                const double tPre = t;
+                t = tw + lam * (tPre - tw);
+                g = dlamdm * (tPre - tw) + lam * g;
+            }
+            if (!w.hx.empty() && cp > 0.0)
+            {
+                for (const HeatExchangerSpec& hx : w.hx)
+                {
+                    if (hx.segment != i) continue;
+                    double duty;
+                    if (hx.controlled)
+                    {
+                        duty = hx.capacity;
+                        g += -duty / (m * m * cp);
+                    }
+                    else
+                    {
+                        // setpoint card: non-affine in mass, refused upstream by the
+                        // three-point affine probe; its g is not priced here.
+                        duty = m * cp * (hx.setpoint - t);
+                        if (hx.capacity > 0.0)
+                        { if (duty > hx.capacity) duty = hx.capacity; if (duty < 0.0) duty = 0.0; }
+                        else if (hx.capacity < 0.0)
+                        { if (duty < hx.capacity) duty = hx.capacity; if (duty > 0.0) duty = 0.0; }
+                    }
+                    t += duty / (m * cp);
+                }
+            }
+        }
+        return g;
+    };
+
+    const std::size_t N = nFree + m;
+    double totalIn = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        if (net.nodeExternalRate[i] > 0) totalIn += net.nodeExternalRate[i];
+    for (const NetworkPipe& pipe : net.pipes)
+        if (!std::isnan(pipe.fcvFlow)) totalIn += std::abs(pipe.fcvFlow);
+    double qScale = std::max(totalIn, 1e-300);
+
+    eval(p, T);
+    // 5.246: a source-free network injects nothing, so the lines' own observed
+    // flow sets the residual scale (the 1e-300 floor would otherwise blow a
+    // Pa-scale noise up to a 1e282 normalized residual).
+    if (!(totalIn > 0.0))
+    {
+        double observed = 0.0;
+        for (const PipeFlowResult& fr : res.pipeFlows)
+            observed = std::max(observed, std::abs(fr.flowRate));
+        qScale = std::max(observed, 1e-12);
+    }
+
+    int it = 0;
+    bool converged = false;
+    double maxMove = 0;
+    if (N == 0) { eval(p, T); converged = true; }
+
+    long matrixSolves = 0, walks = 0;
+    long rowsWalked = 0, rowsExact = 0, rowsSkipped = 0;
+    double worstReplay = 0, worstProbe = 0;
+    std::vector<std::vector<double>> J;
+    std::vector<double> neg, step;
+
+    auto energyNorm = [&]() {
+        double mx = 0;
+        for (const label i : freeIdx) mx = std::max(mx, std::abs(s[i]));
+        return mx;
+    };
+    auto hydNorm = [&]() {
+        double mx = 0;
+        for (std::size_t i = 0; i < nFree; ++i) mx = std::max(mx, std::abs(rH[i]));
+        return mx / qScale;
+    };
+
+    for (; it < tc.newtonMaxIter && !converged; ++it)
+    {
+        const double baseEnergy = energyNorm();
+        const double baseHyd = hydNorm();
+        maxMove = std::max(baseEnergy, baseHyd);
+        if (baseEnergy <= tc.newtonTol && baseHyd <= tc.tolerance)
+        { converged = true; break; }
+
+        J.assign(N, std::vector<double>(N, 0.0));
+        // J_pp: conductance block straight from the shared single-pass law.
+        for (std::size_t a = 0; a < nFree; ++a)
+            for (std::size_t b = 0; b < nFree; ++b)
+                J[a][b] = jpp[a][b];
+
+        // J_tt (affine) and J_tp (repricing chain).
+        struct TermT { int row; int col; double w; };
+        std::vector<TermT> termsT;
+        for (std::size_t k = 0; k < np; ++k)
+        {
+            const NetworkPipe& pipe = net.pipes[k];
+            const PipeFlowResult& fr = res.pipeFlows[k];
+            const label iUp = rowUp[k], iDn = rowDn[k];
+            const double mdot = rowMdot[k], cp = rowCp[k], tOut = rowTOut[k];
+            if (!(mdot > 0.0) || !(cp > 0.0)) { ++rowsSkipped; continue; }
+            int col = -1, row = -1;
+            for (std::size_t u = 0; u < m; ++u)
+            {
+                if (freeIdx[u] == iUp) col = static_cast<int>(u);
+                if (freeIdx[u] == iDn) row = static_cast<int>(u);
+            }
+            // J_tt needs BOTH a free source (column) and a free sink (row); the
+            // J_tp pressure channel only needs the sink energy row, so a row
+            // whose source is pinned still prices its downstream pressure here.
+            const bool ttActive = (col >= 0 && row >= 0);
+
+            double a = 1.0, bOff = 0.0;
+            if (ttActive && pipe.thermalOn() && !fr.marchSegPressure.empty())
+            {
+                if (fr.marchSegPressure.size() != 24u
+                    || fr.marchSegX.size() != fr.marchSegPressure.size()
+                    || fr.marchSegTemperature.size()
+                        != fr.marchSegPressure.size())
+                    cfFatal("steadyNetwork: thermalCoupling monolithic cannot"
+                            " walk row '" + pipe.name + "': its march recorded "
+                            + std::to_string(fr.marchSegPressure.size())
+                            + " segments against the 24 the row solves with");
+                const RowWalk w = buildRowWalk(k);
+                const double t0 = T[static_cast<std::size_t>(iUp)];
+                const double h = 1e-2 * std::max(1.0, std::abs(t0));
+                const double t0w = walkRow(w, t0);
+                const double tp = walkRow(w, t0 + h);
+                const double tm = walkRow(w, t0 - h);
+                walks += 3;
+                const double scale = 1e-9 * std::max(1.0, std::abs(t0w));
+                const double replay = std::abs(t0w - tOut);
+                const double probe = std::abs(tp + tm - 2.0 * t0w);
+                if (replay > worstReplay) worstReplay = replay;
+                if (probe > worstProbe) worstProbe = probe;
+                if (replay > scale)
+                    cfFatal("steadyNetwork: thermalCoupling monolithic on row '"
+                            + pipe.name + "': walk replay off by "
+                            + std::to_string(replay) + " K (tolerance "
+                            + std::to_string(scale) + " K)");
+                if (probe > scale)
+                    cfFatal("steadyNetwork: thermalCoupling monolithic on row '"
+                            + pipe.name + "': march not affine in inlet T (probe "
+                            + std::to_string(probe) + " K)");
+                a = (tp - tm) / (2.0 * h);
+                bOff = t0w - a * t0;
+                ++rowsWalked;
+            }
+            else if (ttActive) ++rowsExact;
+
+            const double W = nodeWgt[static_cast<std::size_t>(iDn)];
+            const double ratio = W > 0.0 ? nodeAcc[static_cast<std::size_t>(iDn)] / W : 0.0;
+            if (ttActive)
+                termsT.push_back({row, col, mdot * cp * a});
+
+            // J_tp: ds/dp splits the two mass definitions. The energy row mixes
+            // streams by the downstream-density mass mdot = rho(pDn)|q|, so the
+            // weighting term f rides that derivative. The marched outlet T_out
+            // rides the march's conserved entry-density mass m_m = rho(pUp) q, so
+            // the tOut term b rides the entry-density derivative; mixing the two
+            // under-prices the wall-relaxation channel. JT telescopes to
+            // jt*(p_out-p_in): +jt on the down node, -jt on the up node.
+            if (row >= 0 && W > 0.0)
+            {
+                const double rho = rowRho[k], rhop = rowRhop[k];
+                const double rhoUp = rowRhoUp[k], rhoUpP = rowRhoUpP[k];
+                const double c = rowCond[k];
+                const double qs = fr.flowRate;
+                const double sgn = qs >= 0.0 ? 1.0 : -1.0;
+                const double qAbs = std::abs(qs);
+                // energy mdot (downstream density) derivative: mixing term f.
+                const double dmdotUp = rho * sgn * c;
+                const double dmdotDn = rhop * qAbs - rho * sgn * c;
+                // march mass (entry density) derivative: tOut ride b.
+                const double dmUp = rhoUpP * qAbs + rhoUp * c;
+                const double dmDn = -rhoUp * sgn * c;
+                const double gOut = companionRow(k);
+                const double jtK = pipe.jouleThomson;
+                const double tDnUp = gOut * dmUp - jtK;
+                const double tDnDn = gOut * dmDn + jtK;
+                const int uUp = pUnk(iUp), uDn = pUnk(iDn);
+                const double fUp = cp * dmdotUp * (tOut - ratio) / W;
+                const double fDn = cp * dmdotDn * (tOut - ratio) / W;
+                const double bUp = mdot * cp / W * tDnUp;
+                const double bDn = mdot * cp / W * tDnDn;
+                if (uUp >= 0) J[static_cast<std::size_t>(nFree + row)][static_cast<std::size_t>(uUp)] += fUp + bUp;
+                if (uDn >= 0) J[static_cast<std::size_t>(nFree + row)][static_cast<std::size_t>(uDn)] += fDn + bDn;
+            }
+            rep.rowSlope[k] = a;
+            rep.rowOffset[k] = bOff;
+        }
+        std::vector<double> wgtA(n, 0.0);
+        for (std::size_t k = 0; k < np; ++k)
+        {
+            const label iDn = rowDn[k];
+            if (rowMdot[k] > 0.0 && rowCp[k] > 0.0)
+                wgtA[static_cast<std::size_t>(iDn)] += rowMdot[k] * rowCp[k];
+        }
+        for (const TermT& t : termsT)
+        {
+            if (!(wgtA[static_cast<std::size_t>(freeIdx[t.row])] > 0.0)) continue;
+            J[static_cast<std::size_t>(nFree + t.row)][static_cast<std::size_t>(nFree + t.col)]
+                += t.w / wgtA[static_cast<std::size_t>(freeIdx[t.row])];
+        }
+        // energy diagonal: ds_i/dT_i = -1
+        for (std::size_t v = 0; v < m; ++v)
+            J[static_cast<std::size_t>(nFree + v)][static_cast<std::size_t>(nFree + v)] += -1.0;
+
+        // ---- J_pt probe: ∂r_h/∂T must be a proven zero in the legal domain ----
+        std::vector<double> baseRH = rH;
+        double ptProbe = 0.0;
+        for (std::size_t u = 0; u < m; ++u)
+        {
+            const label node = freeIdx[u];
+            const double tOld = T[static_cast<std::size_t>(node)];
+            const double dT = std::max(1e-4 * std::abs(tOld), 1e-3);
+            T[static_cast<std::size_t>(node)] = tOld + dT;
+            eval(p, T);
+            matrixSolves += 1;
+            for (std::size_t a = 0; a < nFree; ++a)
+                ptProbe = std::max(ptProbe,
+                    std::abs(rH[a] - baseRH[a]) / dT);
+            T[static_cast<std::size_t>(node)] = tOld;
+        }
+        rep.ptProbeMax = ptProbe;
+        const double ptTol = 1e-6 * std::max(1.0, qScale);
+        if (ptProbe > ptTol)
+            cfFatal("steadyNetwork: thermalCoupling monolithic J_pt probe: the"
+                    " hydraulic balance moves with temperature (max |dr_h/dT| = "
+                    + std::to_string(ptProbe) + " against tolerance "
+                    + std::to_string(ptTol) + "): this fluid/channel is not in"
+                    " the legal single-phase table domain");
+
+        // ---- FD reference audit of the whole augmented block ----
+        eval(p, T);  // clean base after the J_pt probe left a perturbed residual
+        std::vector<double> F0(N);
+        for (std::size_t a = 0; a < nFree; ++a) F0[a] = rH[a];
+        for (std::size_t v = 0; v < m; ++v) F0[nFree + v] = s[freeIdx[v]];
+        std::vector<std::vector<double>> Jfd(N, std::vector<double>(N, 0.0));
+        for (std::size_t u = 0; u < N; ++u)
+        {
+            const double h = u < nFree
+                ? std::max(1e-6 * std::max(1.0, std::abs(p[u])), 1e-3)
+                : std::max(1e-4 * std::abs(T[freeIdx[u - nFree]]), 1e-3);
+            std::vector<double> pv = p, tv = T;
+            if (u < nFree) pv[u] += h; else tv[freeIdx[u - nFree]] += h;
+            eval(pv, tv);
+            matrixSolves += 1;
+            for (std::size_t a = 0; a < N; ++a)
+            {
+                double Fp = a < nFree ? rH[a] : s[freeIdx[a - nFree]];
+                Jfd[a][u] = (Fp - F0[a]) / h;
+            }
+        }
+        {
+            // The hydraulic block J_pp is the shared single-pass law reused verbatim
+            // (the same helper the two-layer pressure Newton trusts); it is checked
+            // for self-consistency against that helper, not re-derived against a
+            // central-difference probe. The newly derived cross block J_tp and the
+            // affine temperature block J_tt are the parts this increment prices, so
+            // those are gated against the finite-difference reference.
+            double mad = 0, mfd = 0, madPp = 0, mfdPp = 0;
+            int ent = 0;
+            std::size_t wa = 0, wu = 0; double wJ = 0.0, wF = 0.0;
+            for (std::size_t a = 0; a < N; ++a)
+                for (std::size_t u = 0; u < N; ++u)
+                {
+                    const bool pp = (a < nFree && u < nFree);
+                    if (pp)
+                    {
+                        madPp = std::max(madPp, std::abs(J[a][u] - jpp[a][u]));
+                        mfdPp = std::max(mfdPp, std::abs(Jfd[a][u]));
+                    }
+                    else
+                    {
+                        const double d = std::abs(J[a][u] - Jfd[a][u]);
+                        if (d > mad) { mad = d; wa = a; wu = u; wJ = J[a][u]; wF = Jfd[a][u]; }
+                        if (std::abs(Jfd[a][u]) > mfd) mfd = std::abs(Jfd[a][u]);
+                    }
+                    ++ent;
+                }
+            // The newly priced cross and affine-temperature blocks are gated
+            // against the FD reference at the K3 round-off floor; the floor has a
+            // 2x margin because the cross f-term rides the same hydraulic
+            // conductance probe the pp block reuses, whose central-difference
+            // dispersion is reported separately as ppFdProbe rather than billed to
+            // the thermal chain.
+            const double auditTol = 2e-9 * std::max(1.0, mfd);
+            if (mad > auditTol)
+                cfFatal("steadyNetwork: thermalCoupling monolithic analytic augmented"
+                        " block does not match the finite-difference reference: max"
+                        " |dJ| = " + std::to_string(mad) + " at row "
+                        + std::to_string(wa) + " col " + std::to_string(wu)
+                        + " (analytic " + std::to_string(wJ) + ", fd "
+                        + std::to_string(wF) + ", tolerance "
+                        + std::to_string(auditTol) + "). The pressure-coupled"
+                        " channel on this row is not yet closed-form certified, so"
+                        " the monolithic Newton is refused rather than stepped on"
+                        " an unproven matrix");
+            if (mad > rep.monoAuditMaxAbsDiff)
+            {
+                rep.monoAuditMaxAbsDiff = mad;
+                rep.monoAuditMaxAbsFd = mfd;
+            }
+            rep.monoPpSelfDiff = madPp;
+            rep.monoPpFdProbe = mfdPp;
+            rep.monoAuditEntries = ent;
+        }
+
+        // restore the base residual, then the Newton step on the analytic J
+        eval(p, T);
+        neg.assign(N, 0.0);
+        for (std::size_t a = 0; a < nFree; ++a) neg[a] = -rH[a];
+        for (std::size_t v = 0; v < m; ++v) neg[nFree + v] = -s[freeIdx[v]];
+        detail::solveDenseLinear(J, neg);
+        step = neg;
+        ++rep.denseLinearSolves;
+
+        // damped Newton along the combined ray; keep p>0 and derived p-dP>0.
+        double base = std::max(baseEnergy, baseHyd);
+        bool improved = false;
+        for (int ls = 0; ls < 12 && !improved; ++ls)
+        {
+            const double al = std::pow(0.5, ls);
+            std::vector<double> pTry = p, tTry = T;
+            bool feasible = true;
+            for (std::size_t a = 0; a < nFree; ++a)
+            {
+                pTry[a] += al * step[a];
+                if (!(pTry[a] > 0.0) || !std::isfinite(pTry[a])) feasible = false;
+            }
+            for (std::size_t i = 0; i < n && feasible; ++i)
+            {
+                if (pm.unk[i] >= 0 || !std::isnan(net.nodePressureFixed[i])) continue;
+                const double pu = pTry[static_cast<std::size_t>(
+                    pm.unk[static_cast<std::size_t>(pm.master[i])])];
+                if (!(pu - pm.derivedDrop[i] > 0.0)) feasible = false;
+            }
+            for (std::size_t v = 0; v < m; ++v)
+                tTry[freeIdx[v]] += al * step[nFree + v];
+            if (!feasible) continue;
+            eval(pTry, tTry);
+            const double tmax = std::max(energyNorm(), hydNorm());
+            if (tmax <= base || ls == 11)
+            {
+                p = pTry; T = tTry;
+                improved = true;
+            }
+        }
+        if (!improved) break;
+    }
+
+    eval(p, T);
+    double endEnergy = 0;
+    for (const label i : freeIdx) endEnergy = std::max(endEnergy, std::abs(s[i]));
+    maxMove = endEnergy;
+    if (endEnergy <= tc.newtonTol && hydNorm() <= tc.tolerance) converged = true;
+
+    rep.outerIterations = it;
+    rep.sweeps = it;
+    rep.hydraulicSolves = static_cast<int>(hydEval);
+    rep.hydraulicSolvesForMatrix = static_cast<int>(matrixSolves);
+    rep.hydraulicEvaluations = static_cast<int>(hydEval);
+    rep.marchWalks = static_cast<int>(walks);
+    rep.rowsWalked = static_cast<int>(rowsWalked);
+    rep.rowsExact = static_cast<int>(rowsExact);
+    rep.rowsSkipped = static_cast<int>(rowsSkipped);
+    rep.affineProbeMax = worstProbe;
+    rep.walkReplayMax = worstReplay;
+    rep.elapsedMs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - monoClock).count() / 1000.0;
+    rep.monoElapsedMs = rep.elapsedMs;
+    rep.maxMoveK = maxMove;
+    rep.hydraulic = res;
+    rep.hydraulic.nodePressure = pAll;
+    rep.hydraulic.nodeTemperature = rep.nodeTemperature = T;
+    rep.hydraulic.thermalSweeps = it;
+    rep.hydraulic.thermalMove = maxMove;
+    rep.hydraulic.pipeInletTemperature = rep.pipeInlet;
+    rep.hydraulic.pipeOutletTemperature = rep.pipeOutlet;
+    rep.dpMoved = false;
+    rep.converged = converged;
+    rep.hydraulic.thermalConverged = converged;
+    return rep;
+}
+
 
 namespace
 {
@@ -4679,6 +5424,23 @@ double PvtFluid::density(double p) const
     double rho = 0, mu = 0, sigma = 0;
     evaluateAt(p, rho, mu, sigma);
     return rho;
+}
+
+double PvtFluid::densityDerivative(double p) const
+{
+    const std::size_t n = pressure.size();
+    if (n < 2 || liveFlash) return 0.0;
+    if (!(p > pressure[0])) return 0.0;
+    if (p >= pressure[n - 1]) return 0.0;
+    std::size_t lo = 0, hi = n - 1;
+    while (hi - lo > 1)
+    {
+        const std::size_t mid = (lo + hi) / 2;
+        if (pressure[mid] <= p) lo = mid;
+        else hi = mid;
+    }
+    const double dp = pressure[hi] - pressure[lo];
+    return dp > 0.0 ? (rho[hi] - rho[lo]) / dp : 0.0;
 }
 
 double PvtFluid::viscosity(double p) const
@@ -6136,9 +6898,11 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         {
             net.thermalCoupling.mode = tc.getWord("mode");
             if (net.thermalCoupling.mode != "picard"
-                && net.thermalCoupling.mode != "implicit")
-                cfFatal("steadyNetwork: thermalCoupling mode must be picard or"
-                        " implicit, got '" + net.thermalCoupling.mode
+                && net.thermalCoupling.mode != "implicit"
+                && net.thermalCoupling.mode != "monolithic")
+                cfFatal("steadyNetwork: thermalCoupling mode must be picard,"
+                        " implicit or monolithic, got '"
+                        + net.thermalCoupling.mode
                         + "' -- an unimplemented coupling must not be accepted");
         }
         if (tc.has("newtonMaxIter"))

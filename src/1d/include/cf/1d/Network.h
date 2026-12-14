@@ -66,6 +66,12 @@ struct PvtFluid
     bool tableToleranceStrict = false;
 
     double density(double p) const;
+    /// 5.462 (L1): d rho/dp on the tabulated single-phase path -- the slope of
+    /// the piecewise-linear bracket `p` falls in (0 at the table ends). The
+    /// monolithic coupled Newton's energy row uses this together with the row
+    /// conductance to close ds/dp; a live-flash state has no table bracket here
+    /// and the monolithic gate refuses that case before this is called.
+    double densityDerivative(double p) const;
     double viscosity(double p) const;
     /// D10/D7: per-station Weinaug-Katz sigma. Returns 0 on the table path
     /// and whenever the case did not opt into sigmaFromP, so an existing
@@ -1935,6 +1941,22 @@ struct SteadyThermalCoupledReport
     int auditEntries = 0;           // matrix entries compared
     std::vector<double> rowSlope;   // per pipe, a_k = dT_out/dT_inletNode
     std::vector<double> rowOffset;  // per pipe, b_k = T_out - a_k T_inletNode
+
+    // 5.462 (L1): the monolithic steady (p, T) Newton. Pressure and temperature
+    // unknowns are solved in ONE augmented dense system per step; the nested
+    // whole-network pressure Newton count is 0 by construction.
+    int pressureUnknowns = 0;
+    int temperatureUnknowns = 0;
+    int hydraulicEvaluations = 0;   // single-pass evaluateHydraulic calls
+    int denseLinearSolves = 0;      // augmented dense solves per Newton step
+    int nestedPressureNewtons = 0; // must stay 0: no inner pressure Newton
+    double monoElapsedMs = 0;       // wall clock of the monolithic phase
+    double ptProbeMax = 0;         // worst |Δr_h| under a T perturbation (J_pt probe)
+    double monoAuditMaxAbsDiff = 0; // max |J_aug - J_fd| elementwise (cross + TT)
+    double monoAuditMaxAbsFd = 0;  // scale: max |J_fd| (cross + TT)
+    double monoPpSelfDiff = 0;      // max |J_pp - helper jpp| self-consistency
+    double monoPpFdProbe = 0;       // pp block central-FD probe magnitude (reported)
+    int monoAuditEntries = 0;      // augmented entries compared
 };
 SteadyThermalCoupledReport
 solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
@@ -1952,6 +1974,19 @@ solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
 SteadyThermalCoupledReport
 solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
                                   const SteadyControls& ctl);
+
+/// 5.462 (L1): the monolithic steady (p, T) solve. Unlike 5.461 (which keeps
+/// the two-layer Schur: outer T-Newton, inner whole pressure Newton), this
+/// closes the coupled fixed point on the combined unknown vector [p_free,
+/// T_free]: one augmented dense system per Newton step solves the mass rows and
+/// the energy rows together, and no inner pressure Newton is run. The energy
+/// row's analytic block carries the mass-rate / heat-capacity repricing
+/// derivatives the 5.461 matrix froze; the hydraulic rows' temperature
+/// derivative is an asserted-and-probed zero in the legal domain. `mode =
+/// monolithic` dispatches here.
+SteadyThermalCoupledReport
+solveSteadyNetworkMonolithic(const OneDNetwork& net,
+                             const SteadyControls& ctl);
 
 /// Steady flow assurance: the wax/sand fixed point around the network solve,
 /// the same outer-loop idiom as the coupled-thermal report above -- the

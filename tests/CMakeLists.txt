@@ -3008,6 +3008,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/thermalJacobianAnalytic/case.dict)
 set_tests_properties(verify.thermalJacobianAnalytic PROPERTIES TIMEOUT 300)
 
+# 5.462 (L1): the monolithic steady thermal-hydraulic Newton. Pressure and
+# temperature unknowns are solved in one augmented dense system with zero nested
+# pressure Newtons; the checker re-derives the energy mixing rule and its own FD
+# Jacobian, pins the kernel's augmented audit to the floor, proves the same fixed
+# point as the Picard and fd paths, and exercises the loud refusals (black-oil,
+# no pvt, live flash, EOS JT, wall relaxation, pure JT, controlled HX).
+add_test(
+    NAME verify.thermalMonolithic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_thermal_monolithic.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/thermalMonolithic/case.dict)
+set_tests_properties(verify.thermalMonolithic PROPERTIES TIMEOUT 300)
+
 # E7c (5.183): linear along-the-line EOS acoustics - the depressurization
 # pressure-wave transient. The checker re-derives the wave speed
 # (a^2 = gasR T, the exact density derivative of the kernel's own gas law),

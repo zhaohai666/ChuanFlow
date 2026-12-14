@@ -1356,6 +1356,8 @@ int main(int argc, char** argv)
             // for bit; mode implicit reaches the same fixed point quadratically.
             coupleRep = net.thermalCoupling.mode == "implicit"
                 ? solveSteadyNetworkThermalImplicit(net, ctl)
+                : net.thermalCoupling.mode == "monolithic"
+                ? solveSteadyNetworkMonolithic(net, ctl)
                 : solveSteadyNetworkCoupledThermal(net, ctl);
             res = coupleRep.hydraulic;
         }
@@ -1435,6 +1437,26 @@ int main(int argc, char** argv)
                           " auditMaxAbsFd ", num17(coupleRep.auditMaxAbsFd),
                           " auditRelDiff ", num17(coupleRep.auditRelDiff),
                           " elapsedMs ", num17(coupleRep.elapsedMs));
+                for (std::size_t k = 0; k < coupleRep.rowSlope.size(); ++k)
+                    log::info("thermalRow ", net.pipes[k].name, " a ",
+                              num17(coupleRep.rowSlope[k]), " b ",
+                              num17(coupleRep.rowOffset[k]));
+            }
+            // 5.462 (L1): monolithic augmented-system ledger.
+            if (net.thermalCoupling.mode == "monolithic")
+            {
+                log::info("monolithic unknowns p ", coupleRep.pressureUnknowns,
+                          " T ", coupleRep.temperatureUnknowns,
+                          " hydraulicEvaluations ", coupleRep.hydraulicEvaluations,
+                          " denseLinearSolves ", coupleRep.denseLinearSolves,
+                          " nestedPressureNewtons ", coupleRep.nestedPressureNewtons,
+                          " ptProbeMax ", num17(coupleRep.ptProbeMax),
+                          " auditEntries ", num17(coupleRep.monoAuditEntries),
+                          " auditMaxAbsDiff ", num17(coupleRep.monoAuditMaxAbsDiff),
+                          " auditMaxAbsFd ", num17(coupleRep.monoAuditMaxAbsFd),
+                          " ppSelfDiff ", num17(coupleRep.monoPpSelfDiff),
+                          " ppFdProbe ", num17(coupleRep.monoPpFdProbe),
+                          " elapsedMs ", num17(coupleRep.monoElapsedMs));
                 for (std::size_t k = 0; k < coupleRep.rowSlope.size(); ++k)
                     log::info("thermalRow ", net.pipes[k].name, " a ",
                               num17(coupleRep.rowSlope[k]), " b ",

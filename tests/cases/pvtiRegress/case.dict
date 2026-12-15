@@ -1,0 +1,33 @@
+# 5.473 (Regress): PVTi fluid-model regression framework (parameterization +
+# objective + LM/adjoint gradient + convergence report). Two fluid-model knobs
+# are fitted to a declared synthetic PVT table: the constant binary interaction
+# kij(methane, propane) and the Peneloux-type volume translation of propane.
+#
+# Synthetic truth used to generate the value column (independent PR76 cubic +
+# implicit-function derivative re-derivation in check_pvti_regress.py):
+#   kij13 = 0.045, cPropane = -1.5e-5 m3/mol.
+# Every observation is a single-phase Peng-Robinson molar volume at (T, p)
+# selected by the declared `phase` root, translated by
+#   v' = v - sum_i x_i c_i,  x = feed composition.
+composition {
+    methane 0.55;
+    ethane 0.25;
+    propane 0.20;
+}
+temperature 300.0;
+pressures (1.0e6);
+
+pvtiRegress {
+    gradient adjoint;
+    parameters {
+        kij13 { kind bic; pair (methane propane); init 0.02; lo -0.2; hi 0.2; step 1.0e-4; }
+        cProp { kind shiftC; component propane; init -5.0e-6; lo -1.0e-4; hi 1.0e-4; step 1.0e-3; }
+    }
+    observations {
+        vL1 { kind molarVolume; T 230.0; p 2.000000e+07; phase liquid; value 5.6771234143103210e-05; sigma 1.0e-08; }
+        vL2 { kind molarVolume; T 270.0; p 5.000000e+06; phase liquid; value 2.3170798816068348e-04; sigma 1.0e-08; }
+        vV1 { kind molarVolume; T 350.0; p 5.000000e+05; phase vapour; value 5.7251619046392805e-03; sigma 1.0e-08; }
+        vV2 { kind molarVolume; T 500.0; p 5.000000e+05; phase vapour; value 8.2807526981484303e-03; sigma 1.0e-08; }
+    }
+    controls { maxIter 100; tol 1.0e-13; lambda0 1.0e-3; lambdaFactor 10.0; }
+}

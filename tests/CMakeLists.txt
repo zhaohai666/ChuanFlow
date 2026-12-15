@@ -4543,6 +4543,31 @@ add_test(
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtActivityExtra/case.dict)
 
+# 5.473 (Regress): LBCFIT 加权最小二乘回归（src/pvt/src/lbcFit.cpp + regression.cpp）。
+# 前向=LBC SPE-915 四次式 + Kay 混合 + Stiel-Thodos/Herning-Zipperer 稀气项，
+# 参数化 vcScale(逐组分)/xiScale/mu0Scale 全部声明式、零内置表；解析链式雅可比
+# 对照 Python 解析(1e-8)与中心差分(1e-6)，后验 sigma 对照 inv(J^T J)(1e-5)；
+# 合成真值恢复 ≤1e-6、单调迭代史、秩/条件数判定、FD 梯度孪生、箱约束饱和
+# activeBound、剥块孪生逐字节、17 类响亮拒收。
+add_test(
+    NAME verify.pvtLbcFit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_lbc_fit.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbcFit/case.dict)
+
+# 5.473 (Regress): PVTi 流体模型回归框架（参数化 + 目标函数 + LM/伴随梯度 + 收敛
+# 报告）。参数 bic(kij)/shiftC(平移量)；观测 molarVolume/density 走隐函数伴随梯度
+# （对照 Python 解析 1e-8 / 中心差分 1e-6），bubblePressure/vaporFraction 走有限差分
+# （两趟合成生成）；合成真值恢复 ≤1e-6、FD 孪生、后验 sigma 对照 inv(J^T J)、
+# 箱约束饱和 activeBound、剥块孪生逐字节、21 类响亮拒收。
+add_test(
+    NAME verify.pvtiRegress
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvti_regress.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtiRegress/case.dict)
+
 # 5.260 (D7): Whitson C7+ gamma-distribution characterisation (src/pvt/src/whitsonC7plus.cpp)
 # 正则化不完全 gamma(checker 独立级数+连分式重推)、等摩尔切割边界、伪组分
 # 数均 MW=eta+beta N(P(a+1,x_i)-P(a+1,x_{i-1})) 逐格 1e-12;分布归一=1、

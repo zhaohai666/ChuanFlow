@@ -1,0 +1,59 @@
+# 5.473 (Regress): LBCFIT -- weighted least-squares regression of the LBC
+# viscosity parameters (vcScale per component, xiScale, mu0Scale) against a
+# declared synthetic viscosity table. All component constants and every data
+# point are declared here; the kernels hold no built-in tables.
+#
+# Forward model = lbcViscosity (SPE-915 quartic + Stiel-Thodos/Herning-Zipperer
+# dilute gas), parameterized as:
+#   Vc_i = theta(vcScale_i) * Vc0_i,  xi = theta(xiScale) * xiBase,
+#   mu0  = theta(mu0Scale) * mu0Base.
+# Synthetic truth used to generate the mu column (independent checker side):
+#   vcScale methane 1.12, ethane 0.88, propane 1.21, xiScale 0.82, mu0Scale 1.07.
+# Point compositions span four mixtures (A base = 0.50/0.30/0.20; B = 0.20/0.55/0.25;
+# C = 0.65/0.15/0.20; D = 0.35/0.35/0.30) x three (T, Vm) states.
+composition {
+    methane 0.50;
+    ethane 0.30;
+    propane 0.20;
+}
+temperature 300.0;
+pressures (1.0e6);
+
+lbcFit {
+    components {
+        methane { fraction 0.50; molarMass 16.043; Tc 190.564; Pc 4.5992e6; vc 9.86e-5; }
+        ethane  { fraction 0.30; molarMass 30.070; Tc 305.322; Pc 4.8722e6; vc 1.459e-4; }
+        propane { fraction 0.20; molarMass 44.097; Tc 369.834; Pc 4.2477e6; vc 2.030e-4; }
+    }
+    parameters {
+        sMethane { kind vcScale; component methane; init 1.0; lo 0.5; hi 2.0; step 1.0e-5; }
+        sEthane  { kind vcScale; component ethane;  init 1.0; lo 0.5; hi 2.0; step 1.0e-5; }
+        sPropane { kind vcScale; component propane; init 1.0; lo 0.5; hi 2.0; step 1.0e-5; }
+        sXi      { kind xiScale; init 1.0; lo 0.5; hi 2.0; step 1.0e-5; }
+        sMu0     { kind mu0Scale; init 1.0; lo 0.5; hi 2.0; step 1.0e-5; }
+    }
+    points {
+        p1 { T 300.0; Vm 2.000000e-04; mu 1.8141092743139047e-05; sigma 1.0e-08; }
+        p2 { T 350.0; Vm 3.200000e-04; mu 1.5548511307218720e-05; sigma 1.0e-08; }
+        p3 { T 400.0; Vm 4.500000e-04; mu 1.5630147345503404e-05; sigma 1.0e-08; }
+        p4 { T 300.0; Vm 2.000000e-04; mu 1.9375314031299405e-05; sigma 1.0e-08;
+             composition { methane 0.2; ethane 0.55; propane 0.25; } }
+        p5 { T 350.0; Vm 3.200000e-04; mu 1.5794194479007014e-05; sigma 1.0e-08;
+             composition { methane 0.2; ethane 0.55; propane 0.25; } }
+        p6 { T 400.0; Vm 4.500000e-04; mu 1.5577015587685351e-05; sigma 1.0e-08;
+             composition { methane 0.2; ethane 0.55; propane 0.25; } }
+        p7 { T 300.0; Vm 2.000000e-04; mu 1.7869129017160197e-05; sigma 1.0e-08;
+             composition { methane 0.65; ethane 0.15; propane 0.2; } }
+        p8 { T 350.0; Vm 3.200000e-04; mu 1.5560597797793231e-05; sigma 1.0e-08;
+             composition { methane 0.65; ethane 0.15; propane 0.2; } }
+        p9 { T 400.0; Vm 4.500000e-04; mu 1.5719261744662368e-05; sigma 1.0e-08;
+             composition { methane 0.65; ethane 0.15; propane 0.2; } }
+        p10 { T 300.0; Vm 2.000000e-04; mu 1.9600615275137983e-05; sigma 1.0e-08;
+              composition { methane 0.35; ethane 0.35; propane 0.3; } }
+        p11 { T 350.0; Vm 3.200000e-04; mu 1.5938545962718081e-05; sigma 1.0e-08;
+              composition { methane 0.35; ethane 0.35; propane 0.3; } }
+        p12 { T 400.0; Vm 4.500000e-04; mu 1.5677335645693103e-05; sigma 1.0e-08;
+              composition { methane 0.35; ethane 0.35; propane 0.3; } }
+    }
+    controls { maxIter 100; tol 1.0e-13; lambda0 1.0e-3; lambdaFactor 10.0; }
+}

@@ -41,6 +41,9 @@ add_library(cf_pvt STATIC
     src/gasPvtCorr.cpp
     src/costald.cpp
     src/psatCorrelations.cpp
+    src/regression.cpp
+    src/lbcFit.cpp
+    src/pvtiRegress.cpp
 )
 
 target_include_directories(cf_pvt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

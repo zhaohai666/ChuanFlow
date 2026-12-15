@@ -41,6 +41,8 @@
 #include "cf/pvt/CorrosionDeWaard.h"
 #include "cf/pvt/brine.h"
 #include "cf/pvt/lbcViscosity.h"
+#include "cf/pvt/lbcFit.h"
+#include "cf/pvt/pvtiRegress.h"
 #include "cf/pvt/whitsonC7plus.h"
 
 using namespace cf;
@@ -1040,6 +1042,106 @@ int main(int argc, char** argv)
                           num17(stielThodosViscosity(T, Tcs[i], Pcs[i], MWs[i])));
             log::info("pvt lbcDiluteGas mu0Cp ",
                       num17(lbcDiluteGasViscosityCp(T, zs, MWs, Tcs, Pcs)));
+        }
+
+        // 5.473 (Regress): LBCFIT -- weighted least-squares regression of the
+        // LBC viscosity parameters, gated on `lbcFit{}`. Absent, the report is
+        // byte-identical to before. The convergence report (iterations,
+        // conditioning, per-parameter values/sigma, points, weighted Jacobian)
+        // is echoed so the Python checker can re-derive every number.
+        if (caseDict.has("lbcFit"))
+        {
+            const LbcFitSpec spec = loadLbcFitSpec(caseDict.getDict("lbcFit"));
+            const LbcFitResult res = fitLbcViscosity(spec);
+            const RegressResult& rr = res.regress;
+            log::info("pvt lbcFit gradient ", rr.gradient, " components ",
+                      spec.components.size(), " parameters ",
+                      spec.parameters.size(), " points ", spec.points.size());
+            for (std::size_t i = 0; i < res.initialModel.size(); ++i)
+                log::info("pvt lbcFit initialModel ", i, " ",
+                          num17(res.initialModel[i]));
+            for (const RegressIteration& it : rr.history)
+                log::info("pvt lbcFit iter ", it.k, " lambda ", num17(it.lambda),
+                          " chi2 ", num17(it.chi2), " accepted ",
+                          it.accepted ? 1 : 0);
+            log::info("pvt lbcFit summary converged ", rr.converged ? 1 : 0,
+                      " stop ", rr.stopReason, " iterations ", rr.iterations,
+                      " chi2 ", num17(rr.chi2), " dof ", rr.dof, " chi2Dof ",
+                      num17(rr.chi2Dof), " rank ", rr.rank, " cond ",
+                      num17(rr.cond), " verdict ", rr.verdict);
+            for (std::size_t j = 0; j < rr.params.size(); ++j)
+            {
+                const RegressParamReport& pr = rr.params[j];
+                log::info("pvt lbcFit param ", pr.name, " kind ",
+                          spec.parameters[j].kind, " value ", num17(pr.value),
+                          " init ", num17(pr.init), " lo ", num17(pr.lo),
+                          " hi ", num17(pr.hi), " activeBound ",
+                          pr.activeBound ? 1 : 0, " sens ", num17(pr.sens),
+                          " sigma ", num17(pr.sigma));
+            }
+            for (std::size_t i = 0; i < res.vcFinal.size(); ++i)
+                log::info("pvt lbcFit vc ", spec.components[i].name, " ",
+                          num17(res.vcFinal[i]));
+            for (std::size_t i = 0; i < rr.model.size(); ++i)
+                log::info("pvt lbcFit point ", i, " modelPaS ",
+                          num17(rr.model[i]), " obsPaS ",
+                          num17(spec.points[i].muObs), " sigmaPaS ",
+                          num17(spec.points[i].sigma), " resid ",
+                          num17(rr.resid[i]));
+            for (std::size_t i = 0; i < rr.jac.size(); ++i)
+                for (std::size_t j = 0; j < rr.jac[i].size(); ++j)
+                    log::info("pvt lbcFit jac ", i, " ", j, " ",
+                              num17(rr.jac[i][j]));
+        }
+
+        // 5.473 (Regress): PVTi fluid-model regression framework (parameterize
+        // + objective + LM/adjoint gradient + convergence report), gated on
+        // `pvtiRegress{}`. Absent, the report is byte-identical to before.
+        if (caseDict.has("pvtiRegress"))
+        {
+            const PvtiRegressSpec spec = loadPvtiRegressSpec(
+                caseDict.getDict("pvtiRegress"), c.feed);
+            const PvtiRegressResult res = runPvtiRegression(c.feed, spec);
+            const RegressResult& rr = res.regress;
+            log::info("pvt pvtiRegress gradient ", rr.gradient, " parameters ",
+                      spec.parameters.size(), " observations ",
+                      spec.observations.size());
+            for (std::size_t i = 0; i < res.initialModel.size(); ++i)
+                log::info("pvt pvtiRegress initialModel ", i, " ",
+                          spec.observations[i].name, " ",
+                          num17(res.initialModel[i]));
+            for (const RegressIteration& it : rr.history)
+                log::info("pvt pvtiRegress iter ", it.k, " lambda ",
+                          num17(it.lambda), " chi2 ", num17(it.chi2),
+                          " accepted ", it.accepted ? 1 : 0);
+            log::info("pvt pvtiRegress summary converged ",
+                      rr.converged ? 1 : 0, " stop ", rr.stopReason,
+                      " iterations ", rr.iterations, " chi2 ", num17(rr.chi2),
+                      " dof ", rr.dof, " chi2Dof ", num17(rr.chi2Dof),
+                      " rank ", rr.rank, " cond ", num17(rr.cond), " verdict ",
+                      rr.verdict);
+            for (std::size_t j = 0; j < rr.params.size(); ++j)
+            {
+                const RegressParamReport& pr = rr.params[j];
+                log::info("pvt pvtiRegress param ", pr.name, " kind ",
+                          spec.parameters[j].kind, " value ", num17(pr.value),
+                          " init ", num17(pr.init), " lo ", num17(pr.lo),
+                          " hi ", num17(pr.hi), " activeBound ",
+                          pr.activeBound ? 1 : 0, " sens ", num17(pr.sens),
+                          " sigma ", num17(pr.sigma));
+            }
+            for (std::size_t i = 0; i < rr.model.size(); ++i)
+            {
+                const PvtiObservation& o = spec.observations[i];
+                log::info("pvt pvtiRegress obs ", i, " ", o.name, " kind ",
+                          o.kind, " model ", num17(rr.model[i]), " value ",
+                          num17(o.value), " sigma ", num17(o.sigma), " resid ",
+                          num17(rr.resid[i]));
+            }
+            for (std::size_t i = 0; i < rr.jac.size(); ++i)
+                for (std::size_t j = 0; j < rr.jac[i].size(); ++j)
+                    log::info("pvt pvtiRegress jac ", i, " ", j, " ",
+                              num17(rr.jac[i][j]));
         }
 
         // 5.256 (D7): thermal-conductivity family (declared-coefficient

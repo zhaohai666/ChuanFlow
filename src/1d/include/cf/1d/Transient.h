@@ -891,6 +891,15 @@ struct TransientCase
     double heatCapacity = 0;       // J/(kg K)
     double ambientTemperature = 0; // K
     double wallUA = 0;             // W/K per node, optional (default 0)
+    // 5.476 (OLGA-keys): the SINGLEOPTIONS simulation-level pressure guard.
+    // Inert unless `singleOptions{}` is declared; every committed step checks
+    // the node pressures against its bounds and refuses loudly.
+    PressureGuard pressureGuard;
+    // 5.476 (OLGA-keys / OPTIONS STEADYSTATE): when ON the constructor runs
+    // the steady hydraulic pre-processor over the declared network and uses
+    // its node pressures / pipe rates as the initial state; OFF (and every
+    // un-declared case) keeps the declared initial state byte for byte.
+    bool steadyStateInit = false;
     std::vector<TransientNodeConfig> nodes;
     std::vector<TransientPipeConfig> pipes;
     std::vector<TransientSource> sources;
@@ -1497,6 +1506,16 @@ private:
     /// flows of the step (linear in the new temperatures, one dense solve).
     void energyStep(double dt);
 
+    /// 5.476 (OLGA-keys / OPTIONS STEADYSTATE): initialise the hydraulic
+    /// state from the steady-network solve of the same topology. Only the
+    /// plain single-phase topology (fixed/free nodes, geometry pipes and
+    /// constant sources) is supported; any device, schedule or controller is
+    /// refused loudly rather than silently ignored. The temperature state is
+    /// NOT pre-processed (a recorded boundary): energy{} keeps its declared
+    /// initial temperatures.
+    void steadyStatePreprocess(const TransientCase& c);
+    // 5.476 (OLGA-keys / SINGLEOPTIONS): the case-level pressure guard.
+    PressureGuard pressureGuard_;
     OneDNetwork net_; // node names + resolved pipe endpoints (from/to)
     // Increment 7: the case-level tracer set, copied from the config so the
     // march sizes every concentration vector to it (0 = inert).

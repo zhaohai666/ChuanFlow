@@ -1,0 +1,4 @@
+// 5.476 (OLGA-keys): the guard-free twin of case.dict (byte-identical trace).
+fluid { rho 850; mu 0.1; }
+nodes { A { pressure 5.0e5; } B { pressure 0.0; } }
+pipes { P { from A; to B; length 1000; diameter 0.02; roughness 0; } }

@@ -1,0 +1,8 @@
+// 5.476 (OLGA-keys): SINGLEOPTIONS simulation-level pressure guard on the
+// steady network. Both bounds enclose every node pressure, so the guard is a
+// pure check: this trace is byte-identical to plain.dict (no block). A bound
+// the solve crosses is refused loudly, as is any malformed block.
+fluid { rho 850; mu 0.1; }
+singleOptions { minPressure 0; maxPressure 1.0e6; }
+nodes { A { pressure 5.0e5; } B { pressure 0.0; } }
+pipes { P { from A; to B; length 1000; diameter 0.02; roughness 0; } }

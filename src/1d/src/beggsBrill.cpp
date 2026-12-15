@@ -436,6 +436,13 @@ double steadyThermalAdvance(const SteadyThermal& th, double t,
             : th.wallTemperature;
         t = tw + (t - tw) * std::exp(-u * ds / (massRate * th.heatCapacity));
     }
+    // 5.476 (OLGA-keys / WALL group): the distributed electric wall source,
+    // a per-unit-length power booked on the same m c_p dT = Q the wall
+    // relaxation integrates. It sits after the wall relaxation and before any
+    // point heat exchanger, the fixed order the checker replays. Zero leaves
+    // the march 5.144 bit for bit.
+    if (th.powerPerLength > 0.0 && massRate > 0.0 && th.heatCapacity > 0.0)
+        t += th.powerPerLength * ds / (massRate * th.heatCapacity);
     // 5.299 (G6e): the heat exchanger duty, a point source on this segment.
     // It needs a convective stream (massRate > 0) and a c_p to convert the
     // booked watts into a temperature step, exactly like the wall term. A

@@ -509,6 +509,36 @@ struct NetworkPipe
     double insulationOuterRadius = 0;     // m
     double insulationOuterFilm = 0;       // W/(m2 K), 0 = no film
 
+    /// 5.476 (OLGA-keys / WALL group): the pipe-level `wall{}` block, the
+    /// OLGA WALL honest subset. Absent (wallDeclared false, every field at its
+    /// inert default) every existing number stays bit for bit.
+    ///   thickness/material : layered wall stack priced through the same
+    ///       cylindrical series sum as `insulation{}`, with each layer's
+    ///       conductivity read from the case-level `materials{}` table
+    ///       (no built-in material library: a name that is not declared is
+    ///       refused, never guessed). r_in is the declared bore radius.
+    ///   kappa             : radial flexibility dA/A per Pa (1/Pa). If written
+    ///       it overrides the thin-walled estimate; it needs elastic ON to be
+    ///       read by anything. The elastic estimate is the public thin-wall
+    ///       hoop relation dA/A = D/(E t) dp for ONE homogeneous layer.
+    ///   elastic           : ON applies A(p) = A0 (1 + kappa p) to the circular
+    ///       bore (p_ref = 0 Pa) in the steady hydraulics; the steady app
+    ///       drives the per-pipe scale to a fixed point. OFF (default) leaves
+    ///       A the declared bore.
+    ///   power             : electric heating per unit length (W/m) added to
+    ///       the steady thermal march after the wall relaxation, before any
+    ///       heat exchanger. Needs a positive heatCapacity.
+    ///   powerControl      : OFF only; a closed power-control loop is a
+    ///       recorded boundary.
+    bool wallDeclared = false;
+    int wallLayerCount = 0;
+    double wallOuterRadius = 0;           // m, outer radius of the wall stack
+    double radialFlexibility = 0;         // 1/Pa, kappa (explicit or computed)
+    bool elasticOn = false;               // ELASTIC ON
+    double elasticAreaScale = 1.0;        // A/A0 at the current mean pressure
+    double wallPower = 0;                 // W/m, electric wall source
+    bool wallPowerControl = false;        // POWERCONTROL (ON is a boundary)
+
     /// 5.144 (G6): does this pipe carry any PRICED thermal physics? A
     /// Joule-Thomson coefficient or a positive wall coefficient anywhere.
     /// Declared-but-inert keys are refused by the parser; this is what the
@@ -520,6 +550,7 @@ struct NetworkPipe
         for (double u : wallHeatTransferSegments)
             if (u > 0.0) return true;
         if (!hxPosition.empty()) return true; // a heat exchanger is priced thermal
+        if (wallPower > 0.0) return true;     // 5.476: electric wall source
         return false;
     }
 
@@ -1326,6 +1357,22 @@ struct SteadyThermalCoupling
                                  // is measuring, so it is a checker switch only)
 };
 
+/// 5.476 (OLGA-keys / SINGLEOPTIONS): the simulation-level pressure guard.
+/// Case-level `singleOptions { minPressure; maxPressure; }` (Pa, at least one
+/// bound). The steady and transient kernels refuse loudly when a solved node
+/// pressure lies outside the declared interval; the guard is inert (every
+/// existing trace byte-identical) when the block is absent. It is NOT the
+/// steadyNetworkApp optimization constraint `minPressure`/`maxPressure` that
+/// rides a `nodeConstraint` row -- this one is a global solve guard.
+struct PressureGuard
+{
+    bool on = false;
+    bool hasMin = false;
+    bool hasMax = false;
+    double minPressure = 0; // Pa
+    double maxPressure = 0; // Pa
+};
+
 class OneDNetwork
 {
 public:
@@ -1346,6 +1393,8 @@ public:
     // exactly what the case means today: one stream, one composition.
     std::vector<double> nodeGorFixed;
     std::vector<double> nodeWaterCutFixed;
+    // 5.476 (OLGA-keys): the simulation-level pressure guard (SINGLEOPTIONS).
+    PressureGuard pressureGuard;
     // 5.400 (G6f): the pressure-temperature coupling control. Off by default.
     SteadyThermalCoupling thermalCoupling;
     // 5.460 (K2): off by default; see SteadyStreamTracking.
@@ -2209,6 +2258,22 @@ ScaleProfileReadout scaleProfileReadoutOf(const NetworkPipe& pipe,
 /// undeclared pipe marches byte-identically to 5.231.
 OneDNetwork loadNetworkFromDict(const Dictionary& caseDict);
 SteadyControls loadSteadyControls(const Dictionary& caseDict);
+
+/// 5.476 (OLGA-keys): parse the case-level `singleOptions{}` pressure guard.
+/// `who` is the kernel name used in refusal messages. Absent block returns an
+/// inert guard; an unknown key, a missing pair of bounds, a negative lower
+/// bound, a non-positive upper bound or min > max is refused loudly.
+PressureGuard loadPressureGuard(const Dictionary& caseDict,
+                                const std::string& who);
+/// 5.476 (OLGA-keys): refuse loudly when any node pressure lies outside the
+/// declared [minPressure, maxPressure]. Inert when guard.on is false.
+/// `timeS < 0` omits the clock (steady solve); otherwise the message names
+/// the committed transient step time.
+void enforcePressureGuard(const PressureGuard& guard,
+                          const std::string& who,
+                          const std::vector<std::string>& nodeNames,
+                          const std::vector<double>& pressures,
+                          double timeS);
 
 /// 5.284-5.289: parse the opt-in analysis blocks from the case (loud cfFatal
 /// on any illegal declaration; an absent block leaves its `on` switch false).

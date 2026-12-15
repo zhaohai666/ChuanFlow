@@ -5379,3 +5379,39 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_global_out.py
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelGlobalOut/case.dict)
+
+# 5.476 (OLGA-keys): SINGLEOPTIONS simulation-level pressure guard +
+# OPTIONS steadyState / masseqScheme. The steady and transient guards refuse a
+# crossed node pressure loudly and are byte-identical pure checks inside
+# bounds; the steady kernel refuses options{}; steadyState ON initialises the
+# transient at the steady hydraulic rate dp/R and holds it (OFF is a byte
+# twin); masseqScheme accepts the implemented 1STORDER as a twin and refuses
+# higher order; every malformed block or unsupported pre-processor declaration
+# is refused.
+add_test(
+    NAME verify.kernelSingleOptions
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_single_options.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelSingleOptions/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelSingleOptions/plain.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelSingleOptions/transient.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelSingleOptions/transient_plain.dict)
+
+# 5.476 (OLGA-keys): WALL group honest subset (THICKNESS/MATERIAL multi-layer
+# stack from the case-level materials{} table, KAPPA/ELASTIC thin-wall
+# flexibility driving A(p) in the steady hydraulics, POWER/POWERCONTROL
+# distributed electric wall source). The checker re-derives U, kappa,
+# areaScale, the elastic hydraulic closure and all 25 thermal profile points,
+# shows the ELASTIC OFF twin equals the explicit wallHeatTransfer trace on
+# pipe/thermal lines, and pins every refusal (unknown material, missing emod,
+# non-circular wall, kappa without elastic, POWERCONTROL ON, power without
+# heatCapacity, transient wall, ...).
+add_test(
+    NAME verify.kernelWall
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_wall.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelWall/case.dict)

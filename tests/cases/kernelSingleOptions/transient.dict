@@ -1,0 +1,10 @@
+// 5.476 (OLGA-keys): OPTIONS STEADYSTATE + MASSEQSCHEME and SINGLEOPTIONS on
+// the transient network. The steady-state pre-processor initialises the line
+// at the steady hydraulic rate (dp / R, laminar R = 128 mu L/(pi D^4)); the
+// pressure guard bounds enclose both ports (5.0e5 and 0 Pa).
+fluid { rho 850; mu 0.1; }
+singleOptions { minPressure 0; maxPressure 1.0e6; }
+options { steadyState ON; masseqScheme 1STORDER; }
+nodes { A { fixedPressure 5.0e5; } B { fixedPressure 0.0; } }
+pipes { P { from A; to B; length 1000; diameter 0.02; roughness 0; elevation 0; } }
+time { dt 0.05; endTime 0.1; reportEvery 1; }

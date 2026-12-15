@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
 
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
@@ -69,7 +70,10 @@ double pipeArea(const NetworkPipe& p)
         return 0.25 * M_PI * (p.diameter * p.diameter
                               - p.annulusInner * p.annulusInner);
     const double d = pipeBore(p);
-    return 0.25 * M_PI * d * d;
+    // 5.476 (OLGA-keys / ELASTIC): elasticAreaScale is 1.0 on every pipe
+    // without an elastic wall, and x * 1.0 is x bit for bit; an elastic wall
+    // carries A(p) / A0 driven by the steady outer fixed point.
+    return 0.25 * M_PI * d * d * p.elasticAreaScale;
 }
 
 /// Hydraulic diameter 4A/P: for a concentric annulus exactly dOuter - dInner,
@@ -1466,7 +1470,7 @@ YieldedTransition yieldedTransitionOf(const NetworkPipe& pipe,
     YieldedTransition t;
     if (!(pipe.yieldStress > 0) || pipe.flowIndex > 0) return t;
 
-    const double area = 0.25 * M_PI * pipe.diameter * pipe.diameter;
+    const double area = pipeArea(pipe);
     t.hedstrom = pipe.yieldStress * pipe.diameter * pipe.diameter * fluid.rho
                / (fluid.mu * fluid.mu);
     t.rePlastic = fluid.rho * (std::abs(q) / area) * pipe.diameter / fluid.mu;
@@ -3594,6 +3598,7 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
         w.proto.surfaceTemperature = pipe.surfaceTemperature;
         w.proto.geothermalGradient = pipe.geothermalGradient;
         w.proto.heatCapacity = pipe.heatCapacity;
+        w.proto.powerPerLength = pipe.wallPower;
         // the two fields the gate above refused, restated so the walk can never
         // inherit them from a case the gate did not look at
         w.proto.jtOfState = nullptr;
@@ -4177,6 +4182,7 @@ solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
         w.proto.surfaceTemperature = pipe.surfaceTemperature;
         w.proto.geothermalGradient = pipe.geothermalGradient;
         w.proto.heatCapacity = pipe.heatCapacity;
+        w.proto.powerPerLength = pipe.wallPower;
         w.proto.jtOfState = nullptr;
         w.proto.propertiesFromTemperature = false;
         for (std::size_t i = 0; i < pipe.hxPosition.size(); ++i)
@@ -4233,6 +4239,14 @@ solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
                 const double tPre = t;
                 t = tw + lam * (tPre - tw);
                 g = dlamdm * (tPre - tw) + lam * g;
+            }
+            // 5.476 (OLGA-keys / WALL group): the distributed electric wall
+            // source, mirroring steadyThermalAdvance (after the wall, before
+            // the exchanger). d/dm of P ds/(m cp) = -P ds/(m^2 cp).
+            if (w.proto.powerPerLength > 0.0 && cp > 0.0)
+            {
+                t += w.proto.powerPerLength * w.ds / (m * cp);
+                g += -w.proto.powerPerLength * w.ds / (m * m * cp);
             }
             if (!w.hx.empty() && cp > 0.0)
             {
@@ -4919,6 +4933,8 @@ bool solvePipeFlowTwoPhase(const NetworkPipe& pipe,
         th.surfaceTemperature = pipe.surfaceTemperature;
         th.geothermalGradient = pipe.geothermalGradient;
         th.heatCapacity = pipe.heatCapacity;
+        // 5.476 (OLGA-keys / WALL group): the distributed electric wall source.
+        th.powerPerLength = pipe.wallPower;
         // 5.194's switch, widened to the black-oil path by 5.459: the march may now
         // price its own state instead of only reporting it.
         th.propertiesFromTemperature = pipe.pvtTemperatureFeedback;
@@ -5891,7 +5907,9 @@ PvtMarchOut marchPvtPipe(const NetworkPipe& pipe, const PvtFluid& fluid,
                 "PVT march is a circular-bore correlation chain");    if (pipeIsRect(pipe))
         cfFatal("pvtMarch: pipe '" + pipe.name + "' declares a rectangular "
                 "duct: the PVT march is a circular-bore correlation chain");
-    const double area = 0.25 * M_PI * pipe.diameter * pipe.diameter;
+    // 5.476 (OLGA-keys / ELASTIC): the march's flow area is pipeArea (the
+    // elastic scale included; 1.0 on every rigid pipe, bit for bit).
+    const double area = pipeArea(pipe);
     // 5.194 (G6d): the conserved mass rate is booked at the ENTRY state; the
     // feedback switch is what makes that state (pUp, T_in) instead of the
     // table's single-temperature density.
@@ -6074,8 +6092,7 @@ double pvtRateForDrop(const NetworkPipe& pipe, const PvtFluid& fluid,
         return m.ok ? m.pOutlet - target : pFloor - target;
     };
 
-    const double qSeed = std::max(1e-3 * 0.25 * M_PI * pipe.diameter
-                                      * pipe.diameter, 1e-8);
+    const double qSeed = std::max(1e-3 * pipeArea(pipe), 1e-8);
     const double g0 = g(0.0);
     if (g0 <= 0.0) return 0.0; // the static column alone reaches the low side
 
@@ -6233,7 +6250,6 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
     // rate carries the line, so a downhill gravity-driven pipe is expressible.
     const double pr0 = compressorRatioOf(pipe, 0.0);
     const double sinFwd = pipe.elevation / pipe.length;
-    const double area = 0.25 * M_PI * pipe.diameter * pipe.diameter;
 
     // 5.144 (G6): the steady temperature march. Its T is PASSIVE unless
     // 5.194's feedback switch is on -- and when it is, the RATE SOLVE reads it
@@ -6271,6 +6287,8 @@ bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
         thF.geothermalGradient = thB.geothermalGradient
                                 = pipe.geothermalGradient;
         thF.heatCapacity = thB.heatCapacity = pipe.heatCapacity;
+        // 5.476 (OLGA-keys / WALL group): the distributed electric wall source.
+        thF.powerPerLength = thB.powerPerLength = pipe.wallPower;
         // 5.189: the EOS route. jtFn must outlive the march call, so it is
         // declared in this scope and only its address travels in the struct.
         if (pipe.jouleThomsonFromEos)
@@ -6958,9 +6976,123 @@ NodeAnalyses loadNodeAnalyses(const Dictionary& caseDict)
     return an;
 }
 
+// 5.476 (OLGA-keys): the SINGLEOPTIONS simulation-level pressure guard.
+// Every key is explicit: a block that states neither bound, a negative lower
+// bound, a non-positive upper bound or a crossed pair is refused here, before
+// any solve runs. An absent block returns the inert guard.
+PressureGuard loadPressureGuard(const Dictionary& caseDict,
+                                const std::string& who)
+{
+    PressureGuard g;
+    if (!caseDict.has("singleOptions")) return g;
+    const Dictionary& so = caseDict.getDict("singleOptions");
+    for (const std::string& k : so.keys())
+        if (k != "minPressure" && k != "maxPressure")
+            cfFatal(who + ": singleOptions declares unknown key '" + k
+                    + "': the guard is minPressure and/or maxPressure (Pa)");
+    if (!so.has("minPressure") && !so.has("maxPressure"))
+        cfFatal(who + ": singleOptions needs at least one bound"
+                " (minPressure and/or maxPressure, Pa)");
+    g.on = true;
+    if (so.has("minPressure"))
+    {
+        g.hasMin = true;
+        g.minPressure = so.getScalar("minPressure");
+        if (!(g.minPressure >= 0.0))
+            cfFatal(who + ": singleOptions minPressure must be non-negative"
+                    " (Pa, absolute)");
+    }
+    if (so.has("maxPressure"))
+    {
+        g.hasMax = true;
+        g.maxPressure = so.getScalar("maxPressure");
+        if (!(g.maxPressure > 0.0))
+            cfFatal(who + ": singleOptions maxPressure must be positive (Pa,"
+                    " absolute)");
+    }
+    if (g.hasMin && g.hasMax && g.minPressure > g.maxPressure)
+        cfFatal(who + ": singleOptions minPressure is above maxPressure");
+    return g;
+}
+
+void enforcePressureGuard(const PressureGuard& guard,
+                          const std::string& who,
+                          const std::vector<std::string>& nodeNames,
+                          const std::vector<double>& pressures,
+                          double timeS)
+{
+    if (!guard.on) return;
+    for (std::size_t i = 0; i < pressures.size() && i < nodeNames.size(); ++i)
+    {
+        const double p = pressures[i];
+        const bool below = guard.hasMin && p < guard.minPressure;
+        const bool above = guard.hasMax && p > guard.maxPressure;
+        if (!below && !above) continue;
+        std::string where = who + ": singleOptions pressure guard: node '"
+                          + nodeNames[i] + "' pressure " + std::to_string(p)
+                          + " Pa ";
+        if (below)
+            where += "is below minPressure "
+                   + std::to_string(guard.minPressure) + " Pa";
+        else
+            where += "is above maxPressure "
+                   + std::to_string(guard.maxPressure) + " Pa";
+        if (timeS >= 0.0)
+            where += " at t=" + std::to_string(timeS) + " s";
+        cfFatal(where);
+    }
+}
+
 OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
 {
     OneDNetwork net;
+    // 5.476 (OLGA-keys): the case-level SINGLEOPTIONS pressure guard.
+    net.pressureGuard = loadPressureGuard(caseDict, "steadyNetwork");
+    // 5.476 (OLGA-keys): OPTIONS carries the transient solver's switches
+    // (STEADYSTATE, MASSEQSCHEME); the steady kernel is already steady and
+    // has no time discretisation, so a declared options{} is refused loudly
+    // instead of being read by nothing.
+    if (caseDict.has("options"))
+        cfFatal("steadyNetwork: options{} carries transient solver keys"
+                " (steadyState, masseqScheme): the steady kernel is already"
+                " steady-state and has no mass-equation time discretisation");
+    // 5.476 (OLGA-keys / WALL group): the case-level material table the
+    // pipe-level wall{} block resolves its MATERIAL names against. Zero
+    // built-in materials: conductivity is required and positive, emod is the
+    // optional Young's modulus used by the thin-wall elastic estimate.
+    struct WallMaterialDef
+    {
+        double conductivity = 0;
+        double emod = 0;
+    };
+    std::map<std::string, WallMaterialDef> wallMaterials;
+    if (caseDict.has("materials"))
+    {
+        const Dictionary& md = caseDict.getDict("materials");
+        for (const std::string& mname : md.keys())
+        {
+            const Dictionary& m = md.getDict(mname);
+            for (const std::string& k : m.keys())
+                if (k != "conductivity" && k != "emod")
+                    cfFatal("steadyNetwork: material '" + mname
+                            + "' declares unknown key '" + k
+                            + "': the material table is conductivity"
+                              " (W/(m K)) and emod (Pa)");
+            if (!m.has("conductivity"))
+                cfFatal("steadyNetwork: material '" + mname
+                        + "' needs a positive conductivity (W/(m K))");
+            WallMaterialDef def;
+            def.conductivity = m.getScalar("conductivity");
+            if (!(def.conductivity > 0.0))
+                cfFatal("steadyNetwork: material '" + mname
+                        + "' conductivity must be positive");
+            def.emod = m.getScalarOr("emod", 0.0);
+            if (def.emod < 0.0)
+                cfFatal("steadyNetwork: material '" + mname
+                        + "' emod must be non-negative (Pa)");
+            wallMaterials[mname] = def;
+        }
+    }
 
     if (caseDict.has("fluid"))
     {
@@ -7861,9 +7993,10 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         // in addPipe; here the grammar and the SHAPE of the declaration
         // are checked, because only the parser can see which keys were
         // actually written.
+        const bool wallDeclared = pd.has("wall");
         const bool thermalDeclared =
             pd.has("jouleThomson") || pd.has("wallHeatTransfer")
-            || pd.has("insulation")
+            || pd.has("insulation") || wallDeclared
             || pd.has("wallHeatTransferSegments") || pd.has("wallModel")
             || pd.has("wallTemperature") || pd.has("surfaceTemperature")
             || pd.has("geothermalGradient") || pd.has("heatCapacity")
@@ -8112,6 +8245,157 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                         "insulation and a wallHeatTransfer: the layered stack "
                         "prices the coefficient, so a declared one is read by "
                         "nothing");
+            if (wallDeclared)
+                cfFatal("steadyNetwork: pipe '" + name + "' declares both "
+                        "insulation{} and wall{}: the wall stack prices the"
+                        " same coefficient, use one declaration");
+        }
+        // 5.476 (OLGA-keys / WALL group): the pipe-level wall{} block.
+        //   thickness [t1 t2 ...]; material [name1 name2 ...];
+        //   kappa <1/Pa>; elastic ON|OFF; power <W/m>; powerControl OFF;
+        // The layer stack prices U through the same cylindrical series sum
+        // `insulation{}` uses (r_in = declared bore radius, no outer film in
+        // this subset). MATERIAL names resolve against the case-level
+        // materials{} table; an undeclared name is refused. ELASTIC ON
+        // applies A(p) = A0 (1 + kappa p) with kappa either declared (KAPPA
+        // override) or the public thin-wall hoop estimate D/(E t) of ONE
+        // homogeneous layer. POWER is a distributed electric wall source
+        // (W/m) on the steady thermal march; POWERCONTROL ON is a boundary.
+        if (wallDeclared)
+        {
+            const Dictionary& wd = pd.getDict("wall");
+            for (const std::string& k : wd.keys())
+                if (k != "thickness" && k != "material" && k != "kappa"
+                    && k != "elastic" && k != "power"
+                    && k != "powerControl")
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall declares"
+                            " unknown key '" + k + "': the WALL subset is"
+                            " thickness, material, kappa, elastic, power and"
+                            " powerControl");
+            if (pd.has("wallHeatTransfer") || pd.has("wallHeatTransferSegments"))
+                cfFatal("steadyNetwork: pipe '" + name + "' declares both "
+                        "wall{} and a wallHeatTransfer: the wall stack prices"
+                        " the coefficient, so a declared one is read by"
+                        " nothing");
+            if (pd.has("ductHeight") || pd.has("annulusInner"))
+                cfFatal("steadyNetwork: pipe '" + name + "' declares wall{} on"
+                        " a non-circular bore: the radial wall stack is"
+                        " defined for the circular pipe only");
+            p.wallDeclared = true;
+            p.elasticOn = false;
+            if (wd.has("elastic"))
+            {
+                const std::string ew = wd.getWord("elastic");
+                if (ew == "ON") p.elasticOn = true;
+                else if (ew == "OFF") p.elasticOn = false;
+                else
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall elastic '"
+                            + ew + "' must be ON or OFF");
+            }
+            if (wd.has("kappa"))
+            {
+                p.radialFlexibility = wd.getScalar("kappa");
+                if (!(p.radialFlexibility > 0.0))
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall kappa must"
+                            " be positive (1/Pa)");
+                if (!p.elasticOn)
+                    cfFatal("steadyNetwork: pipe '" + name + "' declares wall"
+                            " kappa without elastic ON: with ELASTIC OFF the"
+                            " flexibility is read by nothing");
+            }
+            const bool hasThick = wd.has("thickness");
+            const bool hasMat = wd.has("material");
+            if (hasThick != hasMat)
+                cfFatal("steadyNetwork: pipe '" + name + "' wall needs both"
+                        " thickness and material (one material name per"
+                        " layer)");
+            if (hasThick)
+            {
+                const std::vector<double> thick = wd.getScalarList("thickness");
+                const std::vector<std::string> mats = wd.getWordList("material");
+                if (thick.empty() || thick.size() != mats.size())
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall needs one"
+                            " material per thickness entry (got "
+                            + std::to_string(thick.size()) + " / "
+                            + std::to_string(mats.size()) + ")");
+                std::vector<double> keach;
+                for (double d : thick)
+                    if (!(d > 0.0))
+                        cfFatal("steadyNetwork: pipe '" + name + "' wall"
+                                " thickness must be positive: a zero shell is"
+                                " no layer");
+                for (const std::string& mname : mats)
+                {
+                    auto it = wallMaterials.find(mname);
+                    if (it == wallMaterials.end())
+                        cfFatal("steadyNetwork: pipe '" + name + "' wall"
+                                " material '" + mname + "' is not declared in"
+                                " materials{}: there is no built-in material"
+                                " library");
+                    keach.push_back(it->second.conductivity);
+                }
+                double r = 0.5 * p.diameter;
+                if (!(r > 0.0))
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall stack"
+                            " needs a positive diameter for the inner radius");
+                p.insulationInnerRadius = r;
+                p.layerThickness = thick;
+                p.layerConductivity = keach;
+                double series = 0.0;
+                for (std::size_t i = 0; i < thick.size(); ++i)
+                {
+                    const double rNext = r + thick[i];
+                    series += std::log(rNext / r) / (2.0 * M_PI * keach[i]);
+                    r = rNext;
+                }
+                p.wallOuterRadius = r;
+                p.insulationOuterRadius = r;
+                p.insulatedLayered = true;
+                p.wallLayerCount = static_cast<int>(thick.size());
+                p.wallHeatTransfer = 1.0 / series;
+                if (p.elasticOn && !wd.has("kappa"))
+                {
+                    if (thick.size() != 1)
+                        cfFatal("steadyNetwork: pipe '" + name + "' wall"
+                                " elastic ON over " + std::to_string(thick.size())
+                                + " layers needs an explicit kappa: the"
+                                  " thin-wall estimate D/(E t) is stated for"
+                                  " one homogeneous layer");
+                    auto it = wallMaterials.find(mats[0]);
+                    const double E = it->second.emod;
+                    if (!(E > 0.0))
+                        cfFatal("steadyNetwork: pipe '" + name + "' wall"
+                                " elastic ON with no kappa needs a positive"
+                                " emod on material '" + mats[0] + "'");
+                    p.radialFlexibility = p.diameter / (E * thick[0]);
+                }
+            }
+            if (p.elasticOn && !(p.radialFlexibility > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' wall elastic ON"
+                        " needs either kappa or a thickness/material layer"
+                        " with a positive emod");
+            if (wd.has("power"))
+            {
+                p.wallPower = wd.getScalar("power");
+                if (!(p.wallPower > 0.0))
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall power must"
+                            " be positive (W/m): an electric wall heater is a"
+                            " positive source");
+            }
+            if (wd.has("powerControl"))
+            {
+                const std::string pcw = wd.getWord("powerControl");
+                if (pcw != "OFF")
+                    cfFatal("steadyNetwork: pipe '" + name + "' wall"
+                            " powerControl '" + pcw + "': a closed power"
+                            " control loop is a documented boundary; only OFF"
+                            " (fixed declared power) is implemented");
+                p.wallPowerControl = false;
+            }
+            if (!hasThick && !p.elasticOn && !(p.wallPower > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' declares an empty"
+                        " wall{}: give thickness/material layers, elastic ON"
+                        " or a positive power");
         }
         if (thermalDeclared || insulatedDeclared)
         {
@@ -8142,7 +8426,11 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                 cfFatal("steadyNetwork: pipe '" + name + "' declares thermal "
                         "keys but no heat: a thermal march needs a nonzero "
                         "jouleThomson or a positive wallHeatTransfer / "
-                        "wallHeatTransferSegments entry");
+                        "wallHeatTransferSegments / wall power entry");
+            if (p.wallPower > 0.0 && !(p.heatCapacity > 0.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' declares a wall"
+                        " power source without a positive heatCapacity: the"
+                        " power is booked through m c_p dT = Q");
             if (!p.wallHeatTransferSegments.empty())
             {
                 if (p.wallHeatTransfer > 0.0)
@@ -8157,7 +8445,8 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                             + std::to_string(
                                   p.wallHeatTransferSegments.size()) + ")");
             }
-            if (p.wallHeatTransferSegments.empty() && p.wallHeatTransfer <= 0.0)
+            if (p.wallHeatTransferSegments.empty() && p.wallHeatTransfer <= 0.0
+                && !(p.wallPower > 0.0))
             {
                 // pure Joule-Thomson readout: no wall to relax toward, so
                 // every wall key would be read by nothing
@@ -8170,7 +8459,8 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                             "keys without any wall exchange: a pure "
                             "Joule-Thomson march reads none of them");
             }
-            else
+            else if (p.wallHeatTransfer > 0.0
+                     || !p.wallHeatTransferSegments.empty())
             {
                 if (p.wallModel == 0)
                 {

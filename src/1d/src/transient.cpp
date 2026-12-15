@@ -374,6 +374,8 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
     cp_ = c.heatCapacity;
     tAmb_ = c.ambientTemperature;
     ua_ = c.wallUA;
+    // 5.476 (OLGA-keys / SINGLEOPTIONS): the simulation-level pressure guard.
+    pressureGuard_ = c.pressureGuard;
 
     for (const TransientNodeConfig& n : c.nodes)
     {
@@ -1149,6 +1151,83 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
     // mass ledger (report-only; fixed nodes are infinite boundaries).
     for (const NodeDyn& nd : nodes_)
         if (!nd.fixed) initialInventory_ += nd.vL + nd.vH;
+
+    // 5.476 (OLGA-keys / OPTIONS STEADYSTATE): the opt-in steady hydraulic
+    // pre-processor runs last, once every node, pipe and source is in place,
+    // and overwrites only the initial pressures / pipe rates.
+    if (c.steadyStateInit) steadyStatePreprocess(c);
+}
+
+// 5.476 (OLGA-keys / OPTIONS STEADYSTATE): the steady hydraulic pre-processor
+// INITIAL VALUE function described by the OLGA STEADYSTATE key. It solves the
+// same topology as a steady network and loads the answer as the transient's
+// initial state (node pressures and pipe rates). The supported subset is the
+// plain single-phase hydraulic network: fixed/free nodes, geometry pipes
+// (length, diameter, roughness, elevation) and constant sources. Devices,
+// schedules, controllers, valves, rheology, pigs, leaks, tracers' active
+// boundaries and all well-control blocks are refused loudly rather than being
+// silently dropped. Temperature is NOT pre-processed: energy{} keeps its
+// declared initial node temperatures (documented boundary). Absent the
+// `options { steadyState ON; }` declaration this function never runs and every
+// trace is byte-identical.
+void TransientNetwork::steadyStatePreprocess(const TransientCase& c)
+{
+    if (!c.chokes.empty() || !c.sssvs.empty() || !c.esps.empty()
+        || !c.reservoirs.empty() || !c.annulus.empty() || !c.bops.empty()
+        || !c.netControls.empty() || !c.sourceSchedules.empty())
+        cfFatal("transient: options steadyState ON: the steady pre-processor"
+                " supports only the plain single-phase network (fixed/free"
+                " nodes, geometry pipes, constant sources); chokes/valves,"
+                " sssv, esp, reservoirs, annulus/bop, sourceSchedule and"
+                " netControl are a recorded boundary");
+    for (const TransientSource& s : c.sources)
+        if (s.start >= 0.0 || s.reopenStart >= 0.0 || s.useTable
+            || s.shutInT0 >= 0.0)
+            cfFatal("transient: options steadyState ON: source '" + s.name
+                    + "' carries a schedule; the steady pre-processor accepts"
+                    " only constant sources (start >= 0 / sourceSchedule /"
+                    " shutIn are a recorded boundary)");
+    for (const TransientPipeConfig& pc : c.pipes)
+        if (pc.valveK != 0.0 || pc.valveCloseStart >= 0.0
+            || pc.valveOpenStart >= 0.0 || pc.valveEventsOn
+            || pc.coupledResistance != 0.0 || pc.flowIndex != 0.0
+            || pc.consistency != 0.0 || pc.yieldStress != 0.0
+            || pc.gelStrength != 0.0 || pc.creepRate != 0.0
+            || pc.betaIn != 1.0 || pc.betaOut != 1.0 || pc.piggingOn
+            || pc.leakOn || pc.controllerType != 0)
+            cfFatal("transient: options steadyState ON: pipe '" + pc.name
+                    + "' carries a valve/controller/rheology/pig/leak or"
+                      " schedule declaration; the steady pre-processor accepts"
+                      " only geometry pipes (length, diameter, roughness,"
+                      " elevation)");
+    OneDNetwork steadyNet = net_;
+    steadyNet.fluid = fluid_;
+    for (std::size_t i = 0; i < nodes_.size(); ++i)
+    {
+        if (nodes_[i].fixed)
+            steadyNet.nodePressureFixed[i] = nodes_[i].pPrev;
+        else
+            steadyNet.nodePressureFixed[i] =
+                std::numeric_limits<double>::quiet_NaN();
+        steadyNet.nodeExternalRate[i] = nodes_[i].source;
+    }
+    SteadyControls ctl;
+    ctl.maxIter = 200;
+    ctl.tol = 1e-10;
+    const SteadyNetworkResult res = solveSteadyNetwork(steadyNet, ctl);
+    if (!res.converged)
+        cfFatal("transient: options steadyState ON: the steady pre-processor"
+                " did not converge");
+    for (std::size_t i = 0; i < nodes_.size(); ++i)
+    {
+        nodes_[i].pPrev = res.nodePressure[i];
+        p_[i] = res.nodePressure[i];
+    }
+    for (std::size_t k = 0; k < pipes_.size(); ++k)
+    {
+        pipes_[k].qPrev = res.pipeFlows[k].flowRate;
+        q_[k] = res.pipeFlows[k].flowRate;
+    }
 }
 
 std::vector<NetControlReadout> TransientNetwork::netControlReadouts() const
@@ -2270,6 +2349,11 @@ void TransientNetwork::commitStep()
         nd.pPrev = x[nP + static_cast<std::size_t>(nd.unk)];
         p_[i] = nd.pPrev;
     }
+    // 5.476 (OLGA-keys / SINGLEOPTIONS): the simulation-level pressure guard
+    // reads the committed node pressures of this step and refuses loudly on
+    // any violation; inert when no singleOptions{} block was declared.
+    enforcePressureGuard(pressureGuard_, "transient", net_.nodeNames, p_,
+                         t_ + dt);
 
     // ---- drift-flux transport of mobile liquid (explicit, upwind) ----
     std::vector<double> oldL(nN), alpha(nN);
@@ -3828,6 +3912,49 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
     c.fluid.rho = fd.getScalar("rho");
     c.fluid.mu = fd.getScalar("mu");
 
+    // 5.476 (OLGA-keys / SINGLEOPTIONS): the case-level pressure guard.
+    c.pressureGuard = loadPressureGuard(caseDict, "transient");
+
+    // 5.476 (OLGA-keys / OPTIONS): STEADYSTATE and MASSEQSCHEME. The mass
+    // equation currently marches with the first-order implicit upwind
+    // (implicit Euler) scheme; 1STORDER is accepted (and, like the OLGA
+    // default, changes no byte), any other scheme is a recorded boundary
+    // rather than a silently ignored word. STEADYSTATE OFF keeps the declared
+    // initial state; ON runs the steady hydraulic pre-processor in the
+    // constructor. The block itself is opt-in: absent, the kernel is byte for
+    // byte the pre-5.476 march.
+    if (caseDict.has("options"))
+    {
+        const Dictionary& od = caseDict.getDict("options");
+        for (const std::string& k : od.keys())
+            if (k != "steadyState" && k != "masseqScheme")
+                cfFatal("transient: options declares unknown key '" + k
+                        + "': the implemented OPTIONS keys are steadyState"
+                          " and masseqScheme (the other OPTIONS keys are a"
+                          " recorded boundary)");
+        if (od.has("steadyState"))
+        {
+            const std::string sw = od.getWord("steadyState");
+            if (sw == "ON") c.steadyStateInit = true;
+            else if (sw == "OFF") c.steadyStateInit = false;
+            else
+                cfFatal("transient: options steadyState '" + sw
+                        + "' must be ON or OFF");
+        }
+        if (od.has("masseqScheme"))
+        {
+            const std::string ms = od.getWord("masseqScheme");
+            if (ms != "1STORDER")
+                cfFatal("transient: options masseqScheme '" + ms
+                        + "': only 1STORDER (the first-order implicit upwind"
+                          " mass equation) is implemented; higher-order"
+                          " schemes are a recorded boundary");
+        }
+    }
+    if (caseDict.has("materials"))
+        cfFatal("transient: materials{} is a steadyNetwork wall declaration;"
+                " the transient row carries no pipe thermal wall");
+
     // J4 (5.452): the transient node network energy equation. Every key is
     // read loudly; the block is inert (and every node row byte-identical)
     // when it is absent.
@@ -3965,7 +4092,7 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             || pd.has("wallHeatTransferSegments") || pd.has("wallModel")
             || pd.has("wallTemperature") || pd.has("surfaceTemperature")
             || pd.has("geothermalGradient") || pd.has("heatCapacity")
-            || pd.has("heatExchanger"))
+            || pd.has("heatExchanger") || pd.has("wall"))
             cfFatal("transient: pipe '" + name + "' declares a thermal "
                     "parameter: the steady temperature march (5.144) is a "
                     "steady-network pipe declaration; the transient row "

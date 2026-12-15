@@ -1299,7 +1299,7 @@ int main(int argc, char** argv)
     try
     {
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
-        const OneDNetwork net = loadNetworkFromDict(caseDict);
+        OneDNetwork net = loadNetworkFromDict(caseDict);
         const SteadyControls ctl = loadSteadyControls(caseDict);
 
         // 5.110 (increment A): opt-in echo of the composition-generated PVT
@@ -1344,35 +1344,82 @@ int main(int argc, char** argv)
         for (const NetworkPipe& p : net.pipes)
             if (p.waxDeclared || p.sandDeclared) faOn = true;
         SteadyNetworkResult res;
-        if (faOn)
+        // 5.476 (OLGA-keys / ELASTIC): a pipe whose wall{} declares ELASTIC ON
+        // prices its circular area at its own mean pressure,
+        //   A(p) = A0 (1 + kappa (p - 0)),
+        // so the answer is a fixed point of the hydraulic solve. With no
+        // elastic pipe the loop below runs the dispatch exactly once, bit for
+        // bit the pre-5.476 path.
+        auto dispatchSolve = [&]()
         {
-            faRep = solveSteadyNetworkFlowAssurance(net, ctl);
-            res = faRep.hydraulic;
-        }
-        else if (net.thermalCoupling.on)
+            if (faOn)
+            {
+                faRep = solveSteadyNetworkFlowAssurance(net, ctl);
+                res = faRep.hydraulic;
+            }
+            else if (net.thermalCoupling.on)
+            {
+                // 5.426 (T28): picard (the 5.400 default) vs the reduced-space
+                // implicit Newton. Absent / explicit picard keeps the old path bit
+                // for bit; mode implicit reaches the same fixed point quadratically.
+                coupleRep = net.thermalCoupling.mode == "implicit"
+                    ? solveSteadyNetworkThermalImplicit(net, ctl)
+                    : net.thermalCoupling.mode == "monolithic"
+                    ? solveSteadyNetworkMonolithic(net, ctl)
+                    : solveSteadyNetworkCoupledThermal(net, ctl);
+                res = coupleRep.hydraulic;
+            }
+            else if (net.streamTracking.on)
+            {
+                // 5.460 (K2): the stream-property fixed point. `res` is the LAST pass, so every
+                // pipe line printed below belongs to the same solve the composition was derived
+                // from - the report can never show an old flow and claim a new one moved it.
+                spRep = solveSteadyNetworkStreamProperties(net, ctl);
+                res = spRep.hydraulic;
+            }
+            else
+            {
+                res = solveSteadyNetwork(net, ctl);
+            }
+        };
+        bool anyElastic = false;
+        for (const NetworkPipe& p : net.pipes)
+            if (p.elasticOn) anyElastic = true;
+        dispatchSolve();
+        if (anyElastic)
         {
-            // 5.426 (T28): picard (the 5.400 default) vs the reduced-space
-            // implicit Newton. Absent / explicit picard keeps the old path bit
-            // for bit; mode implicit reaches the same fixed point quadratically.
-            coupleRep = net.thermalCoupling.mode == "implicit"
-                ? solveSteadyNetworkThermalImplicit(net, ctl)
-                : net.thermalCoupling.mode == "monolithic"
-                ? solveSteadyNetworkMonolithic(net, ctl)
-                : solveSteadyNetworkCoupledThermal(net, ctl);
-            res = coupleRep.hydraulic;
+            for (int it = 0; it < 100; ++it)
+            {
+                double maxMove = 0.0;
+                for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                {
+                    NetworkPipe& p = net.pipes[k];
+                    if (!p.elasticOn) continue;
+                    const double pMean = 0.5
+                        * (res.nodePressure[static_cast<std::size_t>(p.from)]
+                           + res.nodePressure[static_cast<std::size_t>(p.to)]);
+                    const double scale = 1.0
+                        + p.radialFlexibility * pMean;
+                    if (!(scale > 0.0))
+                        cfFatal("steadyNetwork: pipe '" + p.name + "' elastic"
+                                " wall area scale is non-positive: kappa * p"
+                                " is too large for A0 (1 + kappa p)");
+                    const double move = std::fabs(scale - p.elasticAreaScale)
+                                      / std::max(1.0, std::fabs(scale));
+                    if (move > maxMove) maxMove = move;
+                    p.elasticAreaScale = scale;
+                }
+                if (maxMove <= 1e-14) break;
+                dispatchSolve();
+                if (it == 99)
+                    cfFatal("steadyNetwork: elastic wall area fixed point did"
+                            " not converge in 100 solves");
+            }
         }
-        else if (net.streamTracking.on)
-        {
-            // 5.460 (K2): the stream-property fixed point. `res` is the LAST pass, so every
-            // pipe line printed below belongs to the same solve the composition was derived
-            // from - the report can never show an old flow and claim a new one moved it.
-            spRep = solveSteadyNetworkStreamProperties(net, ctl);
-            res = spRep.hydraulic;
-        }
-        else
-        {
-            res = solveSteadyNetwork(net, ctl);
-        }
+        // 5.476 (OLGA-keys / SINGLEOPTIONS): the simulation-level pressure
+        // guard refuses loudly before any node/pipe line is printed.
+        enforcePressureGuard(net.pressureGuard, "steadyNetwork", net.nodeNames,
+                             res.nodePressure, -1.0);
 
         for (std::size_t i = 0; i < net.nNodes(); ++i)
         {
@@ -2028,6 +2075,19 @@ int main(int argc, char** argv)
                                       pipe.heatCapacity,
                                       f.marchJtMode == 2)));
                 }
+            }
+            // 5.476 (OLGA-keys / WALL group): the wall declaration stated
+            // back on its own line, only for a pipe carrying wall{}.
+            if (pipe.wallDeclared)
+            {
+                log::info("wallOut ", f.name,
+                          " elastic ", pipe.elasticOn ? "ON" : "OFF",
+                          " kappa ", num17(pipe.radialFlexibility),
+                          " areaScale ", num17(pipe.elasticAreaScale),
+                          " U ", num17(pipe.wallHeatTransfer),
+                          " power ", num17(pipe.wallPower),
+                          " layers ", pipe.wallLayerCount,
+                          " outerRadius ", num17(pipe.wallOuterRadius));
             }
         }
         if (anySlugDeclared)

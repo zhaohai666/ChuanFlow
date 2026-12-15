@@ -1,0 +1,32 @@
+// 5.476 (OLGA-keys / WALL group): the steady wall{} honest subset on a
+// constant-property pvt line. One steel wall layer (thickness 0.01 m,
+// conductivity 45 W/(m K), Young's modulus 2.1e11 Pa, from the case-level
+// materials{} table) prices the radial series conductance U, ELASTIC ON
+// computes kappa = D/(E t) = 4.7619e-11 1/Pa and drives A(p) = A0 (1 + kappa
+// pMean), and POWER 100 W/m injects a distributed electric wall source after
+// the wall relaxation. The reported wallOut line is re-derived in
+// tests/check_kernel_wall.py; the elastic OFF twin reproduces the explicit
+// wallHeatTransfer trace once the wallOut line is stripped.
+fluid {
+    pvt {
+        pressure ( 1.0e5 1.0e7 );
+        rho ( 55.0 55.0 );
+        mu ( 1.2e-5 1.2e-5 );
+        temperature 320.0;
+    }
+}
+materials {
+    steel { conductivity 45.0; emod 2.1e11; }
+}
+nodes {
+    In  { pressure 1.0e7; }
+    Out { pressure 5.0e6; }
+}
+pipes {
+    P {
+        from In; to Out; length 1000.0; diameter 0.1; roughness 4.6e-5;
+        elevation 0.0; heatCapacity 2200.0; wallTemperature 280.0;
+        wall { thickness (0.01); material (steel); elastic ON; power 100.0; }
+    }
+}
+solve { maxIter 100; tol 1e-10; }

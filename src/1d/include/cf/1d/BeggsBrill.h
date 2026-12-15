@@ -571,6 +571,12 @@ struct SteadyThermal
     // 5.299 (G6e): the heat exchangers on this pipe, segment-resolved. Null /
     // empty is the 5.144 march bit for bit.
     const std::vector<HeatExchangerSpec>* exchangers = nullptr;
+    // 5.476 (OLGA-keys / WALL group): electric wall heating per unit length
+    // (W/m). Distributed along the segment: after the wall relaxation the
+    // stream gains powerPerLength * ds / (massRate * heatCapacity) K, the
+    // same m c_p dT = Q booking the exchanger uses. Zero is the 5.144 march
+    // bit for bit.
+    double powerPerLength = 0;
     // 5.459 (K1): black-oil ONLY. With this on, each march segment prices its
     // Vazquez-Beggs / Standing / Beggs-Robinson / Lee / DAK state at the
     // temperature the march has REACHED instead of at the stream's single declared

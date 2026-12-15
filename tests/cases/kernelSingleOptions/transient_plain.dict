@@ -1,0 +1,6 @@
+// 5.476 (OLGA-keys): the undeclared twin of transient.dict: no options /
+// singleOptions block, so the march starts from the declared zero flow.
+fluid { rho 850; mu 0.1; }
+nodes { A { fixedPressure 5.0e5; } B { fixedPressure 0.0; } }
+pipes { P { from A; to B; length 1000; diameter 0.02; roughness 0; elevation 0; } }
+time { dt 0.05; endTime 0.1; reportEvery 1; }

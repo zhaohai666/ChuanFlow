@@ -773,7 +773,7 @@ refuse("refuse: an unknown lateral ipr form",
                                                     "form              "
                                                     "mueller;"))),
        "lateral 'L1' ipr form must be linear, vogel, jones, jones3, "
-       "transient, horizontal or fractured")
+       "transient, horizontal, fractured or hvogel")
 mw = block_body(base, "well")
 refuse("refuse: the main-bore flowPattern message stays byte-identical "
        "(no lateral prefix)",

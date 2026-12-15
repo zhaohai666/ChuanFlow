@@ -32,6 +32,7 @@
 #include "cf/pvt/blackOilGen1.h"
 #include "cf/pvt/blackOilGen2.h"
 #include "cf/pvt/blackOilGen3.h"
+#include "cf/pvt/blackOilGen4.h"
 #include "cf/pvt/activityModels.h"
 #include "cf/pvt/Lle.h"
 #include "cf/pvt/ThreePhase.h"
@@ -1013,6 +1014,24 @@ int main(int argc, char** argv)
                           " muouKhan ", num17(r.muouKhan),
                           " muouKouzel ", num17(r.muouKouzel),
                           " muouJoghetti ", num17(r.muouJoghetti));
+        }
+
+        // 5.469 (D8): black-oil table generation, family 4 — the De Ghetto
+        // (Joghetti) heavy-oil Rs/pb pair (SPE-30316, 1995), gated on
+        // `blackOilGen4{}`.
+        if (caseDict.has("blackOilGen4"))
+        {
+            const Dictionary& g4 = caseDict.getDict("blackOilGen4");
+            const BlackOilTable4 t = blackOilTableGen4(
+                g4.getScalar("gasGravity"), g4.getScalar("api"),
+                g4.getScalar("temperatureF"), g4.getScalar("rsBubble"),
+                g4.getScalar("separatorPressure"), g4.getScalar("separatorTemperatureF"),
+                g4.getScalarList("pressures"));
+            log::info("pvt blackOilGen4 gammaGcorr ", num17(t.gammaGcorr),
+                      " pbDGPsia ", num17(t.pbDGPsia));
+            for (const BlackOilTable4Row& r : t.rows)
+                log::info("pvt blackOilGen4 row p ", num17(r.pPsia),
+                          " rsDG ", num17(r.rsDG));
         }
 
         // 5.316: NRTL / UNIQUAC / WILSON local-composition activity models.

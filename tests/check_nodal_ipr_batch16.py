@@ -233,7 +233,7 @@ def refuse(label, text, phrase):
 bad = re.sub(r"form\s+horizontal;", "form radial;", hstxt)
 refuse("refuse: an unknown ipr form word", bad,
        "ipr form must be linear, vogel, jones, jones3, transient, "
-       "horizontal or fractured")
+       "horizontal, fractured or hvogel")
 bad = re.sub(r"drainageArea\s+[0-9.eE+-]+;", "drainageArea 0;", hstxt)
 refuse("refuse: a zero drainage area kills the horizontal R_e", bad,
        "horizontal ipr needs positive")

@@ -100,6 +100,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalHorizontal/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalFractured/case.dict)
 
+# 5.469 (IPR): the HVOGEL combined PI/Vogel IPR (the vendor WellMdl's Vogel-
+# composite form; src/1d/src/nodal.cpp parseIpR). 泡点以上 Darcy 线、泡点以下
+# 过 (p_b, q_b) 且与线相切的 Vogel 抛物线, AOF = q_b + J p_b / 1.8 独立重推
+# (1e-11);抛物线/直线两支工作点恒等式(1e-5)、p_b=p_res 退化为纯 Vogel 孪生
+# (1e-11)、p_b->0 退化为线性 (1e-9)、p_res=34 p_b/9 处 AOF=1.2 q_b 闭式锚、
+# 单调性与泡点连续恒等;bubblePressure 越界/非正、PI 非正、未知 form 词响亮拒收。
+add_test(
+    NAME verify.nodalHvogel
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_nodal_hvogel.py
+        $<TARGET_FILE:chflow-1d-nodal>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nodalHvogel/case.dict)
+
 # 5.281 extension (batch 17): the two-phase critical-flow choke family. The
 # vendor's choke model holds the published Gilbert-family table verbatim.
 # The checker recomputes every
@@ -4471,6 +4484,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen3.py
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen3Medium/case.dict)
+
+# 5.469 (D8): black-oil table generation 4 — the De Ghetto (Joghetti) heavy-
+# oil Rs/pb pair (SPE-30316, 1995; src/pvt/src/blackOilGen4.cpp). 分离压力修正
+# γg(p_sp)、修正 VB 形式 Rs 与精确互反泡点逐格独立重推(1e-12);Rs<->pb 往返
+# 1e-9、p_sp=114.7 无修正恒等式(1e-15)、VB 起始模型结构锚(1/56.434≈0.0178)、
+# 分离器修正方向、Rs(p) 单调、泡点以上钳制;剥掉 blackOilGen4 块的 caseTwin
+# 逐字节不变;非正压力、rsBubble<=0、API<=0、separatorPressure<=0、
+# gasGravity<=0 响亮拒收。
+add_test(
+    NAME verify.pvtBlackOilGen4
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_blackoil_gen4.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBlackOilGen4/case.dict)
 
 # 5.316 (批2): NRTL/UNIQUAC/WILSON 活度系数族 (src/pvt/src/activityModels.cpp)
 # 三模型逐点 lnGammaC/lnGammaR/lnGamma/gamma 按公开定义式独立重推(1e-12)、

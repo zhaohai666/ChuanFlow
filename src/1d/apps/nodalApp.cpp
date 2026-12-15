@@ -48,6 +48,7 @@ const char* iprFormName(IpR::Form f)
         case IpR::Form::transient: return "transient";
         case IpR::Form::horizontal: return "horizontal";
         case IpR::Form::fractured: return "fractured";
+        case IpR::Form::hvogel: return "hvogel";
     }
     return "?";
 }

@@ -130,6 +130,11 @@ double IpR::rateMax() const
             return horizontalPI() * reservoirPressure;
         case Form::fractured:
             return fracturePI() * reservoirPressure;
+        case Form::hvogel:
+            // AOF of the combined PI/Vogel curve at p_wf = 0:
+            //   q_b + J p_b / 1.8,  q_b = J (p_res - p_b)
+            return productivityIndex * (reservoirPressure - bubblePressure)
+                 + productivityIndex * bubblePressure / 1.8;
     }
     return 0.0;
 }
@@ -181,6 +186,21 @@ double IpR::pWf(double rate) const
         case Form::fractured:
             return reservoirPressure
                  - q / (fracturePI() > 0.0 ? fracturePI() : 1.0);
+        case Form::hvogel:
+        {
+            // Above the bubble point the line inverts directly; below it the
+            // Vogel parabola q = q_b + A (1 - 0.2x - 0.8x^2) with
+            // A = J p_b / 1.8, x = p_wf / p_b inverts on the same positive
+            // root as the pure vogel form: x = (-0.2 + sqrt(3.24 - 3.2 t))/1.6
+            // for t = (q - q_b) / A in [0, 1].
+            const double qb = productivityIndex
+                            * (reservoirPressure - bubblePressure);
+            if (q <= qb) return reservoirPressure - q / productivityIndex;
+            const double amp = productivityIndex * bubblePressure / 1.8;
+            const double t = (q - qb) / amp;
+            const double x = (-0.2 + std::sqrt(3.24 - 3.2 * t)) / 1.6;
+            return bubblePressure * x;
+        }
     }
     return 0.0;
 }
@@ -209,6 +229,19 @@ double IpR::rate(double pWf) const
             return horizontalPI() * (reservoirPressure - p);
         case Form::fractured:
             return fracturePI() * (reservoirPressure - p);
+        case Form::hvogel:
+        {
+            // Combined PI/Vogel (the vendor WellMdl's HVOGEL): Darcy line
+            // above the bubble point, Vogel parabola through (p_b, q_b) and
+            // tangent to the line there below it.
+            if (p >= bubblePressure)
+                return productivityIndex * (reservoirPressure - p);
+            const double qb = productivityIndex
+                            * (reservoirPressure - bubblePressure);
+            const double x = p / bubblePressure;
+            return qb + productivityIndex * bubblePressure / 1.8
+                 * (1.0 - 0.2 * x - 0.8 * x * x);
+        }
     }
     return 0.0;
 }
@@ -432,10 +465,29 @@ void parseIpR(const Dictionary& id, const std::string& who, IpR& ipr)
                     "Ramey effective radius x_f/4.16 and the bracket must be "
                     "positive");
     }
+    else if (form == "hvogel")
+    {
+        // Combined PI/Vogel IPR (the vendor WellMdl's Vogel-composite form
+        // HVOGEL): Darcy line q = J (p_res - p_wf) above the bubble point,
+        // Vogel parabola q = q_b + (J p_b / 1.8)(1 - 0.2x - 0.8x^2) below it,
+        // q_b = J (p_res - p_b), x = p_wf / p_b. Continuous and tangent at
+        // p_b by construction (the parabola amplitude J p_b / 1.8 is Vogel's
+        // own tangent slope 1.8 qmax / p_b inverted). Published form: e.g.
+        // Halek (ATPET 2017, eqs. 9-12) and the classical nodal-analysis
+        // literature; the AOF is q_b + J p_b / 1.8.
+        ipr.form = IpR::Form::hvogel;
+        ipr.productivityIndex = id.getScalar("productivityIndex");
+        ipr.bubblePressure = id.getScalar("bubblePressure");
+        if (!(ipr.productivityIndex > 0) || !(ipr.bubblePressure > 0)
+            || ipr.bubblePressure > ipr.reservoirPressure)
+            cfFatal("nodal: " + who + "hvogel ipr needs a positive "
+                    "productivityIndex and a bubblePressure in "
+                    "(0, reservoirPressure]");
+    }
     else
         cfFatal("nodal: " + who +
                 "ipr form must be linear, vogel, jones, jones3, transient, "
-                "horizontal or fractured, not " + form);
+                "horizontal, fractured or hvogel, not " + form);
     if (!(ipr.reservoirPressure > 0) || !(ipr.rateMax() > 0))
         cfFatal("nodal: " + who +
                 "ipr needs positive reservoirPressure and capacity");

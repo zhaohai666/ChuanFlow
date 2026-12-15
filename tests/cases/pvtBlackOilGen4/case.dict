@@ -1,0 +1,25 @@
+// 5.469 (D8): black-oil table generation, family 4. blackOilGen4{ } builds a
+// solution-GOR table over a declared pressure grid from the De Ghetto, Paone
+// & Villa (SPE-30316, 1995) heavy-oil arm — the vendor family listed as
+// JOGHETTI/GHETTO — the modified Vasquez-Beggs Rs/pb inverse pair with the
+// separator-corrected gas gravity gamma_g(p_sp). API 18.0 sits inside the
+// published 10 < API < 22.3 heavy-oil band. The checker re-derives every
+// cell at 1e-12, pins the exact Rs<->pb round-trip and the p_sp = 114.7
+// no-correction identity, and records the honest boundaries (no Beggs-
+// Robinson bubble-point arm exists in the published literature; De Ghetto
+// adopted the Vasquez-Beggs Bo unchanged; the extra-heavy pair's two public
+// transcriptions disagree).
+composition { methane 0.5; propane 0.5; }
+temperature 300.0;
+pressures (4.0e6);
+
+blackOilGen4
+{
+    gasGravity 0.9;
+    api 18.0;
+    temperatureF 180.0;
+    rsBubble 300.0;
+    separatorPressure 100.0;
+    separatorTemperatureF 130.0;
+    pressures (100.0 300.0 600.0 1000.0 1500.0 2000.0 2500.0 3000.0);
+}

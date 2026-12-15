@@ -10,7 +10,7 @@ namespace cf
 {
 
 /// Inflow performance relationship of a producer: bottom-hole flowing
-/// pressure p_wf as a function of the stock-tank oil rate q. Seven classic
+/// pressure p_wf as a function of the stock-tank oil rate q. Eight classic
 /// models, SI throughout (Pa, sm3/s of stock-tank oil):
 ///   linear (Darcy inflow, single-phase or undersaturated oil, p_wf > pb):
 ///     q = J (p_res - p_wf),  J = productivityIndex
@@ -46,6 +46,18 @@ namespace cf
 ///     R_e = sqrt(A / pi); s_f = ln(1 + 1/F_CD) when C_f > 0 else 0,
 ///     F_CD = C_f / (k x_f) (dimensionless conductivity; the fracture-face
 ///     skin vanishes as C_f -> infinity and grows as the fracture chokes)
+///   hvogel (combined PI/Vogel IPR for an undersaturated oil reservoir, the
+///   vendor WellMdl's Vogel-composite form HVOGEL - the classical construction
+///   of Vogel's parabola grafted onto Darcy's straight line at the bubble
+///   point, e.g. Fetkovich 1973 / Halek 1981):
+///     q = J (p_res - p_wf)                              for p_wf >= p_b
+///     q = q_b + (J p_b / 1.8) [1 - 0.2 x - 0.8 x^2]     for p_wf <  p_b,
+///         x = p_wf / p_b,  q_b = J (p_res - p_b)
+///     The Vogel parabola amplitude J p_b / 1.8 is the one that makes the
+///     curve pass through the bubble point (q(p_b) = q_b, continuous) and
+///     tangent to the straight line there (Vogel's slope at x = 1 is
+///     -1.8 qmax / p_b = -J), so the composite IPR is C1 at p_b. The AOF is
+///     q(0) = q_b + J p_b / 1.8.
 /// Each form carries its own inverse; pWf() clamps the rate into the form's
 /// domain [0, rateMax()] and rate() the pressure into [0, p_res], so the
 /// curves are total functions on their bracket. jones3 and transient are
@@ -53,7 +65,11 @@ namespace cf
 /// x = sqrt(dP) (the forward curve is strictly increasing for A, B >= 0).
 struct IpR
 {
-    enum class Form { linear, vogel, jones, jones3, transient, horizontal, fractured };
+    enum class Form
+    {
+        linear, vogel, jones, jones3, transient, horizontal, fractured,
+        hvogel
+    };
 
     Form form = Form::linear;
     double reservoirPressure = 0; // Pa, average reservoir pressure
@@ -83,6 +99,8 @@ struct IpR
     // fractured (Cinco-Ley & Samaniego 1982): half-length x_f, conductivity C_f
     double fractureHalfLength = 0; // x_f, m
     double fractureConductivity = 0; // optional C_f = k_f w_f, m2.m (0 = infinite)
+    // hvogel (combined PI/Vogel): bubble pressure p_b, Pa, in (0, p_res]
+    double bubblePressure = 0;
 
     /// The transient form's time-dependent productivity index, sm3/(s Pa);
     /// 0 for every other form.
@@ -97,7 +115,8 @@ struct IpR
     double fracturePI() const;
 
     /// Rate at which p_wf reaches 0: J p_res / qmax / C p_res^(2n) /
-    /// C p_res (1 + A sqrt(p_res) + B p_res) / J(t) p_res.
+    /// C p_res (1 + A sqrt(p_res) + B p_res) / J(t) p_res / J (p_res - p_b)
+    /// + J p_b / 1.8 (hvogel).
     double rateMax() const;
     double pWf(double rate) const;  // Pa; the closed-form inverse
     double rate(double pWf) const;  // sm3/s; the curve itself
@@ -232,6 +251,8 @@ MultiLateralResult solveNodalLaterals(const pvt::BlackOilFluid& fluid,
 ///        //         porosity; thickness; viscosity; compressibility;
 ///        //         wellboreRadius; time; skin; formationVolumeFactor
 ///        //         (optional damageDiameter/damagePermeability)
+///        // hvogel: form hvogel; reservoirPressure; productivityIndex;
+///        //         bubblePressure
 ///   well { length 2400; diameter 0.062; roughness 1e-5; elevation 2200; }
 ///   wellheadPressure 2.5e6;
 ///   solve { maxIter 100; tol 1e-9; }

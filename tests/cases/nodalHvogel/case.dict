@@ -1,0 +1,45 @@
+// 5.469 (IPR): the combined PI/Vogel IPR (the vendor WellMdl's Vogel-
+// composite form HVOGEL) crossed with the same Beggs-Brill lift curve as the
+// nodalVogel case. Darcy line q = J (p_res - p_wf) above the bubble point,
+// Vogel parabola q = q_b + (J p_b / 1.8)(1 - 0.2x - 0.8x^2) through
+// (p_b, q_b) and tangent to the line there below it, q_b = J (p_res - p_b).
+// J is the nodalVogel-equivalent PI at small drawdown; p_b = 1.7e7 Pa sits
+// under p_res = 2.2e7 so the operating point falls below p_b and probes the
+// parabola branch of the composite curve.
+// Physics checks live in tests/check_nodal_hvogel.py.
+fluid
+{
+    blackoil
+    {
+        gasGravity     0.65;
+        oilDensity     850;
+        gor            90;    // sm3/sm3
+        waterCut       0;
+        temperature    340;   // K, isothermal
+        surfaceTension 0.03;  // N/m
+    }
+}
+
+ipr
+{
+    form              hvogel;
+    reservoirPressure 2.2e7;    // Pa
+    productivityIndex 4.0e-10;  // J, sm3/(s Pa)
+    bubblePressure    1.7e7;    // p_b, Pa, in (0, p_res]
+}
+
+well
+{
+    length    2400;    // m, measured depth
+    diameter  0.062;   // m
+    roughness 4.6e-5;  // m
+    elevation 2200;    // m, wellhead above the pay
+}
+
+wellheadPressure 2.5e6;  // Pa, the separator holds the tubing head
+
+solve
+{
+    maxIter 100;
+    tol     1e-9;
+}

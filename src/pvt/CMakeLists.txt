@@ -15,6 +15,7 @@ add_library(cf_pvt STATIC
     src/blackOilGen1.cpp
     src/blackOilGen2.cpp
     src/blackOilGen3.cpp
+    src/blackOilGen4.cpp
     src/activityModels.cpp
     src/lle.cpp
     src/threePhase.cpp

@@ -233,8 +233,8 @@ def refuse(label, text, phrase):
 
 bad = re.sub(r"form\s+jones3;", "form mueller;", j3txt)
 refuse("refuse: an unknown ipr form word", bad,
-       "ipr form must be linear, vogel, jones, jones3, transient, horizontal "
-       "or fractured")
+       "ipr form must be linear, vogel, jones, jones3, transient, horizontal, "
+       "fractured or hvogel")
 bad = re.sub(r"jonesA\s+[0-9.eE+-]+;", "jonesA -1e-8;", j3txt)
 refuse("refuse: a negative jonesA breaks the monotone inverse", bad,
        "jones3 ipr needs a positive deliverability and non-negative "

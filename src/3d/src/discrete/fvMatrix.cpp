@@ -1,6 +1,7 @@
 #include "cf/fvm/FvMatrix.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 
@@ -10,6 +11,21 @@
 
 namespace cf
 {
+namespace
+{
+/// FL2 (W4): the only reason the AMG path times anything is that the 5.418
+/// boundary was a WALL-CLOCK claim ("iterations close, speedup does not"), and
+/// an external stopwatch cannot say which of the two costs moved. These
+/// accumulators are write-only evidence: nothing in the solve reads them, and
+/// they are only touched when `linearSolver amg` was declared, so the default
+/// and the `diagonal` arm never call the clock.
+using Clock = std::chrono::steady_clock;
+
+double secondsSince(const Clock::time_point& t0)
+{
+    return std::chrono::duration<double>(Clock::now() - t0).count();
+}
+} // namespace
 
 FieldView viewOf(volScalarField& f)
 {
@@ -127,17 +143,30 @@ SolverReport fvMatrix::solve(const Controls& ctl)
                 if (amg)
                 {
                     const std::size_t cu = static_cast<std::size_t>(comp);
+                    const bool cacheable = ctl.amgCache && unknown_.nComp == 1;
                     if (!amgPtr[cu])
                     {
-                        const bool cacheable = ctl.amgCache && unknown_.nComp == 1;
                         if (cacheable && ctl.amgCache->matches(matrices_[cu]))
                         {
                             amgPtr[cu] = ctl.amgCache->prec.get();
                             ++ctl.amgCache->reuses;
                         }
+                        // FL2 (W4): the matrix moved but its SPARSITY did not, and
+                        // the move is inside the declared ceiling: keep the one
+                        // hierarchy alive and re-derive its numbers from the
+                        // CURRENT matrix (never a stale operator).
+                        else if (cacheable && ctl.amgCache->reuseTol > 0 &&
+                                 ctl.amgCache->samePattern(matrices_[cu]) &&
+                                 ctl.amgCache->drift(matrices_[cu]) <= ctl.amgCache->reuseTol &&
+                                 ctl.amgCache->refresh(matrices_[cu]))
+                        {
+                            amgPtr[cu] = ctl.amgCache->prec.get();
+                        }
                         else
                         {
+                            const auto tSetup = Clock::now();
                             auto built = std::make_unique<AmgPreconditioner>(matrices_[cu]);
+                            if (cacheable) ctl.amgCache->setupSeconds += secondsSince(tSetup);
                             ++amgSetups[cu];
                             if (cacheable)
                             {
@@ -151,8 +180,14 @@ SolverReport fvMatrix::solve(const Controls& ctl)
                             }
                         }
                     }
+                    const auto tSolve = Clock::now();
                     rep = solveCGPreconditioned(matrices_[cu], rhs_[cu], x_[cu],
                                                 ctl.tol, ctl.maxIter, amgPtr[cu]);
+                    if (amg && cacheable)
+                    {
+                        ctl.amgCache->cycleSeconds += secondsSince(tSolve);
+                        ++ctl.amgCache->solves;
+                    }
                     if (!rep.converged)
                     {
                         // honest fallback: the SAME system from the SAME

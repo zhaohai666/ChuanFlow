@@ -36,6 +36,65 @@ std::vector<double> csrInvDiag(const SparseMatrix& A)
     return invD;
 }
 
+/// FL2: the CSR position of each row's diagonal entry, or -1. Recording it once
+/// turns the per-refresh diagonal walk from a scan of the row into one read.
+std::vector<label> csrDiagSlot(const SparseMatrix& A)
+{
+    const label n = A.size();
+    const auto& rs = A.rowStart();
+    const auto& cs = A.cols();
+    std::vector<label> slot(static_cast<std::size_t>(n), -1);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        for (label k = rs[u]; k < rs[u + 1]; ++k)
+        {
+            if (cs[static_cast<std::size_t>(k)] == i)
+            {
+                slot[u] = k;
+                break;
+            }
+        }
+    }
+    return slot;
+}
+
+/// FL2: fold[k] = the position in the coarse matrix's value array that the fine
+/// entry k (of a row in aggregate `agg`) contributes to. The coarse rows are
+/// sorted by column, so the coarse column agg(j) is found by binary search.
+std::vector<label> csrFold(const SparseMatrix& A, const std::vector<label>& agg,
+                           const SparseMatrix& Ac)
+{
+    const label n = A.size();
+    const auto& rs = A.rowStart();
+    const auto& cs = A.cols();
+    const auto& crs = Ac.rowStart();
+    const auto& ccs = Ac.cols();
+    std::vector<label> fold(A.vals().size(), -1);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        const label ai = agg[u];
+        const std::size_t au = static_cast<std::size_t>(ai);
+        const label c0 = crs[au], c1 = crs[au + 1];
+        for (label k = rs[u]; k < rs[u + 1]; ++k)
+        {
+            const label aj = agg[static_cast<std::size_t>(cs[static_cast<std::size_t>(k)])];
+            // std::lower_bound over the coarse row's column range.
+            label lo = c0, hi = c1;
+            while (lo < hi)
+            {
+                const label mid = lo + (hi - lo) / 2;
+                if (ccs[static_cast<std::size_t>(mid)] < aj) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < c1 && ccs[static_cast<std::size_t>(lo)] == aj)
+                fold[static_cast<std::size_t>(k)] = lo;
+        }
+    }
+    return fold;
+}
+
 /// Classical strength of connection on the negative off-diagonals,
 /// symmetrised (i and j are candidates for one aggregate when either
 /// strongly depends on the other). Rows without negative off-diagonals
@@ -185,6 +244,7 @@ AmgPreconditioner::AmgPreconditioner(const SparseMatrix& A, const Options& opt)
     levels_.emplace_back();
     levels_[0].A = A;
     levels_[0].invD = csrInvDiag(A);
+    levels_[0].diagSlot = csrDiagSlot(A);
 
     for (int l = 0; l < opt_.maxLevels; ++l)
     {
@@ -195,41 +255,8 @@ AmgPreconditioner::AmgPreconditioner(const SparseMatrix& A, const Options& opt)
             // dense Cholesky with a pivot floor: an all-Neumann pressure
             // operator is singular (constant nullspace, preserved by P),
             // and the floor keeps the coarse preconditioner SPD.
-            const std::size_t nn = static_cast<std::size_t>(n);
-            std::vector<double> dense(nn * nn, 0.0);
-            const auto& rs = levels_[li].A.rowStart();
-            const auto& cs = levels_[li].A.cols();
-            const auto& vs = levels_[li].A.vals();
-            double maxDiag = 0;
-            for (label i = 0; i < n; ++i)
-            {
-                const std::size_t u = static_cast<std::size_t>(i);
-                for (label k = rs[u]; k < rs[u + 1]; ++k)
-                {
-                    const std::size_t ku = static_cast<std::size_t>(k);
-                    dense[u * nn + static_cast<std::size_t>(cs[ku])] += vs[ku];
-                }
-                maxDiag = std::max(maxDiag, dense[u * nn + u]);
-            }
-            const double floor = 1e-13 * std::max(maxDiag, 1e-300);
-            for (label i = 0; i < n; ++i)
-            {
-                const std::size_t ui = static_cast<std::size_t>(i);
-                for (label j = 0; j <= i; ++j)
-                {
-                    const std::size_t uj = static_cast<std::size_t>(j);
-                    double s = dense[ui * nn + uj];
-                    for (label k = 0; k < j; ++k)
-                    {
-                        const std::size_t uk = static_cast<std::size_t>(k);
-                        s -= dense[ui * nn + uk] * dense[uj * nn + uk];
-                    }
-                    if (i == j) dense[ui * nn + ui] = std::sqrt(std::max(s, floor));
-                    else dense[ui * nn + uj] = s / dense[uj * nn + uj];
-                }
-            }
-            levels_[li].chol = std::move(dense);
             levels_[li].coarseMode = 1;
+            buildCoarsestFactor(levels_[li]);
             break;
         }
 
@@ -247,10 +274,114 @@ AmgPreconditioner::AmgPreconditioner(const SparseMatrix& A, const Options& opt)
         levels_.emplace_back();
         levels_[li + 1].A = galerkin(levels_[li].A, levels_[li].agg, nc);
         levels_[li + 1].invD = csrInvDiag(levels_[li + 1].A);
+        levels_[li + 1].diagSlot = csrDiagSlot(levels_[li + 1].A);
+        // FL2: remember where every fine entry lands in the level just built,
+        // so a later refresh can re-form the block sums without re-aggregating
+        // and without another sort.
+        buildFold(li);
+        // FL2: size the scratch of this level once; every V-cycle reuses it.
+        levels_[li].ax.resize(static_cast<std::size_t>(n));
+        levels_[li].rc.resize(static_cast<std::size_t>(nc));
+        levels_[li].xc.resize(static_cast<std::size_t>(nc));
     }
 
     // depth cap reached without a direct/stalled coarsest level
     if (levels_.back().coarseMode == 0) levels_.back().coarseMode = 2;
+}
+
+void AmgPreconditioner::refreshInvDiag(Level& L)
+{
+    const label n = L.A.size();
+    const auto& vs = L.A.vals();
+    auto& invD = L.invD;
+    invD.assign(static_cast<std::size_t>(n), 1.0);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        const label k = u < L.diagSlot.size() ? L.diagSlot[u] : -1;
+        if (k >= 0)
+        {
+            const double d = vs[static_cast<std::size_t>(k)];
+            invD[u] = (std::abs(d) > 1e-300) ? 1.0 / d : 1.0;
+        }
+    }
+}
+
+void AmgPreconditioner::buildCoarsestFactor(Level& L)
+{
+    const label n = L.A.size();
+    const std::size_t nn = static_cast<std::size_t>(n);
+    std::vector<double>& dense = L.chol;
+    dense.assign(nn * nn, 0.0);
+    const auto& rs = L.A.rowStart();
+    const auto& cs = L.A.cols();
+    const auto& vs = L.A.vals();
+    double maxDiag = 0;
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        for (label k = rs[u]; k < rs[u + 1]; ++k)
+        {
+            const std::size_t ku = static_cast<std::size_t>(k);
+            dense[u * nn + static_cast<std::size_t>(cs[ku])] += vs[ku];
+        }
+        maxDiag = std::max(maxDiag, dense[u * nn + u]);
+    }
+    const double floor = 1e-13 * std::max(maxDiag, 1e-300);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t ui = static_cast<std::size_t>(i);
+        for (label j = 0; j <= i; ++j)
+        {
+            const std::size_t uj = static_cast<std::size_t>(j);
+            double s = dense[ui * nn + uj];
+            for (label k = 0; k < j; ++k)
+            {
+                const std::size_t uk = static_cast<std::size_t>(k);
+                s -= dense[ui * nn + uk] * dense[uj * nn + uk];
+            }
+            if (i == j) dense[ui * nn + ui] = std::sqrt(std::max(s, floor));
+            else dense[ui * nn + uj] = s / dense[uj * nn + uj];
+        }
+    }
+}
+
+void AmgPreconditioner::buildFold(std::size_t level)
+{
+    levels_[level].fold = csrFold(levels_[level].A, levels_[level].agg,
+                                  levels_[level + 1].A);
+}
+
+bool AmgPreconditioner::refresh(const SparseMatrix& A)
+{
+    // Pattern identity is the whole safety argument: nothing below re-derives
+    // structure, so a refreshed level still describes exactly the same set of
+    // faces. Anything other than identical rowStart/cols/size refuses.
+    if (A.size() != levels_[0].A.size()) return false;
+    if (A.rowStart() != levels_[0].A.rowStart()) return false;
+    if (A.cols() != levels_[0].A.cols()) return false;
+    if (A.vals().size() != levels_[0].A.vals().size()) return false;
+
+    levels_[0].A.valuesMut() = A.vals();
+    refreshInvDiag(levels_[0]);
+    for (std::size_t l = 0; l + 1 < levels_.size(); ++l)
+    {
+        Level& L = levels_[l];
+        if (L.coarseMode != 0 || L.fold.size() != L.A.vals().size()) return false;
+        Level& C = levels_[l + 1];
+        auto& cv = C.A.valuesMut();
+        std::fill(cv.begin(), cv.end(), 0.0);
+        const auto& fv = L.A.vals();
+        for (std::size_t k = 0; k < fv.size(); ++k)
+        {
+            const label t = L.fold[k];
+            if (t < 0) return false; // fold does not cover the pattern: refuse
+            cv[static_cast<std::size_t>(t)] += fv[k];
+        }
+        refreshInvDiag(C);
+    }
+    if (levels_.back().coarseMode == 1) buildCoarsestFactor(levels_.back());
+    return true;
 }
 
 label AmgPreconditioner::coarsestSize() const
@@ -313,25 +444,28 @@ void AmgPreconditioner::vcycle(std::size_t level, const std::vector<double>& r,
 
     for (int s = 0; s < opt_.preSweeps; ++s) sgs(level, r, x);
 
-    // residual and restriction r_c = P^T (r - A x)
+    // residual and restriction r_c = P^T (r - A x). FL2: the three work vectors
+    // are per-level members now, refilled in place; every expression and its
+    // evaluation order is the one this function had before (product() zeroes
+    // its own output, the restriction and the prolongation run over the same
+    // loops), so the arm that never refreshes is bit-identical to 5.418.
     const label n = L.A.size();
-    std::vector<double> ax;
-    L.A.product(x, ax);
-    std::vector<double> rc(static_cast<std::size_t>(L.nCoarse), 0.0);
+    L.A.product(x, L.ax);
+    std::fill(L.rc.begin(), L.rc.end(), 0.0);
     for (label i = 0; i < n; ++i)
     {
         const std::size_t u = static_cast<std::size_t>(i);
-        rc[static_cast<std::size_t>(L.agg[u])] += r[u] - ax[u];
+        L.rc[static_cast<std::size_t>(L.agg[u])] += r[u] - L.ax[u];
     }
 
-    std::vector<double> xc(static_cast<std::size_t>(L.nCoarse), 0.0);
-    vcycle(level + 1, rc, xc);
+    std::fill(L.xc.begin(), L.xc.end(), 0.0);
+    vcycle(level + 1, L.rc, L.xc);
 
     // prolongation x += P x_c
     for (label i = 0; i < n; ++i)
     {
         const std::size_t u = static_cast<std::size_t>(i);
-        x[u] += xc[static_cast<std::size_t>(L.agg[u])];
+        x[u] += L.xc[static_cast<std::size_t>(L.agg[u])];
     }
 
     for (int s = 0; s < opt_.postSweeps; ++s) sgs(level, r, x);

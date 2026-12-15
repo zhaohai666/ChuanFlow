@@ -5174,3 +5174,15 @@ add_test(
 # the checker measured 670 s with every anchor passing (2026-12-11, the C/D
 # 15360-cell arms dominate) -- the old 600 s cap lost even the serial rerun
 set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 1800)
+
+# FL2 (W4): the AMG setup-reuse ceiling (amgReuseTol). Graded against references
+# the refresh path does not share: an exact power-of-two rescaling (which cannot
+# move the aggregation, so a refreshed level must reproduce the sort-based fresh
+# setup bit for bit), the closed-form 1D Poisson profile, the test's own dense
+# elimination with partial pivoting on a 2D operator whose values moved at
+# identical sparsity, and the key refusals. Appended last so that every existing
+# ctest id keeps its number.
+add_executable(amg_reuse_tests unit/amgReuseTests.cpp)
+target_link_libraries(amg_reuse_tests PRIVATE cf3d)
+add_test(NAME amgReuse.unit COMMAND amg_reuse_tests)
+set_tests_properties(amgReuse.unit PROPERTIES TIMEOUT 120)

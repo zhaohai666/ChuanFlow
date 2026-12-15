@@ -223,6 +223,11 @@ int main(int argc, char** argv)
             ctl.linearMaxIter = static_cast<int>(sd.getScalarOr("linearMaxIter", ctl.linearMaxIter));
             ctl.linearSolver = sd.getWordOr("linearSolver", "");
             checkLinearSolverWord(ctl.linearSolver, "simple");
+            // FL2 (W4): optional AMG setup-reuse ceiling. Absent (0) keeps the
+            // 5.418 bit-exact rule; a value outside (0,1) or a declaration
+            // without `linearSolver amg` dies here, before any assembly.
+            ctl.amgReuseTol = sd.getScalarOr("amgReuseTol", ctl.amgReuseTol);
+            checkAmgReuseTol(ctl.amgReuseTol, ctl.linearSolver, "simple");
             // 5.417 (W4): `pressureFreePredictor yes` removes the deferred
             // pressure response from the predictor flux (see SimpleSolver.h).
             ctl.pressureFreePredictor =

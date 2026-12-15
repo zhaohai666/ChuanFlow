@@ -48,6 +48,13 @@ public:
 
     std::vector<double> diagonal() const;
 
+    /// 5.469 FL2 (W4): mutable view of the values of an EXISTING CSR pattern.
+    /// The aggregation-AMG refresh path re-derives its Galerkin levels in place
+    /// from a matrix whose structure is unchanged; rowStart_/cols_ are never
+    /// reachable through this, so a refreshed level cannot come to describe a
+    /// different operator. No other caller mutates a SparseMatrix after build.
+    std::vector<double>& valuesMut() { return vals_; }
+
 private:
     std::vector<label> rowStart_;
     std::vector<label> cols_;

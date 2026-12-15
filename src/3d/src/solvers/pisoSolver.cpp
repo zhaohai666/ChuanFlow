@@ -96,6 +96,9 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // (reuse across steps), else local to this step (reuse across the
     // pressure correctors, whose matrix is the same operator).
     AmgSetupCache amgLocal;
+    // FL2 (W4): a caller that brings no cache of its own still gets the
+    // declared reuse ceiling; amgLocal is the default below.
+    amgLocal.reuseTol = ctl.amgReuseTol;
     AmgSetupCache* amgCache = ctl.amgCache ? ctl.amgCache : &amgLocal;
 
     if (ctl.dt <= 0) cfFatal("PISO: non-positive time step");

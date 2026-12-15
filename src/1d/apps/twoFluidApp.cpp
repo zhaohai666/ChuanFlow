@@ -278,12 +278,36 @@ int main(int argc, char** argv)
                       num(c.waterPhase.rhoWater), " drag ",
                       num(c.waterPhase.interfacialDrag));
         if (c.compositionOn) log::info(compositionDecl(c)); // G1
+        // 5.474 (F3): the generic freezeout primitive names its declared
+        // species constants (only when declared, so standing decks keep
+        // their header verbatim)
+        if (c.freezeoutOn)
+            log::info("twoFluid freezeout: meltingTemperature ",
+                      num(c.freezeout.meltingTemperature),
+                      " fusionEnthalpy ", num(c.freezeout.fusionEnthalpy),
+                      " dissolvedFraction ", num(c.freezeout.dissolvedFraction),
+                      " growthRate ", num(c.freezeout.growthRate),
+                      " dissolutionRate ", num(c.freezeout.dissolutionRate),
+                      " latentHeat ", num(c.freezeout.latentHeat),
+                      " feedback ", c.freezeout.feedback ? "true" : "false");
 
         TwoFluidPipe sim(c);
 
         // O2 (5.161): cursor over the slug tracking event journal, so every
         // GEN/MERGE/OUT is reported even between two sampled frames
         std::size_t slugTrackCursor = 0;
+        // 5.474 (F1): SLUGCALC running accumulators over the event ledger.
+        // Pure readout: they consume the journal entries the cursor visits
+        // and never write the solver state, so an undeclared statsOut keeps
+        // every byte of the report unchanged.
+        long long slugGenCount = 0;
+        long long slugMergeCount = 0;
+        long long slugOutCount = 0;
+        double slugSumLength = 0.0;
+        double slugSumVolume = 0.0;
+        double slugFirstGenT = 0.0;
+        double slugLastGenT = 0.0;
+        const double slugArea = sim.area();
         // O3 (5.162): cursor over the purge wave TRIGGER/COMPLETE journal
         std::size_t purgeCursor = 0;
         // E6 (5.176): cursor over the pig ARRIVE journal
@@ -381,8 +405,20 @@ int main(int argc, char** argv)
                 = (c.waxOn && c.wax.activity)
                       ? s.cellWaxSaturation()
                       : std::vector<double>();
+            // 5.474 (F3): the generic freezeout columns - solid fraction,
+            // saturation x_sat and supersaturation S = z/x_sat - gated on
+            // the freezeout{} block, absent otherwise.
+            const std::vector<double> fz
+                = c.freezeoutOn ? s.cellFreezeout() : std::vector<double>();
+            const std::vector<double> fzSat
+                = c.freezeoutOn ? s.cellFreezeoutSaturation()
+                                : std::vector<double>();
+            const std::vector<double> fzSup
+                = c.freezeoutOn ? s.cellFreezeoutSupersaturation()
+                                : std::vector<double>();
             const std::vector<double> de
                 = (c.waxOn && c.wax.feedback)
+                      || (c.freezeoutOn && c.freezeout.feedback)
                       || (c.sandOn && c.sand.feedback)
                       || c.blockageOn || c.hydraulicFeedbackOn
                       || c.hydrateDepositOn || c.waxDepositOn
@@ -561,6 +597,10 @@ int main(int argc, char** argv)
                           hy.empty() ? "" : (" h " + num(hy[i])),
                           wx.empty() ? "" : (" wax " + num(wx[i])),
                           ws.empty() ? "" : (" waxSat " + num17(ws[i])),
+                          fz.empty() ? "" : (" frz " + num17(fz[i])),
+                          fzSat.empty() ? "" : (" frzSat " + num17(fzSat[i])
+                                                + " frzSup "
+                                                + num17(fzSup[i])),
                           de.empty() ? "" : (" dEff " + num(de[i])),
                           bl.empty() ? "" : (" blk " + num(bl[i])),
                           ph.empty() ? "" : (" phi " + num17(ph[i])),
@@ -697,6 +737,22 @@ int main(int argc, char** argv)
                     const TwoFluidSlugTrackEvent& e = evs[slugTrackCursor];
                     const char* kind = e.kind == 1 ? "GEN"
                                      : e.kind == 2 ? "MERGE" : "OUT";
+                    // 5.474 (F1): accumulate the same journal entry the
+                    // report below prints (GEN defines a slug's length and
+                    // liquid inventory; MERGE/OUT count as events)
+                    if (c.slugTracking.statsOut)
+                    {
+                        if (e.kind == 1)
+                        {
+                            if (slugGenCount == 0) slugFirstGenT = e.t;
+                            slugLastGenT = e.t;
+                            ++slugGenCount;
+                            slugSumLength += e.xF - e.xR;
+                            slugSumVolume += e.inv * slugArea;
+                        }
+                        else if (e.kind == 2) ++slugMergeCount;
+                        else ++slugOutCount;
+                    }
                     std::string line = "slugtrack " + std::to_string(e.id)
                         + " t " + num(e.t) + " xR " + num(e.xR)
                         + " xF " + num(e.xF) + " L " + num(e.xF - e.xR)
@@ -706,6 +762,27 @@ int main(int argc, char** argv)
                         line += " out " + num(e.outVol) + " duration "
                               + num(e.duration);
                     log::info(line);
+                }
+                // 5.474 (F1): the SLUGCALC statistics surface - Mean Slug
+                // Volume (inv * bore area at GEN), Mean Slug Length (L at
+                // GEN) and Slug Frequency ((gen-1)/(t_last - t_first), the
+                // 5.277 period idiom) over the event ledger. Opt-in via
+                // slugTracking{ statsOut true; }; absent otherwise.
+                if (c.slugTracking.statsOut)
+                {
+                    const double meanVol =
+                        slugGenCount > 0 ? slugSumVolume / slugGenCount : 0.0;
+                    const double meanLen =
+                        slugGenCount > 0 ? slugSumLength / slugGenCount : 0.0;
+                    const double span = slugLastGenT - slugFirstGenT;
+                    const double freq = (slugGenCount >= 2 && span > 0)
+                                            ? (slugGenCount - 1) / span
+                                            : 0.0;
+                    log::info("slugStats t ", num(s.time()), " gen ",
+                              slugGenCount, " merge ", slugMergeCount,
+                              " out ", slugOutCount, " meanVolume ",
+                              num17(meanVol), " meanLength ",
+                              num17(meanLen), " freq ", num17(freq));
                 }
             }
             if (c.purgeWaveOn)

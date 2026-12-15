@@ -557,6 +557,12 @@ struct TwoFluidSlugTracking
     // faces frame by frame. Purely diagnostic (read-only over the tracking
     // state); it never writes to the holdup field and leaves the existing
     // cell-row keys (including the closure slip `s`) untouched.
+    // 5.474 (F3): opt-in SLUGCALC statistics output surface. Only when
+    // `statsOut true;` is declared the app accumulates the slugTracking
+    // event ledger (GEN/MERGE/OUT) into running Mean Slug Volume/Length and
+    // Frequency on its `slugStats` line; the default (false) keeps every
+    // pre-existing report byte-identical.
+    bool statsOut = false;
     bool zoning = false;
 };
 
@@ -1101,6 +1107,44 @@ struct TwoFluidWax
     double deltaWax = 0;                // Pa^0.5, wax Hildebrand parameter
     double deltaOil = 0;                // Pa^0.5, oil Hildebrand parameter
     double vWax = 0;                    // m3/mol, wax liquid molar volume
+};
+
+/// 5.474 (F3): GENERIC FREEZEOUT / ICE precipitation primitive. The wax{}
+/// block (5.96-5.98) hard-wires one species' NIST constants (n-C24H50) and
+/// its activity arm; a `freezeout{}` block generalises the SAME three stages
+/// to any declared species - ice (water), a hydrate-former, a wax cut - by
+/// making the thermodynamic constants case inputs:
+///   1. SOLUBILITY: van't Hoff ideal-solution solid-liquid equilibrium
+///          x_sat(T) = exp[-(dHf/R)(1/T - 1/Tf)]
+///      with declared meltingTemperature Tf (K) and fusionEnthalpy dHf
+///      (J/mol). Defaults are water ice, Tf = 273.15 K and dHf = 6007 J/mol
+///      (NIST Chemistry WebBook: ice fusion enthalpy ~6.01 kJ/mol at 0 C;
+///      CRC Handbook 97th ed. gives 6.008 kJ/mol - both public).
+///   2. SUPERSATURATION: the bulk dissolved fraction z is compared with the
+///      equilibrium solubility; the reported supersaturation ratio is
+///          S = z / x_sat(T)          (S > 1 supersaturated, < 1 undersat.)
+///      and the equilibrium solid fraction is
+///          w_eq = max(0, z - x_sat(T)).
+///   3. DEPOSITION: first-order relaxation dw/dt = -k(w - w_eq), with
+///      growthRate for precipitation and dissolutionRate otherwise, implicit
+///      Euler w_new = (w/dt + k w_eq)/(1/dt + k), clamped to [0, z] - the
+///      waxStep (5.96) recursion verbatim. Precipitation releases latentHeat
+///      (J/m3) into thermalStep; feedback yes switches the wall-shear bore to
+///      d_eff = D sqrt(1 - w_total) exactly as wax{ feedback yes; } (5.98).
+/// The block is opt-in and independent of wax{} / asphaltene{} / scale{};
+/// boundaries (recorded, not faked): single declared species, no activity
+/// coefficient arm, no solid transport, no pressure dependence of x_sat.
+struct TwoFluidFreezeout
+{
+    double meltingTemperature = 273.15; // K, Tf (default water ice: NIST)
+    double fusionEnthalpy = 6007.0;     // J/mol, dHf (water ice: NIST/CRC)
+    double dissolvedFraction = 0;       // z, bulk dissolved fraction [0,1]
+    double growthRate = 0;              // 1/s, precipitation rate (>= 0)
+    double dissolutionRate = 0;         // 1/s, dissolution rate (>= 0)
+    double latentHeat = 0;              // J/m3 of solid precipitated
+    double initial = 0;                 // initial solid fraction, [0, z]
+    bool feedback = false;              // d_eff = D sqrt(1 - w_total)
+    double depositRoughness = 0;        // m, exposed deposit roughness
 };
 
 /// 5.99 (D2 increment 4): asphaltene deposition driven by the DECLARED
@@ -1760,6 +1804,11 @@ struct TwoFluidCase
     TwoFluidHydrate hydrate;
     bool waxOn = false;          // wax precipitation solved (wax{} present)
     TwoFluidWax wax;
+    // 5.474 (F3): generic freezeout / ice precipitation (freezeout{} present).
+    // Opt-in and independent of wax{}: undeclared leaves every path exactly
+    // as it was before this increment.
+    bool freezeoutOn = false;
+    TwoFluidFreezeout freezeout;
     bool asphalteneOn = false;   // asphaltene onset solved (asphaltene{})
     TwoFluidAsphaltene asphaltene;
     bool scaleOn = false;        // CaCO3 scale solved (scale{} present)
@@ -2034,6 +2083,17 @@ public:
     /// per-cell store, so the checker reads the equilibrium saturation from
     /// the reported section temperature, not from a transported field.
     std::vector<double> cellWax() const { return wax_; }
+    /// 5.474 (F3): deposited (solid) freezeout volume fraction per section;
+    /// zeros unless freezeout{} is declared.
+    std::vector<double> cellFreezeout() const { return freeze_; }
+    /// 5.474 (F3): last equilibrium solubility x_sat(T) per section and the
+    /// supersaturation ratio S = z/x_sat; report-only, zeros until the first
+    /// step.
+    std::vector<double> cellFreezeoutSaturation() const { return freezeSat_; }
+    std::vector<double> cellFreezeoutSupersaturation() const
+    {
+        return freezeSup_;
+    }
     /// Equilibrium wax saturation mole fraction x_sat the last waxStep
     /// priced per section (Coutinho activity arm when declared, ideal
     /// van't Hoff otherwise); zeros until the first step. Report-only
@@ -2677,6 +2737,25 @@ private:
     /// mass-conserving: the holdup moves by the transferred liquid volume).
     void massTransferStep(double dt);
     void waxStep(double dt);
+    // 5.474 (F3): generic freezeout / ice precipitation: solubility ->
+    // supersaturation -> first-order deposition, the waxStep recursion.
+    void freezeoutStep(double dt);
+    /// 5.474: one owner for the deposit-feedback predicate and roughness
+    /// across wax / freezeout / sand, keeping every existing branch exact.
+    bool depositFeedbackOn() const
+    {
+        return (cfg_.waxOn && cfg_.wax.feedback)
+            || (cfg_.freezeoutOn && cfg_.freezeout.feedback)
+            || (cfg_.sandOn && cfg_.sand.feedback);
+    }
+    double depositRoughnessM() const
+    {
+        if (cfg_.waxOn && cfg_.wax.feedback) return cfg_.wax.depositRoughness;
+        if (cfg_.freezeoutOn && cfg_.freezeout.feedback)
+            return cfg_.freezeout.depositRoughness;
+        // matches the pre-5.474 sand-only arm exactly
+        return cfg_.wax.depositRoughness;
+    }
     void asphalteneStep(double dt);
     void scaleStep(double dt);
     /// 5.98/5.99: refresh dEff_ from the TOTAL deposit (wax + asphaltene +
@@ -2957,6 +3036,10 @@ private:
     std::vector<double> waxDelta_; // this step's wax precipitation (positive)
                                    // per bulk m3, the latent-heat source
     std::vector<double> waxSat_;   // last x_sat per section (report column)
+    std::vector<double> freeze_;      // 5.474 (F3): deposited freezeout fraction
+    std::vector<double> freezeDelta_; // this step's freezeout change (latent)
+    std::vector<double> freezeSat_;   // last x_sat(T) per section (report)
+    std::vector<double> freezeSup_;   // last supersaturation S = z/x_sat
     std::vector<double> asph_;     // 5.99: deposited asphaltene fraction
     std::vector<double> scale_;    // 5.99: deposited CaCO3 scale fraction
     std::vector<double> dEff_;     // 5.98: effective wall-shear diameter;

@@ -18,6 +18,15 @@ std::string num(double v)
     os << std::setprecision(12) << v;
     return os.str();
 }
+
+// 5.474 (F2): full double precision for the netControl readout, so the
+// checker re-derives the PID update exactly without the 12-digit floor.
+std::string num17(double v)
+{
+    std::ostringstream os;
+    os << std::setprecision(17) << v;
+    return os.str();
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -480,6 +489,16 @@ int main(int argc, char** argv)
                           " q ", num(r.q), " gtsour ", num(r.gtsour),
                           " glsour ", num(r.glsour), " cggsour ",
                           num(r.cggsour), " ptsour ", num(r.ptsour));
+            }
+            // 5.474 (F2): the network-level control loops' readout, one line
+            // per declared netControl{} loop (absent when none declared, so
+            // every existing trace stays byte-identical).
+            for (const NetControlReadout& r : s.netControlReadouts())
+            {
+                log::info("netControl ", r.name, " t ", num(s.time()),
+                          " meas ", num17(r.measured), " setpoint ",
+                          num17(r.setpoint), " error ", num17(r.error),
+                          " opening ", num17(r.opening));
             }
         };
 

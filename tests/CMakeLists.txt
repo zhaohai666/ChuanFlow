@@ -5314,3 +5314,41 @@ add_test(
 # the checker measured 670 s with every anchor passing (2026-12-11, the C/D
 # 15360-cell arms dominate) -- the old 600 s cap lost even the serial rerun
 set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 1800)
+
+# 5.474 (F1): SLUGCALC statistics output surface on the slugTracking event
+# ledger (GEN/MERGE/OUT -> per-frame slugStats line: Mean Slug Volume/
+# Length/Frequency). Opt-in via slugTracking{ statsOut true; }; the keyless
+# twin is byte-identical once the slugStats lines are stripped; independent
+# replay from event lines; malformed declarations refused.
+add_test(
+    NAME verify.twoFluidSlugStatsOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_slug_stats_out.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSlugStatsOut/case.dict)
+
+# 5.474 (F2): NETCONTROL network-level control preset (measure a node
+# pressure or pipe flow, drive one actuator pipe's valve opening through the
+# existing PID law with conditional integration). Independent frame-by-frame
+# PID replay from the printed measurement/opening, setpoint tracking, the
+# pipeFlow arm, the undeclared twin (no netControl line), and every loud
+# refusal.
+add_test(
+    NAME verify.transientNetControl
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_netcontrol.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientNetControl/case.dict)
+
+# 5.474 (F3): generic freezeout / ice precipitation primitive (solubility ->
+# supersaturation -> deposition, the wax 5.96-5.98 generalization with
+# declared species constants; water-ice defaults). Independent per-frame
+# implicit-Euler recursion from published T/frz, x_sat and S = z/x_sat, the
+# two arms and the x_sat=z boundary T*, latent-heat twin, no-block twin
+# (temperature bit-identical), feedback dEff = D sqrt(1-w), all refusals.
+add_test(
+    NAME verify.twoFluidFreezeout
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_freezeout.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFreezeout/case.dict)

@@ -449,6 +449,35 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         waxSat_.assign(n_, 0.0);
     }
 
+    if (cfg_.freezeoutOn)
+    {
+        // 5.474 (F3): the generic freezeout primitive. Same requirements as
+        // the wax predecessor (a thermal{} block owns the temperature the
+        // solubility is priced at and receives the latent heat).
+        if (!(cfg_.thermalOn))
+            cfFatal("twoFluid: freezeout precipitation needs a thermal{}"
+                    " block");
+        const TwoFluidFreezeout& fr = cfg_.freezeout;
+        if (!(fr.meltingTemperature > 0) || !(fr.fusionEnthalpy > 0))
+            cfFatal("twoFluid: freezeout needs positive meltingTemperature"
+                    " and fusionEnthalpy");
+        if (!(fr.dissolvedFraction >= 0) || fr.dissolvedFraction > 1)
+            cfFatal("twoFluid: freezeout dissolvedFraction outside [0,1]");
+        if (!(fr.growthRate >= 0) || !(fr.dissolutionRate >= 0))
+            cfFatal("twoFluid: negative freezeout rate");
+        if (fr.initial < 0 || fr.initial > fr.dissolvedFraction)
+            cfFatal("twoFluid: initial freezeout fraction outside [0,"
+                    " dissolvedFraction]");
+        if (fr.latentHeat < 0)
+            cfFatal("twoFluid: negative freezeout latentHeat");
+        if (fr.depositRoughness < 0)
+            cfFatal("twoFluid: negative freezeout depositRoughness");
+        freeze_.assign(n_, fr.initial);
+        freezeDelta_.assign(n_, 0.0);
+        freezeSat_.assign(n_, 0.0);
+        freezeSup_.assign(n_, 0.0);
+    }
+
     if (cfg_.asphalteneOn)
     {
         // 5.99: the AOP and its ramp are declared experimental/model inputs;
@@ -982,6 +1011,7 @@ double TwoFluidPipe::stratBore(int i) const
 {
     // the same bore ownership cellFriction uses (5.98 / 5.227 / 5.272 family)
     const bool fb = (cfg_.waxOn && cfg_.wax.feedback)
+                 || (cfg_.freezeoutOn && cfg_.freezeout.feedback)
                  || (cfg_.sandOn && cfg_.sand.feedback)
                  || cfg_.blockageOn || cfg_.hydraulicFeedbackOn
                  || cfg_.hydrateDepositOn || cfg_.waxDepositOn
@@ -991,9 +1021,8 @@ double TwoFluidPipe::stratBore(int i) const
 
 double TwoFluidPipe::stratRelRough(int i) const
 {
-    const bool depositFb = (cfg_.waxOn && cfg_.wax.feedback)
-                        || (cfg_.sandOn && cfg_.sand.feedback);
-    return depositFb ? cfg_.wax.depositRoughness / stratBore(i) : relrough_[i];
+    const bool depositFb = depositFeedbackOn();
+    return depositFb ? depositRoughnessM() / stratBore(i) : relrough_[i];
 }
 
 bool TwoFluidPipe::stratifiedSolve(int i, double vM,
@@ -1173,13 +1202,12 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
     // diameter; the exposed roughness stays the wax deposit's only when a
     // deposit feedback owns the wall, otherwise the pipe's own roughness.
     // 5.272/5.273/5.275: the three new deposition layers move it the same way.
-    const bool depositFb = (cfg_.waxOn && cfg_.wax.feedback)
-                        || (cfg_.sandOn && cfg_.sand.feedback);
+    const bool depositFb = depositFeedbackOn();
     const bool fb = depositFb || cfg_.blockageOn || cfg_.hydraulicFeedbackOn
                  || cfg_.hydrateDepositOn || cfg_.waxDepositOn
                  || cfg_.scaleDepositOn;
     const double d = fb ? dEff_[i] : diameter_;
-    const double rr = depositFb ? cfg_.wax.depositRoughness / d
+    const double rr = depositFb ? depositRoughnessM() / d
                                 : relrough_[i];
     if (f.flowIndex <= 0 && !(f.yieldStress > 0))
     {
@@ -1691,11 +1719,10 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
         const double dpdx = (pFaceR - pFaceL) / dxs_[i];
         // the same bore and roughness ownership cellFriction uses (5.98 /
         // 5.227 / 5.228): a deposit, blockage or wear layer moves the wall
-        const bool depositFb = (cfg_.waxOn && cfg_.wax.feedback)
-                            || (cfg_.sandOn && cfg_.sand.feedback);
+        const bool depositFb = depositFeedbackOn();
         const bool fb = layerFeedbackOn();
         const double d = fb ? dEff_[i] : diameter_;
-        const double rr = depositFb ? cfg_.wax.depositRoughness / d
+        const double rr = depositFb ? depositRoughnessM() / d
                                     : relrough_[i];
         // signed resistance gradient (Pa/m), odd in the phase velocity
         auto phaseFriction = [&](double rho, double mu, double u)
@@ -1925,8 +1952,7 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
     }
     const double vMtrue = massX > 0 ? momX / massX : 0.0;
 
-    const bool depositFb = (cfg_.waxOn && cfg_.wax.feedback)
-                        || (cfg_.sandOn && cfg_.sand.feedback);
+    const bool depositFb = depositFeedbackOn();
     const bool fb = layerFeedbackOn();
     std::vector<double> Kc(n), cG(n), cL(n);
     for (int i = 0; i < n; ++i)
@@ -1935,7 +1961,7 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         Kc[i] = interfacialDragC(i, std::abs(slipC[i]), ag)
               * std::abs(slipC[i]);
         const double d = fb ? dEff_[i] : diameter_;
-        const double rr = depositFb ? cfg_.wax.depositRoughness / d
+        const double rr = depositFb ? depositRoughnessM() / d
                                     : relrough_[i];
         const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
         const double vg = std::abs(uGC[i]);
@@ -3646,6 +3672,38 @@ void TwoFluidPipe::waxStep(double dt)
     }
 }
 
+// 5.474 (F3): generic freezeout / ice precipitation. Three stages per
+// section on its own current temperature, the waxStep (5.96) recursion:
+//   1. solubility   x_sat(T) = exp[-(dHf/R)(1/T - 1/Tf)]  (declared Tf/dHf)
+//   2. supersaturation  S = z / x_sat,  w_eq = max(0, z - x_sat)
+//   3. deposition   dw/dt = -k(w - w_eq), implicit Euler
+//                   w_new = (w/dt + k w_eq)/(1/dt + k), clamped to [0, z]
+// Precipitation (dw > 0) releases latentHeat per m3 of solid; the thermal
+// step consumes freezeDelta_ exactly as it consumes waxDelta_.
+void TwoFluidPipe::freezeoutStep(double dt)
+{
+    if (!cfg_.freezeoutOn) return;
+    const TwoFluidFreezeout& fr = cfg_.freezeout;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double xSat = pvt::waxSaturationMoleFraction(
+            sectionTemperature(i), fr.meltingTemperature, fr.fusionEnthalpy);
+        freezeSat_[i] = xSat;
+        // S = z / x_sat: > 1 supersaturated, < 1 undersaturated (x_sat > 0
+        // by construction of exp; guard the underflow at T -> 0 anyway)
+        freezeSup_[i] = xSat > 0 ? fr.dissolvedFraction / xSat : 0.0;
+        const double drive = fr.dissolvedFraction - xSat;
+        const double wEq = std::max(drive, 0.0);
+        const double k = drive > 0 ? fr.growthRate : fr.dissolutionRate;
+        const double wNew = std::min(
+            std::max((freeze_[i] / dt + k * wEq) / (1.0 / dt + k), 0.0),
+            fr.dissolvedFraction);
+        const double dw = wNew - freeze_[i];
+        freeze_[i] = wNew;
+        freezeDelta_[i] = alpha_[i] * dw;
+    }
+}
+
 // 5.98/5.99: one owner for the thin-layer diameter. The deposit that shrinks
 // the wall-shear bore is the TOTAL of every depositing species (wax +
 // asphaltene + scale); with only wax declared this is exactly the 5.98
@@ -3654,14 +3712,15 @@ void TwoFluidPipe::waxStep(double dt)
 void TwoFluidPipe::refreshDepositDiameter(double dt)
 {
     const bool waxFb = cfg_.waxOn && cfg_.wax.feedback;
+    const bool freezeFb = cfg_.freezeoutOn && cfg_.freezeout.feedback;
     const bool sandFb = cfg_.sandOn && cfg_.sand.feedback;
     // 5.272/5.273/5.275: the three new deposition layers run here (they need
     // the step's dt for their growth laws) and charge the bore linearly on
     // the same channel as the 5.227 blockage layer.
     const bool layerFb = cfg_.hydrateDepositOn || cfg_.waxDepositOn
                       || cfg_.scaleDepositOn;
-    if (!waxFb && !sandFb && !cfg_.blockageOn && !cfg_.hydraulicFeedbackOn
-        && !layerFb)
+    if (!waxFb && !freezeFb && !sandFb && !cfg_.blockageOn
+        && !cfg_.hydraulicFeedbackOn && !layerFb)
         return;
     // (cfg_.blockageOn already gates the 5.411 plug: plug{} lives inside it)
     if (cfg_.blockageOn) hydrateBlockageStep(dt);
@@ -3677,6 +3736,7 @@ void TwoFluidPipe::refreshDepositDiameter(double dt)
     for (int i = 0; i < n_; ++i)
     {
         const double w = (cfg_.waxOn ? wax_[i] : 0.0)
+            + (freezeFb ? freeze_[i] : 0.0)
             + (cfg_.asphalteneOn ? asph_[i] : 0.0)
             + (cfg_.scaleOn ? scale_[i] : 0.0)
             + (sandFb ? bed_[i] : 0.0)
@@ -4285,6 +4345,7 @@ void TwoFluidPipe::step(double dt)
     hydrateStep(dt);
     sandStep(dt);
     waxStep(dt);
+    freezeoutStep(dt); // 5.474 (F3): generic freezeout / ice precipitation
     asphalteneStep(dt);
     scaleStep(dt);
     refreshDepositDiameter(dt);
@@ -4387,6 +4448,13 @@ void TwoFluidPipe::thermalStep(double dt)
             // wax precipitation releases its latent heat into the section
             // (dissolution absorbs it), J/s over the cell bulk volume
             rhs[i] += cfg_.wax.latentHeat * waxDelta_[i] * area
+                    * dxs_[i] / dt;
+        }
+        if (cfg_.freezeoutOn)
+        {
+            // 5.474 (F3): freezeout precipitation releases its latent heat
+            // (dissolution absorbs it), the same source structure
+            rhs[i] += cfg_.freezeout.latentHeat * freezeDelta_[i] * area
                     * dxs_[i] / dt;
         }
     }
@@ -6476,6 +6544,42 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         c.wax.vWax = wd.getScalarOr("waxMolarVolume", 0.0);
     }
 
+    if (caseDict.has("freezeout"))
+    {
+        // 5.474 (F3): generic freezeout / ice precipitation. The two
+        // thermodynamic constants default to water ice (NIST / CRC) so the
+        // block can be declared with only the dissolved fraction and rates;
+        // every other key is a case declaration (there is no built-in rate
+        // table for an arbitrary species).
+        c.freezeoutOn = true;
+        const Dictionary& fd = caseDict.getDict("freezeout");
+        for (const std::string& k : fd.keys())
+            if (k != "meltingTemperature" && k != "fusionEnthalpy"
+                && k != "dissolvedFraction" && k != "growthRate"
+                && k != "dissolutionRate" && k != "latentHeat"
+                && k != "initial" && k != "feedback"
+                && k != "depositRoughness")
+                cfFatal("twoFluid: freezeout declares unknown key '" + k
+                        + "': the block is meltingTemperature,"
+                          " fusionEnthalpy, dissolvedFraction, growthRate,"
+                          " dissolutionRate, latentHeat, initial, feedback,"
+                          " depositRoughness");
+        c.freezeout.meltingTemperature
+            = fd.getScalarOr("meltingTemperature", 273.15);
+        c.freezeout.fusionEnthalpy
+            = fd.getScalarOr("fusionEnthalpy", 6007.0);
+        c.freezeout.dissolvedFraction
+            = fd.getScalarOr("dissolvedFraction", 0.0);
+        c.freezeout.growthRate = fd.getScalarOr("growthRate", 0.0);
+        c.freezeout.dissolutionRate
+            = fd.getScalarOr("dissolutionRate", 0.0);
+        c.freezeout.latentHeat = fd.getScalarOr("latentHeat", 0.0);
+        c.freezeout.initial = fd.getScalarOr("initial", 0.0);
+        c.freezeout.feedback = fd.has("feedback") && fd.getBool("feedback");
+        c.freezeout.depositRoughness
+            = fd.getScalarOr("depositRoughness", 0.0);
+    }
+
     if (caseDict.has("asphaltene"))
     {
         // 5.99: the AOP / width / fraction / rates are all case declarations
@@ -6971,6 +7075,23 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             else cfFatal("twoFluid: slugTracking zoning must be true or"
                          " false");
         }
+        // 5.474 (F1): opt-in SLUGCALC statistics output. The app accumulates
+        // the event ledger (GEN/MERGE/OUT) into Mean Slug Volume/Length and
+        // Frequency on a `slugStats` line; default off keeps every existing
+        // report byte-identical. Declaring it while the block is disabled
+        // would silently ask for statistics no march produces: refused.
+        if (sd.has("statsOut"))
+        {
+            const std::string sw = sd.getWord("statsOut");
+            if (sw == "true") c.slugTracking.statsOut = true;
+            else if (sw == "false") c.slugTracking.statsOut = false;
+            else cfFatal("twoFluid: slugTracking statsOut must be true or"
+                         " false");
+        }
+        if (c.slugTracking.statsOut && !enable)
+            cfFatal("twoFluid: slugTracking statsOut needs an enabled"
+                    " slugTracking block (enable false produces no event"
+                    " ledger to average)");
         c.slugTrackingOn = enable;
     }
 
@@ -8155,7 +8276,7 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
     for (const char* block : {"hydrateDeposit", "waxDeposit",
                               "asphalteneTitration", "scaleDeposit",
                               "sandTransport", "slugStats",
-                              "sandProduction"})
+                              "sandProduction", "freezeout"})
     {
         if (caseDict.has(block))
             cfFatal(std::string("twoFluid: ") + block

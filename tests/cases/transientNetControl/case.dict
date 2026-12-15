@@ -1,0 +1,53 @@
+// 5.474 (F2): NETCONTROL network-level control preset. A target quantity
+// measured somewhere in the network (node M pressure) drives one actuator
+// element (the Drain valve opening) through the same PID law, clamp and
+// actuator fold the pipe controller family ships:
+//     e_n = action * (setpoint - measured_n)   (state at step entry)
+//     I_n = I_{n-1} + e_n dt, conditional on the output not being clamped
+//     u_n = clamp(minSignal, maxSignal, kp e_n + ki I_n + kd D_n)
+//     kv[Drain] += (1 - u_n) * 1e4
+// The source injects 1e-4 m3/s at M; the unbounded equilibrium of this
+// network sits near 1.5e5 Pa with Drain fully open, so the declared 1.7e5
+// setpoint is reachable only by throttling Drain (opening in (0,1)).
+// action reverse: measured above setpoint opens the valve (more outflow),
+// measured below closes it. The checker replays the whole PID recursion
+// frame by frame from the reported pressure and proves the setpoint is
+// tracked, while the keyless twin prints no netControl line at all.
+fluid { rho 850; mu 0.1; }
+
+nodes
+{
+    A { fixedPressure 2.0e5; }
+    M { volume 0.02; bulkModulus 1.0e8; pressure 1.0e5; liquidFraction 0.5; }
+    B { fixedPressure 1.0e5; }
+}
+
+sources { inj { node M; rate 1.0e-4; fraction 1.0; } }
+
+pipes
+{
+    Fill  { from A; to M; length 5; diameter 0.01; }
+    Drain { from M; to B; length 5; diameter 0.015; }
+}
+
+netControl
+{
+    pLoop
+    {
+        measure nodePressure;
+        target M;
+        setpoint 1.7e5;
+        actuator Drain;
+        kp 2.0e-5; ki 1.0e-3; kd 0;
+        minSignal 0; maxSignal 1;
+        action reverse;
+        initial 1;
+    }
+}
+
+time
+{
+    dt 0.002;
+    endTime 1.0;
+    reportEvery 1;
+}

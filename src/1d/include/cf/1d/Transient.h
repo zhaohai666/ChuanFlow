@@ -565,6 +565,51 @@ struct TransientSource
     double shutInT0 = -1, shutInT1 = -1;
 };
 
+// ---- 5.474 (F2): NETCONTROL network-level control preset -------------------
+// The existing controllers{} family (Increment 5/5b/5c, OLGA keyinfo) rides
+// ONE pipe and measures that pipe's own gauge (rate or from-node pressure).
+// A PIPESIM NETCONTROL preset is a NETWORK-level dispatch: a target quantity
+// measured somewhere in the network drives one actuator element. The public
+// PIPESIM preset catalogue is proprietary and not reproduced; this block
+// implements the publicly stated composition -- target quantity -> actuator
+// -- with the SAME PID law, clamp and actuator fold the controller family
+// already ships:
+//     e_n = action * (setpoint - measured_n)        (state at step entry)
+//     I_n = I_{n-1} + e_n dt,  D_n = (e_n - e_{n-1}) / dt
+//     u_n = clamp(minSignal, maxSignal, kp e_n + ki I_n + kd D_n)
+//     kv[actuator] += (1 - u_n) * 1e4
+// Conditional integration (the controllers{} WINDUP anchor) holds the
+// integral while the output is clamped, so a saturated loop can leave
+// saturation without an unbounded windup tail.
+// The measurement is either a node pressure (pPrev) or a pipe volumetric
+// flow (qPrev); the actuator is a pipe's valve opening. The same latch /
+// commit discipline as the pipe controllers applies (solveStep writes the
+// latches; commitStep advances the memories, so a re-solved step cannot
+// double-count). Boundary: one dispatch per loop, declared preset catalogue
+// of Pipesim not public, no multi-loop optimisation/solver (that is the
+// steadyOptimize line) - a recorded boundary, not a fake.
+struct TransientNetControlConfig
+{
+    std::string name;       // the loop's key in netControl{}
+    int measureKind = 0;    // 0 node pressure (Pa), 1 pipe flow (m3/s)
+    std::string targetName; // node or pipe whose quantity is measured
+    double setpoint = 0;    // target value (Pa or m3/s)
+    std::string actuatorName; // pipe whose valve opening is driven
+    double kp = 0, ki = 0, kd = 0; // gains, >= 0, at least one > 0
+    double minSignal = 0, maxSignal = 1; // opening clamp
+    int action = 1;         // +1 direct, -1 reverse
+    double initial = 1;     // opening before the first step
+};
+
+struct NetControlReadout
+{
+    std::string name;
+    double measured = 0;
+    double setpoint = 0;
+    double error = 0;
+    double opening = 1;
+};
+
 // ---- E7a (§5.177): opt-in transient wellbore equipment ---------------------
 //
 // HONEST BOUNDARIES (all three are declarative stand-ins, not actuator models):
@@ -830,6 +875,8 @@ struct TransientCase
     // rams that seal them.
     std::vector<TransientAnnulusConfig> annulus;
     std::vector<TransientBopConfig> bops;
+    // 5.474 (F2): opt-in network-level control loops (netControl{} block).
+    std::vector<TransientNetControlConfig> netControls;
     // Increment 7: case-level tracer set. tracerCount 0 = no tracers declared.
     int tracerCount = 0;
     std::vector<std::string> tracerNames;
@@ -1070,6 +1117,9 @@ public:
     /// one entry per declared source (see SourceOutReadout). Empty when the
     /// case declares no sources, so an undeclared run reports nothing new.
     std::vector<SourceOutReadout> sourceOutReadouts() const;
+    /// 5.474 (F2): the network-level control loops' committed state, one
+    /// entry per declared netControl{} loop (empty when none declared).
+    std::vector<NetControlReadout> netControlReadouts() const;
     const std::vector<std::string>& tracerSpeciesNames() const
     { return tracerNames_; }
 
@@ -1392,6 +1442,17 @@ private:
         double openKv = 0, closedKv = 0, sealPressure = 0;
         double pos = 0, kv = 0, q = 0;  // last step's values
     };
+    // 5.474 (F2): one network-level control loop's running state, resolved
+    // target/actuator indices plus the PID memories and the step latches.
+    struct NetControlDyn
+    {
+        TransientNetControlConfig cfg;
+        int targetIndex = -1;
+        int actuatorIndex = -1;
+        double integral = 0, prevErr = 0, opening = 1;
+        double errLatch = 0, intLatch = 0, openingLatch = 1;
+        double measLatch = 0;
+    };
 
     /// 5.226: one explicit march step of every annulus string and every BOP
     /// ram, after the network state has been committed. Inert when the case
@@ -1415,7 +1476,8 @@ private:
     // E7a: one entry per pipe, parallel to pipes_ (kind 0 when undeclared).
     std::vector<WellboreDyn> well_;
     std::vector<NodeDyn> nodes_;
-
+    // 5.474 (F2): one entry per declared netControl{} loop (empty otherwise).
+    std::vector<NetControlDyn> netControls_;
     // Per-source schedule record, one entry per TransientSource in the case.
     // The owning node's `source` is re-summed from these every step() so the
     // rate tracks the schedule; `fraction` is constant and applied once here.

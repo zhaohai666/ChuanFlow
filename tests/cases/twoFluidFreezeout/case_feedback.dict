@@ -1,0 +1,74 @@
+// 5.474 (F3): generic freezeout / ice precipitation in a sealed, stagnant,
+// vertical line whose geothermal wall profile crosses the freezeout boundary.
+// Three stages per section:
+//   1. solubility   x_sat(T) = exp[-(dHf/R)(1/T - 1/Tf)]
+//   2. supersaturation S = z / x_sat, w_eq = max(0, z - x_sat)
+//   3. deposition   implicit-Euler first-order relaxation to w_eq
+// Defaults are water ice: Tf = 273.15 K, dHf = 6007 J/mol (NIST / CRC).
+// With z = 0.5 the boundary x_sat(T) = z sits at T* = 216.449 K, far below
+// Tf = 273.15 K, so the warm half stays clean and the cold half deposits.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+    cL   2000;
+    cG   2150;
+}
+
+pipe
+{
+    length 200;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 90;
+    sections 20;
+}
+
+closure
+{
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 1;
+    temperature 240;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+thermal
+{
+    wallHeatTransfer 2000;
+    wallModel geothermal;
+    surfaceTemperature 200;
+    gradient 0.12;
+    inletDepth 200;
+}
+
+freezeout
+{
+    meltingTemperature 273.15;
+    fusionEnthalpy 6007;
+    dissolvedFraction 0.5;
+    growthRate 0.01;
+    dissolutionRate 0.02;
+    latentHeat 0;
+    initial 0;
+    feedback yes;
+    depositRoughness 0;
+}
+
+time
+{
+    dt 10;
+    endTime 2000;
+    reportEvery 1;
+}

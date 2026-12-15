@@ -1083,6 +1083,87 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
             c.vs = c.alphaG * c.p * c.area * c.length;
     }
     if (!annuli_.empty()) annulusStep(0.0);
+
+    // 5.474 (F2): resolve the network-level control loops (netControl{}).
+    // A target that names no node / pipe, an actuator with no pipe, an
+    // actuator that already carries a pipe-level controller, or two loops
+    // driving the same actuator are all loud refusals: the dispatch must be
+    // unambiguous, and an undeclared case leaves netControls_ empty so the
+    // step is bit-identical.
+    for (const TransientNetControlConfig& lc : c.netControls)
+    {
+        NetControlDyn d;
+        d.cfg = lc;
+        d.opening = lc.initial;
+        if (lc.measureKind == 0)
+        {
+            for (std::size_t i = 0; i < nodes_.size(); ++i)
+                if (net_.nodeNames[i] == lc.targetName)
+                {
+                    d.targetIndex = static_cast<int>(i);
+                    break;
+                }
+            if (d.targetIndex < 0)
+                cfFatal("transient: netControl loop '" + lc.name
+                        + "' target '" + lc.targetName
+                        + "' names no node of the case");
+        }
+        else
+        {
+            for (std::size_t k = 0; k < pipeNames_.size(); ++k)
+                if (pipeNames_[k] == lc.targetName)
+                {
+                    d.targetIndex = static_cast<int>(k);
+                    break;
+                }
+            if (d.targetIndex < 0)
+                cfFatal("transient: netControl loop '" + lc.name
+                        + "' target '" + lc.targetName
+                        + "' names no pipe of the case");
+        }
+        for (std::size_t k = 0; k < pipeNames_.size(); ++k)
+            if (pipeNames_[k] == lc.actuatorName)
+            {
+                d.actuatorIndex = static_cast<int>(k);
+                break;
+            }
+        if (d.actuatorIndex < 0)
+            cfFatal("transient: netControl loop '" + lc.name
+                    + "' actuator '" + lc.actuatorName
+                    + "' names no pipe of the case");
+        if (pipes_[static_cast<std::size_t>(d.actuatorIndex)]
+                .geo.controllerType != 0)
+            cfFatal("transient: netControl loop '" + lc.name
+                    + "' actuator '" + lc.actuatorName
+                    + "' already carries a controllers{} loop: one actuator"
+                      " cannot be driven by two laws");
+        for (const NetControlDyn& other : netControls_)
+            if (other.actuatorIndex == d.actuatorIndex)
+                cfFatal("transient: netControl loops '" + other.cfg.name
+                        + "' and '" + lc.name
+                        + "' drive the same actuator '" + lc.actuatorName
+                        + "': one actuator, one loop");
+        netControls_.push_back(d);
+    }
+}
+
+std::vector<NetControlReadout> TransientNetwork::netControlReadouts() const
+{
+    std::vector<NetControlReadout> out;
+    out.reserve(netControls_.size());
+    for (const NetControlDyn& d : netControls_)
+    {
+        NetControlReadout o;
+        o.name = d.cfg.name;
+        o.measured = d.cfg.measureKind == 0
+                         ? nodes_[static_cast<std::size_t>(d.targetIndex)].pPrev
+                         : pipes_[static_cast<std::size_t>(d.targetIndex)].qPrev;
+        o.setpoint = d.cfg.setpoint;
+        o.error = d.cfg.action * (d.cfg.setpoint - o.measured);
+        o.opening = d.opening;
+        out.push_back(o);
+    }
+    return out;
 }
 
 std::vector<ReservoirReadout> TransientNetwork::reservoirReadouts() const
@@ -1800,6 +1881,37 @@ double TransientNetwork::solveStep(double dt)
         kv[k] += (1.0 - opening) * 1.0e4;
     }
 
+    // ---- 5.474 (F2): the network-level control loops. ----------------------
+    // Evaluated once from the state the step starts in (the same latch idiom
+    // the pipe controllers obey), measuring a node pressure or a pipe flow
+    // and folding the clamped PID output into the actuator pipe's valve
+    // loss exactly like the controllers{} fold above. Persistent memories
+    // advance only in commitStep from the latches set here, so a re-solved
+    // step (stepRecompute) cannot double-count an integral.
+    for (NetControlDyn& d : netControls_)
+    {
+        const double measured =
+            d.cfg.measureKind == 0
+                ? nodes_[static_cast<std::size_t>(d.targetIndex)].pPrev
+                : pipes_[static_cast<std::size_t>(d.targetIndex)].qPrev;
+        const double e = d.cfg.action * (d.cfg.setpoint - measured);
+        const double newInt = d.integral + e * dt;
+        const double deriv = (e - d.prevErr) / dt;
+        double u = d.cfg.kp * e + d.cfg.ki * newInt + d.cfg.kd * deriv;
+        // conditional integration against windup (the WINDUP anchor of the
+        // modern controller family): a clamped output accumulates no
+        // integral, so the loop can leave saturation without unwinding
+        const bool saturated =
+            u < d.cfg.minSignal || u > d.cfg.maxSignal;
+        if (u < d.cfg.minSignal) u = d.cfg.minSignal;
+        if (u > d.cfg.maxSignal) u = d.cfg.maxSignal;
+        d.measLatch = measured;
+        d.errLatch = e;
+        d.intLatch = saturated ? d.integral : newInt;
+        d.openingLatch = u;
+        kv[static_cast<std::size_t>(d.actuatorIndex)] += (1.0 - u) * 1.0e4;
+    }
+
     // source rate at the same implicit new time level; reset-then-sum so a
     // node with multiple scheduled sources sees their sum (not a carry-over).
     // Each entry reads its own kind of schedule: the multi-segment table or
@@ -2135,6 +2247,14 @@ void TransientNetwork::commitStep()
         PipeDyn& sec = pipes_[static_cast<std::size_t>(pd.ctrlRefA)];
         sec.ctrlExtSetpoint = pd.ctrlSetpointOut;
         sec.ctrlHasExtSetpoint = true;
+    }
+    // 5.474 (F2): advance the network-level control memories from the
+    // latches solveStep set (the pipe-controller idiom, one step latched).
+    for (NetControlDyn& d : netControls_)
+    {
+        d.integral = d.intLatch;
+        d.prevErr = d.errLatch;
+        d.opening = d.openingLatch;
     }
     for (std::size_t i = 0; i < nN; ++i)
     {
@@ -4884,6 +5004,73 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                 cfFatal("transient: bop '" + name + "' sealPressure must be"
                         " >= 0");
             c.bops.push_back(b);
+        }
+    }
+
+    // 5.474 (F2): NETCONTROL - network-level control presets. Each named
+    // sub-block is one target-quantity -> actuator dispatch; the name is
+    // resolved against the nodes / pipes in the TransientNetwork ctor (the
+    // loader only owns the grammar and numeric ranges).
+    if (caseDict.has("netControl"))
+    {
+        const Dictionary& nc = caseDict.getDict("netControl");
+        if (nc.size() == 0)
+            cfFatal("transient: netControl declares no control loop");
+        for (const std::string& lname : nc.keys())
+        {
+            const Dictionary& ld = nc.getDict(lname);
+            for (const std::string& k : ld.keys())
+                if (k != "measure" && k != "target" && k != "setpoint"
+                    && k != "actuator" && k != "kp" && k != "ki"
+                    && k != "kd" && k != "minSignal" && k != "maxSignal"
+                    && k != "action" && k != "initial")
+                    cfFatal("transient: netControl loop '" + lname
+                            + "' declares unknown key '" + k
+                            + "': a loop is measure, target, setpoint,"
+                              " actuator, kp, ki, kd, minSignal, maxSignal,"
+                              " action and initial");
+            if (!ld.has("measure") || !ld.has("target")
+                || !ld.has("setpoint") || !ld.has("actuator"))
+                cfFatal("transient: netControl loop '" + lname + "' needs"
+                        " measure, target, setpoint and actuator");
+            TransientNetControlConfig lc;
+            lc.name = lname;
+            const std::string ms = ld.getWord("measure");
+            if (ms == "nodePressure") lc.measureKind = 0;
+            else if (ms == "pipeFlow") lc.measureKind = 1;
+            else cfFatal("transient: netControl loop '" + lname
+                         + "' measure '" + ms + "': nodePressure or"
+                         " pipeFlow");
+            lc.targetName = ld.getWord("target");
+            lc.setpoint = ld.getScalar("setpoint");
+            if (!std::isfinite(lc.setpoint))
+                cfFatal("transient: netControl loop '" + lname
+                        + "' setpoint must be finite");
+            lc.actuatorName = ld.getWord("actuator");
+            lc.kp = ld.getScalarOr("kp", 0.0);
+            lc.ki = ld.getScalarOr("ki", 0.0);
+            lc.kd = ld.getScalarOr("kd", 0.0);
+            if (!(lc.kp >= 0) || !(lc.ki >= 0) || !(lc.kd >= 0))
+                cfFatal("transient: netControl loop '" + lname
+                        + "' has a negative gain");
+            if (!(lc.kp > 0) && !(lc.ki > 0) && !(lc.kd > 0))
+                cfFatal("transient: netControl loop '" + lname
+                        + "' declares no gain (kp/ki/kd all zero)");
+            lc.minSignal = ld.getScalarOr("minSignal", 0.0);
+            lc.maxSignal = ld.getScalarOr("maxSignal", 1.0);
+            if (!(lc.maxSignal > lc.minSignal))
+                cfFatal("transient: netControl loop '" + lname
+                        + "' maxSignal is not above minSignal");
+            const std::string act = ld.getWordOr("action", "direct");
+            if (act == "direct") lc.action = 1;
+            else if (act == "reverse") lc.action = -1;
+            else cfFatal("transient: netControl loop '" + lname
+                         + "' action '" + act + "': direct or reverse");
+            lc.initial = ld.getScalarOr("initial", 1.0);
+            if (lc.initial < lc.minSignal || lc.initial > lc.maxSignal)
+                cfFatal("transient: netControl loop '" + lname
+                        + "' initial opening outside [minSignal,maxSignal]");
+            c.netControls.push_back(lc);
         }
     }
     return c;

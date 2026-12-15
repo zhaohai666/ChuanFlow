@@ -71,12 +71,113 @@ ActivityResult uniquacActivity(const UniquacParams& m,
 ActivityResult wilsonActivity(const WilsonParams& m,
                               const std::vector<scalar>& x, scalar T);
 
+// ---- 5.472: the remaining PIPESIM activity-family arms ---------------------
+//
+// FLORY-HUGGINS (Flory, "Principles of Polymer Chemistry", 1953; Huggins 1941;
+// published transcriptions used for verification: Sanford & Pintar, Ind. Eng.
+// Chem. Res. 27 (1988) 1033, eqs. (2)-(3); Iwata, Polymer Journal 16 (1984)
+// 327, eqs. (1)-(3); NIST J. Res. 87A (1982) 155, eq. (3)). With declared
+// segment numbers r_i and volume fractions phi_i = r_i x_i / sum(r x):
+//   combinatorial (athermal): ln gC_i = ln(phi_i/x_i) + 1 - phi_i/x_i,
+//   residual:                 ln gR_i = r_i (1 - phi_i) sum_{j!=i} chi_ij phi_j,
+//   chi_ij(T) = a_ij + b_ij / T (declared; symmetric, conflict refused).
+// The binary residual reduces exactly to the published chi phi_j^2 arms.
+//
+// REGULAR (Scatchard-Hildebrand; verified against Barton, Chem. Rev. 75
+// (1975)/CRC Handbook "Solubility Parameters" eqs. (15)/(17); Hildebrand,
+// PNAS 76 (1979) 6040, eq. [1]; NIST J. Res. 87A (1982) 155, eq. (3)):
+//   ln g_i = V_i (delta_i - deltaBar)^2 / (R T),
+//   deltaBar = sum_j phi_j delta_j (volume-fraction average).
+// The binary limit is the published V_i phi_j^2 (delta_i - delta_j)^2 / RT.
+//
+// FLORYFV / ENTROPICFV (free-volume combinatorial; the full Flory-Orwoll-Vrij
+// residual could NOT be two-source verified - the published transcriptions are
+// OCR-corrupted - so this kernel is the honest subset allowed for the batch:
+// the Elbro free-volume combinatorial arm, Elbro, Fredenslund & Rasmussen,
+// Ind. Eng. Chem. Res. 30 (1991) 2576, as transcribed by Loschen & Klamt,
+// Ind. Eng. Chem. Res. 53 (2015) 11478, eqs. (1)-(3), and the BIOVIA
+// COSMO-RS-for-polymers whitepaper, eq. (3)):
+//   fv arm:  ln gFV_i = ln(phiFV_i/x_i) + 1 - phiFV_i/x_i,
+//            phiFV_i = x_i (V_i - V*_i) / sum_j x_j (V_j - V*_j),
+//   config arm (FLORYFV only): Flory-Huggins combinatorial evaluated on the
+//            declared hard-core volumes V*_i.
+// ENTROPICFV is the fv arm alone; FLORYFV adds the config arm. Both volumes
+// are declared (zero built-in tables); V_i - V*_i > 0 is enforced.
+//
+// ELECTROLYTE (LRELECTROLYTE / BORN / DH; verified against Kontogeorgis et
+// al., AIChE J. (2021), eqs. (22)/(24)/(27)-(29) [DTU orbit, open access],
+// which restate Debye-Hueckel-Hueckel (Robinson & Stokes, "Electrolyte
+// Solutions") and the Born self term, and against the Helgeson-type Born
+// solvation form omega (1/eps - 1) and the A = 1.8246e6 sqrt(d)/(eps T)^1.5 /
+// B = 50.29e8 sqrt(d)/(eps T)^0.5 transcriptions). With molal ionic strength
+// I = 1/2 sum m_j z_j^2 and SI-derived coefficients
+//   A = sqrt(2 pi N_A rho_w) (e^2/(4 pi k_B T eps_0 eps_r))^(3/2),
+//   B = sqrt(2 N_A e^2 rho_w/(k_B T eps_0 eps_r)),
+//   ln gDH_i   = -A z_i^2 sqrt(I) / (1 + B d_i sqrt(I)),
+//   ln gBorn_i = (e^2/(4 pi k_B T eps_0)) z_i^2/(2 r_i) (1/eps_r - 1/eps_ref),
+// the low-electrolyte limit I -> 0 recovers the limiting law ln g =
+// -A z^2 sqrt(I) linear in sqrt(I). All solvent/species inputs are declared.
+
+struct FloryHugginsParams
+{
+    std::vector<scalar> r;                       // segment numbers r_i > 0
+    std::vector<std::vector<scalar>> chiA, chiB; // chi_ij = a + b/T, symmetric
+};
+
+struct RegularSolutionParams
+{
+    std::vector<scalar> v;     // liquid molar volumes, m3/mol
+    std::vector<scalar> delta; // Hildebrand parameters, Pa^0.5
+};
+
+struct FreeVolumeParams
+{
+    std::vector<scalar> v;     // molar volumes, m3/mol
+    std::vector<scalar> vStar; // hard-core volumes, 0 < V* < V
+    bool configArm = true;     // false = ENTROPICFV (fv arm only)
+};
+
+struct ElectrolyteParams
+{
+    scalar epsilon = 0.0;     // solvent relative permittivity at T
+    scalar rhoWater = 0.0;    // solvent density, kg/m3
+    scalar epsilonRef = 0.0;  // Born reference permittivity; <= 0 disables Born
+    std::vector<std::string> names;
+    std::vector<scalar> z;       // charge numbers
+    std::vector<scalar> radius;  // Born radii, Angstrom (used only with Born)
+    std::vector<scalar> dist;    // distances of closest approach, Angstrom
+    std::vector<std::string> stateNames;
+    std::vector<std::vector<scalar>> molality; // per state, per species, mol/kg
+};
+
+struct ElectrolyteResult
+{
+    scalar ionicStrength = 0, A = 0, B = 0;
+    std::vector<scalar> lnGammaDH, lnGammaBorn, lnGamma, gamma;
+};
+
+ActivityResult floryHugginsActivity(const FloryHugginsParams& m,
+                                    const std::vector<scalar>& x, scalar T);
+ActivityResult regularActivity(const RegularSolutionParams& m,
+                               const std::vector<scalar>& x, scalar T);
+ActivityResult freeVolumeActivity(const FreeVolumeParams& m,
+                                  const std::vector<scalar>& x, scalar T);
+ElectrolyteResult electrolyteActivity(const ElectrolyteParams& m,
+                                      const std::vector<scalar>& molal,
+                                      scalar T);
+
 struct ActivityModels
 {
     bool hasNrtl = false, hasUniquac = false, hasWilson = false;
     NrtlParams nrtl;
     UniquacParams uniquac;
     WilsonParams wilson;
+    bool hasFloryHuggins = false, hasRegular = false;
+    bool hasFloryFv = false, hasEntropicFv = false, hasElectrolyte = false;
+    FloryHugginsParams floryHuggins;
+    RegularSolutionParams regular;
+    FreeVolumeParams floryFv, entropicFv;
+    ElectrolyteParams electrolyte;
 };
 
 /// Parse an `activityModels { }` block against the declared mixture.
@@ -90,11 +191,26 @@ struct ActivityModels
 ///               tau { ethanol { water 85.7; } ... } }
 ///     wilson  { molarVolumes (18.07e-6 58.68e-6 40.73e-6);
 ///               tau { water { ethanol 139.7; } ... } }
+///     floryHuggins { r (1.0 25.0 12.0);
+///                    chi { water { ethanol 0.45; methanol (0.1 60.0); } ... } }
+///     regular { molarVolumes (18.07e-6 58.68e-6 40.73e-6);
+///               delta (47.9e3 26.5e3 29.6e3); }  // Pa^0.5
+///     floryFv    { molarVolumes (...); coreVolumes (...); }
+///     entropicFv { molarVolumes (...); coreVolumes (...); }
+///     electrolyte {
+///       solvent { epsilon 78.38; rhoKgM3 997.0; };
+///       referenceEpsilon 70.0;              // optional; enables the Born arm
+///       species { Na { charge 1.0; radius 0.95; distance 4.0; } ... } // A
+///       states { brine { Na 0.5; Cl 0.6; } ... }                      // mol/kg
+///     }
 ///   }
-/// At least one of nrtl/uniquac/wilson must be declared; an unknown
-/// component name, a wrong-size r/q/molarVolumes list, a tau list that is
-/// not a scalar or an (a b) pair, or conflicting alpha_ij declarations are
-/// loud cfFatal.
+/// At least one model block must be declared; an unknown component or species
+/// name, a wrong-size r/q/molarVolumes/delta/coreVolumes list, a tau/chi list
+/// that is not a scalar or an (a b) pair, conflicting alpha_ij or chi_ij
+/// declarations, a non-positive segment number, molar volume, core volume,
+/// ionic radius, permittivity or solvent density, a core volume that is not
+/// smaller than the molar volume, a negative molality or a missing
+/// `states`/`species` block in `electrolyte` are loud cfFatal.
 ActivityModels loadActivityModels(const Dictionary& ad, const Mixture& mix);
 
 } // namespace cf::pvt

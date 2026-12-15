@@ -4527,6 +4527,22 @@ add_test(
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtActivityModels/case.dict)
 
+# 5.472 (批2 活度族余项): FLORYFV/ENTROPICFV 自由体积组合熵 (Elbro 形式,
+# FOV 完整残差两源核实失败记边界)、FH Flory-Huggins 聚合物臂、REGULAR
+# Scatchard-Hildebrand 通用入口、电解质 DH/Born/低电解质极限。逐点
+# lnGammaC/lnGammaR/lnGamma/gamma 与电解质 lnGammaDH/lnGammaBorn 按公开定义式
+# 独立重推 (1e-12);金锚: 纯组分极限逐位零、ln t+1-t<=0、regular 正偏差与
+# 无限稀释闭式、FH 等 r 无扰极限与二元经典闭式、DH 极限律斜率 -A z^2、
+# 25C A/ln10=0.509 与 B=0.3281/A、1.8246e6/50.29e8 转录一致、eps_ref==eps_r
+# Born 逐位零、零浓度 gamma==1 逐位;Gibbs-Duhem 2e-3;剥块孪生逐字节、
+# 仅剥新块时批2 nrtl 行逐位不变;13 类响亮拒收。
+add_test(
+    NAME verify.pvtActivityExtra
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_activity_extra.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtActivityExtra/case.dict)
+
 # 5.260 (D7): Whitson C7+ gamma-distribution characterisation (src/pvt/src/whitsonC7plus.cpp)
 # 正则化不完全 gamma(checker 独立级数+连分式重推)、等摩尔切割边界、伪组分
 # 数均 MW=eta+beta N(P(a+1,x_i)-P(a+1,x_{i-1})) 逐格 1e-12;分布归一=1、

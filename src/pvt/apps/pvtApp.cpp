@@ -1183,8 +1183,13 @@ int main(int argc, char** argv)
             const scalar Ta = ad.getScalar("temperature");
             if (!(Ta > 0.0))
                 cfFatal("pvt: activityModels temperature must be positive");
-            if (!ad.has("points"))
+            const bool needPoints = am.hasNrtl || am.hasUniquac || am.hasWilson
+                                 || am.hasFloryHuggins || am.hasRegular
+                                 || am.hasFloryFv || am.hasEntropicFv;
+            if (!ad.has("points") && needPoints)
                 cfFatal("pvt: activityModels needs a points { } block");
+            if (ad.has("points"))
+            {
             const Dictionary& pd = ad.getDict("points");
             for (const std::string& pt : pd.keys())
             {
@@ -1212,6 +1217,40 @@ int main(int argc, char** argv)
                     emit("uniquac", uniquacActivity(am.uniquac, x, Ta));
                 if (am.hasWilson)
                     emit("wilson", wilsonActivity(am.wilson, x, Ta));
+                // 5.472: the remaining PIPESIM activity-family arms; every
+                // parameter is declared in-case, the kernels hold no tables.
+                if (am.hasFloryHuggins)
+                    emit("floryHuggins",
+                         floryHugginsActivity(am.floryHuggins, x, Ta));
+                if (am.hasRegular)
+                    emit("regular", regularActivity(am.regular, x, Ta));
+                if (am.hasFloryFv)
+                    emit("floryFv", freeVolumeActivity(am.floryFv, x, Ta));
+                if (am.hasEntropicFv)
+                    emit("entropicFv", freeVolumeActivity(am.entropicFv, x, Ta));
+            }
+            }
+            if (am.hasElectrolyte)
+            {
+                const ElectrolyteParams& ep = am.electrolyte;
+                for (std::size_t s = 0; s < ep.stateNames.size(); ++s)
+                {
+                    const ElectrolyteResult er
+                        = electrolyteActivity(ep, ep.molality[s], Ta);
+                    log::info("pvt activityModels model electrolyte state ",
+                              ep.stateNames[s], " ionicStrength ",
+                              num17(er.ionicStrength), " A ", num17(er.A),
+                              " B ", num17(er.B));
+                    for (std::size_t i = 0; i < ep.names.size(); ++i)
+                        log::info("pvt activityModels model electrolyte state ",
+                                  ep.stateNames[s], " species ", ep.names[i],
+                                  " m ", num17(ep.molality[s][i]),
+                                  " z ", num17(ep.z[i]),
+                                  " lnGammaDH ", num17(er.lnGammaDH[i]),
+                                  " lnGammaBorn ", num17(er.lnGammaBorn[i]),
+                                  " lnGamma ", num17(er.lnGamma[i]),
+                                  " gamma ", num17(er.gamma[i]));
+                }
             }
         }
 

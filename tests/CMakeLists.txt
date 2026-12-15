@@ -5090,6 +5090,63 @@ add_test(
         ${CMAKE_SOURCE_DIR})
 set_tests_properties(verify.pvtBlockProperties PROPERTIES TIMEOUT 420)
 
+# 5.471 (PVT): Whitson n/C/S three-family splitting of the C7+ (opt-in
+# `whitsonC7plusFamilies {}`). Honest subset: the three family fractions are
+# DECLARED (sum = 1 enforced), each family is split on its own shifted gamma
+# by the verified 5.260 equal-mole kernel (the kernel's number-average lost a
+# missing alpha factor in this batch; the checker now pins the N=1 limit
+# E[M]=eta+alpha*beta and an independent quadrature of every cut mean).
+# Judgements: per-family cut table (boundaries/z/MW) independent re-derivation
+# 1e-12; family Mn/Mw closed forms vs quadrature; each family alone through
+# the 5.260 block is BITWISE the family in the split; Mw>Mn, cuts increasing;
+# fractions not summing to 1 / non-positive fraction / unknown key / fewer
+# than three families loudly refused; stripped case byte-identical.
+add_test(
+    NAME verify.pvtWhitsonNCS
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_whitson_ncs.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtWhitsonNCS/case.dict)
+
+# 5.471 (PVT): temperature-dependent volume translation VSHIFT(T) on the PR
+# state (opt-in `volumeShift { method linearT | tableT; }`). Linear arm
+# c_i(T)=c0_i+c1_i(T-tRef) per Ungerer & Batut, RIFP 52(6):609 (1997) eqs.
+# (6)-(7); table-driven piecewise-linear arm per the PSRK/VTPR c(T) data
+# convention (DDBST Regression Pure section 10). Judgements: c_i(T)/cMix/
+# vShifted/rhoShifted/lnPhi shift re-derived bitwise; declared c1 equals the
+# published (0.023-0.00056 MW) slope transcription; c1=0 twin BITWISE the
+# constant `c` arm; table node hit bitwise, midpoint blend 1e-12, out-of-range
+# refused; VLE invariance lnPhiDiff==lnPhiDiffShifted 1e-12; positive slope
+# raises cMix and rhoShifted; stripped case byte-identical; negative tRef,
+# missing tRef, length mismatch, unknown method, ghost cTable name, unsorted
+# temperatures loudly refused.
+add_test(
+    NAME verify.pvtVshiftT
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_vshift_t.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtVshiftT/case.dict)
+
+# 5.471 (PVT): temperature-dependent binary interaction parameters (opt-in
+# `binaryInteractionT {}`). Linear arm kij(T)=k0+kT(T-273.15) per Stryjek as
+# listed in Privat & Jaubert, FPE 567 (2023) 113697 Eq. (33) (and the D*T arm
+# of the DECHEMA/Knapp polynomial tabulated in EN ISO 18453:2005); constant
+# arm derivable with `method chuehPrausnitz;` from the declared critical
+# volumes per Chueh & Prausnitz, AIChE J. 13 (1967) 109 (Privat & Jaubert
+# Eq. (28); arXiv:2408.05947v1 Eq. (11)-(15)). Judgements: per-pair echo
+# k0/kT/kijT re-derived 1e-12 at three temperatures; independent PR phase
+# check (density/Z/M/fugacity equality) at kij(T); identical Vc gives
+# kij==0.0 bitwise; kT=0 twin BITWISE the historical constant
+# `binaryInteraction {}` block; self-pair, unknown method/key, k0+method
+# clash, ghost pair, chuehPrausnitz without criticalCompressibility, empty
+# pair block loudly refused; stripped case observable.
+add_test(
+    NAME verify.pvtBicT
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_bic_t.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBicT/case.dict)
+
 add_test(
     NAME verify.porousCellZone
     COMMAND ${Python3_EXECUTABLE}

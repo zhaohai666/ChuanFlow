@@ -167,6 +167,74 @@ FlashCase loadFlashCase(const Dictionary& caseDict)
         }
     }
 
+    // 5.471 (PVT): optional per-pair TEMPERATURE-dependent binary interaction,
+    //   binaryInteractionT { methane { carbonDioxide { k0 0.10; kT -3.0e-4; }; }; }
+    // evaluated as kij(T) = k0 + kT (T - 273.15): the published Stryjek linear
+    // arm (Privat & Jaubert, Fluid Phase Equilibria 567 (2023) 113697, Eq. (33);
+    // the same linear-in-T term is the D*T arm of the DECHEMA/Knapp (1982)
+    // kij(T) polynomial tabulated in EN ISO 18453:2005). `k0` may instead be
+    // derived with `method chuehPrausnitz;` from the declared critical volumes
+    // (Chueh & Prausnitz, AIChE J. 13 (1967) 109, via Privat & Jaubert Eq. (28)
+    // and arXiv:2408.05947v1 Eq. (11)-(15)); both components must then declare
+    // criticalCompressibility. Absent the block, every kij is constant and the
+    // kernel is bit-identical to the historical path.
+    if (caseDict.has("binaryInteractionT"))
+    {
+        const Dictionary& bi = caseDict.getDict("binaryInteractionT");
+        for (const std::string& ni : bi.keys())
+        {
+            const std::size_t i = c.feed.index(ni);
+            const Dictionary::Node& nodeI = bi.find(ni);
+            if (nodeI.kind != Dictionary::Kind::block)
+                cfFatal("pvt: binaryInteractionT entry '" + ni
+                        + "' must be a block of { component { ... } } pairs");
+            const Dictionary& row = *nodeI.block;
+            for (const std::string& nj : row.keys())
+            {
+                const std::size_t j = c.feed.index(nj);
+                const Dictionary::Node& nodeJ = row.find(nj);
+                if (nodeJ.kind != Dictionary::Kind::block)
+                    cfFatal("pvt: binaryInteractionT pair '" + ni + "'/'" + nj
+                            + "' must be a block { k0; kT; method; }");
+                const Dictionary& pd = *nodeJ.block;
+                for (const std::string& k : pd.keys())
+                    if (k != "k0" && k != "kT" && k != "method")
+                        cfFatal("pvt: binaryInteractionT pair '" + ni + "'/'"
+                                + nj + "' has an unknown entry '" + k
+                                + "' (allowed: k0, kT, method)");
+                const bool hasK0 = pd.has("k0");
+                const bool hasKT = pd.has("kT");
+                const std::string method = pd.getWordOr("method", "");
+                if (!hasK0 && !hasKT && method.empty())
+                    cfFatal("pvt: binaryInteractionT pair '" + ni + "'/'" + nj
+                            + "' declares nothing (need k0 and/or kT and/or"
+                              " method)");
+                if (!method.empty() && method != "chuehPrausnitz")
+                    cfFatal("pvt: binaryInteractionT unknown method '" + method
+                            + "' (only chuehPrausnitz)");
+                if (method == "chuehPrausnitz" && hasK0)
+                    cfFatal("pvt: binaryInteractionT pair '" + ni + "'/'"
+                            + nj + "' declares both k0 and method"
+                              " chuehPrausnitz; the derived k0 replaces the"
+                              " declared one, pick one");
+                scalar k0 = 0.0;
+                if (hasK0)
+                {
+                    k0 = pd.getScalar("k0");
+                    if (!std::isfinite(k0))
+                        cfFatal("pvt: binaryInteractionT k0 must be finite for"
+                                " pair '" + ni + "'/'" + nj + "'");
+                }
+                if (method == "chuehPrausnitz")
+                    k0 = chuehPrausnitzKij(c.feed.components()[i],
+                                           c.feed.components()[j]);
+                c.feed.setBinaryInteraction(i, j, k0);
+                if (hasKT)
+                    c.feed.setBinaryInteractionSlope(i, j, pd.getScalar("kT"));
+            }
+        }
+    }
+
     c.temperature = caseDict.getScalarOr("temperature", 300.0);
     if (caseDict.has("pressures"))
         c.pressures = caseDict.getScalarList("pressures");

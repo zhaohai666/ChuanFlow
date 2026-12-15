@@ -1,0 +1,28 @@
+# 5.471 (PVT): temperature-dependent binary interaction parameters (opt-in
+# `binaryInteractionT {}`). Linear arm kij(T) = k0 + kT (T - 273.15): the
+# published Stryjek form, Privat & Jaubert, Fluid Phase Equilibria 567 (2023)
+# 113697, Eq. (33) (open access); the same linear-in-T arm is the D*T term of
+# the DECHEMA/Knapp (1982) kij(T) polynomial as tabulated per pair in EN ISO
+# 18453:2005. The constant arm may instead be derived with
+# `method chuehPrausnitz;` from the declared critical volumes,
+#   kij = 1 - [2 (Vc_i Vc_j)^{1/6} / (Vc_i^{1/3} + Vc_j^{1/3})]^3,
+# Chueh & Prausnitz, AIChE J. 13 (1967) 109, via Privat & Jaubert Eq. (28)
+# and the independent restatement arXiv:2408.05947v1 Eq. (11)-(15). Both
+# components of such a pair must declare criticalCompressibility.
+composition {
+    methane 0.65;
+    c1x { fraction 0.15; Tc 190.564; Pc 4.5992e6; omega 0.0115;
+          molarMass 0.016043; criticalCompressibility 0.2912; }
+    c2y { fraction 0.20; Tc 425.125; Pc 3.796e6; omega 0.2002;
+          molarMass 0.058123; criticalCompressibility 0.2740; }
+}
+temperature 300.0;
+pressures (2.0e6 4.0e6 6.0e6);
+
+binaryInteractionT {
+    methane {
+        c2y { k0 0.0983; kT -2.1e-4; };
+        c1x { kT 1.0e-4; };
+    };
+    c1x { c2y { method chuehPrausnitz; }; };
+}

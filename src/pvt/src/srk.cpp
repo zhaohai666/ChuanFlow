@@ -97,18 +97,24 @@ SrkParams mixtureParametersSrk(const Mixture& mix, scalar T, scalar p)
         prm.bMix += x[i] * prm.bI[i];
         for (std::size_t j = 0; j < n; ++j)
         {
-            const scalar kij = mix.binaryInteraction(i, j);
+            // 5.471: kij read at the mixture temperature (Stryjek linear arm;
+            // undeclared slope == constant kij, bit-identical to before).
+            const scalar kij = mix.binaryInteractionAt(i, j, T);
             const scalar aij = std::sqrt(prm.aI[i] * prm.aI[j]) * (1.0 - kij);
             prm.aIJ[i][j] = aij;
             prm.aMix += x[i] * x[j] * aij;
             // d(a_ij)/dT on the geometric mean: 0.5 (a_i' a_j + a_i a_j') / a_ij^0
+            // times (1 - kij), MINUS sqrt(a_i a_j) dkij/dT when a linear slope
+            // is declared (dkij/dT = kT_ij, the Stryjek arm's derivative). With
+            // no slope the second term is exactly zero: bit-identical.
             const scalar denom = std::sqrt(prm.aI[i] * prm.aI[j]);
             const scalar daij = denom > 0.0
                 ? (1.0 - kij)
                       * 0.5 * (prm.daIdT[i] * prm.aI[j] + prm.aI[i] * prm.daIdT[j])
                       / denom
                 : 0.0;
-            prm.daMixdT += x[i] * x[j] * daij;
+            const scalar dkijDT = mix.binaryInteractionSlope(i, j);
+            prm.daMixdT += x[i] * x[j] * (daij - denom * dkijDT);
         }
     }
 

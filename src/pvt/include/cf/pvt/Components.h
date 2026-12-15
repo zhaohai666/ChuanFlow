@@ -99,12 +99,42 @@ public:
     void setBinaryInteraction(std::size_t i, std::size_t j, scalar kij);
     scalar binaryInteraction(std::size_t i, std::size_t j) const;
 
+    /// 5.471 (PVT): optional per-pair temperature slope of the binary
+    /// interaction, on the published Stryjek linear arm
+    ///   kij(T) = kij0 + kT_ij * (T - 273.15)
+    /// (Privat & Jaubert, Fluid Phase Equilibria 567 (2023) 113697, Eq. (33),
+    /// restating Stryjek's correlation; the same linear-in-T arm appears as the
+    /// D*T term of the DECHEMA/Knapp et al. (1982) kij(T) polynomial as
+    /// tabulated in EN ISO 18453:2005). Symmetric, zero diagonal, absent ==
+    /// every existing case bit-identical: binaryInteractionAt(i, j, T) returns
+    /// binaryInteraction(i, j) exactly when no slope is declared (0 * (T -
+    /// 273.15) == 0.0 and kij0 + 0.0 == kij0 in IEEE arithmetic).
+    void setBinaryInteractionSlope(std::size_t i, std::size_t j, scalar kT);
+    scalar binaryInteractionSlope(std::size_t i, std::size_t j) const;
+    scalar binaryInteractionAt(std::size_t i, std::size_t j, scalar T) const;
+
     std::string describe() const; // "methane 0.500000 ethane ..."
 
 private:
     std::vector<Component> comps_;
     std::vector<scalar> z_;
     std::vector<std::vector<scalar>> kij_; // empty == all zero
+    std::vector<std::vector<scalar>> kijSlope_; // 5.471: empty == all zero
 };
+
+/// 5.471 (PVT): Chueh & Prausnitz (1967) binary interaction parameter from
+/// the London-theory critical-volume rule,
+///   kij = 1 - [ 2 (Vc_i Vc_j)^{1/6} / (Vc_i^{1/3} + Vc_j^{1/3}) ]^3,
+/// i.e. the geometric-mean deviation implied by their 1-2 cross-coefficient
+/// rule. Verified sources: Privat & Jaubert, Fluid Phase Equilibria 567
+/// (2023) 113697, Eq. (28) (open access, "Chueh and Prausnitz derived a
+/// semitheoretical expression for the constant kij from London's theory");
+/// the same 1-2 construction (pseudo-critical cross volume
+/// Vc_ij = (1/8)(Vc_i^{1/3} + Vc_j^{1/3})^3 with Tc_ij = sqrt(Tc_i Tc_j)
+/// (1 - kij)) is restated independently in arXiv:2408.05947v1, Eq. (11)-(15),
+/// citing Chueh & Prausnitz, AIChE J. 13 (1967) 109. Both components must
+/// declare criticalCompressibility (Vc = Zc R Tc / Pc); a missing one is a
+/// fatal error, never a silent fallback. Symmetric; zero for i == j.
+scalar chuehPrausnitzKij(const Component& ci, const Component& cj);
 
 } // namespace cf::pvt

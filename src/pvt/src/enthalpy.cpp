@@ -27,12 +27,17 @@ scalar daMixDT(const Mixture& mix, const PengRobinsonParams& prm, scalar T)
     {
         for (std::size_t j = 0; j < n; ++j)
         {
-            const scalar kij = mix.binaryInteraction(i, j);
+            const scalar kij = mix.binaryInteractionAt(i, j, T);
             const scalar ai = prm.aI[i], aj = prm.aI[j];
             if (!(ai > 0) || !(aj > 0)) continue;
             const scalar dai = prDaDT(comps[i], T), daj = prDaDT(comps[j], T);
-            out += x[i] * x[j] * (1.0 - kij) * 0.5
-                 * (dai * std::sqrt(aj / ai) + daj * std::sqrt(ai / aj));
+            // 5.471: with a declared Stryjek slope the derivative of
+            // (1 - kij(T)) contributes -sqrt(ai aj) * kT_ij; no slope means
+            // the term is exactly zero, bit-identical to the constant arm.
+            const scalar dkijDT = mix.binaryInteractionSlope(i, j);
+            out += x[i] * x[j] * ((1.0 - kij) * 0.5
+                     * (dai * std::sqrt(aj / ai) + daj * std::sqrt(ai / aj))
+                     - std::sqrt(ai * aj) * dkijDT);
         }
     }
     return out;
@@ -88,8 +93,8 @@ scalar mixtureEnthalpy(const Mixture& feed, const FlashResult& flash,
     Mixture mL(feed.components()), mV(feed.components());
     mL.setFractions(flash.liquidComposition);
     mV.setFractions(flash.vapourComposition);
-    // Copy declared kij onto both phase mixtures so departure uses the same
-    // binary interaction table as the feed.
+    // Copy declared kij (and 5.471 kij slopes) onto both phase mixtures so
+    // departure uses the same binary interaction table as the feed.
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = 0; j < n; ++j)
         {
@@ -98,6 +103,12 @@ scalar mixtureEnthalpy(const Mixture& feed, const FlashResult& flash,
             {
                 mL.setBinaryInteraction(i, j, kij);
                 mV.setBinaryInteraction(i, j, kij);
+            }
+            const scalar kT = feed.binaryInteractionSlope(i, j);
+            if (kT != 0.0)
+            {
+                mL.setBinaryInteractionSlope(i, j, kT);
+                mV.setBinaryInteractionSlope(i, j, kT);
             }
         }
     const scalar hR_L = prDepartureEnthalpy(mL, T, p, RootPreference::Liquid);

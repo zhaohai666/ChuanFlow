@@ -1,0 +1,23 @@
+// 5.471 (PVT): Whitson n/C/S three-family splitting of the C7+ (PIPESIM
+// enumeration "n/C/S three-family splitting"; Whitson & Brule, SPE Monograph
+// 20, ch. 3, superposes paraffinic / naphthenic / aromatic gamma number
+// distributions). HONEST SUBSET: the three family fractions are DECLARED
+// inputs (sum = 1 enforced by the kernel); the inverse moment problem is a
+// recorded boundary. Each family is split on its own shifted gamma by the
+// verified 5.260 equal-mole kernel; the family Mn = eta + alpha*beta and
+// Mw = E[M^2]/E[M] are the closed shifted-gamma moments the checker pins
+// against independent quadrature. An infinite cut top prints as -1.
+composition { methane 0.5; nHexane 0.5; }
+temperature 300.0;
+pressures (4.0e6);
+
+whitsonC7plusFamilies
+{
+    fraction 0.12;
+    families
+    {
+        n { fraction 0.55; alpha 2.0; beta 40.0; eta 98.0; components 4; }
+        C { fraction 0.30; alpha 1.8; beta 35.0; eta 96.0; components 3; }
+        S { fraction 0.15; alpha 1.5; beta 30.0; eta 92.0; components 3; }
+    }
+}

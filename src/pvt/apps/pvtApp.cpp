@@ -728,6 +728,67 @@ int main(int argc, char** argv)
                 log::info("pvt volumeShift method zudkevitchJoffe eos ", vsEos,
                           " omegaC ", num17(omegaC));
             }
+            else if (vsMethod == "linearT")
+            {
+                // 5.471: c_i(T) = c0_i + c1_i (T - tRef), the published linear
+                // temperature arm (Ungerer & Batut 1997, eqs. (6)-(7)); the
+                // coefficients are DECLARED, nothing is embedded.
+                if (sd.has("c"))
+                    cfFatal("pvt: volumeShift method linearT derives"
+                            " c; do not declare c as well");
+                const double tRef = sd.getScalar("tRef");
+                if (!(tRef > 0.0))
+                    cfFatal("pvt: volumeShift tRef must be positive");
+                const std::vector<double> c0 = sd.getScalarList("c0");
+                const std::vector<double> c1 = sd.getScalarList("c1");
+                cc = linearShiftC(Tvs, tRef, c0, c1);
+                log::info("pvt volumeShift method linearT tRef ", num17(tRef),
+                          " T ", num17(Tvs));
+                if (cc.size() != c.feed.size() || c0.size() != c1.size())
+                    cfFatal("pvt: volumeShift linearT needs one c0 and c1 value"
+                            " per component");
+                for (std::size_t i = 0; i < c.feed.size(); ++i)
+                    log::info("pvt volumeShift cT comp ",
+                              c.feed.components()[i].name,
+                              " c0 ", num17(c0[i]), " c1 ", num17(c1[i]),
+                              " cT ", num17(cc[i]));
+            }
+            else if (vsMethod == "tableT")
+            {
+                // 5.471: table-driven c_i(T), piecewise linear through declared
+                // nodes, no extrapolation (the PSRK/VTPR c(T) data convention,
+                // DDBST Regression Pure section 10).
+                if (sd.has("c"))
+                    cfFatal("pvt: volumeShift method tableT derives"
+                            " c; do not declare c as well");
+                const std::vector<double> Ts = sd.getScalarList("temperatures");
+                const Dictionary& ct = sd.getDict("cTable");
+                for (const std::string& k : ct.keys())
+                {
+                    bool known = false;
+                    for (std::size_t i = 0; i < c.feed.size(); ++i)
+                        if (k == c.feed.components()[i].name) known = true;
+                    if (!known)
+                        cfFatal("pvt: volumeShift cTable name '" + k
+                                + "' is not in the composition");
+                }
+                std::vector<std::vector<double>> rows(c.feed.size());
+                for (std::size_t i = 0; i < c.feed.size(); ++i)
+                {
+                    const std::string& nm = c.feed.components()[i].name;
+                    if (!ct.has(nm))
+                        cfFatal("pvt: volumeShift cTable is missing component '"
+                                + nm + "'");
+                    rows[i] = ct.getScalarList(nm);
+                }
+                cc = tableShiftC(Tvs, Ts, rows);
+                log::info("pvt volumeShift method tableT nodes ",
+                          static_cast<int>(Ts.size()), " T ", num17(Tvs));
+                for (std::size_t i = 0; i < c.feed.size(); ++i)
+                    log::info("pvt volumeShift cT comp ",
+                              c.feed.components()[i].name,
+                              " cT ", num17(cc[i]));
+            }
             else if (vsMethod.empty())
             {
                 cc = sd.getScalarList("c");
@@ -735,7 +796,7 @@ int main(int argc, char** argv)
             else
             {
                 cfFatal("pvt: unknown volumeShift method '" + vsMethod
-                        + "' (only zudkevitchJoffe)");
+                        + "' (only zudkevitchJoffe, linearT, tableT)");
             }
             if (cc.size() != c.feed.size())
                 cfFatal("pvt: volumeShift c needs one value per component");
@@ -1235,6 +1296,9 @@ int main(int argc, char** argv)
                 {
                     const scalar k = c.feed.binaryInteraction(i, j);
                     if (k != 0.0) f.setBinaryInteraction(i, j, k);
+                    // 5.471: carry the declared Stryjek slope too.
+                    const scalar kT = c.feed.binaryInteractionSlope(i, j);
+                    if (kT != 0.0) f.setBinaryInteractionSlope(i, j, kT);
                 }
             for (const scalar pp : pgrid)
             {
@@ -1294,6 +1358,93 @@ int main(int argc, char** argv)
                                                                : num17(s.upperMWs[i]),
                           " z ", num17(s.moleFractions[i]),
                           " MW ", num17(s.numberAverageMWs[i]));
+        }
+
+        // 5.471 (PVT): n/C/S three-family splitting of the C7+, gated on
+        // `whitsonC7plusFamilies{}`. The three family fractions are DECLARED
+        // (sum = 1 enforced by the kernel) and each family is split on its own
+        // shifted gamma distribution by the verified 5.260 equal-mole kernel;
+        // an infinite cut top prints as -1.
+        if (caseDict.has("whitsonC7plusFamilies"))
+        {
+            const Dictionary& wf = caseDict.getDict("whitsonC7plusFamilies");
+            const Dictionary& fd = wf.getDict("families");
+            std::vector<WhitsonC7plusFamilySpec> specs;
+            for (const std::string& fn : fd.keys())
+            {
+                const Dictionary& fbd = fd.getDict(fn);
+                for (const std::string& k : fbd.keys())
+                {
+                    static const char* const allowed[] = {
+                        "fraction", "alpha", "beta", "eta", "components" };
+                    bool known = false;
+                    for (const char* a : allowed)
+                        if (k == a) { known = true; break; }
+                    if (!known)
+                        cfFatal("pvt: whitsonC7plusFamilies family '" + fn
+                                + "' has an unknown entry '" + k
+                                + "' (allowed: fraction, alpha, beta, eta,"
+                                  " components)");
+                }
+                WhitsonC7plusFamilySpec s;
+                s.name = fn;
+                s.fraction = fbd.getScalar("fraction");
+                s.alpha = fbd.getScalar("alpha");
+                s.beta = fbd.getScalar("beta");
+                s.eta = fbd.getScalar("eta");
+                s.components = static_cast<std::size_t>(fbd.getInt("components"));
+                specs.push_back(s);
+            }
+            const WhitsonC7plusFamilySplit fs =
+                whitsonC7plusGammaSplitFamilies(wf.getScalar("fraction"), specs);
+            scalar sumF = 0.0, sumZ = 0.0;
+            for (const WhitsonC7plusFamilyEntry& e : fs.families)
+            {
+                sumF += e.fraction;
+                for (std::size_t i = 0; i < e.split.moleFractions.size(); ++i)
+                {
+                    sumZ += e.split.moleFractions[i];
+                    log::info("pvt whitsonC7plusFamilies cut ", e.name, " ", i,
+                              " lower ", num17(e.split.lowerMWs[i]),
+                              " upper ", std::isinf(e.split.upperMWs[i]) ? "-1"
+                                  : num17(e.split.upperMWs[i]),
+                              " z ", num17(e.split.moleFractions[i]),
+                              " MW ", num17(e.split.numberAverageMWs[i]));
+                }
+                log::info("pvt whitsonC7plusFamilies family ", e.name,
+                          " fraction ", num17(e.fraction),
+                          " components ",
+                          static_cast<int>(e.split.moleFractions.size()),
+                          " Mn ", num17(e.numberAverageMW),
+                          " Mw ", num17(e.weightAverageMW));
+            }
+            log::info("pvt whitsonC7plusFamilies sum fraction ", num17(sumF),
+                      " sum z ", num17(sumZ));
+        }
+
+        // 5.471 (PVT): temperature-dependent binary interactions, gated on
+        // `binaryInteractionT{}`. Echo per declared pair: the constant k0, the
+        // Stryjek slope kT and the evaluated kij(T) at the case temperature,
+        // all at round-trip precision for the checker's independent re-derivation.
+        if (caseDict.has("binaryInteractionT"))
+        {
+            const Dictionary& bt = caseDict.getDict("binaryInteractionT");
+            for (const std::string& ni : bt.keys())
+            {
+                const std::size_t i = c.feed.index(ni);
+                const Dictionary& row = bt.getDict(ni);
+                for (const std::string& nj : row.keys())
+                {
+                    const std::size_t j = c.feed.index(nj);
+                    if (j <= i) continue; // symmetric: echo each pair once
+                    log::info("pvt binaryInteractionT pair ", ni, " ", nj,
+                              " k0 ", num17(c.feed.binaryInteraction(i, j)),
+                              " kT ", num17(c.feed.binaryInteractionSlope(i, j)),
+                              " T ", num17(c.temperature),
+                              " kijT ", num17(c.feed.binaryInteractionAt(
+                                  i, j, c.temperature)));
+                }
+            }
         }
 
         // 5.261 (D7): Palliser-type quadratic dissociation line + Hammerschmidt

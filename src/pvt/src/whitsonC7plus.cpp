@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <string>
 
 #include "cf/common/Error.h"
 
@@ -100,12 +101,62 @@ WhitsonC7plusSplit whitsonC7plusGammaSplit(scalar zC7plus, scalar eta,
         s.lowerMWs.push_back(eta + beta * xPrev);
         s.upperMWs.push_back(std::isinf(x) ? x : eta + beta * x);
         s.moleFractions.push_back(zEach);
+        // Number-average MW of the cut: (integral of M p(M) dM over the cut)
+        // / (1/N). With x = (M - eta)/beta and equal-mole boundaries,
+        //   integral = eta/N + alpha beta [P(alpha+1, x_i) - P(alpha+1,x_{i-1})],
+        // so MW_i = eta + alpha beta N dP(alpha+1). The factor alpha was
+        // missing in the original 5.260 transcription (caught by the 5.471
+        // re-derivation: the N = 1 limit must return E[M] = eta + alpha beta,
+        // and the continuous limit of the cut mean must return eta + beta x).
         s.numberAverageMWs.push_back(
-            eta + beta * static_cast<scalar>(N) * (p - pPrev));
+            eta + alpha * beta * static_cast<scalar>(N) * (p - pPrev));
         xPrev = x;
         pPrev = p;
     }
     return s;
+}
+
+WhitsonC7plusFamilySplit whitsonC7plusGammaSplitFamilies(
+    scalar zC7plus, const std::vector<WhitsonC7plusFamilySpec>& families)
+{
+    if (families.size() != 3)
+        cfFatal("pvt: whitsonC7plusGammaSplitFamilies needs exactly three"
+                " families (n/C/S)");
+    scalar sumF = 0.0;
+    for (const WhitsonC7plusFamilySpec& f : families)
+    {
+        if (!(f.fraction > 0.0) || f.fraction > 1.0)
+            cfFatal("pvt: whitsonC7plus family '" + f.name
+                    + "' fraction must be in (0, 1]");
+        sumF += f.fraction;
+    }
+    if (std::fabs(sumF - 1.0) > 1.0e-12)
+        cfFatal("pvt: whitsonC7plus family fractions must sum to 1 (got "
+                + std::to_string(sumF) + ")");
+
+    WhitsonC7plusFamilySplit out;
+    for (const WhitsonC7plusFamilySpec& f : families)
+    {
+        // Each family carries F_f * zC7plus of the feed on its OWN shifted
+        // gamma number distribution [eta_f, infinity): the equal-mole cut
+        // machinery is the 5.260 kernel, so a family split is bit-identical
+        // to splitting that family's distribution on its own.
+        WhitsonC7plusFamilyEntry e;
+        e.name = f.name;
+        e.fraction = f.fraction;
+        e.split = whitsonC7plusGammaSplit(f.fraction * zC7plus, f.eta,
+                                          f.alpha, f.beta, f.components);
+        e.numberAverageMW = f.eta + f.alpha * f.beta;
+        // Weight-average MW of the shifted gamma: E[M^2]/E[M] with
+        // E[M] = eta + alpha beta and E[M^2] = eta^2 + 2 eta alpha beta
+        // + alpha (alpha + 1) beta^2.
+        e.weightAverageMW =
+            (f.eta * f.eta + 2.0 * f.eta * f.alpha * f.beta
+             + f.alpha * (f.alpha + 1.0) * f.beta * f.beta)
+            / e.numberAverageMW;
+        out.families.push_back(e);
+    }
+    return out;
 }
 
 } // namespace cf::pvt

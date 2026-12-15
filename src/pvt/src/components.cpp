@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <sstream>
 
@@ -133,6 +134,57 @@ scalar Mixture::binaryInteraction(std::size_t i, std::size_t j) const
 {
     if (kij_.empty() || i == j) return 0.0;
     return kij_[i][j];
+}
+
+void Mixture::setBinaryInteractionSlope(std::size_t i, std::size_t j, scalar kT)
+{
+    const std::size_t n = comps_.size();
+    if (i >= n || j >= n)
+        cfFatal("pvt: binaryInteractionT index out of range");
+    if (i == j)
+        cfFatal("pvt: binaryInteractionT self-pair '" + comps_[i].name
+                + "' is not allowed (the slope of kii is identically zero)");
+    if (!std::isfinite(kT))
+        cfFatal("pvt: binaryInteractionT slope must be finite for pair '"
+                + comps_[i].name + "'/'" + comps_[j].name + "'");
+    if (kijSlope_.empty())
+        kijSlope_.assign(n, std::vector<scalar>(n, 0.0));
+    kijSlope_[i][j] = kT;
+    kijSlope_[j][i] = kT;
+}
+
+scalar Mixture::binaryInteractionSlope(std::size_t i, std::size_t j) const
+{
+    if (kijSlope_.empty() || i == j) return 0.0;
+    return kijSlope_[i][j];
+}
+
+scalar Mixture::binaryInteractionAt(std::size_t i, std::size_t j, scalar T) const
+{
+    // Stryjek linear arm (Privat & Jaubert 2023, Eq. (33)): with no declared
+    // slope this is kij0 + 0.0 * (T - 273.15) == kij0 bit-for-bit, so every
+    // case that does not opt in is byte-identical to the constant-kij kernel.
+    const scalar kT = binaryInteractionSlope(i, j);
+    if (kT == 0.0) return binaryInteraction(i, j);
+    return binaryInteraction(i, j) + kT * (T - 273.15);
+}
+
+scalar chuehPrausnitzKij(const Component& ci, const Component& cj)
+{
+    if (!(ci.zc > 0.0) || !(cj.zc > 0.0))
+        cfFatal("pvt: chuehPrausnitzKij needs criticalCompressibility declared"
+                " for both '" + ci.name + "' and '" + cj.name + "'");
+    if (!(ci.Tc > 0.0) || !(ci.Pc > 0.0) || !(cj.Tc > 0.0) || !(cj.Pc > 0.0))
+        cfFatal("pvt: chuehPrausnitzKij needs positive Tc and Pc for '"
+                + ci.name + "'/'" + cj.name + "'");
+    const scalar vi = ci.zc * kGasConstant * ci.Tc / ci.Pc;
+    const scalar vj = cj.zc * kGasConstant * cj.Tc / cj.Pc;
+    if (!(vi > 0.0) || !(vj > 0.0))
+        cfFatal("pvt: chuehPrausnitzKij needs positive critical volumes");
+    const scalar num = 2.0 * std::cbrt(std::sqrt(vi * vj));
+    const scalar den = std::cbrt(vi) + std::cbrt(vj);
+    const scalar r = num / den;
+    return 1.0 - r * r * r;
 }
 
 std::string Mixture::describe() const

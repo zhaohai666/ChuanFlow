@@ -12,8 +12,12 @@ continued fraction otherwise), and pins:
      1/N (so the total mass is 1);
   2. the cut sum: the N pseudocomponent fractions sum to the declared C7+
      fraction exactly (1e-12);
-  3. each pseudocomponent's number-average MW matches eta + beta N
-     (P(alpha+1, x_i) - P(alpha+1, x_{i-1})) at 1e-12.
+  3. each pseudocomponent's number-average MW matches eta + alpha*beta*N
+     (P(alpha+1, x_i) - P(alpha+1, x_{i-1})) at 1e-12 -- the alpha factor was
+     missing in the original 5.260 transcription and was fixed in 5.471 after
+     an independent re-derivation; the checker now ALSO pins the closed-form
+     N = 1 limit E[M] = eta + alpha*beta and every cut mean against an
+     independent Simpson quadrature of (M - eta) p(M) over the cut.
 
 Removing the block leaves the report byte-identical; non-positive inputs are
 refused loudly.
@@ -160,7 +164,7 @@ for i, (idx, lo, hi, z, mw) in enumerate(rows):
     else:
         check(f"comp {i} upper boundary (1e-12)", near(hi, eta + beta * xs[i]))
     check(f"comp {i} z (1e-12)", near(z, zEach))
-    mw_want = eta + beta * N * (p_alpha1[i] - prev_p1)
+    mw_want = eta + alpha * beta * N * (p_alpha1[i] - prev_p1)
     check(f"comp {i} MW (1e-12)", near(mw, mw_want),
           f"{mw!r} vs {mw_want!r}")
     total_mass += (p_alpha[i] - prev_p)
@@ -170,6 +174,44 @@ for i, (idx, lo, hi, z, mw) in enumerate(rows):
 check("gamma distribution normalised (1e-12)", near(total_mass, 1.0))
 check("cut sum = total C7+ fraction (1e-12)",
       near(sum(r[3] for r in rows), zC7))
+
+# --- independent Simpson quadrature of every cut mean (5.471 re-derivation:
+# the number-average of a cut is (int M p(M) dM)/(int p(M) dM) over the cut;
+# this does NOT reuse the kernel's closed form) ---
+def pdf(M):
+    u = M - eta
+    if u <= 0.0:
+        return 0.0
+    return math.exp((alpha - 1.0) * math.log(u) - u / beta
+                    - alpha * math.log(beta) - math.lgamma(alpha))
+
+
+def simpson(f, a, b, n=4000):
+    h = (b - a) / n
+    s = f(a) + f(b)
+    for k in range(1, n):
+        s += f(a + k * h) * (4.0 if k % 2 else 2.0)
+    return s * h / 3.0
+
+
+M_CAP = eta + beta * max(80.0, alpha + 20.0)  # tail mass < 1e-15
+for i, (idx, lo, hi, z, mw) in enumerate(rows):
+    a, b = lo, (M_CAP if math.isinf(xs[i]) else hi)
+    mass = simpson(pdf, a, b)
+    mom = simpson(lambda M: M * pdf(M), a, b)
+    check(f"comp {i} MW vs independent quadrature (1e-6)",
+          abs(mw - mom / mass) <= 1e-6 * (mom / mass),
+          f"{mw!r} vs {mom / mass!r}")
+
+# N = 1 closed-form limit of the whole distribution: E[M] = eta + alpha*beta.
+with open("/tmp/_cf_wc7_n1.dict", "w") as fh:
+    fh.write(src.replace("components 6;", "components 1;"))
+rcn, outn = run("/tmp/_cf_wc7_n1.dict")
+check("N=1 case ran", rcn == 0)
+mwn = re.search(r"whitsonC7plus comp 0 lower .* MW ([-+0-9.eE]+)", outn)
+check("N=1 limit MW == eta + alpha*beta (1e-12)",
+      mwn is not None and near(float(mwn.group(1)), eta + alpha * beta),
+      mwn.group(1) if mwn else "missing")
 
 # --- gated twin ---
 twin_src = strip_block(src, "whitsonC7plus")

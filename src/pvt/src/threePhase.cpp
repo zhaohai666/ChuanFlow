@@ -36,6 +36,10 @@ Mixture withFractions(const Mixture& base, const std::vector<scalar>& x)
         {
             const scalar k = base.binaryInteraction(i, j);
             if (k != 0.0) m.setBinaryInteraction(i, j, k);
+            // 5.471: the Stryjek slope travels with the pair, or a kij(T)
+            // declared on the feed would silently become a constant kij here.
+            const scalar kT = base.binaryInteractionSlope(i, j);
+            if (kT != 0.0) m.setBinaryInteractionSlope(i, j, kT);
         }
     return m;
 }

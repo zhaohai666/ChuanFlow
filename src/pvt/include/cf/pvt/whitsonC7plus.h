@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "cf/common/Labels.h"
@@ -19,8 +20,11 @@ namespace cf::pvt
 /// FRACTION: the boundaries M_i solve the regularised lower incomplete gamma
 ///   P(alpha, (M_i - eta)/beta) = i/N,
 /// and pseudocomponent i carries number-average MW
-///   MW_i = eta + beta N [P(alpha+1, x_i) - P(alpha+1, x_{i-1})],
+///   MW_i = eta + alpha beta N [P(alpha+1, x_i) - P(alpha+1, x_{i-1})],
 ///   x_i = (M_i - eta)/beta,  P(a, infinity) = 1.
+/// (5.471: the alpha factor was missing in the original 5.260 transcription;
+/// the N = 1 limit must return E[M] = eta + alpha beta, and the checker now
+/// pins that limit and an independent quadrature of every cut mean.)
 ///
 /// Consequences the checker pins at 1e-12: the cut mole fractions sum exactly
 /// to the declared C7+ fraction (cut sum = total), and the gamma distribution
@@ -46,5 +50,49 @@ scalar regularizedGammaP(scalar a, scalar x);
 WhitsonC7plusSplit whitsonC7plusGammaSplit(scalar zC7plus, scalar eta,
                                            scalar alpha, scalar beta,
                                            std::size_t N);
+
+/// 5.471 (PVT): n/C/S three-family splitting of the C7+ (PIPESIM enumeration
+/// "n/C/S three-family splitting"; Whitson & Brule, SPE Monograph 20, ch. 3,
+/// describe the C7+ as a superposition of paraffinic, naphthenic and aromatic
+/// gamma number distributions). HONEST SUBSET: the family mole fractions are
+/// DECLARED inputs (the published inverse problem — recovering the three
+/// fractions from the moments of a single overall distribution — is not
+/// verifiable from two independent public sources and is NOT implemented;
+/// recorded as a boundary). Each family f carries fraction F_f of the C7+ on
+/// its OWN shifted gamma distribution [eta_f, infinity) with declared
+/// (alpha_f, beta_f), and is split by the verified 5.260 equal-mole kernel, so
+/// every family's cut table is bit-identical to splitting that family alone.
+/// The family number- and weight-average MWs are the closed shifted-gamma
+/// moments Mn = eta + alpha beta, Mw = (eta^2 + 2 eta alpha beta + alpha
+/// (alpha + 1) beta^2) / (eta + alpha beta) (the checker re-derives both by
+/// independent quadrature).
+struct WhitsonC7plusFamilySpec
+{
+    std::string name;      // "n" | "C" | "S" (caller-labelled)
+    scalar fraction = 0;   // family mole fraction WITHIN the C7+ (sum = 1)
+    scalar alpha = 0;      // shape of the family number distribution
+    scalar beta = 0;       // scale of the family number distribution
+    scalar eta = 0;        // MW of the family's first member (cut offset)
+    std::size_t components = 0; // pseudocomponent count for the family
+};
+
+struct WhitsonC7plusFamilyEntry
+{
+    std::string name;
+    scalar fraction = 0;
+    scalar numberAverageMW = 0; // eta + alpha beta (closed form)
+    scalar weightAverageMW = 0; // E[M^2]/E[M] (closed form)
+    WhitsonC7plusSplit split;   // the family's equal-mole cuts
+};
+
+struct WhitsonC7plusFamilySplit
+{
+    std::vector<WhitsonC7plusFamilyEntry> families;
+};
+
+/// Requires exactly three families, each fraction in (0, 1], the fractions
+/// summing to 1 within 1e-12, and 0 < zC7plus <= 1.
+WhitsonC7plusFamilySplit whitsonC7plusGammaSplitFamilies(
+    scalar zC7plus, const std::vector<WhitsonC7plusFamilySpec>& families);
 
 } // namespace cf::pvt

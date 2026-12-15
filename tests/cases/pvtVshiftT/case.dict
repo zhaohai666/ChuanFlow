@@ -1,0 +1,26 @@
+# 5.471 (PVT): temperature-dependent volume translation VSHIFT(T) on the PR
+# state, linear arm c_i(T) = c0_i + c1_i (T - tRef) (opt-in `method linearT`).
+# The published shape is Ungerer & Batut, Rev. Inst. Fr. Petrol. 52(6):609-623
+# (1997), eqs. (6)-(7): c(T) = [v(Tref,Pref) - MW/rho_ref] + (0.023 - 0.00056
+# MW)(T - Tref), c in cm3/mol -- a constant Peneloux anchor plus a LINEAR
+# temperature arm. The declared c1 values below are exactly that published
+# slope for each component's MW (checker pins the transcription); the kernel
+# embeds no constants. The translation read-out (v' = v - sum x_i c_i(T),
+# lnPhi shift c_i(T) p/(R T)) is VLE-invariant at fixed T because c(T) is
+# constant along an isotherm -- the checker pins the arm equality bitwise.
+composition {
+    propane { fraction 0.8; Tc 369.834; Pc 4.2477e6; omega 0.1523;
+              molarMass 0.044097; }
+    nButane { fraction 0.2; Tc 425.125; Pc 3.796e6; omega 0.2002;
+              molarMass 0.058123; }
+}
+temperature 300.0;
+pressures (1.0e6);
+volumeShift {
+    temperature 350.0;
+    pressure 1.0e6;
+    method linearT;
+    tRef 300.0;
+    c0 (5.0e-5 1.0e-4);
+    c1 (-1.69432e-9 -9.54888e-9);
+}

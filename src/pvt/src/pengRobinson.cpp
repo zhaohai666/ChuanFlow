@@ -165,8 +165,11 @@ PengRobinsonParams mixtureParameters(const Mixture& mix, scalar T, scalar p)
         {
             // van der Waals one-fluid rule with a declared binary interaction
             // kij (zero by default: x * (1 - 0) == x exactly, so an undeclared
-            // mixture is bit-identical to the kij = 0 rule).
-            const scalar kij = mix.binaryInteraction(i, j);
+            // mixture is bit-identical to the kij = 0 rule). 5.471: the kij is
+            // read at the mixture temperature, so a declared Stryjek linear
+            // slope kT_ij shifts it as kij0 + kT (T - 273.15); with no slope
+            // binaryInteractionAt returns binaryInteraction bit-for-bit.
+            const scalar kij = mix.binaryInteractionAt(i, j, T);
             const scalar aij = std::sqrt(prm.aI[i] * prm.aI[j]) * (1.0 - kij);
             prm.aIJ[i][j] = aij;
             prm.aMix += x[i] * x[j] * aij;

@@ -116,6 +116,14 @@ const SPECS = [
     afterRe: /gvfGrid \( 0 0\.25 0\.5 0\.75 1 \);/,
     roundTrip: { label: '工况转速', set: '7000', re: /operatingFn 7000;/ },
   },
+  {
+    // 5.475 (G2): 喷射泵属性面板专用字段（8 键，标签见 app.js DEVICE_FIELD_META）。
+    fam: 'jetPump', btn: 'addJetPumpBtn', glyph: 'dev-jetpump', block: 'jetPumps',
+    blockRe: /P1 \{ rho 850; nozzleArea 0\.0001; throatArea 0\.0004; throatLength 0\.2; frictionFactor 0\.02; motiveRate 0\.002; dischargePressure 2050000; suctionPressure 2000000; \}/,
+    label: '喉道摩擦系数 f', value: '0.03',
+    afterRe: /frictionFactor 0\.03;/,
+    roundTrip: { label: '喉道长度 Lt (m)', set: '0.5', re: /throatLength 0\.5;/ },
+  },
 ];
 
 for (const s of SPECS) {
@@ -160,9 +168,9 @@ test('新点元移除：removeDeviceBtn 带走油嘴/泵图块，几何键保留
   for (const s of SPECS) {
     assert.ok(!new RegExp(`^${s.block}\\s*$`, 'm').test(dict), `${s.block} 块应消失`);
   }
-  assert.ok(!/chokeArea|apiChokeDiameter|tpChokeDiameter|mpOperatingGvf|gvfGrid/.test(dict),
+  assert.ok(!/chokeArea|apiChokeDiameter|tpChokeDiameter|mpOperatingGvf|gvfGrid|jetNozzleArea/.test(dict),
     '新族平铺键应全部消失');
   assert.match(dict, /length 20;/, '几何键必须保留');
   assert.match(dict, /diameter 0\.02;/, '几何键必须保留');
-  assert.equal(await ev(`document.querySelectorAll('#networkCanvas g[class*="dev-choke"], #networkCanvas g[class*="dev-api"], #networkCanvas g[class*="dev-tp"], #networkCanvas g[class*="dev-mpump"]').length`), 0);
+  assert.equal(await ev(`document.querySelectorAll('#networkCanvas g[class*="dev-choke"], #networkCanvas g[class*="dev-api"], #networkCanvas g[class*="dev-tp"], #networkCanvas g[class*="dev-mpump"], #networkCanvas g[class*="dev-jetpump"]').length`), 0);
 });

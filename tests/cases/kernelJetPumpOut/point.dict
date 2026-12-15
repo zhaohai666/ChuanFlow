@@ -1,0 +1,25 @@
+// 5.475 (G1): point-element jet pump arms for the OLGA Jet pump output
+// surface checker (the card's closed-form answers, reused from g9).
+jetPumps
+{
+    JP_IDEAL    { rho 850; nozzleArea 1.0e-4; throatArea 4.0e-4;
+                  throatLength 0; frictionFactor 0;
+                  motiveRate 2.0e-3; suctionPressure 2.0e6;
+                  dischargePressure 2.05e6; }
+    JP_FRICTION { rho 850; nozzleArea 1.0e-4; throatArea 4.0e-4;
+                  throatLength 0.2; frictionFactor 0.02;
+                  motiveRate 2.0e-3; suctionPressure 2.0e6;
+                  dischargePressure 2.05e6; }
+    JP_STALL    { rho 850; nozzleArea 1.0e-4; throatArea 4.0e-4;
+                  throatLength 0; frictionFactor 0;
+                  motiveRate 2.0e-3; suctionPressure 2.0e6;
+                  dischargePressure 2.07e6; }
+    JP_FREEJET  { rho 850; nozzleArea 1.0e-4; throatArea 4.0e-4;
+                  throatLength 0; frictionFactor 0;
+                  motiveRate 2.0e-3; suctionPressure 2.0e6;
+                  dischargePressure 2.0e6; }
+    JP_IMPOSED  { rho 850; nozzleArea 1.0e-4; throatArea 4.0e-4;
+                  throatLength 0.2; frictionFactor 0.02;
+                  motiveRate 2.0e-3; suctionRate 1.0e-3;
+                  dischargePressure 2.05e6; }
+}

@@ -790,6 +790,8 @@ export function parseTransientOutput(out) {
     // increment 5c-12 (sourceout): sources whose OLGA Source-group output
     // surface the run printed. A case without sources never fills these.
     srcNames: [],
+    // 5.475 (G1): jet pumps whose OLGA Jet-pump output surface the run printed.
+    jetNames: [],
   };
   let cur = null;
   for (const raw of out.split('\n')) {
@@ -808,7 +810,8 @@ export function parseTransientOutput(out) {
       cur = Number.isFinite(t)
         ? { t, pressure: {}, alpha: {}, hydrate: {}, flow: {}, reservoir: {},
             ctrl: {}, pig: {}, tracer: {}, valve: {}, leak: {}, pump: {},
-            well: {}, nodeOut: {}, branch: {}, vol: {}, src: {} }
+            well: {}, nodeOut: {}, branch: {}, vol: {}, src: {}, jet: {},
+            global: {} }
         : null;
       continue;
     }
@@ -1063,6 +1066,35 @@ export function parseTransientOutput(out) {
         CGGSOUR: Number(m[6]),
         PTSOUR: Number(m[7]),
       };
+      continue;
+    }
+    // 5.475 (G1): the OLGA Jet pump group readout line, keyed by the group's
+    // variable names plus the kernel card's own flowRatio/headRatio/
+    // efficiency. The tail is name/value pairs so every emitted variable is
+    // carried without a positional shift.
+    m = /^jetPumpOut (\S+) (.*)$/.exec(line);
+    if (m && cur) {
+      if (!series.jetNames.includes(m[1])) series.jetNames.push(m[1]);
+      const rec = {};
+      const toks = m[2].trim().split(/\s+/).filter(Boolean);
+      for (let i = 0; i + 1 < toks.length; i += 2) {
+        const v = Number(toks[i + 1]);
+        if (Number.isFinite(v)) rec[toks[i]] = v;
+      }
+      cur.jet[m[1]] = rec;
+      continue;
+    }
+    // 5.475 (G2): the OLGA Global group honest subset, one `globalOut` line
+    // per frame, name/value pairs.
+    m = /^globalOut (.*)$/.exec(line);
+    if (m && cur) {
+      const rec = {};
+      const toks = m[1].trim().split(/\s+/).filter(Boolean);
+      for (let i = 0; i + 1 < toks.length; i += 2) {
+        const v = Number(toks[i + 1]);
+        if (Number.isFinite(v)) rec[toks[i]] = v;
+      }
+      cur.global = rec;
       continue;
     }
     if (line.startsWith('transient solved:')) {
@@ -1999,6 +2031,27 @@ export function buildMonitorTree(t) {
     }))
     .filter((it) => it.series.length);
   if (srcItems.length) groups.push({ id: 'sources', label: '源/汇', items: srcItems });
+  // 5.475 (G1): the OLGA Jet pump group's output surface, one item per jet
+  // pump, series ids `jet:<名>:<VAR>` mirroring the group's variable names
+  // plus the kernel card's own flowRatio/headRatio/efficiency.
+  const jetItems = (t.jetNames || [])
+    .map((n) => ({
+      label: n,
+      series: Object.keys((s0.jet || {})[n] || {})
+        .map((v) => `jet:${n}:${v}`),
+    }))
+    .filter((it) => it.series.length);
+  if (jetItems.length) groups.push({ id: 'jets', label: '喷射泵', items: jetItems });
+  // 5.475 (G2): the OLGA Global group's honest subset, series ids
+  // `global:<VAR>` for the one per-frame global line.
+  const globalVars = Object.keys((s0.global) || {});
+  if (globalVars.length) {
+    groups.push({
+      id: 'global',
+      label: '全局',
+      items: [{ label: '全局指标', series: globalVars.map((v) => `global:${v}`) }],
+    });
+  }
   const frameItems = [];
   if (s0.pressure && Object.keys(s0.pressure).length) {
     frameItems.push({ label: '压力包络 min/max', series: ['env:p'] });
@@ -2059,6 +2112,13 @@ export function monitorSeriesValues(samples, series) {
   if (kind === 'src') {
     const [srcName, varName] = rest;
     return samples.map((s) => s.src?.[srcName]?.[varName]);
+  }
+  if (kind === 'jet') {
+    const [jetName, varName] = rest;
+    return samples.map((s) => s.jet?.[jetName]?.[varName]);
+  }
+  if (kind === 'global') {
+    return samples.map((s) => s.global?.[name]);
   }
   if (kind === 'p') return samples.map((s) => s.pressure?.[name]);
   if (kind === 'alpha') return samples.map((s) => s.alpha?.[name]);

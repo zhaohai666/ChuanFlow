@@ -117,6 +117,10 @@ export async function launchChrome({ timeoutMs = 20000 } = {}) {
   const child = spawn(exe, [
     '--headless=new',
     '--remote-debugging-port=0',
+    // 受限容器/沙箱环境里 Chrome 的 OS 沙箱初始化会被拒绝（"sandbox
+    // initialization failed" → GPU/网络进程崩溃退出）；需要时用环境变量
+    // CHFLOW_CHROME_NO_SANDBOX=1 显式关闭，缺省行为不变。
+    ...(process.env.CHFLOW_CHROME_NO_SANDBOX ? ['--no-sandbox'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
@@ -302,6 +306,23 @@ export async function defaultMockInvoke(distDir) {
     'time { dt 0.01; endTime 1; reportEvery 1; }',
     '',
   ].join('\n');
+  // 假瞬态求解输出（poll_job 对 transient 作业返回）：两帧样本，带 5.475 的
+  // jetPumpOut / globalOut 输出面，驱动监测树的「喷射泵」「全局」两组。
+  const transientOut = [
+    '[chflow] transient: dt=0.5 endTime=1 steps=2',
+    '[chflow] t 0',
+    '[chflow] node A p 300000 alpha 0.5 hydrate 0',
+    '[chflow] pipe P1 Q 1e-4',
+    '[chflow] jetPumpOut J1 GPOWER 1.2 GSUCTION 0.4 GDIFFUSER 1.6 PPOWERIN 2.5e6 PPOWEROUT 2.4e6 PDIFFUSEROUT 2.45e6 DPPOWER 1e5 DPMIXTUBE 5e4 UTHROAT 30 USUCTIONIN 12 flowRatio 0.333 headRatio 2 efficiency 0.666 ICPOWER 0 ICSUCTION 0',
+    '[chflow] globalOut RMLGT 1000 RMTOT0 1000 RMDEL 0 ABSMASSERR 0 RELMASSERR 0 NINTGR 0 VOLGBL 0 HT 0',
+    '[chflow] t 0.5',
+    '[chflow] node A p 295000 alpha 0.55 hydrate 0',
+    '[chflow] pipe P1 Q 1.1e-4',
+    '[chflow] jetPumpOut J1 GPOWER 1.3 GSUCTION 0.45 GDIFFUSER 1.75 PPOWERIN 2.4e6 PPOWEROUT 2.3e6 PDIFFUSEROUT 2.35e6 DPPOWER 1e5 DPMIXTUBE 5e4 UTHROAT 31 USUCTIONIN 13 flowRatio 0.346 headRatio 2 efficiency 0.692 ICPOWER 0 ICSUCTION 0',
+    '[chflow] globalOut RMLGT 998 RMTOT0 1000 RMDEL -0.002 ABSMASSERR 0 RELMASSERR 0 NINTGR 1 VOLGBL 1e-12 HT 0.5',
+    '[chflow] transient solved: steps=2',
+    '',
+  ].join('\n');
   // 假稳态求解输出（poll_job 返回，驱动 T14-03 监测曲线）。
   const steadyOut = [
     '[chflow] node A p 30000',
@@ -319,6 +340,9 @@ export async function defaultMockInvoke(distDir) {
     var TEMPLATES = ${JSON.stringify(templates)};
     var CASE_DICT = ${JSON.stringify(caseDict)};
     var STEADY_OUT = ${JSON.stringify(steadyOut)};
+    var TRANSIENT_OUT = ${JSON.stringify(transientOut)};
+    var JOB_LABELS = (globalThis.__CHFLOW_JOB_LABELS__ =
+      globalThis.__CHFLOW_JOB_LABELS__ || {});
     switch (cmd) {
       case 'default_engines':
         return ['/mock/bin/chflow-1d-steady', '/mock/bin/chflow-1d-transient',
@@ -337,9 +361,15 @@ export async function defaultMockInvoke(distDir) {
       case 'read_text_file': return vfs[args.path] != null ? vfs[args.path] : CASE_DICT;
       case 'write_text_file': vfs[args.path] = args.content; return null;
       case 'validate_case': return null;
-      case 'start_case': return 1;
-      case 'poll_job':
-        return { output: STEADY_OUT, total: STEADY_OUT.length, finished: true, exit: 0 };
+      case 'start_case': {
+        var seq = (globalThis.__CHFLOW_JOB_SEQ__ = (globalThis.__CHFLOW_JOB_SEQ__ || 0) + 1);
+        JOB_LABELS[seq] = args.label;
+        return seq;
+      }
+      case 'poll_job': {
+        var out = JOB_LABELS[args.id] === 'transient' ? TRANSIENT_OUT : STEADY_OUT;
+        return { output: out, total: out.length, finished: true, exit: 0 };
+      }
       case 'stop_job': return null;
       default: return null;
     }

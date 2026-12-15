@@ -5352,3 +5352,30 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_freezeout.py
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFreezeout/case.dict)
+
+# 5.475 (G1): OLGA "Jet pump" output group honest single-phase subset --
+# GPOWER/GSUCTION/GDIFFUSER/PPOWERIN/PPOWEROUT/PDIFFUSEROUT/DPPOWER/DPMIXTUBE/
+# UTHROAT/USUCTIONIN/flowRatio/headRatio/efficiency/ICPOWER/ICSUCTION on its
+# own `jetPumpOut` line. The checker re-derives every reading from the
+# existing `jet` / `jetPump` lines and the declared geometry, checks the no-jet
+# twin prints none, and pins the loud refusal of a zero nozzle area.
+add_test(
+    NAME verify.kernelJetPumpOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_jet_pump_out.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelJetPumpOut/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelJetPumpOut/point.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelJetPumpOut/plain.dict)
+
+# 5.475 (G2): OLGA Global group honest single-phase subset --
+# RMLGT/RMTOT0/RMDEL/ABSMASSERR/RELMASSERR/NINTGR/VOLGBL/HT on one `globalOut`
+# line per frame. The checker closes RMLGT against the frame's volumeOut
+# lines, checks the mass ledger and step counters, and pins the blowdown decay.
+add_test(
+    NAME verify.kernelGlobalOut
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_global_out.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelGlobalOut/case.dict)

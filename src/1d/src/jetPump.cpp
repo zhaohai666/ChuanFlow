@@ -140,4 +140,33 @@ JetPumpSolution jetPumpSolve(const JetPump& pump, const JetPumpOperation& op)
     return s;
 }
 
+JetPumpOutReadout jetPumpOutOf(const JetPump& pump, double rho,
+                               double motiveRate, double suctionRate,
+                               double suctionPressure, double dischargePressure,
+                               double supplyPressure, double flowRatio,
+                               double headRatio, double efficiency)
+{
+    JetPumpOutReadout o;
+    const double qd = motiveRate + suctionRate;
+    const double annulus = pump.throatArea - pump.nozzleArea;
+    o.gpower = rho * motiveRate;
+    o.gsuction = rho * suctionRate;
+    o.gdiffuser = rho * qd;
+    o.ppowerin = supplyPressure;
+    o.ppowerout = suctionPressure;
+    o.pdiffuserout = dischargePressure;
+    o.dppower = o.ppowerin - o.ppowerout;
+    o.dpmixTube = o.pdiffuserout - o.ppowerout;
+    o.uthroat = pump.throatArea > 0.0 ? qd / pump.throatArea : 0.0;
+    o.usuctionin = annulus > 0.0 ? suctionRate / annulus : 0.0;
+    o.flowRatio = flowRatio;
+    o.headRatio = headRatio;
+    o.efficiency = efficiency;
+    // The single-phase incompressible card has no critical-flow model: both
+    // lines are reported subcritical (recorded boundary, not a fake).
+    o.icpower = 0;
+    o.icsuction = 0;
+    return o;
+}
+
 } // namespace cf

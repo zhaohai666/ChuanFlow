@@ -139,6 +139,29 @@ int main(int argc, char** argv)
                       " N ", num(s.headRatio), " eff ", num(s.efficiency),
                       " pu ", num(s.usefulPower), " pm ", num(s.motivePower),
                       " resid ", num(s.momentumResidual));
+            // 5.475 (G1): the OLGA "Jet pump" output group's honest subset on
+            // its own line, a distinct first word so the card's `jetPump`
+            // line above stays byte-identical. Absent no jet pump -> no line.
+            const JetPumpOutReadout jo2 = jetPumpOutOf(
+                pump, pump.fluidDensity, s.motiveRate, s.suctionRate,
+                s.suctionPressure, s.dischargePressure, s.supplyPressure,
+                s.flowRatio, s.headRatio, s.efficiency);
+            log::info("jetPumpOut ", name,
+                      " GPOWER ", num(jo2.gpower),
+                      " GSUCTION ", num(jo2.gsuction),
+                      " GDIFFUSER ", num(jo2.gdiffuser),
+                      " PPOWERIN ", num(jo2.ppowerin),
+                      " PPOWEROUT ", num(jo2.ppowerout),
+                      " PDIFFUSEROUT ", num(jo2.pdiffuserout),
+                      " DPPOWER ", num(jo2.dppower),
+                      " DPMIXTUBE ", num(jo2.dpmixTube),
+                      " UTHROAT ", num(jo2.uthroat),
+                      " USUCTIONIN ", num(jo2.usuctionin),
+                      " flowRatio ", num(jo2.flowRatio),
+                      " headRatio ", num(jo2.headRatio),
+                      " efficiency ", num(jo2.efficiency),
+                      " ICPOWER ", jo2.icpower,
+                      " ICSUCTION ", jo2.icsuction);
         }
 
         for (const std::string& name : pcps.keys())

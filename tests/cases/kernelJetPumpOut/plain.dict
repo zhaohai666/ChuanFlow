@@ -1,0 +1,5 @@
+// 5.475 (G1): same two nodes with no jet pump: no jetPumpOut line.
+fluid { rho 850; mu 0.1; }
+nodes { A { pressure 1.0e5; } B { pressure 1.0e5; } }
+pipes { P { from A; to B; length 5; diameter 0.05; } }
+solve { maxIter 100; tol 1e-12; }

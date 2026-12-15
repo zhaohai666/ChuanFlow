@@ -1145,6 +1145,10 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
                         + "': one actuator, one loop");
         netControls_.push_back(d);
     }
+    // 5.475 (G2): capture the initial free-node inventory for the global
+    // mass ledger (report-only; fixed nodes are infinite boundaries).
+    for (const NodeDyn& nd : nodes_)
+        if (!nd.fixed) initialInventory_ += nd.vL + nd.vH;
 }
 
 std::vector<NetControlReadout> TransientNetwork::netControlReadouts() const
@@ -2274,28 +2278,54 @@ void TransientNetwork::commitStep()
         oldL[i] = nodes_[i].vL;
         alpha[i] = nodes_[i].volume > 0 ? nodes_[i].vL / nodes_[i].volume : 0.0;
     }
+    // 5.475 (G2): the global ledger's per-step witnesses. The free-node
+    // inventory change is checked against the boundary transport it crosses
+    // plus its own source/reservoir liquid shares; the residual is the
+    // reported mass error (and its max normalised form VOLGBL), never fed
+    // back into any law.
+    double oldFreeTotal = 0.0, totalFreeVol = 0.0;
+    for (std::size_t i = 0; i < nN; ++i)
+        if (!nodes_[i].fixed)
+        {
+            oldFreeTotal += nodes_[i].vL + nodes_[i].vH;
+            totalFreeVol += nodes_[i].volume;
+        }
+    double netBoundaryVol = 0.0;
     for (std::size_t k = 0; k < nP; ++k)
     {
         const NetworkPipe& geo = pipes_[k].geo;
+        const std::size_t iF = static_cast<std::size_t>(geo.from);
+        const std::size_t iT = static_cast<std::size_t>(geo.to);
         const double q = pipes_[k].qPrev;
-        const double aFrom = alpha[static_cast<std::size_t>(geo.from)];
-        const double aTo = alpha[static_cast<std::size_t>(geo.to)];
+        const double aFrom = alpha[iF];
+        const double aTo = alpha[iT];
         if (q >= 0)
         {
-            oldL[static_cast<std::size_t>(geo.to)] += dt * q * aFrom;
-            oldL[static_cast<std::size_t>(geo.from)] -= dt * q * aFrom;
+            oldL[iT] += dt * q * aFrom;
+            oldL[iF] -= dt * q * aFrom;
         }
         else
         {
-            oldL[static_cast<std::size_t>(geo.from)] += dt * (-q) * aTo;
-            oldL[static_cast<std::size_t>(geo.to)] -= dt * (-q) * aTo;
+            oldL[iF] += dt * (-q) * aTo;
+            oldL[iT] -= dt * (-q) * aTo;
+        }
+        const bool fromFixed = nodes_[iF].fixed;
+        const bool toFixed = nodes_[iT].fixed;
+        if (fromFixed != toFixed)
+        {
+            const double flux = q >= 0 ? dt * q * aFrom : dt * (-q) * aTo;
+            // Signed inflow into the free region.
+            if (!fromFixed) netBoundaryVol -= flux;
+            else netBoundaryVol += flux;
         }
     }
+    double boundaryInVol = 0.0;
     for (std::size_t i = 0; i < nN; ++i)
     {
         NodeDyn& nd = nodes_[i];
         if (nd.fixed) { dvLRate_[i] = 0.0; continue; } // Dirichlet reservoir: infinite inventory
         nd.vL = oldL[i] + dt * nd.sourceLiquid;
+        boundaryInVol += dt * nd.sourceLiquid;
         // 5.185: the reservoir's liquid share enters the node's mobile
         // inventory; the rest of the influx is gas and fills the remaining
         // node volume through the compliance (the node engine books volume).
@@ -2306,6 +2336,7 @@ void TransientNetwork::commitStep()
             {
                 const double qIn = std::max(r.J * (r.pressure - nd.pPrev), 0.0);
                 nd.vL += dt * qIn * (1.0 - r.gasFraction);
+                boundaryInVol += dt * qIn * (1.0 - r.gasFraction);
                 r.volume += dt * qIn;
                 r.gasVolume += dt * qIn * r.gasFraction;
             }
@@ -2322,6 +2353,25 @@ void TransientNetwork::commitStep()
         // the step committed (transport, source, reservoir and kinetics all
         // move vL before this line), over the step's own dt.
         dvLRate_[i] = (nd.vL - oldL[i]) / dt;
+    }
+    // 5.475 (G2): close the step's global ledger. The free-node inventory
+    // change must equal the boundary transport plus the source/reservoir
+    // liquid shares; the residual is accumulated into ABSMASSERR and its
+    // normalised magnitude into VOLGBL. Nothing here writes a state.
+    {
+        double newFreeTotal = 0.0;
+        for (std::size_t i = 0; i < nN; ++i)
+            if (!nodes_[i].fixed)
+                newFreeTotal += nodes_[i].vL + nodes_[i].vH;
+        const double expected = oldFreeTotal + netBoundaryVol + boundaryInVol;
+        const double stepResid = newFreeTotal - expected;
+        cumNetVol_ += netBoundaryVol + boundaryInVol;
+        if (totalFreeVol > 0.0)
+            volErrMax_ = std::max(volErrMax_,
+                                  std::fabs(stepResid) / totalFreeVol);
+        stepsCommitted_ += 1;
+        lastDt_ = dt;
+        (void)newFreeTotal;
     }
 
     // ---- Increment 7: the tracer march (explicit, upwind). ----
@@ -3421,6 +3471,38 @@ std::vector<SourceOutReadout> TransientNetwork::sourceOutReadouts() const
         out.push_back(r);
     }
     return out;
+}
+
+// 5.475 (G2): the OLGA Global group's honest single-phase subset, read from
+// the committed inventory and the report-only cumulative ledger the march
+// keeps (see GlobalOutReadout in the header):
+//   RMLGT      = rho * sum_free (vL + vH)
+//   RMTOT0     = rho * initialInventory_
+//   RMDEL      = (RMLGT - RMTOT0) / RMTOT0
+//   ABSMASSERR = |RMLGT - RMTOT0 - rho * cumNetVol_|
+//   RELMASSERR = ABSMASSERR / RMLGT0
+//   NINTGR     = stepsCommitted_
+//   VOLGBL     = max |step volume residual| / total free volume
+//   HT         = lastDt_
+GlobalOutReadout TransientNetwork::globalOutReadout() const
+{
+    GlobalOutReadout r;
+    const double rho = fluid_.rho;
+    double cur = 0.0;
+    for (const NodeDyn& nd : nodes_)
+        if (!nd.fixed) cur += nd.vL + nd.vH;
+    r.rmlgt = rho * cur;
+    r.rmtot0 = rho * initialInventory_;
+    r.rmdel = initialInventory_ > 0.0
+                  ? (cur - initialInventory_) / initialInventory_
+                  : 0.0;
+    const double absErr = std::fabs(rho * (cur - initialInventory_ - cumNetVol_));
+    r.absMassErr = absErr;
+    r.relMassErr = r.rmtot0 > 0.0 ? absErr / r.rmtot0 : 0.0;
+    r.nintgr = stepsCommitted_;
+    r.volgbl = volErrMax_;
+    r.ht = lastDt_;
+    return r;
 }
 
 double TransientNetwork::pipeConsistencyOf(label k) const

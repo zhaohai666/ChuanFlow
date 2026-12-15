@@ -128,4 +128,57 @@ struct JetPumpSolution
 /// [0, (m-1) q_n] -- the published operating envelope of the geometry.
 JetPumpSolution jetPumpSolve(const JetPump& pump, const JetPumpOperation& op);
 
+/// OLGA "Jet pump" output group honest single-phase subset (output_variables.json,
+/// group=Jet pump, 25 variables). The element is the constant-area momentum
+/// card above: one nozzle feed and one suction feed merging in a fixed-area
+/// throat with an ideal diffuser. The subset the card can actually state is
+///   GPOWER     = rho * q_n            (power-line mass rate)
+///   GSUCTION   = rho * q_s            (suction-line mass rate)
+///   GDIFFUSER  = rho * q_d            (diffuser/combined mass rate = sum)
+///   PPOWERIN   = p_supply             (nozzle inlet pressure, p_s + rho v_n^2/2)
+///   PPOWEROUT  = p_s                  (nozzle exit / suction chamber pressure)
+///   PDIFFUSEROUT = p_d                (diffuser outlet pressure)
+///   DPPOWER    = PPOWERIN - PPOWEROUT = rho v_n^2/2
+///   DPMIXTUBE  = p_d - p_s            (the throat momentum balance's own rise)
+///   UTHROAT    = v_3 = q_d / A_t      (constant-area throat velocity)
+///   USUCTIONIN = q_s / (A_t - A_n)    (suction annulus velocity at the chamber)
+///   flowRatio  = r = q_s/q_n
+///   headRatio  = N = (p_d - p_s)/(p_supply - p_d)
+///   efficiency = E = r N
+///   ICPOWER = 0, ICSUCTION = 0        (critical-flow flags: the single-phase
+///                                      incompressible card carries no choking
+///                                      model, so both lines are subcritical)
+/// The remaining group members need an independent line geometry or a
+/// compressible critical-flow model the card does not declare:
+/// PDIFFUSERIN, PSUCTIONIN/OUT, DPSUCTION, DPDIFFUSER, UCPOWER, UCSUCTION,
+/// GCPOWER, GCSUCTION, UDIFFUSERIN/OUT, UPOWERIN/OUT, USUCTIONOUT -- recorded
+/// boundaries, not fakes.
+struct JetPumpOutReadout
+{
+    double gpower = 0;      // kg/s, GPOWER
+    double gsuction = 0;    // kg/s, GSUCTION
+    double gdiffuser = 0;   // kg/s, GDIFFUSER
+    double ppowerin = 0;    // Pa, PPOWERIN
+    double ppowerout = 0;   // Pa, PPOWEROUT
+    double pdiffuserout = 0;// Pa, PDIFFUSEROUT
+    double dppower = 0;     // Pa, DPPOWER
+    double dpmixTube = 0;   // Pa, DPMIXTUBE
+    double uthroat = 0;     // m/s, UTHROAT
+    double usuctionin = 0;  // m/s, USUCTIONIN
+    double flowRatio = 0;   // -, flowRatio
+    double headRatio = 0;   // -, headRatio
+    double efficiency = 0;  // -, efficiency
+    int icpower = 0;        // -, ICPOWER (0 = subcritical)
+    int icsuction = 0;      // -, ICSUCTION (0 = subcritical)
+};
+
+/// Build the OLGA Jet pump output subset from one operating point. The
+/// geometry, density and the six numbers the caller already holds are the
+/// inputs; every output is arithmetic on them (no solve, no new state).
+JetPumpOutReadout jetPumpOutOf(const JetPump& pump, double rho,
+                               double motiveRate, double suctionRate,
+                               double suctionPressure, double dischargePressure,
+                               double supplyPressure, double flowRatio,
+                               double headRatio, double efficiency);
+
 } // namespace cf

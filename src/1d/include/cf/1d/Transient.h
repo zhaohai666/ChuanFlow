@@ -524,6 +524,38 @@ struct SourceOutReadout
     double ptsour   = 0;   // Pa, PTSOUR = node pressure
 };
 
+/// 5.475 (G2): the OLGA Global group's honest single-phase subset. The
+/// incompressible lumped network carries one mass account: the booked liquid
+/// inventory sum_i (vL_i + vH_i) over the FREE nodes (fixed nodes are
+/// infinite-pressure boundaries and hold no tracked mass), through the one
+/// constant density. Read from the committed state and the report-only
+/// cumulative ledger the march keeps (no law reads any of these, so every
+/// existing trace stays byte-identical):
+///   RMLGT      = rho * sum_free (vL + vH)            current total mass, kg
+///   RMTOT0     = rho * sum_free (vL + vH)|initial    initial total mass, kg
+///   RMDEL      = (RMLGT - RMTOT0) / RMTOT0           relative change from start
+///   ABSMASSERR = |RMLGT - RMTOT0 - cumulative net boundary mass inflow|, kg
+///   RELMASSERR = ABSMASSERR / RMTOT0                 (-)
+///   NINTGR     = committed time steps so far
+///   VOLGBL     = max |step volume-balance residual| / total free volume (-)
+///   HT         = last committed time-step size, s
+/// The remaining Global entries (energy family REGT/REERR/RMTOT/RMOUT/RETOT,
+/// composition ACCRECOVERIES, drift/speed family DRIFTTIME/LAGFACT/SPEED/...,
+/// slug counters NSLUG/SLUPRO, time-step criteria HTCRIT/HTCRITSEC) have no
+/// counterpart in a single-phase isothermal incompressible network: recorded
+/// boundaries, not fakes.
+struct GlobalOutReadout
+{
+    double rmlgt = 0;        // kg, RMLGT
+    double rmtot0 = 0;       // kg, RMTOT0
+    double rmdel = 0;        // -, RMDEL
+    double absMassErr = 0;   // kg, ABSMASSERR
+    double relMassErr = 0;   // -, RELMASSERR
+    long long nintgr = 0;    // -, NINTGR
+    double volgbl = 0;       // -, VOLGBL
+    double ht = 0;           // s, HT
+};
+
 /// Multi-segment source schedule (opt-in, top-level
 /// `sourceSchedule { node <name>; events {...} }`): rate(t) through the event
 /// points, same interpolation and step semantics as the valve table. The
@@ -1120,6 +1152,8 @@ public:
     /// 5.474 (F2): the network-level control loops' committed state, one
     /// entry per declared netControl{} loop (empty when none declared).
     std::vector<NetControlReadout> netControlReadouts() const;
+    /// 5.475 (G2): the OLGA Global group's honest subset (see GlobalOutReadout).
+    GlobalOutReadout globalOutReadout() const;
     const std::vector<std::string>& tracerSpeciesNames() const
     { return tracerNames_; }
 
@@ -1533,6 +1567,12 @@ private:
     std::vector<double> xPending_; // solveStep's state, not yet committed
     double pendingDt_ = 0;
     bool pending_ = false;
+    // 5.475 (G2): report-only global mass/volume ledger (never read by a law).
+    double initialInventory_ = 0; // m3, sum_free (vL + vH) at construction
+    double cumNetVol_ = 0;        // m3, cumulative net boundary+sources inflow
+    long long stepsCommitted_ = 0;
+    double lastDt_ = 0;
+    double volErrMax_ = 0;
 };
 
 /// Advance the case from startTime (5.307 / STARTTIME, default 0) to endTime

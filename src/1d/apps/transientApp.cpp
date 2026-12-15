@@ -479,6 +479,18 @@ int main(int argc, char** argv)
                           " hol ", num(r.hol), " behyd ", num(r.behyd),
                           " al ", num(r.al));
             }
+            // 5.475 (G2): the OLGA Global group's honest single-phase subset,
+            // one `globalOut` line per frame -- a distinct first word so every
+            // pre-existing line stays byte-identical.
+            {
+                const GlobalOutReadout g = s.globalOutReadout();
+                log::info("globalOut RMLGT ", num(g.rmlgt),
+                          " RMTOT0 ", num(g.rmtot0), " RMDEL ", num(g.rmdel),
+                          " ABSMASSERR ", num(g.absMassErr),
+                          " RELMASSERR ", num(g.relMassErr),
+                          " NINTGR ", g.nintgr, " VOLGBL ", num(g.volgbl),
+                          " HT ", num(g.ht));
+            }
             // Increment 5c-12 (sourceout): the OLGA Source group's output
             // surface -- the committed schedule re-read at the report clock,
             // one line per declared source. The word is `sourceOut`, so a

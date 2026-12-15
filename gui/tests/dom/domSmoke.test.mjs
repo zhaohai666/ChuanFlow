@@ -789,3 +789,39 @@ test('31 面板提示层：内核 fatal/档位差异与兄弟键互斥在面板�
   const w2 = await ev(`[...document.querySelectorAll('#propPanel .psub-warn')].map((x) => x.textContent)`);
   assert.ok(w2.some((w) => w.includes('elevation 与测斜积分一致')), `缺 survey/elevation 互斥提示：${JSON.stringify(w2)}`);
 });
+
+test('32 瞬态输出面 5.475：监测树出现「喷射泵」「全局」组与序列 id（零依赖 CDP）', async (t) => {
+  if (!await begin(t)) return;
+  await waitFor(`document.getElementById('transientExePath').value.length > 0`);
+  await clickId('tbRunTransient');
+  await waitFor(`/瞬态完成/.test(document.getElementById('status').textContent)`, 10000);
+  assert.match(await text('#status'), /瞬态完成：2 帧/, '应解析 mock 的两帧瞬态输出');
+  await clickId('monitorTreeBtn');
+  await waitFor(`document.querySelectorAll('#monitorTree .mgroup').length > 0`);
+  const groups = await ev(`[...document.querySelectorAll('#monitorTree .mgroup')].map((g) => ({
+    label: (g.querySelector('b') || {}).textContent || '',
+    series: [...g.querySelectorAll('input[type="checkbox"]')].map((i) => i.dataset.series),
+  }))`);
+  const jets = groups.find((g) => g.label === '喷射泵');
+  assert.ok(jets, `监测树缺「喷射泵」组：${JSON.stringify(groups.map((g) => g.label))}`);
+  for (const s of ['jet:J1:GPOWER', 'jet:J1:GSUCTION', 'jet:J1:GDIFFUSER', 'jet:J1:PPOWERIN',
+    'jet:J1:PPOWEROUT', 'jet:J1:PDIFFUSEROUT', 'jet:J1:DPPOWER', 'jet:J1:DPMIXTUBE',
+    'jet:J1:UTHROAT', 'jet:J1:USUCTIONIN', 'jet:J1:flowRatio', 'jet:J1:headRatio',
+    'jet:J1:efficiency', 'jet:J1:ICPOWER', 'jet:J1:ICSUCTION']) {
+    assert.ok(jets.series.includes(s), `喷射泵组缺序列 ${s}：${JSON.stringify(jets.series)}`);
+  }
+  const glob = groups.find((g) => g.label === '全局');
+  assert.ok(glob, '监测树缺「全局」组');
+  for (const s of ['global:RMLGT', 'global:RMTOT0', 'global:RMDEL', 'global:ABSMASSERR',
+    'global:RELMASSERR', 'global:NINTGR', 'global:VOLGBL', 'global:HT']) {
+    assert.ok(glob.series.includes(s), `全局组缺序列 ${s}：${JSON.stringify(glob.series)}`);
+  }
+  // 勾一条喷射泵/全局序列 → 图例出真值范围（parse → series 取值链路打通）。
+  await ev(`(() => {
+    const cb = document.querySelector('#monitorTree input[data-series="global:RMLGT"]');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor(`/global:RMLGT/.test(document.getElementById('transientChart').textContent)`);
+  assert.match(await text('#transientChart'), /global:RMLGT 998\.\.1\.00e\+3/);
+});

@@ -1810,6 +1810,51 @@ int main(int argc, char** argv)
                            + " N " + num(js.headRatio);
                 }
                 log::info(jline);
+                // 5.475 (G1): the OLGA "Jet pump" output group's honest
+                // subset on its own `jetPumpOut` line. The element's own
+                // discharge pressure is p_from + rise (the row's downstream
+                // node sits behind the pipe's wall loss), so the card's
+                // pressure ratio and efficiency are recomputed at that state
+                // rather than read off a different (node-pressure) balance.
+                // A distinct first word keeps the `jet` line above and every
+                // other pre-existing line byte-identical; a network with no
+                // jet pump prints none.
+                {
+                    const double rho = net.fluid.rho;
+                    const double rise = -f.dpJet;
+                    const double pS = pUp;
+                    const double pD = pS + rise;
+                    const double supply = pUp + 0.5 * rho * vn * vn;
+                    const double N = (supply - pD > 0.0 && rise > 0.0)
+                                         ? rise / (supply - pD)
+                                         : 0.0;
+                    const double eff = f.jetFlowRatio * N;
+                    JetPump jp;
+                    jp.nozzleArea = pipe.jetNozzleArea;
+                    jp.throatArea = pipe.jetThroatArea;
+                    jp.throatLength = pipe.jetThroatLength;
+                    jp.frictionFactor = pipe.jetFrictionFactor;
+                    jp.fluidDensity = rho;
+                    const JetPumpOutReadout jout = jetPumpOutOf(
+                        jp, rho, qn, qs, pS, pD, supply, f.jetFlowRatio,
+                        N, eff);
+                    log::info("jetPumpOut ", f.name,
+                              " GPOWER ", num(jout.gpower),
+                              " GSUCTION ", num(jout.gsuction),
+                              " GDIFFUSER ", num(jout.gdiffuser),
+                              " PPOWERIN ", num(jout.ppowerin),
+                              " PPOWEROUT ", num(jout.ppowerout),
+                              " PDIFFUSEROUT ", num(jout.pdiffuserout),
+                              " DPPOWER ", num(jout.dppower),
+                              " DPMIXTUBE ", num(jout.dpmixTube),
+                              " UTHROAT ", num(jout.uthroat),
+                              " USUCTIONIN ", num(jout.usuctionin),
+                              " flowRatio ", num(jout.flowRatio),
+                              " headRatio ", num(jout.headRatio),
+                              " efficiency ", num(jout.efficiency),
+                              " ICPOWER ", jout.icpower,
+                              " ICSUCTION ", jout.icsuction);
+                }
             }
             // 5.158 (P18): the slug-start forecast, printed only for a pipe
             // that declared slugPrediction{}; an undeclared case gains not a

@@ -4398,3 +4398,59 @@ test('§5.428 app.js 节点分析读 static_p（对齐 Rust NodalSummary，非 s
   assert.ok(!/wp\.staticP\b/.test(src), 'no wp.staticP left (undefined -> column never drawn)');
   assert.ok(/wp\.static_p\b/.test(src), 'renders the column from wp.static_p (matches NodalSummary serde)');
 });
+
+test('workspace: parseTransientOutput 喷射泵输出面（5.475 jetPumpOut）', () => {
+  const out = [
+    '[chflow] t 0',
+    '[chflow] jetPumpOut JP1 GPOWER 1700 GSUCTION 850 GDIFFUSER 2550 PPOWERIN 2017000 PPOWEROUT 2000000 PDIFFUSEROUT 2050000 DPPOWER 17000 DPMIXTUBE 50000 UTHROAT 6.375 USUCTIONIN 2.83333333333 flowRatio 0.5 headRatio 0.2 efficiency 0.1 ICPOWER 0 ICSUCTION 0',
+    '[chflow] globalOut RMLGT 1000 RMTOT0 1000 RMDEL 0 ABSMASSERR 0 RELMASSERR 0 NINTGR 0 VOLGBL 0 HT 0',
+    '[chflow] t 0.5',
+    '[chflow] jetPumpOut JP1 GPOWER 1700 GSUCTION 900 GDIFFUSER 2600 PPOWERIN 2017000 PPOWEROUT 2000000 PDIFFUSEROUT 2050000 DPPOWER 17000 DPMIXTUBE 50000 UTHROAT 6.5 USUCTIONIN 3 flowRatio 0.529411764706 headRatio 0.2 efficiency 0.105882352941 ICPOWER 0 ICSUCTION 0',
+    '[chflow] globalOut RMLGT 999.5 RMTOT0 1000 RMDEL -0.0005 ABSMASSERR 0 RELMASSERR 0 NINTGR 5 VOLGBL 0 HT 0.1',
+  ].join('\n');
+  const t = parseTransientOutput(out);
+  assert.deepEqual(t.jetNames, ['JP1']);
+  assert.equal(t.samples[0].jet.JP1.GPOWER, 1700);
+  assert.equal(t.samples[0].jet.JP1.flowRatio, 0.5);
+  assert.equal(t.samples[0].jet.JP1.ICPOWER, 0);
+  assert.equal(t.samples[1].jet.JP1.GDIFFUSER, 2600);
+  assert.equal(t.samples[1].jet.JP1.USUCTIONIN, 3);
+  assert.equal(t.samples[0].global.RMLGT, 1000);
+  assert.equal(t.samples[1].global.RMDEL, -0.0005);
+  assert.equal(t.samples[1].global.NINTGR, 5);
+  const bare = parseTransientOutput('[chflow] t 0\n[chflow] pipe P Q 0');
+  assert.deepEqual(bare.jetNames, []);
+  assert.deepEqual(bare.samples[0].jet, {});
+  assert.deepEqual(bare.samples[0].global, {});
+});
+
+test('buildMonitorTree / monitorSeriesValues: 喷射泵组与全局组（5.475）', () => {
+  const T = {
+    nodeNames: ['A'], pipeNames: ['P'], jetNames: ['JP1'],
+    samples: [
+      { t: 0, pressure: { A: 2e6 }, alpha: {}, hydrate: {}, flow: { P: 0 },
+        ctrl: {}, pig: {}, tracer: {}, valve: {}, leak: {}, pump: {},
+        well: {}, nodeOut: {}, branch: {}, vol: {}, src: {},
+        jet: { JP1: { GPOWER: 1700, flowRatio: 0.5, efficiency: 0.1 } },
+        global: { RMLGT: 1000, RMDEL: 0, NINTGR: 0 } },
+      { t: 1, pressure: { A: 2e6 }, alpha: {}, hydrate: {}, flow: { P: 0.01 },
+        ctrl: {}, pig: {}, tracer: {}, valve: {}, leak: {}, pump: {},
+        well: {}, nodeOut: {}, branch: {}, vol: {}, src: {},
+        jet: { JP1: { GPOWER: 1700, flowRatio: 0.6, efficiency: 0.12 } },
+        global: { RMLGT: 999, RMDEL: -0.001, NINTGR: 10 } },
+    ],
+  };
+  const groups = buildMonitorTree(T);
+  assert.ok(groups.some((g) => g.id === 'jets' && g.label === '喷射泵'));
+  assert.ok(groups.some((g) => g.id === 'global' && g.label === '全局'));
+  const jets = groups.find((g) => g.id === 'jets');
+  assert.equal(jets.items[0].label, 'JP1');
+  assert.ok(jets.items[0].series.includes('jet:JP1:GPOWER'));
+  assert.ok(jets.items[0].series.includes('jet:JP1:flowRatio'));
+  assert.deepEqual(monitorSeriesValues(T.samples, 'jet:JP1:GPOWER'), [1700, 1700]);
+  assert.deepEqual(monitorSeriesValues(T.samples, 'jet:JP1:flowRatio'), [0.5, 0.6]);
+  assert.deepEqual(monitorSeriesValues(T.samples, 'jet:JP9:GPOWER'),
+    [undefined, undefined]);
+  assert.deepEqual(monitorSeriesValues(T.samples, 'global:RMLGT'), [1000, 999]);
+  assert.deepEqual(monitorSeriesValues(T.samples, 'global:NINTGR'), [0, 10]);
+});

@@ -1,12 +1,14 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
+#include "cf/pvt/Bwr.h"
 #include "cf/pvt/ComponentData.h"
 #include "cf/pvt/Costald.h"
 #include "cf/pvt/Cpa.h"
@@ -580,6 +582,83 @@ int main(int argc, char** argv)
                 log::info("pvt virial T ", num17(Tv), " p ", num17(p),
                           " Bmix ", num17(r.Bmix), " Z ", num17(r.Z),
                           " v ", num17(r.v), " rho ", num17(r.rho));
+            }
+        }
+
+        // 5.470: BWR (1940) eight-constant pure form. Gated on `bwr`; the
+        // density Newton runs in the published unit system (p kPa, rho
+        // kmol/m3) per component and echoes rho in mol/m3, residual in Pa.
+        // An optional `coefficients { name (A0 B0 C0 a b c alpha gamma); }`
+        // sub-block overrides or extends the built-in Cengel Table 3-4(b)
+        // rows, in the same published units.
+        if (caseDict.has("bwr"))
+        {
+            const Dictionary& bd = caseDict.getDict("bwr");
+            const scalar Tb = bd.getScalar("temperature");
+            if (!(Tb > 0.0)) cfFatal("pvt: bwr temperature must be positive");
+            const std::vector<double> pb = bd.getScalarList("pressures");
+            if (pb.empty()) cfFatal("pvt: bwr needs a pressures ( ... ) list");
+            std::map<std::string, BwrCoeffs> bwrDeclared;
+            if (bd.has("coefficients"))
+            {
+                const Dictionary& bcd = bd.getDict("coefficients");
+                for (const std::string& key : bcd.keys())
+                {
+                    const Dictionary::Node& node = bcd.find(key);
+                    if (node.kind != Dictionary::Kind::list
+                        || node.numbers.size() != 8)
+                        cfFatal("pvt: bwr coefficient entry '" + key
+                                + "' must be a list of exactly 8 values"
+                                  " (A0 B0 C0 a b c alpha gamma)");
+                    for (const double v : node.numbers)
+                        if (!std::isfinite(v))
+                            cfFatal("pvt: bwr coefficient entry '" + key
+                                    + "' values must be finite");
+                    bool inFeed = false;
+                    for (const Component& comp : c.feed.components())
+                        if (comp.name == key) inFeed = true;
+                    if (!inFeed)
+                        cfFatal("pvt: bwr coefficient entry '" + key
+                                + "' is not declared in the composition");
+                    BwrCoeffs k;
+                    k.A0 = node.numbers[0]; k.B0 = node.numbers[1];
+                    k.C0 = node.numbers[2]; k.a = node.numbers[3];
+                    k.b = node.numbers[4];  k.c = node.numbers[5];
+                    k.alpha = node.numbers[6]; k.gamma = node.numbers[7];
+                    k.declared = true;
+                    bwrDeclared[key] = k;
+                }
+            }
+            for (const double p : pb)
+            {
+                if (!(p > 0.0)) cfFatal("pvt: bwr pressures must be positive");
+                for (const Component& comp : c.feed.components())
+                {
+                    bool found = false;
+                    BwrCoeffs k;
+                    const auto dit = bwrDeclared.find(comp.name);
+                    if (dit != bwrDeclared.end())
+                    {
+                        k = dit->second;
+                        found = true;
+                    }
+                    else
+                    {
+                        k = bwrCoefficients(comp, found);
+                    }
+                    if (!found)
+                        cfFatal("pvt: bwr has no published coefficient row for"
+                                " component '" + comp.name
+                                + "' (declare it in bwr coefficients { })");
+                    const BwrState s = bwrDensitySolve(k, Tb, p / 1000.0);
+                    log::info("pvt bwr comp ", comp.name, " T ", num17(Tb),
+                              " p ", num17(p),
+                              " rho ", num17(s.rho * 1000.0), " Z ",
+                              num17(s.Z), " residual ",
+                              num17(s.residual * 1000.0), " iterations ",
+                              s.iterations, " converged ",
+                              s.converged ? 1 : 0);
+                }
             }
         }
 

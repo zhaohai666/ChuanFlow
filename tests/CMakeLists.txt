@@ -4247,6 +4247,21 @@ add_test(
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtVirial/case.dict)
 
+# 5.470 (EoS): BWR 1940 eight-constant pure form (src/pvt/src/bwr.cpp). 密度
+# Newton 在发表单位制 (p kPa, rho kmol/m3) 里逐组分独立重推 (1e-9); 甲烷密度
+# 对账 NIST webbook (Setzmann-Wagner, 300 K, 0.1/5.05/10 MPa, 0.5 % 内),
+# 方程本体对账教材算例 (N2, 175 K, v=0.10505 m3/kmol -> 10,009 kPa);
+# in-case coefficients 覆盖臂与内置行逐位一致; Z->1 / Z<1 / rho 单调;
+# 正丁烷高压液相根 (van der Waals 环后) 的 100 步不收敛如实响亮报出
+# (converged==0, |residual|>1e6 Pa); 剥掉 bwr 块其余输出逐字节不变;
+# 负温度、零压力、无表组分 (water)、7 值系数、表外组分名响亮拒收。
+add_test(
+    NAME verify.pvtBwr
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_bwr.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBwr/case.dict)
+
 # I1 (5.295): PSRK (SRK + UNIFAC g^E, Michelsen simplified HV, lambda =
 # -0.91). The checker re-derives aVdw/bMix/gE_RT (full UNIFAC in Python) and
 # the bracket at 1e-12, pins the single-component SRK degeneracy (aMix ==

@@ -1,0 +1,27 @@
+# 5.470 (EoS): BWR 1940 eight-constant pure form, published SI units
+# (Cengel & Boles Eq. 3-26, Table 3-4(b); provenance chain Wark A-21M <-
+# Cooper & Goldfrank 1967 <- BWR 1940). The kernel solves p(rho) = p per
+# component with a damped Newton from the ideal-gas start (cap 100, the
+# PIPESIM-aligned bound). The 1e2 Pa arm pins the Z -> 1 ideal limit; the
+# 5.05e6 / 1e7 Pa arms are the NIST-anchored methane states. `bwrCustom`
+# exercises the in-case `coefficients` override path (methane's published
+# row re-declared under a custom name). nButane at the two high pressures
+# is the RECORDED non-convergence witness: the liquid root sits behind the
+# van der Waals loop, the ideal-gas start does not cross it, and the kernel
+# must report converged = 0 loudly instead of guessing a state.
+composition {
+    methane 0.50;
+    nitrogen 0.15;
+    carbonDioxide 0.10;
+    nButane 0.20;
+    bwrCustom { fraction 0.05; Tc 190.564; Pc 4.5992e6; omega 0.0115; molarMass 0.016043; }
+}
+temperature 300.0;
+pressures (1.0e5);
+bwr {
+    temperature 300.0;
+    pressures (1.0e2 1.0e5 5.05e6 1.0e7);
+    coefficients {
+        bwrCustom (187.91 0.04260 2.286e6 5.00 0.003380 2.578e5 1.244e-4 0.0060);
+    }
+}

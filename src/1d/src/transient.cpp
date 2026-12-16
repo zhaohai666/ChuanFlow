@@ -376,6 +376,12 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
     ua_ = c.wallUA;
     // 5.476 (OLGA-keys / SINGLEOPTIONS): the simulation-level pressure guard.
     pressureGuard_ = c.pressureGuard;
+    // 5.477 (HX2P): the two-pass exchanger parameters (resolved indices into
+    // pipes_, which mirrors TransientCase::pipes). Needs energy{}: the
+    // exchanger couples the two node energy fields.
+    hx_ = c.hxTwoPass;
+    if (hx_.declared && (!energyOn_ || hx_.hotPipe < 0 || hx_.coldPipe < 0))
+        cfFatal("transient: hxTwoPass needs energy{} and two resolved pipes");
 
     for (const TransientNodeConfig& n : c.nodes)
     {
@@ -2595,6 +2601,53 @@ void TransientNetwork::energyStep(double dt)
         A[dn][dn] += fluid_.rho * cp_ * q;
         b[dn] += fluid_.rho * cp_ * q * r.temperature;
     }
+    // 5.477 (HX2P): the two-pass exchanger couples the two streams' outlet
+    // nodes through the declared effectiveness-NTU duty, implicit in the
+    // upstream (stream-inlet) temperatures:
+    //   Q = g (T_hot,in' - T_cold,in'),   g = eps * C_min,
+    // leaving the hot outlet's balance and entering the cold outlet's (both
+    // rows carry the opposite sign of the same g, so the pair conserves
+    // energy exactly). A dead side (C = 0) or zero UA / effectiveness leaves
+    // g = 0 and the step is the uncoupled J4 twin bit for bit. The stream
+    // direction is the committed rate's sign: a reversed line swaps its
+    // inlet and outlet ports. A fixed-temperature outlet is a Dirichlet port
+    // and takes no row term (its own temperature does not move).
+    if (hx_.declared)
+    {
+        const PipeDyn& ph = pipes_[static_cast<std::size_t>(hx_.hotPipe)];
+        const PipeDyn& pc = pipes_[static_cast<std::size_t>(hx_.coldPipe)];
+        const double qh = ph.qPrev;
+        const double qc = pc.qPrev;
+        const double ch = fluid_.rho * cp_ * std::fabs(qh);
+        const double cc = fluid_.rho * cp_ * std::fabs(qc);
+        if (ch > 0.0 && cc > 0.0)
+        {
+            const double cMin = std::min(ch, cc);
+            const double cMax = std::max(ch, cc);
+            const double g = hxTwoPassEffectiveness(hx_, cMin, cMax) * cMin;
+            if (g > 0.0)
+            {
+                const std::size_t inH = static_cast<std::size_t>(
+                    qh > 0 ? ph.geo.from : ph.geo.to);
+                const std::size_t dnH = static_cast<std::size_t>(
+                    qh > 0 ? ph.geo.to : ph.geo.from);
+                const std::size_t inC = static_cast<std::size_t>(
+                    qc > 0 ? pc.geo.from : pc.geo.to);
+                const std::size_t dnC = static_cast<std::size_t>(
+                    qc > 0 ? pc.geo.to : pc.geo.from);
+                if (!nodes_[dnH].fixed)
+                {
+                    A[dnH][inH] += g;
+                    A[dnH][inC] -= g;
+                }
+                if (!nodes_[dnC].fixed)
+                {
+                    A[dnC][inH] -= g;
+                    A[dnC][inC] += g;
+                }
+            }
+        }
+    }
     // the helper overwrites the right-hand side in place with the solution
     detail::solveDenseLinear(A, b);
     for (std::size_t i = 0; i < nN; ++i) nodes_[i].T = b[i];
@@ -4715,6 +4768,34 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             }
         }
         c.pipes.push_back(p);
+    }
+
+    // 5.477 (HX2P): the two-pass exchanger, resolved against the declared
+    // pipes. Needs energy{}: it couples the two node energy fields.
+    if (caseDict.has("hxTwoPass"))
+    {
+        HxTwoPassSpec hx = loadHxTwoPass(caseDict, "transient");
+        for (std::size_t k = 0; k < c.pipes.size(); ++k)
+        {
+            if (c.pipes[k].name == hx.hotPipeName)
+                hx.hotPipe = static_cast<int>(k);
+            if (c.pipes[k].name == hx.coldPipeName)
+                hx.coldPipe = static_cast<int>(k);
+        }
+        if (hx.hotPipe < 0)
+            cfFatal("transient: hxTwoPass hotPipe '" + hx.hotPipeName
+                    + "' is not declared in pipes{}");
+        if (hx.coldPipe < 0)
+            cfFatal("transient: hxTwoPass coldPipe '" + hx.coldPipeName
+                    + "' is not declared in pipes{}");
+        if (hx.hotPipe == hx.coldPipe)
+            cfFatal("transient: hxTwoPass hotPipe and coldPipe are the same"
+                    " pipe '" + hx.hotPipeName + "'");
+        if (!c.energyOn)
+            cfFatal("transient: hxTwoPass needs energy{}: the exchanger"
+                    " couples the two node energy fields (J4), and the"
+                    " transient kernel carries no other temperature state");
+        c.hxTwoPass = hx;
     }
 
     if (caseDict.has("sources"))

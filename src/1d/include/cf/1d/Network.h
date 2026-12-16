@@ -308,6 +308,12 @@ struct NetworkPipe
     std::vector<double> hxSetpoint;  // K, target outlet temperature (C->K at parse)
     std::vector<int>    hxControlled;// 1 = fixed duty (capacity), 0 = setpoint drive
     bool heatExchangerOn() const { return !hxPosition.empty(); }
+    // 5.477 (HX2P): this pipe is one side of the case-level hxTwoPass{}
+    // element. Its duty is computed at run time from the two streams and
+    // booked at the last march segment, so membership alone makes the pipe a
+    // marched (thermalOn) row: `heatCapacity` is the c_p the booking divides
+    // by, and no per-pipe wall/JT declaration is needed.
+    bool hxTwoPassMember = false;
 
     /// 5.194 (G6d): TEMPERATURE FEEDBACK -- the march's own T reprices the
     /// fluid. Until now the temperature march was PASSIVE: it priced T along
@@ -551,6 +557,7 @@ struct NetworkPipe
             if (u > 0.0) return true;
         if (!hxPosition.empty()) return true; // a heat exchanger is priced thermal
         if (wallPower > 0.0) return true;     // 5.476: electric wall source
+        if (hxTwoPassMember) return true;     // 5.477: two-pass HX stream
         return false;
     }
 
@@ -1373,6 +1380,27 @@ struct PressureGuard
     double maxPressure = 0; // Pa
 };
 
+/// 5.477 (HX2P): a two-pass (tube/shell) heat exchanger across two pipes.
+/// Case-level `hxTwoPass { hotPipe; coldPipe; ua|effectiveness; arrangement; }`.
+/// The duty is the declared effectiveness-NTU law
+///   Q = eps * C_min * (T_hot,in - T_cold,in),   C = mdot * c_p,
+/// booked on the two streams' outlets: on the steady pvt thermal march (at the
+/// last segment, m c_p dT = +-Q, with the stream inlets supplied by the node
+/// field under thermalCoupling{}) and on the transient J4 node energy equation
+/// (implicit coupling between the two downstream nodes, reading the upstream
+/// node temperatures). Zero UA / zero effectiveness / a dead side carries no
+/// duty and leaves both fields bit for bit.
+struct HxTwoPassSpec
+{
+    bool declared = false;
+    std::string hotPipeName, coldPipeName;
+    int hotPipe = -1, coldPipe = -1;   // resolved pipe indices
+    bool hasUa = false, hasEffectiveness = false;
+    double ua = 0.0;                   // W/K, >= 0 (0 = decoupled)
+    double effectiveness = 0.0;        // 0..1, declared NTU effectiveness
+    int arrangement = 0;               // 0 = counterflow, 1 = parallel
+};
+
 class OneDNetwork
 {
 public:
@@ -1395,6 +1423,9 @@ public:
     std::vector<double> nodeWaterCutFixed;
     // 5.476 (OLGA-keys): the simulation-level pressure guard (SINGLEOPTIONS).
     PressureGuard pressureGuard;
+    // 5.477 (HX2P): the two-pass heat exchanger across two pipes (inert unless
+    // `hxTwoPass{}` is declared).
+    HxTwoPassSpec hxTwoPass;
     // 5.400 (G6f): the pressure-temperature coupling control. Off by default.
     SteadyThermalCoupling thermalCoupling;
     // 5.460 (K2): off by default; see SteadyStreamTracking.
@@ -2265,6 +2296,17 @@ SteadyControls loadSteadyControls(const Dictionary& caseDict);
 /// bound, a non-positive upper bound or min > max is refused loudly.
 PressureGuard loadPressureGuard(const Dictionary& caseDict,
                                 const std::string& who);
+/// 5.477 (HX2P): parse the case-level `hxTwoPass{}` block (grammar only; the
+/// pipe indices are resolved by the caller). `who` is the kernel name used in
+/// refusal messages. An absent block returns declared == false.
+HxTwoPassSpec loadHxTwoPass(const Dictionary& caseDict,
+                            const std::string& who);
+/// 5.477 (HX2P): the effectiveness of the declared exchanger for heat
+/// capacity rates cMin <= cMax (W/K). A declared `effectiveness` wins;
+/// otherwise NTU = ua / cMin and the counterflow / parallel NTU relation. A
+/// non-positive cMin (a dead side) returns 0: no duty.
+double hxTwoPassEffectiveness(const HxTwoPassSpec& hx, double cMin,
+                              double cMax);
 /// 5.476 (OLGA-keys): refuse loudly when any node pressure lies outside the
 /// declared [minPressure, maxPressure]. Inert when guard.on is false.
 /// `timeS < 0` omits the clock (steady solve); otherwise the message names

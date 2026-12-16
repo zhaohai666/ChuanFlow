@@ -1,0 +1,43 @@
+// 5.477 (HX2P): the two-pass (tube/shell) heat exchanger on the steady
+// thermal march. Two streams, each one pipe between a fixed-temperature inlet
+// node and a pressure-only outlet node, same geometry and same drop, so the
+// two streams have identical heat capacity rates C = mdot * c_p and equal
+// capacity rates gives the counterflow closed form
+//   NTU = ua / C,  eps = NTU / (1 + NTU),
+//   Q = eps * C * (T_hot,in - T_cold,in),
+//   T_hot,out = T_hot,in - Q / C,  T_cold,out = T_cold,in + Q / C.
+// The pipes declare only heatCapacity (no wall, no Joule-Thomson): the march
+// is an identity and the exchanger duty at the last segment is the only
+// temperature change, so the checker re-derives both outlets in closed form.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e5 1.0e7 );
+        rho ( 60 60 );
+        mu ( 1.2e-5 1.2e-5 );
+        temperature 320.0;
+    }
+}
+
+thermalCoupling { maxSweeps 50; tolerance 1e-9; }
+
+hxTwoPass { hotPipe HOT; coldPipe COLD; ua 1.0e5; arrangement counterflow; }
+
+nodes
+{
+    Hin  { pressure 6.0e5; temperature 360.0; }
+    Cin  { pressure 6.0e5; temperature 300.0; }
+    Hout { pressure 3.5e5; }
+    Cout { pressure 3.5e5; }
+}
+
+pipes
+{
+    HOT  { from Hin; to Hout; length 100; diameter 0.1; roughness 0; elevation 0;
+           heatCapacity 2000; }
+    COLD { from Cin; to Cout; length 100; diameter 0.1; roughness 0; elevation 0;
+           heatCapacity 2000; }
+}
+
+solve { maxIter 100; tol 1e-11; }

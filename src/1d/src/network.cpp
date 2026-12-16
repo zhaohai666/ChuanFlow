@@ -76,6 +76,7 @@ double pipeArea(const NetworkPipe& p)
     return 0.25 * M_PI * d * d * p.elasticAreaScale;
 }
 
+
 /// Hydraulic diameter 4A/P: for a concentric annulus exactly dOuter - dInner,
 /// for a rectangle 2WH/(W+H), for a circle the diameter itself. The Reynolds
 /// number, the relative roughness and the Darcy conversion L/Dh all read this
@@ -1328,6 +1329,31 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
 
 } // namespace
 
+// 5.477 (HX2P): the declared effectiveness-NTU law of the two-pass
+// exchanger. A declared `effectiveness` wins; otherwise NTU = ua / cMin with
+// the published counterflow / parallel relations (Kays & London; Incropera
+// & DeWitt):
+//   counterflow: eps = (1 - exp(-NTU (1 - Cr))) / (1 - Cr exp(-NTU (1 - Cr)))
+//                (Cr = 1 limit: NTU / (1 + NTU))
+//   parallel:    eps = (1 - exp(-NTU (1 + Cr))) / (1 + Cr)
+// with Cr = cMin / cMax. A non-positive cMin (a dead side) returns 0.
+double hxTwoPassEffectiveness(const HxTwoPassSpec& hx, double cMin,
+                              double cMax)
+{
+    if (!(cMin > 0.0) || !(cMax > 0.0)) return 0.0;
+    if (hx.hasEffectiveness) return hx.effectiveness;
+    const double ntu = hx.ua / cMin;
+    const double cr = cMin / cMax;
+    if (hx.arrangement == 0)
+    {
+        if (std::fabs(1.0 - cr) <= 1e-12)
+            return ntu / (1.0 + ntu);
+        const double e = std::exp(-ntu * (1.0 - cr));
+        return (1.0 - e) / (1.0 - cr * e);
+    }
+    return (1.0 - std::exp(-ntu * (1.0 + cr))) / (1.0 + cr);
+}
+
 /// 5.193 (G9): the survey's own vertical drop. theta is linear in measured
 /// depth between stations, so each interval integrates in closed form:
 ///   dz_i = integral ( cos(th1) - cos(th2) ) / (th2 - th1)   (th2 != th1)
@@ -2563,6 +2589,10 @@ double evaluateHydraulic(const OneDNetwork& net,
         return maxRes;
 }
 
+// 5.477 (HX2P): the steady post-pass lives after the pvt march it calls
+// (marchPvtPipe is defined later in this file).
+void applyHxTwoPassSteady(const OneDNetwork& net, SteadyNetworkResult& res);
+
 SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                                        const SteadyControls& ctl)
 {
@@ -3145,6 +3175,9 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                           " node delivers nothing for the flash to split");
         }
     }
+    // 5.477 (HX2P): fold the two-pass exchanger's duty into the two streams'
+    // passive thermal marches (inert unless hxTwoPass{} is declared).
+    if (net.hxTwoPass.declared) applyHxTwoPassSteady(net, res);
     return res;
 }
 
@@ -6226,6 +6259,116 @@ void solveLiftValvePvt(const NetworkPipe& pipe, const PvtFluid& fluid,
 
 } // namespace
 
+// 5.477 (HX2P): fold the two-pass exchanger's duty into the passive steady
+// thermal march after the hydraulic solve. Each stream's inlet state is the
+// march's own (the upstream node's temperature under thermalCoupling, else
+// the fluid datum), its heat capacity rate is C = rho(pUp) |q| c_p, and the
+// duty is the declared effectiveness-NTU law
+//   Q = eps * C_min * (T_hot,in - T_cold,in)
+// booked at the last segment of each pipe's march (m c_p dT = -Q hot,
+// +Q cold), the same point booking heatExchanger{} uses. The hydraulic numbers
+// are untouched (the parser refuses the feedback paths, so the marches are
+// passive here). A dead stream (C = 0), zero UA / zero effectiveness, or a
+// zero temperature difference leaves both profiles bit for bit.
+void applyHxTwoPassSteady(const OneDNetwork& net, SteadyNetworkResult& res)
+{
+    const HxTwoPassSpec& hx = net.hxTwoPass;
+    if (!hx.declared) return;
+    const std::size_t kHot = static_cast<std::size_t>(hx.hotPipe);
+    const std::size_t kCold = static_cast<std::size_t>(hx.coldPipe);
+    const NetworkPipe& ph = net.pipes[kHot];
+    const NetworkPipe& pc = net.pipes[kCold];
+    const PipeFlowResult& fh = res.pipeFlows[kHot];
+    const PipeFlowResult& fc = res.pipeFlows[kCold];
+
+    struct Side
+    {
+        double tIn = 0, c = 0, q = 0, pUp = 0, sinFlow = 0;
+        bool fwd = true;
+    };
+    auto sideOf = [&](const NetworkPipe& pipe, const PipeFlowResult& fr)
+        -> Side
+    {
+        Side s;
+        s.q = std::fabs(fr.flowRate);
+        s.fwd = fr.flowRate >= 0.0;
+        const label iUp = s.fwd ? pipe.from : pipe.to;
+        s.pUp = res.nodePressure[static_cast<std::size_t>(iUp)];
+        const double tNode = s.fwd ? pipe.thermalFromTemperature
+                                   : pipe.thermalToTemperature;
+        s.tIn = tNode > 0.0 ? tNode : net.pvtFluid.temperature;
+        const double sinFwd = pipe.length > 0.0
+                                ? pipe.elevation / pipe.length : 0.0;
+        s.sinFlow = s.fwd ? sinFwd : -sinFwd;
+        s.c = net.pvtFluid.density(s.pUp) * s.q * pipe.heatCapacity;
+        return s;
+    };
+    const Side sh = sideOf(ph, fh);
+    const Side sc = sideOf(pc, fc);
+    if (!(sh.c > 0.0) || !(sc.c > 0.0)) return; // dead side: no duty
+    const double cMin = std::min(sh.c, sc.c);
+    const double cMax = std::max(sh.c, sc.c);
+    const double eps = hxTwoPassEffectiveness(hx, cMin, cMax);
+    const double Q = eps * cMin * (sh.tIn - sc.tIn);
+    if (Q == 0.0) return;
+
+    auto remarch = [&](const NetworkPipe& pipe, std::size_t k,
+                       const Side& s, double duty)
+    {
+        if (!pipe.thermalOn() || !(pipe.length > 0.0)) return;
+        SteadyThermal th;
+        th.temperatureIn = s.tIn;
+        th.jouleThomson = pipe.jouleThomson;
+        th.wallHeatTransfer = pipe.wallHeatTransfer;
+        th.segmentU = pipe.wallHeatTransferSegments.empty()
+                          ? nullptr : &pipe.wallHeatTransferSegments;
+        th.wallModel = pipe.wallModel;
+        th.wallTemperature = pipe.wallTemperature;
+        th.surfaceTemperature = pipe.surfaceTemperature;
+        th.geothermalGradient = pipe.geothermalGradient;
+        th.heatCapacity = pipe.heatCapacity;
+        th.powerPerLength = pipe.wallPower;
+        th.propertiesFromTemperature = false;
+        th.jtOfState = nullptr;
+        std::vector<HeatExchangerSpec> specs;
+        for (std::size_t i = 0; i < pipe.hxPosition.size(); ++i)
+        {
+            HeatExchangerSpec sp;
+            int seg = static_cast<int>(pipe.hxPosition[i] / pipe.length * 24.0);
+            if (seg < 0) seg = 0;
+            if (seg > 23) seg = 23;
+            sp.segment = seg;
+            sp.capacity = pipe.hxCapacity[i];
+            sp.setpoint = pipe.hxSetpoint[i];
+            sp.controlled = pipe.hxControlled[i] != 0;
+            specs.push_back(sp);
+        }
+        HeatExchangerSpec sp;
+        sp.segment = 23;
+        sp.capacity = duty;
+        sp.setpoint = 0.0;
+        sp.controlled = true;
+        specs.push_back(sp);
+        th.exchangers = &specs;
+        const PvtMarchOut m = marchPvtPipe(pipe, net.pvtFluid, s.q, s.pUp,
+                                           s.sinFlow, 24, nullptr, &th);
+        if (!m.ok) return; // floor-crossing march: keep the accepted numbers
+        PipeFlowResult& out = res.pipeFlows[k];
+        out.temperature = m.temperature;
+        if (pipe.thermalOn())
+        {
+            out.marchSegX = m.segX;
+            out.marchSegPressure = m.segPressure;
+            out.marchSegTemperature = m.segTemperature;
+            out.marchThermalU = pipe.wallHeatTransfer;
+            out.marchOutletPressure = m.pOutlet;
+        }
+    };
+    remarch(ph, kHot, sh, -Q);
+    remarch(pc, kCold, sc, +Q);
+}
+
+
 bool solvePipeFlowPvt(const NetworkPipe& pipe, const PvtFluid& fluid,
                       double pFrom, double pTo, PipeFlowResult& out)
 {
@@ -7043,6 +7186,60 @@ void enforcePressureGuard(const PressureGuard& guard,
     }
 }
 
+// 5.477 (HX2P): the case-level two-pass heat exchanger block. Grammar only:
+//   hxTwoPass { hotPipe <name>; coldPipe <name>; ua <W/K> | effectiveness <e>;
+//               arrangement counterflow | parallel; }
+// The pipes are resolved and the supported-subset gates are applied by the
+// caller once pipes{} is parsed. Every key is read loudly.
+HxTwoPassSpec loadHxTwoPass(const Dictionary& caseDict,
+                            const std::string& who)
+{
+    HxTwoPassSpec hx;
+    if (!caseDict.has("hxTwoPass")) return hx;
+    const Dictionary& b = caseDict.getDict("hxTwoPass");
+    for (const std::string& k : b.keys())
+        if (k != "hotPipe" && k != "coldPipe" && k != "ua"
+            && k != "effectiveness" && k != "arrangement")
+            cfFatal(who + ": hxTwoPass declares unknown key '" + k
+                    + "': the element is hotPipe, coldPipe, ua or"
+                      " effectiveness, and arrangement");
+    if (!b.has("hotPipe") || !b.has("coldPipe"))
+        cfFatal(who + ": hxTwoPass needs hotPipe and coldPipe");
+    hx.hotPipeName = b.getWord("hotPipe");
+    hx.coldPipeName = b.getWord("coldPipe");
+    if (hx.hotPipeName == hx.coldPipeName)
+        cfFatal(who + ": hxTwoPass hotPipe and coldPipe are the same pipe '"
+                + hx.hotPipeName + "'");
+    hx.hasUa = b.has("ua");
+    hx.hasEffectiveness = b.has("effectiveness");
+    if (hx.hasUa == hx.hasEffectiveness)
+        cfFatal(who + ": hxTwoPass needs exactly one of ua (W/K) or"
+                " effectiveness (0..1)");
+    if (hx.hasUa)
+    {
+        hx.ua = b.getScalar("ua");
+        if (!(hx.ua >= 0.0))
+            cfFatal(who + ": hxTwoPass ua must be non-negative (W/K; 0 is"
+                    " the decoupled twin)");
+    }
+    if (hx.hasEffectiveness)
+    {
+        hx.effectiveness = b.getScalar("effectiveness");
+        if (!(hx.effectiveness >= 0.0 && hx.effectiveness <= 1.0))
+            cfFatal(who + ": hxTwoPass effectiveness must lie in [0, 1]");
+    }
+    if (!b.has("arrangement"))
+        cfFatal(who + ": hxTwoPass needs arrangement counterflow or parallel");
+    const std::string arr = b.getWord("arrangement");
+    if (arr == "counterflow") hx.arrangement = 0;
+    else if (arr == "parallel") hx.arrangement = 1;
+    else
+        cfFatal(who + ": hxTwoPass arrangement '" + arr
+                + "' must be counterflow or parallel");
+    hx.declared = true;
+    return hx;
+}
+
 OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
 {
     OneDNetwork net;
@@ -7526,12 +7723,36 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
     }
 
     if (!caseDict.has("pipes")) cfFatal("steadyNetwork: case has no pipes{} block");
+    // 5.477 (HX2P): parse the two-pass exchanger's grammar before the pipes
+    // so each member pipe is flagged as a marched (thermalOn) row while its
+    // own keys are validated; the names are resolved after pipes{} is built.
+    const bool hxTwoPassDeclared = caseDict.has("hxTwoPass");
+    HxTwoPassSpec hxTwoPassParsed;
+    if (hxTwoPassDeclared)
+        hxTwoPassParsed = loadHxTwoPass(caseDict, "steadyNetwork");
     const Dictionary& pipes = caseDict.getDict("pipes");
+    if (hxTwoPassDeclared)
+    {
+        if (!pipes.has(hxTwoPassParsed.hotPipeName))
+            cfFatal("steadyNetwork: hxTwoPass hotPipe '"
+                    + hxTwoPassParsed.hotPipeName
+                    + "' is not declared in pipes{}");
+        if (!pipes.has(hxTwoPassParsed.coldPipeName))
+            cfFatal("steadyNetwork: hxTwoPass coldPipe '"
+                    + hxTwoPassParsed.coldPipeName
+                    + "' is not declared in pipes{}");
+        if (hxTwoPassParsed.hotPipeName == hxTwoPassParsed.coldPipeName)
+            cfFatal("steadyNetwork: hxTwoPass hotPipe and coldPipe are the"
+                    " same pipe '" + hxTwoPassParsed.hotPipeName + "'");
+    }
     for (const std::string& name : pipes.keys())
     {
         const Dictionary& pd = pipes.getDict(name);
         NetworkPipe p;
         p.name = name;
+        p.hxTwoPassMember = hxTwoPassDeclared
+            && (name == hxTwoPassParsed.hotPipeName
+                || name == hxTwoPassParsed.coldPipeName);
         p.fromName = pd.getWord("from");
         p.toName = pd.getWord("to");
         p.length = pd.getScalar("length");
@@ -8454,7 +8675,7 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                     || pd.has("surfaceTemperature")
                     || pd.has("geothermalGradient")
                     || (pd.has("heatCapacity") && !p.jouleThomsonFromEos
-                        && !p.heatExchangerOn()))
+                        && !p.heatExchangerOn() && !p.hxTwoPassMember))
                     cfFatal("steadyNetwork: pipe '" + name + "' declares wall "
                             "keys without any wall exchange: a pure "
                             "Joule-Thomson march reads none of them");
@@ -9920,6 +10141,78 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                     " running one inside the other; the transport reads a converged flow"
                     " field, and a temperature sweep that moves the field moves the"
                     " composition it was derived from. That nesting is not in this package");
+    }
+
+    // 5.477 (HX2P): resolve the two-pass exchanger's pipes and enforce the
+    // supported steady subset: the passive pvt-table march with the stream
+    // inlet temperatures supplied by the thermalCoupling node field.
+    if (hxTwoPassDeclared)
+    {
+        HxTwoPassSpec hx = hxTwoPassParsed;
+        for (std::size_t k = 0; k < net.pipes.size(); ++k)
+        {
+            if (net.pipes[k].name == hx.hotPipeName)
+                hx.hotPipe = static_cast<int>(k);
+            if (net.pipes[k].name == hx.coldPipeName)
+                hx.coldPipe = static_cast<int>(k);
+        }
+        if (hx.hotPipe < 0)
+            cfFatal("steadyNetwork: hxTwoPass hotPipe '" + hx.hotPipeName
+                    + "' is not declared in pipes{}");
+        if (hx.coldPipe < 0)
+            cfFatal("steadyNetwork: hxTwoPass coldPipe '" + hx.coldPipeName
+                    + "' is not declared in pipes{}");
+        if (!net.hasPvtFluid || net.hasBlackOil)
+            cfFatal("steadyNetwork: hxTwoPass supports the pvt-table thermal"
+                    " march only (the black-oil and constant-property rows have"
+                    " no passive march this element is booked on)");
+        if (net.pvtFluid.liveFlash)
+            cfFatal("steadyNetwork: hxTwoPass with a live-flash fluid: the"
+                    " march reprices density from the reached temperature, so a"
+                    " point duty added after the hydraulic solve is not the"
+                    " law the hydraulics used");
+        for (const NetworkPipe& pip : {net.pipes[static_cast<std::size_t>(hx.hotPipe)],
+                                       net.pipes[static_cast<std::size_t>(hx.coldPipe)]})
+        {
+            if (!(pip.heatCapacity > 0.0))
+                cfFatal("steadyNetwork: hxTwoPass pipe '" + pip.name
+                        + "' needs a positive heatCapacity: the duty is booked"
+                          " through m c_p dT = Q");
+            if (pip.pvtTemperatureFeedback)
+                cfFatal("steadyNetwork: hxTwoPass pipe '" + pip.name
+                        + "' declares temperatureFeedback: the exchanger duty"
+                          " moves the reached temperature, which would reprice"
+                          " the hydraulics the passive post-march did not"
+                          " solve; that coupled feedback is a recorded"
+                          " boundary");
+            if (pip.jouleThomsonFromEos)
+                cfFatal("steadyNetwork: hxTwoPass pipe '" + pip.name
+                        + "' asks for a jouleThomson from the EOS: the"
+                          " exchanger post-march prices the declared constant"
+                          " coefficient only");
+            if (pip.compressorRatio > 0.0)
+                cfFatal("steadyNetwork: hxTwoPass pipe '" + pip.name
+                        + "' carries a compressor: the exchanger post-march"
+                          " replays the bare pipe march, whose entry pressure"
+                          " a machine would change");
+            if (pipeIsRect(pip) || pipeIsAnnulus(pip))
+                cfFatal("steadyNetwork: hxTwoPass pipe '" + pip.name
+                        + "' is not a circular bore: the pvt march is a"
+                          " circular-bore correlation chain");
+        }
+        if (!net.thermalCoupling.on)
+            cfFatal("steadyNetwork: hxTwoPass needs thermalCoupling{} on the"
+                    " steady network: the two stream inlet temperatures come"
+                    " from the node field (declared node temperatures), so"
+                    " without it both marches enter at the fluid datum and the"
+                    " block would price nothing");
+        if (net.thermalCoupling.mode != "picard")
+            cfFatal("steadyNetwork: hxTwoPass supports thermalCoupling mode"
+                    " picard only: the point duty is folded into the march"
+                    " ahead of the node mixing, while implicit/monolithic"
+                    " assemble their own matrix over the march and do not"
+                    " price the exchanger");
+        net.hxTwoPass = hx;
     }
 
     return net;

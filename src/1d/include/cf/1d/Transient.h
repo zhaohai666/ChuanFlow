@@ -900,6 +900,11 @@ struct TransientCase
     // its node pressures / pipe rates as the initial state; OFF (and every
     // un-declared case) keeps the declared initial state byte for byte.
     bool steadyStateInit = false;
+    // 5.477 (HX2P): the two-pass heat exchanger on the J4 node energy fields.
+    // Couples two pipes' downstream nodes through the declared
+    // effectiveness-NTU duty read from their upstream node temperatures; inert
+    // (and byte-identical) when the block is absent.
+    HxTwoPassSpec hxTwoPass;
     std::vector<TransientNodeConfig> nodes;
     std::vector<TransientPipeConfig> pipes;
     std::vector<TransientSource> sources;
@@ -1524,6 +1529,10 @@ private:
     // J4 (5.452): the energy equation parameters (inert when !energyOn_).
     bool energyOn_ = false;
     double cp_ = 0, tAmb_ = 0, ua_ = 0;
+    // 5.477 (HX2P): the two-pass exchanger resolved against pipes_ (inert
+    // unless declared). Indices follow the declared pipe order (pipes_
+    // mirrors TransientCase::pipes).
+    HxTwoPassSpec hx_;
     std::vector<std::string> pipeNames_;
     std::vector<PipeDyn> pipes_;
     // E7a: one entry per pipe, parallel to pipes_ (kind 0 when undeclared).

@@ -5415,3 +5415,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelWall/case.dict)
+
+# 5.477/5.478 (HX2P): the two-pass (tube/shell) heat exchanger across two
+# streams through the effectiveness-NTU law. Steady: booked at the last march
+# segment of each pvt thermal march under thermalCoupling (counterflow /
+# parallel closed forms, equal and unequal capacity rates, ua->inf limits,
+# declared effectiveness, zero ua identity, hydraulic passivity, conserved
+# duty). Transient: implicit coupling of the two J4 outlet nodes on the
+# upstream temperatures (frame-by-frame replay, conservation, ua->inf
+# convergence to the mixed mean / opposite inlets, reversal, zero flow and
+# zero ua byte-identical twins, grammar and subset refusals).
+add_test(
+    NAME verify.kernelHxTwoPass
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_kernel_hx_two_pass.py
+        $<TARGET_FILE:chflow-1d-steady>
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelHxTwoPass/case.dict)

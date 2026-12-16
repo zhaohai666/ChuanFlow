@@ -1,0 +1,69 @@
+// 5.488 (IMPPC): backward-Euler compressible CO2 shock tube on the
+// Peng-Robinson arm (80 cells, dt 1e-4, CFL ~5.5) with the LU-SGS block
+// preconditioner (`preconditioner lusgs;`). Same EOS block as
+// tests/cases/realGasShockTube, coarsened
+// to 80 cells (dx 0.0125) with dt 1.0e-4, endTime 5.0e-4. No gamma is declared
+// anywhere: p, c and the conserved energy seed all come from the PR cubic
+// (app-side adapter in RealGasEos.h; cf3d stays pvt-free).
+//
+// The explicit arm refuses this dt (face CFL ~5.49 > 1). The implicit arm
+// solves the same backward-Euler equation through the Newton-GMRES kernel with
+// the PR closures inside the residual: every trial state is priced by the PR
+// EOS, and a trial state the cubic refuses (v <= b, non-hot root, non-positive
+// pressure/sound speed) makes the residual fail so the line search backtracks
+// rather than committing it.
+//
+// Expected: momentum == -(wall impulse), mass and energy conserved to
+// round-off, pmin > 0, T field positive and near the driver's 295 K on the
+// undisturbed left plateau; and at a dt inside the explicit limit the implicit
+// PR field agrees with the explicit PR reference while differing from an
+// ideal-gas twin (the cubic is consumed, not decorated).
+eos
+{
+    type pengRobinson;
+    Tc 304.13;      // K
+    Pc 7.3773e6;    // Pa
+    omega 0.22394;  // -
+    M 0.0440098;    // kg/mol
+    cpA 22.26;      // J/(mol K)
+    cpB 5.981e-2;   // J/(mol K^2)
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (80 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 18.0; u 0.0; p 1.0e6; }
+    right { rho 1.8;  u 0.0; p 1.0e5; }
+}
+
+time
+{
+    dt 1.0e-4;
+    endTime 5.0e-4;
+    reportEvery 1;
+    scheme backwardEuler;
+}
+
+implicit
+{
+    newtonTol 1e-10;
+    maxNewton 20;
+    gmresTol 1e-10;
+    gmresRestart 40;
+    gmresMax 400;
+    lineSearchMax 10;
+    maxCfl 10.0;
+    preconditioner lusgs;
+}
+
+output
+{
+    vtk precondPr.vtu;
+}

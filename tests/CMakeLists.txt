@@ -658,6 +658,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitOpen/caseSupersonic.dict)
 set_tests_properties(verify.compressibleImplicitOpen PROPERTIES TIMEOUT 300)
 
+# 5.488 (IMPPC): opt-in LU-SGS block preconditioner for the 3D implicit
+# compressible Newton-GMRES arm (`implicit { preconditioner lusgs; }`). The
+# checker holds the diagonal default byte-identical to the key-absent run,
+# the lusgs arm reaching the same backward-Euler fixed point as diagonal on
+# open Sod / wall Sod / Peng-Robinson decks with fewer GMRES iterations, and
+# the parse/failure refusals.
+add_test(
+    NAME verify.compressibleImplicitPrecond
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_implicit_precond.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPrecond/caseOpen.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPrecond/caseWall.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPrecond/casePr.dict)
+set_tests_properties(verify.compressibleImplicitPrecond PROPERTIES TIMEOUT 300)
+
 # 5.480 (PVT3D): unified PVT prices the 3D energy equation. The momentum
 # liveFlash provider's thermo{} block supplies rho/cp/kappa/beta from the same
 # cf_pvt TP flash; the checker pins the state against chflow-pvt and an

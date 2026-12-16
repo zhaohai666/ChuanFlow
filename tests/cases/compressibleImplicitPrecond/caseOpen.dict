@@ -1,0 +1,50 @@
+// 5.488 (IMPPC): open-end Sod shock tube (50 cells, dx 0.02) with the
+// implicit backward-Euler arm at dt 0.05 (face CFL ~5.9, well past the
+// explicit limit). This deck selects the LU-SGS block preconditioner
+// (`preconditioner lusgs;`) instead of the 5.479 diagonal Jacobi default.
+// The preconditioner is only a linear-solver accelerator: the converged
+// backward-Euler fixed point must be the same fields the diagonal path
+// reaches, with fewer GMRES iterations per step.
+block
+{
+    min (0 0 0);
+    max (1 0.1 0.1);
+    cells (50 1 1);
+    xmin { name left;   type inlet; }
+    xmax { name right;  type outlet; }
+    ymin { name bottom; type wall; }
+    ymax { name top;    type wall; }
+    zmin { name front;  type symmetry; }
+    zmax { name back;   type symmetry; }
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 1.0; p 1.0; u 0.0; }
+    right { rho 0.125; p 0.1; u 0.0; }
+}
+
+characteristic
+{
+    left  { rho 1.0; p 1.0; velocity (0 0 0); }
+    right { rho 0.125; p 0.1; velocity (0 0 0); }
+}
+
+time { dt 0.05; endTime 0.2; reportEvery 1; scheme backwardEuler; }
+
+implicit
+{
+    newtonTol 1e-10;
+    maxNewton 25;
+    gmresTol 1e-10;
+    gmresRestart 40;
+    gmresMax 400;
+    lineSearchMax 12;
+    maxCfl 10.0;
+    preconditioner lusgs;
+}
+
+output { vtk precondSodOpen.vtu; }

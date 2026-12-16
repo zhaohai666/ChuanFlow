@@ -60,9 +60,25 @@ using ResidualFn = std::function<bool(const std::vector<scalar>&, std::vector<sc
 /// x -> positive diagonal approximation of df/dx at x (left preconditioner).
 using PrecondFn = std::function<bool(const std::vector<scalar>&, std::vector<scalar>&)>;
 
+/// 5.488 (IMPPC): a stronger, non-diagonal preconditioner is a pair of
+/// callbacks. `setup(x)` is called once per Newton iteration and may build an
+/// approximate Jacobian at the iterate; `apply(r, z)` is called many times
+/// inside GMRES and must return z = M^-1 r for the left preconditioner M.
+using PrecondSetupFn = std::function<bool(const std::vector<scalar>&)>;
+using PrecondApplyFn = std::function<bool(const std::vector<scalar>&,
+                                          std::vector<scalar>&)>;
+
 /// Solve f(x) = 0 starting from the caller's initial guess in `x`; returns the
 /// final iterate in `x` (the caller decides whether to commit it).
 Report solve(const Controls& controls, const ResidualFn& residual,
              const PrecondFn& precond, std::vector<scalar>& x);
+
+/// 5.488 (IMPPC): the same Newton-Krylov driver with a general left
+/// preconditioner (setup once per Newton step, apply inside GMRES). The
+/// diagonal overload above is untouched, so every existing implicit deck
+/// stays bit-for-bit identical; callers opt into this overload explicitly.
+Report solve(const Controls& controls, const ResidualFn& residual,
+             const PrecondSetupFn& setup, const PrecondApplyFn& apply,
+             std::vector<scalar>& x);
 
 } // namespace cf::implicit

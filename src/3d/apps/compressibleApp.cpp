@@ -12,6 +12,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cf/common/Dictionary.h"
@@ -154,6 +155,70 @@ Flux hllc(const State& uL, scalar pL, const Vector& vL, scalar cL,
             fSel.energy + sSel * (uSel.rhoE - uOwn.rhoE)};
 }
 
+// 5.488 (IMPPC): dense 5x5 block algebra for the LU-SGS preconditioner.
+// The implicit compressible arm's unknown is ordered per cell as
+// [rho, rho*u, rho*v, rho*w, rho*E] scaled by D, so a block preconditioner
+// needs 5x5 blocks; these helpers factor a diagonal block with partial
+// pivoting and solve it. No third-party dependency is pulled in.
+struct Dense5
+{
+    scalar a[25];
+    Dense5() { std::fill(a, a + 25, 0.0); }
+    scalar& operator()(int r, int c) { return a[r * 5 + c]; }
+    scalar operator()(int r, int c) const { return a[r * 5 + c]; }
+};
+
+struct Lu5
+{
+    scalar lu[25];
+    int piv[5];
+};
+
+bool factor5(const Dense5& m, Lu5& f)
+{
+    for (int i = 0; i < 25; ++i) f.lu[i] = m.a[i];
+    for (int i = 0; i < 5; ++i) f.piv[i] = i;
+    for (int c = 0; c < 5; ++c)
+    {
+        int p = c;
+        scalar best = std::abs(f.lu[c * 5 + c]);
+        for (int r = c + 1; r < 5; ++r)
+        {
+            const scalar v = std::abs(f.lu[r * 5 + c]);
+            if (v > best) { best = v; p = r; }
+        }
+        if (!(best > 0.0) || !std::isfinite(best)) return false;
+        if (p != c)
+        {
+            for (int k = 0; k < 5; ++k)
+                std::swap(f.lu[c * 5 + k], f.lu[p * 5 + k]);
+            std::swap(f.piv[c], f.piv[p]);
+        }
+        const scalar pivv = f.lu[c * 5 + c];
+        for (int r = c + 1; r < 5; ++r)
+        {
+            const scalar lo = f.lu[r * 5 + c] / pivv;
+            f.lu[r * 5 + c] = lo;
+            for (int k = c + 1; k < 5; ++k) f.lu[r * 5 + k] -= lo * f.lu[c * 5 + k];
+        }
+    }
+    return true;
+}
+
+void solve5(const Lu5& f, const scalar* b, scalar* x)
+{
+    scalar t[5];
+    for (int i = 0; i < 5; ++i) t[i] = b[f.piv[i]];
+    for (int i = 1; i < 5; ++i)
+        for (int j = 0; j < i; ++j) t[i] -= f.lu[i * 5 + j] * t[j];
+    for (int i = 4; i >= 0; --i)
+    {
+        scalar s = t[i];
+        for (int j = i + 1; j < 5; ++j) s -= f.lu[i * 5 + j] * x[j];
+        x[i] = s / f.lu[i * 5 + i];
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -266,6 +331,11 @@ int main(int argc, char* argv[])
                                  + "'"));
         implicit::Controls impCtl;
         scalar impMaxCfl = 0.0;
+        // 5.488 (IMPPC): the linear-solver preconditioner is an opt-in key.
+        // Absent or `diagonal` keeps the 5.479 diagonal Jacobi path bit for
+        // bit; `lusgs` swaps in the coupled block LU-SGS approximate inverse
+        // built from the first-order flux Jacobians at each Newton iterate.
+        std::string impPrecond = "diagonal";
         if (implicitBe)
         {
             const Dictionary& id = caseDict.getDict("implicit");
@@ -273,9 +343,16 @@ int main(int argc, char* argv[])
             {
                 if (k == "newtonTol" || k == "maxNewton" || k == "gmresTol"
                     || k == "gmresRestart" || k == "gmresMax" || k == "lineSearchMax"
-                    || k == "maxCfl")
+                    || k == "maxCfl" || k == "preconditioner")
                     continue;
                 cfFatal("compressible: unknown key '" + k + "' in implicit{}");
+            }
+            if (id.has("preconditioner"))
+            {
+                impPrecond = id.getWord("preconditioner");
+                if (impPrecond != "diagonal" && impPrecond != "lusgs")
+                    cfFatal("compressible: implicit preconditioner must be diagonal"
+                            " or lusgs, got '" + impPrecond + "'");
             }
             for (const char* k : {"newtonTol", "maxNewton", "gmresTol", "gmresRestart",
                                   "gmresMax", "lineSearchMax", "maxCfl"})
@@ -449,6 +526,8 @@ int main(int argc, char* argv[])
                       " maxNewton ", impCtl.maxNewton, " gmresTol ", num(impCtl.gmresTol),
                       " gmresRestart ", impCtl.gmresRestart, " gmresMax ", impCtl.gmresMax,
                       " lineSearchMax ", impCtl.lineSearchMax, " maxCfl ", num(impMaxCfl));
+        if (implicitBe && impPrecond == "lusgs")
+            log::info("implicit preconditioner: lusgs");
 
         std::vector<scalar> rho(n), p(n), c(n);
         std::vector<Vector> vel(n);
@@ -1083,6 +1162,306 @@ int main(int argc, char* argv[])
                     return true;
                 };
 
+                // 5.488 (IMPPC): LU-SGS block preconditioner. Built once per
+                // Newton iteration from the current iterate: per face the
+                // first-order flux Jacobians are approximated by a Rusanov
+                // split (physical flux Jacobian of each side plus/minus the
+                // frozen spectral radius), walls contribute -Sf dp/dU and
+                // characteristic faces the interior physical flux Jacobian.
+                // The approximate Jacobian M is factored as (D + L) D^-1 (D + U)
+                // (symmetric Gauss-Seidel forward/backward sweeps over the
+                // cell ordering, owner < neighbour for every internal face),
+                // which couples the 5 unknowns inside a cell AND the
+                // pressure-velocity jumps between neighbouring cells -- the
+                // acoustic coupling the diagonal Jacobi misses.
+                std::vector<Lu5> lsLu;
+                std::vector<std::vector<std::pair<label, Dense5>>> lsLower, lsUpper;
+                std::vector<scalar> lsY, lsZ;
+
+                auto lsPressure = [&](const scalar u[5]) -> scalar
+                {
+                    const scalar rho = u[0];
+                    if (!(rho > 0.0)) return -1.0;
+                    if (realGas)
+                    {
+                        try
+                        {
+                            return eos->pressure(rho, u[4], Vector(u[1], u[2], u[3]));
+                        }
+                        catch (...)
+                        {
+                            return -1.0;
+                        }
+                    }
+                    return (gamma - 1.0)
+                         * (u[4] - 0.5 * (u[1] * u[1] + u[2] * u[2] + u[3] * u[3]) / rho);
+                };
+                auto lsFlux = [&](const scalar u[5], const Vector& nHat,
+                                  scalar out[5]) -> bool
+                {
+                    const scalar p = lsPressure(u);
+                    if (!(p > 0.0) || !std::isfinite(p)) return false;
+                    const scalar rho = u[0];
+                    const Vector v(u[1] / rho, u[2] / rho, u[3] / rho);
+                    const Flux f = physicalFlux({rho, Vector(u[1], u[2], u[3]), u[4]},
+                                                p, dot(v, nHat), nHat);
+                    out[0] = f.mass;
+                    out[1] = f.mom.x;
+                    out[2] = f.mom.y;
+                    out[3] = f.mom.z;
+                    out[4] = f.energy;
+                    return true;
+                };
+                auto lsFluxJac = [&](const scalar u[5], const Vector& nHat,
+                                     Dense5& A) -> bool
+                {
+                    scalar umax = 0.0;
+                    for (int k = 0; k < 5; ++k) umax = std::max(umax, std::abs(u[k]));
+                    if (!(umax > 0.0)) return false;
+                    for (int j = 0; j < 5; ++j)
+                    {
+                        const scalar eps = 1e-7 * std::max(std::abs(u[j]), 1e-4 * umax);
+                        scalar up[5], um[5], fp[5], fm[5];
+                        for (int k = 0; k < 5; ++k) up[k] = um[k] = u[k];
+                        up[j] += eps;
+                        um[j] -= eps;
+                        if (!lsFlux(up, nHat, fp) || !lsFlux(um, nHat, fm))
+                            return false;
+                        for (int r = 0; r < 5; ++r)
+                            A(r, j) = (fp[r] - fm[r]) / (2.0 * eps);
+                    }
+                    return true;
+                };
+                auto buildPrecondLuSgs = [&](const std::vector<scalar>& wv) -> bool
+                {
+                    if (wv.size() != nU) return false;
+                    std::vector<scalar> uvol(5 * static_cast<std::size_t>(n));
+                    std::vector<scalar> pv(static_cast<std::size_t>(n));
+                    std::vector<scalar> cv(static_cast<std::size_t>(n));
+                    std::vector<Vector> vv(static_cast<std::size_t>(n));
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const std::size_t b = 5 * static_cast<std::size_t>(i);
+                        for (int k = 0; k < 5; ++k)
+                            uvol[b + k] = (Ubase[b + k] + D[b + k] * wv[b + k]) / vol[i];
+                        const scalar* u = &uvol[b];
+                        const scalar p = lsPressure(u);
+                        if (!(p > 0.0) || !(u[0] > 0.0)) return false;
+                        pv[static_cast<std::size_t>(i)] = p;
+                        vv[static_cast<std::size_t>(i)] =
+                            Vector(u[1], u[2], u[3]) / u[0];
+                        scalar c = 0.0;
+                        if (realGas)
+                        {
+                            try
+                            {
+                                c = eos->soundSpeed(u[0], p);
+                            }
+                            catch (...)
+                            {
+                                return false;
+                            }
+                        }
+                        else
+                            c = std::sqrt(gamma * p / u[0]);
+                        if (!(c > 0.0) || !std::isfinite(c)) return false;
+                        cv[static_cast<std::size_t>(i)] = c;
+                    }
+                    std::vector<Dense5> gdiag(static_cast<std::size_t>(n));
+                    std::vector<std::vector<std::pair<label, Dense5>>> lower(
+                        static_cast<std::size_t>(n)), upper(
+                        static_cast<std::size_t>(n));
+                    auto scaleBlock = [&](const Dense5& g, label ri, label cj,
+                                          Dense5& m)
+                    {
+                        const std::size_t bi = 5 * static_cast<std::size_t>(ri);
+                        const std::size_t bj = 5 * static_cast<std::size_t>(cj);
+                        for (int r = 0; r < 5; ++r)
+                            for (int c = 0; c < 5; ++c)
+                                m(r, c) = -dt * g(r, c) * D[bj + c]
+                                        / (D[bi + r] * vol[cj]);
+                    };
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                    {
+                        const label o = owner[f];
+                        const Vector nHat = sf[f] / magSf[f];
+                        if (f < nInt)
+                        {
+                            const label nn = neighbour[f];
+                            Dense5 AL, AR;
+                            if (!lsFluxJac(&uvol[5 * static_cast<std::size_t>(o)],
+                                           nHat, AL)
+                                || !lsFluxJac(&uvol[5 * static_cast<std::size_t>(nn)],
+                                              nHat, AR))
+                                return false;
+                            const scalar lam
+                                = std::max(std::abs(dot(vv[static_cast<std::size_t>(o)], nHat))
+                                               + cv[static_cast<std::size_t>(o)],
+                                           std::abs(dot(vv[static_cast<std::size_t>(nn)], nHat))
+                                               + cv[static_cast<std::size_t>(nn)]);
+                            Dense5 GL, GR;
+                            for (int r = 0; r < 5; ++r)
+                                for (int c = 0; c < 5; ++c)
+                                {
+                                    GL(r, c) = 0.5
+                                        * (AL(r, c) + (r == c ? lam : 0.0));
+                                    GR(r, c) = 0.5
+                                        * (AR(r, c) - (r == c ? lam : 0.0));
+                                }
+                            const scalar A = magSf[f];
+                            for (int r = 0; r < 5; ++r)
+                                for (int c = 0; c < 5; ++c)
+                                {
+                                    gdiag[static_cast<std::size_t>(o)](r, c)
+                                        -= A * GL(r, c);
+                                    gdiag[static_cast<std::size_t>(nn)](r, c)
+                                        += A * GR(r, c);
+                                }
+                            Dense5 gON, gNO, mON, mNO;
+                            for (int r = 0; r < 5; ++r)
+                                for (int c = 0; c < 5; ++c)
+                                {
+                                    gON(r, c) = -A * GR(r, c);
+                                    gNO(r, c) = A * GL(r, c);
+                                }
+                            scaleBlock(gON, o, nn, mON);
+                            scaleBlock(gNO, nn, o, mNO);
+                            upper[static_cast<std::size_t>(o)].emplace_back(nn, mON);
+                            lower[static_cast<std::size_t>(nn)].emplace_back(o, mNO);
+                        }
+                        else
+                        {
+                            const label pid = facePatch[static_cast<std::size_t>(f)];
+                            if (pid >= 0 && charOn[static_cast<std::size_t>(pid)])
+                            {
+                                Dense5 An;
+                                if (!lsFluxJac(&uvol[5 * static_cast<std::size_t>(o)],
+                                               nHat, An))
+                                    return false;
+                                const scalar A = magSf[f];
+                                for (int r = 0; r < 5; ++r)
+                                    for (int c = 0; c < 5; ++c)
+                                        gdiag[static_cast<std::size_t>(o)](r, c)
+                                            -= A * An(r, c);
+                            }
+                            else
+                            {
+                                const scalar* u = &uvol[5 * static_cast<std::size_t>(o)];
+                                scalar umax = 0.0;
+                                for (int k = 0; k < 5; ++k)
+                                    umax = std::max(umax, std::abs(u[k]));
+                                scalar dpdu[5];
+                                for (int j = 0; j < 5; ++j)
+                                {
+                                    const scalar eps
+                                        = 1e-7 * std::max(std::abs(u[j]), 1e-4 * umax);
+                                    scalar up[5], um[5];
+                                    for (int k = 0; k < 5; ++k) up[k] = um[k] = u[k];
+                                    up[j] += eps;
+                                    um[j] -= eps;
+                                    const scalar pp = lsPressure(up);
+                                    const scalar pm = lsPressure(um);
+                                    if (!(pp > 0.0) || !(pm > 0.0)) return false;
+                                    dpdu[j] = (pp - pm) / (2.0 * eps);
+                                }
+                                const Vector& sfv = sf[f];
+                                for (int r = 1; r < 4; ++r)
+                                {
+                                    const scalar comp = r == 1 ? sfv.x
+                                                      : (r == 2 ? sfv.y : sfv.z);
+                                    for (int c = 0; c < 5; ++c)
+                                        gdiag[static_cast<std::size_t>(o)](r, c)
+                                            -= comp * dpdu[c];
+                                }
+                            }
+                        }
+                    }
+                    lsLu.assign(static_cast<std::size_t>(n), Lu5{});
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const std::size_t ii = static_cast<std::size_t>(i);
+                        Dense5 mii;
+                        const std::size_t b = 5 * ii;
+                        for (int r = 0; r < 5; ++r)
+                            for (int c = 0; c < 5; ++c)
+                                mii(r, c) = (r == c ? 1.0 : 0.0)
+                                          - dt * gdiag[ii](r, c) * D[b + c]
+                                                / (D[b + r] * vol[i]);
+                        bool okf = factor5(mii, lsLu[ii]);
+                        for (scalar shift = 1e-8; !okf && shift <= 1e-4; shift *= 10.0)
+                        {
+                            Dense5 m2 = mii;
+                            for (int k = 0; k < 5; ++k) m2(k, k) += shift;
+                            okf = factor5(m2, lsLu[ii]);
+                        }
+                        if (!okf) return false;
+                    }
+                    lsLower.swap(lower);
+                    lsUpper.swap(upper);
+                    if (lsY.size() != nU) lsY.assign(nU, 0.0);
+                    if (lsZ.size() != nU) lsZ.assign(nU, 0.0);
+                    return true;
+                };
+                auto applyPrecondLuSgs = [&](const std::vector<scalar>& r,
+                                             std::vector<scalar>& z) -> bool
+                {
+                    if (r.size() != nU
+                        || lsLu.size() != static_cast<std::size_t>(n))
+                        return false;
+                    if (lsY.size() != nU) lsY.assign(nU, 0.0);
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const std::size_t ii = static_cast<std::size_t>(i);
+                        const std::size_t b = 5 * ii;
+                        scalar rhs[5];
+                        for (int k = 0; k < 5; ++k) rhs[k] = r[b + k];
+                        for (const auto& pr : lsLower[ii])
+                        {
+                            const std::size_t jb
+                                = 5 * static_cast<std::size_t>(pr.first);
+                            scalar v[5];
+                            for (int k = 0; k < 5; ++k) v[k] = lsY[jb + k];
+                            for (int row = 0; row < 5; ++row)
+                            {
+                                scalar s = 0.0;
+                                for (int c = 0; c < 5; ++c)
+                                    s += pr.second(row, c) * v[c];
+                                rhs[row] -= s;
+                            }
+                        }
+                        scalar sol[5];
+                        solve5(lsLu[ii], rhs, sol);
+                        for (int k = 0; k < 5; ++k) lsY[b + k] = sol[k];
+                    }
+                    z.assign(nU, 0.0);
+                    for (label ii = n - 1; ii >= 0; --ii)
+                    {
+                        const std::size_t i = static_cast<std::size_t>(ii);
+                        scalar acc[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+                        for (const auto& pr : lsUpper[i])
+                        {
+                            const std::size_t jb
+                                = 5 * static_cast<std::size_t>(pr.first);
+                            scalar v[5];
+                            for (int k = 0; k < 5; ++k) v[k] = z[jb + k];
+                            for (int row = 0; row < 5; ++row)
+                            {
+                                scalar s = 0.0;
+                                for (int c = 0; c < 5; ++c)
+                                    s += pr.second(row, c) * v[c];
+                                acc[row] += s;
+                            }
+                        }
+                        scalar corr[5];
+                        solve5(lsLu[i], acc, corr);
+                        const std::size_t b = 5 * i;
+                        for (int k = 0; k < 5; ++k) z[b + k] = lsY[b + k] - corr[k];
+                    }
+                    for (const scalar a : z)
+                        if (!std::isfinite(a)) return false;
+                    return true;
+                };
+
                 // 5.486 (IMPOPEN): solve on the frozen branch set, verify the
                 // converged state's branch set and re-solve warm-started when a
                 // characteristic face switched (branch continuation).
@@ -1091,7 +1470,16 @@ int main(int argc, char* argv[])
                 for (int bIt = 0; bIt < 8; ++bIt)
                 {
                     const implicit::Report r =
-                        implicit::solve(impCtl, evalResidual, evalPrecond, w);
+                        impPrecond == "lusgs"
+                            ? implicit::solve(
+                                  impCtl, evalResidual,
+                                  [&](const std::vector<scalar>& wv) -> bool
+                                  { return buildPrecondLuSgs(wv); },
+                                  [&](const std::vector<scalar>& rv,
+                                      std::vector<scalar>& zv) -> bool
+                                  { return applyPrecondLuSgs(rv, zv); },
+                                  w)
+                            : implicit::solve(impCtl, evalResidual, evalPrecond, w);
                     rep.newtonIters += r.newtonIters;
                     rep.gmresIters += r.gmresIters;
                     if (bIt == 0) rep.initialResidual = r.initialResidual;

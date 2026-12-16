@@ -103,7 +103,8 @@ void EnergyProps::validate() const
 EnergyModel::EnergyModel(const polyMesh& mesh, const surfaceScalarField& phi,
                          const Schemes& schemes, const EnergyProps& props, scalar nu,
                          const Field<scalar>* nut, const Field<scalar>* strainRate,
-                         const Field<scalar>* turbDiss, const EnergyWallLayer* wallLayer)
+                         const Field<scalar>* turbDiss, const EnergyWallLayer* wallLayer,
+                         IEnergyFluid* fluid, bool fluidOnline)
     : mesh_(mesh), phi_(phi), schemes_(schemes), props_(props), nu_(nu), nut_(nut),
       strainRate_(strainRate), eps_(turbDiss), t_(mesh, "T", props.initialT),
       buoyancy_(static_cast<std::size_t>(mesh.nCells()), Vector::zero()),
@@ -124,10 +125,45 @@ EnergyModel::EnergyModel(const polyMesh& mesh, const surfaceScalarField& phi,
         cfFatal("energy: turbulentDissipation needs the dissipation rate the "
                 "turbulence layer evaluates; add turbulence { model kEpsilon; }");
     if (wallLayer) wallLayer_ = *wallLayer;
+    fluid_ = fluid;
+    fluidOnline_ = fluidOnline;
+    if (fluid_) applyFluidState();
 
     hasBuoyancy_ = props_.beta != 0 && mag2(props_.gravity) > 0;
     refreshBuoyancy();
     refreshLiquidFraction();
+}
+
+void EnergyModel::applyFluidState()
+{
+    const EnergyFluidState s = fluid_->fluidState();
+    if (!std::isfinite(s.rho) || !std::isfinite(s.cp) || !std::isfinite(s.kappa)
+        || !std::isfinite(s.beta) || !(s.rho > 0.0) || !(s.cp > 0.0)
+        || !(s.kappa > 0.0))
+        cfFatal("energy: the fluid provider '" + fluid_->fluidName()
+                + "' returned a non-positive rho/cp/kappa or non-finite expansion"
+                  " at T " + std::to_string(s.T) + " K; the energy equation"
+                  " cannot be assembled on it");
+    props_.rho = s.rho;
+    props_.cp = s.cp;
+    props_.kappa = s.kappa;
+    props_.beta = s.beta;
+    fluidState_ = s;
+    hasBuoyancy_ = props_.beta != 0 && mag2(props_.gravity) > 0;
+}
+
+scalar EnergyModel::meanTemperature() const
+{
+    const auto& vol = mesh_.cellVolumes();
+    const auto& t = t_.internalField();
+    scalar sumV = 0.0, sumVT = 0.0;
+    for (std::size_t u = 0; u < t.size(); ++u)
+    {
+        sumV += vol[u];
+        sumVT += vol[u] * t[u];
+    }
+    if (!(sumV > 0.0)) cfFatal("energy: the mesh has zero volume");
+    return sumVT / sumV;
 }
 
 void EnergyModel::initialize()
@@ -229,6 +265,19 @@ Field<scalar> EnergyModel::faceGamma() const
 
 void EnergyModel::correctEnergy(scalar dt)
 {
+    // 5.480 (PVT3D): with a unified PVT state attached, the fluid is asked at
+    // the temperature the field has reached before the equation is assembled.
+    // Online: one ask per call at the volume-mean temperature; offline: the
+    // load-time state is kept, which is what lets a typed twin reproduce it.
+    if (fluid_)
+    {
+        if (fluidOnline_)
+        {
+            ++fluidUpdates_;
+            if (fluid_->refreshFluidState(meanTemperature())) ++fluidMoved_;
+        }
+        applyFluidState();
+    }
     const label nC = mesh_.nCells();
     const auto& vol = mesh_.cellVolumes();
     const Field<scalar> oldT = t_.internalField();

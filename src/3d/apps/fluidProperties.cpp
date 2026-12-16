@@ -69,6 +69,9 @@ std::unique_ptr<IProperties> loadProperties(const Dictionary& caseDict, label nC
 
     if (model == "constant")
     {
+        if (pd.has("thermo"))
+            cfFatal("properties: thermo{} needs model liveFlash; a constant"
+                    " provider has no flash or EOS to take heat properties from");
         if (!pd.has("nu") || !pd.has("rho"))
             cfFatal("properties: model constant needs both 'nu' (m2/s) and 'rho'"
                     " (kg/m3); one of them alone is not a fluid");
@@ -148,6 +151,100 @@ std::unique_ptr<IProperties> loadProperties(const Dictionary& caseDict, label nC
     // setCriticalVolumes only rebuilds lazily, so re-flash once to put the
     // declared Vc into the numbers the mesh is born with.
     props->update(Field<scalar>(), Field<scalar>(), 0.0);
+
+    // 5.480 (PVT3D): the optional thermodynamic arm. It is priced from the SAME
+    // provider/feed/state as nu and rho, and only a case with an energy block
+    // can consume it (silently accepting it without one would be a switch that
+    // does nothing).
+    if (pd.has("thermo"))
+    {
+        if (!caseDict.has("energy"))
+            cfFatal("properties: thermo{} prices the 3D energy equation, and this"
+                    " case has no energy{} block to consume it");
+        const Dictionary& ed = caseDict.getDict("energy");
+        for (const char* key : {"rho", "cp", "kappa", "expansion"})
+            if (ed.has(key))
+                cfFatal(std::string("properties: thermo{} and energy{ ") + key
+                        + " } both declare the fluid's heat properties; one PVT"
+                          " state must not be contradicted by a hand-typed"
+                          " number (drop one)");
+        const Dictionary& td = pd.getDict("thermo");
+        if (td.keys().empty())
+            cfFatal("properties: thermo is empty; either declare cpA/conductivity"
+                    " or drop the block");
+        for (const std::string& k : td.keys())
+            if (k != "cpA" && k != "cpB" && k != "step" && k != "conductivity")
+                cfFatal("properties: unknown thermo key '" + k + "'");
+        if (!td.has("cpA"))
+            cfFatal("properties: thermo needs 'cpA' (ideal-gas cp_i = cpA_i +"
+                    " cpB_i T per component, J/mol/K)");
+        PvtThermoConfig cfg;
+        cfg.cpA = td.getScalarList("cpA");
+        if (cfg.cpA.size() != feed.size())
+            cfFatal("properties: thermo cpA must hold one value per component ("
+                    + std::to_string(cfg.cpA.size()) + " given, "
+                    + std::to_string(feed.size()) + " expected)");
+        for (const scalar v : cfg.cpA)
+            if (!(v > 0.0) || !std::isfinite(v))
+                cfFatal("properties: thermo cpA values must be positive and finite"
+                        " (the ideal-gas term of the declared cp model)");
+        if (td.has("cpB"))
+        {
+            cfg.cpB = td.getScalarList("cpB");
+            if (cfg.cpB.size() != feed.size())
+                cfFatal("properties: thermo cpB must hold one value per component ("
+                        + std::to_string(cfg.cpB.size()) + " given, "
+                        + std::to_string(feed.size()) + " expected)");
+            for (const scalar v : cfg.cpB)
+                if (!std::isfinite(v))
+                    cfFatal("properties: thermo cpB values must be finite");
+        }
+        else
+        {
+            cfg.cpB.assign(feed.size(), 0.0);
+        }
+        if (td.has("step"))
+        {
+            cfg.step = td.getScalar("step");
+            if (!(cfg.step > 0.0) || !std::isfinite(cfg.step))
+                cfFatal("properties: thermo step must be a positive finite"
+                        " temperature step in kelvin");
+        }
+        if (!td.has("conductivity"))
+            cfFatal("properties: thermo needs conductivity{ model prandtl; pr ...; }"
+                    " or conductivity{ model eucken; } (no default closure)");
+        const Dictionary& cd = td.getDict("conductivity");
+        for (const std::string& k : cd.keys())
+            if (k != "model" && k != "pr")
+                cfFatal("properties: unknown conductivity key '" + k + "'");
+        cfg.conductivity = cd.getWordOr("model", "");
+        if (cfg.conductivity.empty())
+            cfFatal("properties: conductivity has no model (prandtl or eucken)");
+        if (cfg.conductivity == "prandtl")
+        {
+            if (!cd.has("pr"))
+                cfFatal("properties: conductivity model prandtl needs 'pr'"
+                        " (the declared molecular Prandtl number)");
+            cfg.prandtl = cd.getScalar("pr");
+            if (!(cfg.prandtl > 0.0) || !std::isfinite(cfg.prandtl))
+                cfFatal("properties: conductivity pr must be positive and finite");
+        }
+        else if (cfg.conductivity == "eucken")
+        {
+            if (cd.has("pr"))
+                cfFatal("properties: conductivity model eucken does not read 'pr';"
+                        " remove the key so nothing looks like it was used");
+        }
+        else
+        {
+            cfFatal("properties: unknown conductivity model '" + cfg.conductivity
+                    + "' (prandtl or eucken)");
+        }
+        // Computes the declared-state heat state now: an unphysical cp/kappa,
+        // an absent phase at T +/- step, or a non-converged flanking flash
+        // fails here, before a single sweep runs.
+        props->enableThermo(cfg);
+    }
     return std::unique_ptr<IProperties>(std::move(props));
 }
 
@@ -183,6 +280,25 @@ std::string propertiesReading(const IProperties& props, label cellsUpdated)
            << num(rhoV) << " muV " << num(muV) << " beta " << num(beta)
            << " single " << (single ? 1 : 0);
     }
+    return os.str();
+}
+
+bool propertiesHasThermo(const IProperties& props)
+{
+    const PvtProperties* p = dynamic_cast<const PvtProperties*>(&props);
+    return p != nullptr && p->hasThermo();
+}
+
+std::string propertiesThermoReading(const IProperties& props, long updates, long moved)
+{
+    const PvtProperties* p = dynamic_cast<const PvtProperties*>(&props);
+    if (p == nullptr || !p->hasThermo()) return std::string();
+    const EnergyFluidState s = p->fluidState();
+    std::ostringstream os;
+    os << "properties: thermo model " << p->fluidName() << " T " << num(s.T)
+       << " rho " << num(s.rho) << " mu " << num(s.mu) << " cp " << num(s.cp)
+       << " kappa " << num(s.kappa) << " beta " << num(s.beta) << " updates "
+       << updates << " moved " << moved;
     return os.str();
 }
 

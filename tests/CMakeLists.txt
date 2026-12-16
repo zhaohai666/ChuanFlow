@@ -607,6 +607,24 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPr/case.dict)
 set_tests_properties(verify.compressibleImplicit PROPERTIES TIMEOUT 600)
 
+# 5.480 (PVT3D): unified PVT prices the 3D energy equation. The momentum
+# liveFlash provider's thermo{} block supplies rho/cp/kappa/beta from the same
+# cf_pvt TP flash; the checker pins the state against chflow-pvt and an
+# independent analytic PR mixture derivation, the offline/typed-twin and online
+# wiring, the steady SIMPLE path against Tw + S L^2/(8 kappa), the Eucken
+# closure, and 20 loud refusals.
+add_test(
+    NAME verify.pvtEnergy3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_energy3d.py
+        $<TARGET_FILE:chflow-piso-foam>
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtEnergyTransient/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtEnergySteady/case.dict
+        ${CMAKE_SOURCE_DIR})
+set_tests_properties(verify.pvtEnergy3d PROPERTIES TIMEOUT 420)
+
 # Compressible Navier-Stokes (5.129): opt-in Newtonian viscous stress (Stokes)
 # and Fourier heat flux on the HLLC kernel. The checker holds mass/momentum
 # conservation exact, re-derives T=p/(rho R) and c=sqrt(gamma p/rho) from the

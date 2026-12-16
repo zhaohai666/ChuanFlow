@@ -1,0 +1,87 @@
+// 5.480 (PVT3D): unified PVT prices the 3D energy equation, transient path.
+// One `properties { model liveFlash; ... thermo{...} }` declaration feeds the
+// momentum viscosity/density (as in 5.409/5.415) AND the energy equation's
+// rho/cp/kappa/beta from the same cf_pvt TP-flash state: cp is the declared-step
+// central difference of the library's TP-flash molar enthalpy, kappa the
+// declared-Prandtl closure k = mu cp / Pr, beta the flashed phase density slope
+// -(1/rho) drho/dT|p. Nothing is typed into `energy{}` for the fluid.
+//
+// The box is at rest between isothermal walls at 340 K and 300 K, starting
+// uniformly at 300 K. Six implicit-Euler steps of 1e5 s move the field, the
+// volume-mean temperature rises, and with the default online refresh every
+// step re-asks cf_pvt at that mean temperature -- cp/kappa/rho/beta move
+// (measured moved 6 of 6) so the diffusivity of the step is the fluid's own at
+// the temperature the field has reached. The checker compares:
+//   * the printed state against chflow-pvt (rho, mu) and an independent
+//     analytic PR mixture derivation (cp, beta, kappa);
+//   * the offline twin (`online no`) against a scalar `energy{}` twin typed
+//     with the declared-state digits (same field to ~1e-9 K, proving the
+//     provider feeds the energy matrix rather than only the log);
+//   * online against offline (different field, proving the re-ask moves the
+//     solution rather than only the printed line).
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (40 1 1);
+
+    xmin  { name hot;    type wall; }
+    xmax  { name cold;   type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type wall; }
+    zmax  { name back;   type wall; }
+}
+
+properties
+{
+    model       liveFlash;
+    composition { methane 0.5; propane 0.5; }
+    temperature 300.0;
+    pressure    1.0e6;
+    phase       vapour;
+    thermo
+    {
+        cpA (35.69 73.60);
+        cpB (0.0 0.0);
+        step 0.01;
+        conductivity { model prandtl; pr 0.72; }
+    }
+}
+
+patches
+{
+    hot    { U (0 0 0); UType fixedValue; p 0; pType fixedValue; T 340; }
+    cold   { U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    front  { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    back   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+energy
+{
+    initialT 300;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+piso
+{
+    dt          1.0e5;
+    endTime     6.0e5;
+    correctors  2;
+    continuityTol 1e-12;
+    reportEvery 1;
+}
+
+output
+{
+    vtk out_pvt_energy_transient.vtu;
+}

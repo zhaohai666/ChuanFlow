@@ -47,6 +47,18 @@ struct EnthalpyModel
 scalar mixtureEnthalpy(const Mixture& feed, const FlashResult& flash,
                        scalar T, scalar p, const EnthalpyModel& model);
 
+/// 5.480 (PVT3D): molar isobaric heat capacity [J/(mol K)] of the equilibrium
+/// mixture at (T,p), the derivative of the library's own TP-flash enthalpy:
+///   cp = [H(T+step, p) - H(T-step, p)] / (2 step),
+///   H(T,p) = mixtureEnthalpy(feed, tpFlash(feed, T, p), T, p, model).
+/// In a single phase this is sum_i x_i (cpA_i + cpB_i T) + cp^R with cp^R the
+/// exact derivative of the PR departure enthalpy; across a phase boundary the
+/// two flanking flashes include the latent heat. The step [K] is declared by
+/// the caller (nothing tabulated inside), and both flashes must converge.
+scalar mixtureHeatCapacity(const Mixture& feed, scalar T, scalar p,
+                           const EnthalpyModel& model, scalar step,
+                           const FlashControls& controls = FlashControls{});
+
 struct PhResult
 {
     bool converged = false;

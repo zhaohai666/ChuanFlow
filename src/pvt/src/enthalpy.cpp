@@ -125,6 +125,40 @@ scalar mixtureEnthalpy(const Mixture& feed, const FlashResult& flash,
     return (1.0 - beta) * hL + beta * hV;
 }
 
+scalar mixtureHeatCapacity(const Mixture& feed, scalar T, scalar p,
+                           const EnthalpyModel& model, scalar step,
+                           const FlashControls& controls)
+{
+    if (!(std::isfinite(T) && T > 0.0) || !(std::isfinite(p) && p > 0.0))
+        cfFatal("pvt: mixtureHeatCapacity needs a positive finite T and p");
+    if (!(std::isfinite(step) && step > 0.0))
+        cfFatal("pvt: mixtureHeatCapacity needs a positive finite step");
+    if (!(T - step > 0.0))
+        cfFatal("pvt: mixtureHeatCapacity step " + std::to_string(step)
+                + " K reaches a non-positive temperature at T " + std::to_string(T));
+    const std::size_t n = feed.size();
+    if (n == 0) cfFatal("pvt: mixtureHeatCapacity needs a composition");
+    if (model.cpA.size() != n || model.cpB.size() != n)
+        cfFatal("pvt: EnthalpyModel cp arrays must hold one value per component");
+
+    const FlashResult lo = tpFlash(feed, T - step, p, controls);
+    if (!lo.converged)
+        cfFatal("pvt: mixtureHeatCapacity lower flash did not converge ("
+                + lo.message + ")");
+    const FlashResult hi = tpFlash(feed, T + step, p, controls);
+    if (!hi.converged)
+        cfFatal("pvt: mixtureHeatCapacity upper flash did not converge ("
+                + hi.message + ")");
+    const scalar hLo = mixtureEnthalpy(feed, lo, T - step, p, model);
+    const scalar hHi = mixtureEnthalpy(feed, hi, T + step, p, model);
+    const scalar cp = (hHi - hLo) / (2.0 * step);
+    if (!(std::isfinite(cp) && cp > 0.0))
+        cfFatal("pvt: mixtureHeatCapacity produced a non-positive heat capacity;"
+                " the declared ideal-gas cp(T) or the EOS state left the range"
+                " where the fluid has a positive cp");
+    return cp;
+}
+
 PhResult phFlash(const Mixture& feed, scalar p, scalar hTarget,
                  const EnthalpyModel& model, scalar Tmin, scalar Tmax,
                  const FlashControls& controls, int maxOuterIter, scalar tolH)

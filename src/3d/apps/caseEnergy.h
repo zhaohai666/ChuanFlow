@@ -101,7 +101,8 @@ struct CaseEnergy
 /// adiabatic, so a case only lists the patches that carry heat.
 inline CaseEnergy makeEnergy(const Dictionary& caseDict, const polyMesh& mesh,
                              const surfaceScalarField& phi, scalar nu,
-                             const Schemes& schemes, RansModel* turb)
+                             const Schemes& schemes, RansModel* turb,
+                             IEnergyFluid* fluid = nullptr, bool fluidOnline = false)
 {
     std::vector<std::string> names;
     if (!caseDict.has("energy")) return CaseEnergy{mesh, nullptr, std::move(names)};
@@ -118,7 +119,8 @@ inline CaseEnergy makeEnergy(const Dictionary& caseDict, const polyMesh& mesh,
     std::unique_ptr<EnergyModel> model = std::make_unique<EnergyModel>(
         mesh, phi, schemes, props, nu, turb ? &turb->nut() : nullptr,
         turb ? &turb->strainRate() : nullptr,
-        turb ? &turb->turbDissipation() : nullptr, turb ? &wl : nullptr);
+        turb ? &turb->turbDissipation() : nullptr, turb ? &wl : nullptr,
+        fluid, fluidOnline);
 
     if (caseDict.has("patches"))
     {
@@ -159,6 +161,16 @@ inline CaseEnergy makeEnergy(const Dictionary& caseDict, const polyMesh& mesh,
               " dissipation=", props.viscousDissipation ? "on" : "off",
               " turbulentDissipation=", props.turbulentDissipation ? "on" : "off",
               " thermalPatches=", names.size());
+    if (fluid)
+    {
+        const EnergyFluidState s = model->fluidState();
+        log::info("energy: fluid '", fluid->fluidName(), "' T ", energy_detail::num(s.T),
+                  " rho ", energy_detail::num(s.rho), " mu ", energy_detail::num(s.mu),
+                  " cp ", energy_detail::num(s.cp), " kappa ",
+                  energy_detail::num(s.kappa), " beta ", energy_detail::num(s.beta),
+                  " online ", fluidOnline ? "yes" : "no",
+                  " (energy rho/cp/kappa from the unified PVT state, not the block)");
+    }
     return CaseEnergy{mesh, std::move(model), std::move(names)};
 }
 

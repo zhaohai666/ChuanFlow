@@ -6,6 +6,7 @@
 #include "cf/fvm/EnergyCoupling.h"
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
+#include "cf/fvm/Properties.h"
 
 namespace cf
 {
@@ -151,9 +152,20 @@ public:
                 const Field<scalar>* nut = nullptr,
                 const Field<scalar>* strainRate = nullptr,
                 const Field<scalar>* turbDiss = nullptr,
-                const EnergyWallLayer* wallLayer = nullptr);
+                const EnergyWallLayer* wallLayer = nullptr,
+                IEnergyFluid* fluid = nullptr, bool fluidOnline = false);
 
     const EnergyProps& props() const { return props_; }
+
+    /// 5.480 (PVT3D): the unified PVT state the energy equation is running on
+    /// (uniform numbers; null when the case typed rho/cp/kappa by hand). At
+    /// load this is the provider's declared state; with `fluidOnline` every
+    /// correctEnergy() re-asks the provider at the volume-mean temperature
+    /// before assembling, so the diffusivity and heat capacity of the step are
+    /// the fluid's own at the temperature the field has reached.
+    const EnergyFluidState& fluidState() const { return fluidState_; }
+    long fluidUpdates() const { return fluidUpdates_; }
+    long fluidMovedCount() const { return fluidMoved_; }
 
     volScalarField& temperature() { return t_; }
     const volScalarField& temperature() const { return t_; }
@@ -224,6 +236,13 @@ public:
     void refreshBuoyancy();
     /// f_l(T) over the current temperature; no-op when phase change is off.
     void refreshLiquidFraction();
+    /// 5.480: copy the provider's current state into props_ (rho, cp, kappa,
+    /// beta), refusing a non-positive transport number, and re-derive whether
+    /// buoyancy is active. Called once at construction and on every online
+    /// refresh.
+    void applyFluidState();
+    /// Volume-weighted mean temperature of the current field [K].
+    scalar meanTemperature() const;
     /// Diffusivity [m2/s] per face: the harmonic mean of alphaCell(), with the
     /// thermal wall function's u_tau y/T+ at fixed-value wall faces. Shared by
     /// the assembled equation and the reported heat rates, so the two always
@@ -235,6 +254,11 @@ public:
     Schemes schemes_;
     EnergyProps props_;
     scalar nu_;
+    IEnergyFluid* fluid_ = nullptr;
+    bool fluidOnline_ = false;
+    long fluidUpdates_ = 0;
+    long fluidMoved_ = 0;
+    EnergyFluidState fluidState_;
     const Field<scalar>* nut_;
     const Field<scalar>* strainRate_;
     const Field<scalar>* eps_;

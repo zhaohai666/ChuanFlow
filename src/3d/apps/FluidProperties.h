@@ -4,7 +4,9 @@
 #include "cf/fvm/Properties.h"
 
 #include "cf/pvt/Components.h"
+#include "cf/pvt/Enthalpy.h"
 #include "cf/pvt/FlowProperties.h"
+#include "cf/pvt/ThermalConductivity.h"
 
 #include <cmath>
 #include <memory>
@@ -16,6 +18,24 @@ namespace cf
 
 class Dictionary;
 class polyMesh;
+
+/// 5.480 (PVT3D): the declarations a case makes when the same `cf_pvt` state
+/// is to price the heat transport too. The ideal-gas heat capacities are
+/// per-component linear coefficients cp_i(T) = cpA_i + cpB_i T (J/mol/K) and
+/// the conductivity closure is named explicitly -- nothing tabulated, nothing
+/// invented: `prandtl` takes a declared Pr and uses k = mu cp / Pr, `eucken`
+/// uses the library's kinetic closure k = mu (cp + 5/4 R/M). `step` is the
+/// declared temperature step of the two central differences (cp = dH/dT of the
+/// library's TP-flash enthalpy, beta = -(1/rho) drho/dT of the flashed phase
+/// density).
+struct PvtThermoConfig
+{
+    std::vector<scalar> cpA;
+    std::vector<scalar> cpB;
+    scalar step = 0.01; // K
+    std::string conductivity; // prandtl | eucken
+    scalar prandtl = 0.0;     // declared Pr, prandtl arm only
+};
 
 /// 5.409 (T14, §11): the `cf_pvt` implementation of the property service. It
 /// lives in the application layer on purpose: `cf3d` must not link a fluid
@@ -29,7 +49,7 @@ class polyMesh;
 /// bits. That identity is the point of the increment: a 3D wellbore section and
 /// the 1D network it hangs off must not disagree about what the fluid weighs,
 /// because today the 3D case types `nu 1.0e-5;` and the 1D case flashes it.
-class PvtProperties : public IProperties
+class PvtProperties : public IProperties, public IEnergyFluid
 {
 public:
     PvtProperties(label nCells, const cf::pvt::Mixture& feed, scalar T, scalar pRefPa,
@@ -188,8 +208,131 @@ public:
     void setCriticalVolumes(const std::vector<scalar>& vc) { declaredVc_ = vc; }
     scalar lastBeta() const { return lastBeta_; }
 
+    /// 5.480 (PVT3D): turn on the thermodynamic arm of the same provider. The
+    /// state at the declared (T, p) is computed at once so a declaration that
+    /// cannot be priced fails at load rather than at the first sweep.
+    void enableThermo(const PvtThermoConfig& cfg)
+    {
+        thermo_ = cfg;
+        em_.cpA = cfg.cpA;
+        em_.cpB = cfg.cpB;
+        hasThermo_ = true;
+        (void)refreshFluidState(T_);
+    }
+    bool hasThermo() const { return hasThermo_; }
+    const PvtThermoConfig& thermoConfig() const { return thermo_; }
+
+    /// IEnergyFluid: the state last answered (at load: the declared state).
+    EnergyFluidState fluidState() const override
+    {
+        if (!hasThermo_)
+            cfFatal("properties: the case declared no thermo{} block, so the"
+                    " provider has no heat-transport state to report");
+        return energyState_;
+    }
+    /// Re-ask the library at T [K] and the declared reference pressure:
+    /// rho/mu of the declared phase, cp from the TP-flash enthalpy derivative,
+    /// kappa from the declared closure, beta from the flashed density slope.
+    /// Returns true when any published number changed.
+    bool refreshFluidState(scalar T) override
+    {
+        if (!hasThermo_)
+            cfFatal("properties: refreshFluidState called with no thermo{} block");
+        const scalar p = pRefPa_;
+        scalar rho = 0.0, mu = 0.0, M = 0.0;
+        phaseAt(T, p, rho, mu, M);
+        // The library's heat capacity is molar (J/mol/K); the energy equation
+        // and both conductivity closures take the mass-basis cp [J/(kg K)].
+        const scalar cpMolar = cf::pvt::mixtureHeatCapacity(feed_, T, p, em_,
+                                                           thermo_.step, controls_);
+        const scalar Mfeed = feed_.molarMass();
+        if (!(Mfeed > 0.0))
+            cfFatal("properties: thermo needs a positive feed molar mass");
+        const scalar cp = cpMolar / Mfeed;
+        scalar kappa = 0.0;
+        if (thermo_.conductivity == "prandtl")
+        {
+            kappa = cf::pvt::thermalConductivityFromPr(mu, cp, thermo_.prandtl);
+        }
+        else if (thermo_.conductivity == "eucken")
+        {
+            kappa = cf::pvt::euckenThermalConductivity(mu, cp, M);
+        }
+        else
+        {
+            cfFatal("properties: thermo conductivity '" + thermo_.conductivity
+                    + "' is not implemented (prandtl or eucken)");
+        }
+        const scalar h = thermo_.step;
+        scalar rhoP = 0.0, muP = 0.0, MP = 0.0, rhoM = 0.0, muM = 0.0, MM = 0.0;
+        phaseAt(T + h, p, rhoP, muP, MP);
+        phaseAt(T - h, p, rhoM, muM, MM);
+        const scalar beta = -(rhoP - rhoM) / (2.0 * h * rho);
+        if (!std::isfinite(cp) || !(cp > 0.0) || !std::isfinite(kappa)
+            || !(kappa > 0.0) || !std::isfinite(beta))
+            cfFatal("properties: thermo at T " + std::to_string(T) + " K, p "
+                    + std::to_string(p) + " Pa is not a physical state (cp "
+                    + std::to_string(cp) + ", kappa " + std::to_string(kappa)
+                    + ", beta " + std::to_string(beta) + ")");
+        EnergyFluidState s;
+        s.rho = rho;
+        s.mu = mu;
+        s.cp = cp;
+        s.kappa = kappa;
+        s.beta = beta;
+        s.T = T;
+        const bool moved = !(s.rho == energyState_.rho && s.mu == energyState_.mu
+                             && s.cp == energyState_.cp
+                             && s.kappa == energyState_.kappa
+                             && s.beta == energyState_.beta
+                             && s.T == energyState_.T);
+        energyState_ = s;
+        lastEnergyT_ = T;
+        return moved;
+    }
+    std::string fluidName() const override { return "liveFlashThermo"; }
+    scalar lastEnergyTemperature() const { return lastEnergyT_; }
+
 
 private:
+    /// The declared phase at (T, p) with the same convergence / phase-presence
+    /// refusals the momentum refresh has always thrown, plus its molar mass.
+    void phaseAt(scalar T, scalar pPa, scalar& rho, scalar& mu, scalar& M) const
+    {
+        const cf::pvt::FlowPhaseProperties fp =
+            cf::pvt::flowPhaseProperties(feed_, T, pPa, controls_, declaredVc_);
+        if (!fp.converged)
+        {
+            cfFatal("properties: the flash at T " + std::to_string(T) + " K, p "
+                    + std::to_string(pPa) + " Pa did not converge (" + fp.message
+                    + ") -- refusing to run a case on a state the fluid model"
+                      " cannot answer");
+        }
+        if (fp.singlePhase)
+        {
+            if (vapour_ && !(fp.beta > 0.0))
+                cfFatal("properties: the state is single-phase LIQUID (beta "
+                        + std::to_string(fp.beta) + "), so there is no vapour to take"
+                          " properties from; model the liquid or move the state");
+            if (!vapour_ && fp.beta >= 1.0)
+                cfFatal("properties: the state is single-phase VAPOUR (beta "
+                        + std::to_string(fp.beta) + "), so there is no liquid to take"
+                          " properties from; model the vapour or move the state");
+        }
+        rho = vapour_ ? fp.rhoV : fp.rhoL;
+        mu = vapour_ ? fp.muV : fp.muL;
+        M = vapour_ ? fp.molarMassV : fp.molarMassL;
+        if (!(rho > 0.0))
+        {
+            cfFatal(std::string("properties: the requested phase '")
+                    + (vapour_ ? "vapour" : "liquid") + "' has no density at T "
+                    + std::to_string(T) + " K, p " + std::to_string(pPa)
+                    + " Pa: this state is " + (vapour_ ? "not vapour-bearing" : "all vapour")
+                    + ". Declare the phase the fluid is actually in, or move the"
+                      " state; the kernel will not run on a zero-density fluid");
+        }
+    }
+
     label nCells_ = 0;
     cf::pvt::Mixture feed_;
     scalar T_ = 0.0;
@@ -201,6 +344,12 @@ private:
     Field<scalar> rhoCell_;
 
     std::vector<scalar> declaredVc_;
+
+    bool hasThermo_ = false;
+    PvtThermoConfig thermo_;
+    cf::pvt::EnthalpyModel em_;
+    EnergyFluidState energyState_;
+    scalar lastEnergyT_ = 0.0;
 
     label changed_ = 0;
     scalar maxRel_ = 0.0;
@@ -238,5 +387,13 @@ bool propertiesOnline(const Dictionary& caseDict);
 ///   properties: model liveFlash cells N rho lo .. hi nu lo .. hi
 ///               state T p beta rhoL rhoV muL muV
 std::string propertiesReading(const IProperties& props, label cellsUpdated);
+
+/// 5.480 (PVT3D): whether the provider carries the thermodynamic closure, and
+/// its reading line printed beside the momentum line (a separate line, so a
+/// case without `thermo{}` keeps every existing log byte for byte):
+///   properties: thermo model liveFlashThermo T .. rho .. mu .. cp .. kappa ..
+///               beta .. updates N moved M Tmean ..
+bool propertiesHasThermo(const IProperties& props);
+std::string propertiesThermoReading(const IProperties& props, long updates, long moved);
 
 } // namespace cf

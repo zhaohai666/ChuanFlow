@@ -400,8 +400,14 @@ int main(int argc, char** argv)
         // The energy equation reads the flux the coupling closes and, through
         // the turbulence model, the eddy viscosity and strain rate, so it is
         // built once both exist.
-        app::CaseEnergy energy =
-            app::makeEnergy(caseDict, mesh, phi, nu, schemes, turb.get());
+        // 5.480 (PVT3D): the same liveFlash provider also prices the energy
+        // equation's rho/cp/kappa/beta when it carries a thermo{} block.
+        IEnergyFluid* efluid = (props && propertiesHasThermo(*props))
+                                   ? dynamic_cast<IEnergyFluid*>(props.get())
+                                   : nullptr;
+        app::CaseEnergy energy = app::makeEnergy(
+            caseDict, mesh, phi, nu, schemes, turb.get(), efluid,
+            propertiesOnline(caseDict));
         // 5.415 (W3): the temperature the energy equation solves is what the
         // fluid is asked about; a case with no energy equation asks about
         // pressure alone, exactly as before.
@@ -571,6 +577,10 @@ int main(int argc, char** argv)
             log::info("p dynamic range [Pa]: ",
                       num((p.max() - p.min()) * (rlo > 0.0 ? rlo : 1.0)), " at rho ",
                       num(rlo));
+            if (propertiesHasThermo(*props))
+                log::info(propertiesThermoReading(
+                    *props, energy.model ? energy.model->fluidUpdates() : 0,
+                    energy.model ? energy.model->fluidMovedCount() : 0));
         }
         if (props)
             log::info("properties online: updates ", propsUpdates,

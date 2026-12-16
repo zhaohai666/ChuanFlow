@@ -188,8 +188,16 @@ int main(int argc, char** argv)
         // The energy equation reads the flux the coupling closes and, through
         // the turbulence model, the eddy viscosity and strain rate, so it is
         // built once both exist.
-        app::CaseEnergy energy =
-            app::makeEnergy(caseDict, mesh, phi, nu, schemes, turb.get());
+        // 5.480 (PVT3D): the same liveFlash provider also prices the energy
+        // equation's rho/cp/kappa/beta when it carries a thermo{} block; the
+        // cast is null for every provider that does not, so existing cases
+        // keep their scalar energy prose byte for byte.
+        IEnergyFluid* efluid = (props && propertiesHasThermo(*props))
+                                   ? dynamic_cast<IEnergyFluid*>(props.get())
+                                   : nullptr;
+        app::CaseEnergy energy = app::makeEnergy(
+            caseDict, mesh, phi, nu, schemes, turb.get(), efluid,
+            propertiesOnline(caseDict));
 
         SimpleControls ctl;
 
@@ -307,6 +315,10 @@ int main(int argc, char** argv)
             log::info("p dynamic range [Pa]: ",
                       num((p.max() - p.min()) * (rlo > 0.0 ? rlo : 1.0)), " at rho ",
                       num(rlo));
+            if (propertiesHasThermo(*props))
+                log::info(propertiesThermoReading(
+                    *props, energy.model ? energy.model->fluidUpdates() : 0,
+                    energy.model ? energy.model->fluidMovedCount() : 0));
         }
 
         Field<scalar> pTrue(static_cast<std::size_t>(mesh.nCells()), 0.0);

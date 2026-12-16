@@ -97,6 +97,45 @@ private:
 /// take the owner's cell value, exactly as `harmonicFaceGamma` does.
 Field<scalar> nuFaceForMomentum(const polyMesh& mesh, const IProperties& props);
 
+/// 5.480 (PVT3D): the scalar thermodynamic set the 3D energy equation reads
+/// when a case lets one `cf_pvt` state price both the flow and the heat
+/// transport. Before this, a case that flashed its momentum viscosity still
+/// typed `rho, cp, kappa` into `energy{}` by hand, so the equation that moves
+/// the heat and the equation that moves the momentum were two unrelated fluid
+/// models. The interface lives beside `IProperties` in the kernel and still
+/// links no fluid library: the provider adapter is the app's.
+struct EnergyFluidState
+{
+    scalar rho = 0;   // kg/m3
+    scalar mu = 0;    // Pa s (reported; the kinematic energy equation uses nu from the flow side)
+    scalar cp = 0;    // J/(kg K)
+    scalar kappa = 0; // W/(m K)
+    scalar beta = 0;  // 1/K, Boussinesq thermal expansion
+    scalar T = 0;     // K, the state these numbers belong to
+};
+
+/// The energy equation's view of the fluid: the current state, and the hook
+/// to re-ask it at the mean temperature the thermal solve has reached. The
+/// numbers are uniform (single-state closure) because the energy equation is
+/// assembled in its scalar-property form; a per-cell variable-property
+/// assembly is not claimed here.
+class IEnergyFluid
+{
+public:
+    virtual ~IEnergyFluid() = default;
+
+    /// The state the provider last answered (at load: the declared state).
+    virtual EnergyFluidState fluidState() const = 0;
+
+    /// Ask the fluid at temperature T [K], the volume-mean temperature of the
+    /// thermal field being advanced. Returns true when a published number
+    /// moved: the honest count of how strongly heat transport feeds back on
+    /// the fluid's own heat capacity and conductivity.
+    virtual bool refreshFluidState(scalar T) = 0;
+
+    virtual std::string fluidName() const = 0;
+};
+
 /// The min/max of a cell field, formatted nowhere - the caller logs it. Used by
 /// both apps so "did the properties move" reads the same way in either one.
 void propertyRange(const Field<scalar>& v, scalar& lo, scalar& hi);

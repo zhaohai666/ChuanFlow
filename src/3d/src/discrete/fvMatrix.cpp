@@ -77,10 +77,21 @@ SolverReport fvMatrix::solve(const Controls& ctl)
     // 5.418 (W4): opt-in vocabulary; empty keeps the silent native path.
     checkLinearSolverWord(ctl.linearSolver, "fvMatrix '" + name_ + "'");
     const bool amg = ctl.linearSolver == "amg";
+    // 5.490 (NATGM): restarted GMRES with inverse-diagonal (`gmres`) or
+    // ILU(0) (`gmresIlu`) preconditioning. It handles general matrices, so
+    // both the symmetric and the non-symmetric equations may use it.
+    const bool gmres = ctl.linearSolver == "gmres"
+                       || ctl.linearSolver == "gmresIlu";
+    const bool ilu = ctl.linearSolver == "gmresIlu";
     const bool reportLinear = !ctl.linearSolver.empty();
     if (amg && !preferCG_)
         cfFatal("fvMatrix '" + name_ + "': linearSolver amg needs the symmetric"
                 " CG branch, but the equation is marked non-symmetric");
+    // restart length 120 (capped by the cell count): on the channel pressure
+    // Poisson ILU(0)-GMRES(30) stalls at ~1600 steps while 120 converges in
+    // under 100; the storage is O(n * restart)
+    const int gmresRestart =
+        std::max(1, std::min(120, static_cast<int>(mesh_.nCells())));
 
     baseRhs_ = rhs_;
 
@@ -111,6 +122,29 @@ SolverReport fvMatrix::solve(const Controls& ctl)
         amgSetups.assign(static_cast<std::size_t>(unknown_.nComp), 0);
     }
 
+    // 5.490 (NATGM): one ILU(0) factorisation per component for this solve.
+    // The matrix is fixed across the non-orthogonal passes (only the rhs is
+    // re-assembled), so the factors are built once and reused. An unusable
+    // factorisation (zero/non-finite pivot) is reported honestly and the
+    // outer GMRES then runs on the inverse diagonal instead.
+    std::vector<std::unique_ptr<Ilu0Preconditioner>> iluOwned;
+    std::vector<bool> iluValid;
+    if (ilu)
+    {
+        iluOwned.resize(static_cast<std::size_t>(unknown_.nComp));
+        iluValid.assign(static_cast<std::size_t>(unknown_.nComp), false);
+        for (int comp = 0; comp < unknown_.nComp; ++comp)
+        {
+            const std::size_t cu = static_cast<std::size_t>(comp);
+            iluOwned[cu] = std::make_unique<Ilu0Preconditioner>(matrices_[cu]);
+            iluValid[cu] = iluOwned[cu]->valid();
+            if (!iluValid[cu])
+                log::info("gmresIlu: comp ", comp, " ILU(0) invalid (",
+                          iluOwned[cu]->zeroPivots(),
+                          " zero pivots) fallback to inverse diagonal");
+        }
+    }
+
     SolverReport last;
     for (int pass = 0; pass < passes; ++pass)
     {
@@ -122,7 +156,33 @@ SolverReport fvMatrix::solve(const Controls& ctl)
         {
             Field<scalar> xOld = x_[static_cast<std::size_t>(comp)];
             SolverReport rep;
-            if (preferCG_)
+            if (gmres)
+            {
+                const std::size_t cu = static_cast<std::size_t>(comp);
+                const Preconditioner* prec =
+                    (ilu && iluValid[cu]) ? iluOwned[cu].get() : nullptr;
+                rep = solveGMRES(matrices_[cu], rhs_[cu], x_[cu], ctl.tol,
+                                 ctl.maxIter, gmresRestart, prec);
+                if (ilu && prec && !rep.converged)
+                {
+                    // honest fallback: the SAME system from the SAME start
+                    // with the inverse-diagonal preconditioner; both real
+                    // iteration counts are printed and the better result kept
+                    Field<scalar> xDiag = xOld;
+                    const SolverReport drep =
+                        solveGMRES(matrices_[cu], rhs_[cu], xDiag, ctl.tol,
+                                   ctl.maxIter, gmresRestart, nullptr);
+                    log::info("gmresIlu: iterations ", rep.iterations,
+                              " (diagonal ", drep.iterations, ") fallback");
+                    if (drep.converged
+                        || drep.finalResidual < rep.finalResidual)
+                    {
+                        x_[cu] = xDiag;
+                        rep = drep;
+                    }
+                }
+            }
+            else if (preferCG_)
             {
                 if (amg)
                 {
@@ -213,6 +273,19 @@ SolverReport fvMatrix::solve(const Controls& ctl)
                       " levels ", amgPtr[cu]->levels(),
                       " coarsest ", amgPtr[cu]->coarsestSize(),
                       " passes ", passes);
+        }
+    }
+    if (gmres)
+    {
+        for (int comp = 0; comp < unknown_.nComp; ++comp)
+        {
+            const std::size_t cu = static_cast<std::size_t>(comp);
+            const char* pre =
+                ilu ? (iluValid[cu] ? "ILU(0)"
+                                    : "inverse-diagonal (ILU fallback)")
+                    : "inverse-diagonal";
+            log::info(ctl.linearSolver, ": comp ", comp, " passes ", passes,
+                      " restart ", gmresRestart, " preconditioner ", pre);
         }
     }
 

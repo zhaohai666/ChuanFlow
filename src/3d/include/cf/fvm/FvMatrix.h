@@ -64,8 +64,10 @@ struct Schemes
 /// calls it again for callers that build Controls by hand.
 inline void checkLinearSolverWord(const std::string& w, const std::string& where)
 {
-    if (!w.empty() && w != "amg" && w != "diagonal")
-        cfFatal(where + ": unknown linearSolver '" + w + "' (expected amg|diagonal)");
+    if (!w.empty() && w != "amg" && w != "diagonal" && w != "gmres"
+        && w != "gmresIlu")
+        cfFatal(where + ": unknown linearSolver '" + w + "'"
+                " (expected amg|diagonal|gmres|gmresIlu)");
 }
 
 /// 5.418 (W4): defined in AmgPreconditioner.h; a solver loop may hand one
@@ -111,8 +113,13 @@ public:
         /// per-pass iteration report switched on (the reference arm);
         /// `amg` replaces the diagonal preconditioner with the aggregation
         /// AMG V-cycle (AmgPreconditioner.h) and reports setups/iterations.
-        /// Unknown words are refused at parse time by the apps and again
-        /// here, so a typo can never silently pick a solver.
+        /// 5.490 (NATGM): `gmres` / `gmresIlu` instead solve the same system
+        /// with the native restarted GMRES (right preconditioned, inverse
+        /// diagonal or ILU(0)); they accept both the symmetric and the
+        /// non-symmetric equations, so the solver loops also hand them to the
+        /// momentum solve, whereas `amg` stays pressure-only. Unknown words
+        /// are refused at parse time by the apps and again here, so a typo
+        /// can never silently pick a solver.
         std::string linearSolver;
         /// 5.418 (W4): optional cross-sweep setup cache (scalar equations
         /// only). Null -- the default -- builds the hierarchy per solve()

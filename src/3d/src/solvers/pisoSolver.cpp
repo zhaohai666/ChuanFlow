@@ -546,7 +546,12 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             if (dualDiag != 0) UEqn.addDiag(c, comp, dualDiag);
         }
     }
-    UEqn.solve(fvMatrix::Controls{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors});
+    // 5.490 (NATGM): the GMRES words also cover the non-symmetric momentum
+    // equation; `amg` / `diagonal` stay pressure-only, as before.
+    fvMatrix::Controls uctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
+    if (ctl.linearSolver == "gmres" || ctl.linearSolver == "gmresIlu")
+        uctl.linearSolver = ctl.linearSolver;
+    UEqn.solve(uctl);
     for (int comp = 0; comp < 3; ++comp)
     {
         const Field<scalar>& x = UEqn.solution()[static_cast<std::size_t>(comp)];

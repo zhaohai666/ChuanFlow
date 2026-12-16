@@ -74,6 +74,48 @@ public:
     virtual void apply(const std::vector<double>& r, std::vector<double>& z) const = 0;
 };
 
+/// 5.490 (NATGM): incomplete LU factorisation with zero fill on the CSR
+/// pattern of A. It is a general (non-symmetric) preconditioner: the factors
+/// keep the sparsity of A (L unit lower, U upper, diagonal in `lu_`), rows
+/// are eliminated in increasing index with the standard IKJ update restricted
+/// to positions that already exist in the row. A missing or non-finite pivot
+/// marks the factorisation invalid; apply() then falls back to the inverse
+/// diagonal of the original matrix (recorded at construction; a zero or
+/// missing diagonal entry keeps the stored inverse at 1) so the outer solver
+/// still runs and the caller can report the fallback honestly.
+class Ilu0Preconditioner : public Preconditioner
+{
+public:
+    explicit Ilu0Preconditioner(const SparseMatrix& A);
+    void apply(const std::vector<double>& r, std::vector<double>& z) const override;
+    bool valid() const { return valid_; }
+    int zeroPivots() const { return zeroPivots_; }
+
+private:
+    label n_ = 0;
+    std::vector<label> rowStart_;
+    std::vector<label> cols_;
+    std::vector<label> diagPos_;
+    std::vector<double> lu_;
+    std::vector<double> invDiag_;
+    bool valid_ = false;
+    int zeroPivots_ = 0;
+};
+
+/// 5.490 (NATGM): right-preconditioned restarted GMRES(m) on the native
+/// CSR matrix. Solves A x = b with an optional preconditioner M (M^-1 applied
+/// inside each Arnoldi product, x updated by M^-1 V y), modified Gram-Schmidt
+/// Arnoldi with Givens rotations, restart length `restart`. The stopping test
+/// is the true residual 2-norm relative to ||b||_2; `finalResidual` reports
+/// the infinity norm of the true residual ||b - A x||_inf for consistency
+/// with the other native solvers, and `iterations` counts all Arnoldi steps
+/// across restarts. `precond == nullptr` uses the inverse diagonal, matching
+/// the other diagonal paths.
+SolverReport solveGMRES(const SparseMatrix& A, const Field<double>& b,
+                        Field<double>& x, double tol, int maxIter,
+                        int restart = 30,
+                        const Preconditioner* precond = nullptr);
+
 /// Symmetric part: diagonal-preconditioned CG (stands in for OpenFOAM's DICG).
 /// Falls back to unpreconditioned directions where the diagonal is unusable.
 SolverReport solveCG(const SparseMatrix& A, const Field<double>& b,

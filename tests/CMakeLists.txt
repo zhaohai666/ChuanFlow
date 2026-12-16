@@ -5,6 +5,15 @@ add_executable(kernel_tests unit/kernelTests.cpp)
 target_link_libraries(kernel_tests PRIVATE cf3d)
 add_test(NAME kernel.unit COMMAND kernel_tests)
 
+# 5.490 (NATGM): the native GMRES(m) solver and ILU(0) preconditioner in
+# cf_common. Small matrices with known solutions: exact 2x2 ILU factors,
+# GMRES/ILU vs diagonal GMRES vs BiCGStab/CG on non-symmetric convection-
+# diffusion and SPD Poisson, zero-pivot fallback, iteration cap / restart=1,
+# and the tol=0 exact-start edge.
+add_executable(linear_solver_tests unit/linearSolverTests.cpp)
+target_link_libraries(linear_solver_tests PRIVATE cf_common)
+add_test(NAME linear.unit COMMAND linear_solver_tests)
+
 add_executable(network_tests unit/networkTests.cpp)
 target_link_libraries(network_tests PRIVATE cf1d)
 target_compile_definitions(network_tests PRIVATE
@@ -5497,6 +5506,25 @@ add_test(
 # the checker measured 670 s with every anchor passing (2026-12-11, the C/D
 # 15360-cell arms dominate) -- the old 600 s cap lost even the serial rerun
 set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 1800)
+
+# 5.490 (NATGM): the native restarted GMRES(m) + ILU(0) stack behind
+# `linearSolver gmres|gmresIlu`. The undeclared path stays pinned to main by a
+# stdout sha256; a declared `diagonal` is byte-identical once the report lines
+# are stripped; gmresIlu reaches the same fields as the diagonal arm on a
+# 15360-cell PISO projection and on the steady channel with <= half the
+# iterations, reports one ILU(0) factorisation per component per solve, covers
+# the non-symmetric momentum equation, refuses unknown words, and reports a
+# capped fallback with both real counts.
+add_test(
+    NAME verify.linearGmres
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_linear_gmres.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleChannel/case.dict)
+# measured ~65 s serial with every anchor passing (2026-12-16; the two
+# shipped-mesh SIMPLE arms dominate)
+set_tests_properties(verify.linearGmres PROPERTIES TIMEOUT 600)
 
 # 5.474 (F1): SLUGCALC statistics output surface on the slugTracking event
 # ledger (GEN/MERGE/OUT -> per-frame slugStats line: Mean Slug Volume/

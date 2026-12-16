@@ -333,6 +333,312 @@ SolverReport solveBiCGStab(const SparseMatrix& A, const Field<double>& b,
     return rep;
 }
 
+// ---------------------------------------------------------------------------
+// 5.490 (NATGM): ILU(0) preconditioner and right-preconditioned restarted
+// GMRES on the native CSR matrix. Both are additive: CG / BiCGStab above are
+// untouched, so the default paths stay bit for bit identical.
+// ---------------------------------------------------------------------------
+
+Ilu0Preconditioner::Ilu0Preconditioner(const SparseMatrix& A)
+{
+    n_ = A.size();
+    rowStart_ = A.rowStart();
+    cols_ = A.cols();
+    lu_ = A.vals();
+    diagPos_.assign(static_cast<std::size_t>(n_), -1);
+    invDiag_.assign(static_cast<std::size_t>(n_), 1.0);
+    valid_ = true;
+    zeroPivots_ = 0;
+    for (label i = 0; i < n_; ++i)
+    {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        const label rs = rowStart_[iu];
+        const label re = rowStart_[iu + 1];
+        label dp = -1;
+        for (label k = rs; k < re; ++k)
+            if (cols_[static_cast<std::size_t>(k)] == i)
+            {
+                dp = k;
+                break;
+            }
+        diagPos_[iu] = dp;
+        if (dp < 0)
+        {
+            valid_ = false;
+            ++zeroPivots_;
+            continue;
+        }
+        const double d = lu_[static_cast<std::size_t>(dp)];
+        if (!(std::abs(d) > 1e-300) || !std::isfinite(d))
+        {
+            valid_ = false;
+            ++zeroPivots_;
+            continue;
+        }
+        invDiag_[iu] = 1.0 / d;
+    }
+    if (!valid_) return;
+
+    for (label i = 0; i < n_; ++i)
+    {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        const label rs = rowStart_[iu];
+        const label re = rowStart_[iu + 1];
+        const label dip = diagPos_[iu];
+        for (label k = rs; k < dip; ++k)
+        {
+            const label c = cols_[static_cast<std::size_t>(k)];
+            const std::size_t cu = static_cast<std::size_t>(c);
+            const label dk = diagPos_[cu];
+            if (dk < 0)
+            {
+                valid_ = false;
+                ++zeroPivots_;
+                return;
+            }
+            const double piv = lu_[static_cast<std::size_t>(dk)];
+            if (!(std::abs(piv) > 1e-300) || !std::isfinite(piv))
+            {
+                valid_ = false;
+                ++zeroPivots_;
+                return;
+            }
+            const double lik = lu_[static_cast<std::size_t>(k)] / piv;
+            lu_[static_cast<std::size_t>(k)] = lik;
+            if (lik == 0.0) continue;
+            const label cre = rowStart_[cu + 1];
+            for (label kk = dk + 1; kk < cre; ++kk)
+            {
+                const label j = cols_[static_cast<std::size_t>(kk)];
+                const auto it = std::lower_bound(
+                    cols_.begin() + static_cast<std::ptrdiff_t>(k + 1),
+                    cols_.begin() + static_cast<std::ptrdiff_t>(re), j);
+                if (it != cols_.begin() + static_cast<std::ptrdiff_t>(re)
+                    && *it == j)
+                {
+                    const std::size_t pos =
+                        static_cast<std::size_t>(it - cols_.begin());
+                    lu_[pos] -= lik * lu_[static_cast<std::size_t>(kk)];
+                }
+            }
+        }
+    }
+    // an update may have zeroed a later diagonal even when its original
+    // value was fine; validate the final U diagonals before declaring valid
+    for (label i = 0; i < n_; ++i)
+    {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        const double d = lu_[static_cast<std::size_t>(diagPos_[iu])];
+        if (!(std::abs(d) > 1e-300) || !std::isfinite(d))
+        {
+            valid_ = false;
+            ++zeroPivots_;
+        }
+    }
+}
+
+void Ilu0Preconditioner::apply(const std::vector<double>& r,
+                               std::vector<double>& z) const
+{
+    const std::size_t n = static_cast<std::size_t>(n_);
+    z.assign(n, 0.0);
+    if (!valid_)
+    {
+        const std::size_t m = std::min(r.size(), n);
+        for (std::size_t i = 0; i < m; ++i) z[i] = invDiag_[i] * r[i];
+        return;
+    }
+    std::vector<double> y(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        double s = r[i];
+        const label rs = rowStart_[i];
+        const label dip = diagPos_[i];
+        for (label k = rs; k < dip; ++k)
+            s -= lu_[static_cast<std::size_t>(k)]
+               * y[static_cast<std::size_t>(cols_[static_cast<std::size_t>(k)])];
+        y[i] = s;
+    }
+    for (label ii = n_ - 1; ii >= 0; --ii)
+    {
+        const std::size_t iu = static_cast<std::size_t>(ii);
+        double s = y[iu];
+        const label re = rowStart_[iu + 1];
+        for (label k = diagPos_[iu] + 1; k < re; ++k)
+            s -= lu_[static_cast<std::size_t>(k)]
+               * z[static_cast<std::size_t>(cols_[static_cast<std::size_t>(k)])];
+        z[iu] = s / lu_[static_cast<std::size_t>(diagPos_[iu])];
+    }
+}
+
+SolverReport solveGMRES(const SparseMatrix& A, const Field<double>& b,
+                        Field<double>& x, double tol, int maxIter,
+                        int restart, const Preconditioner* precond)
+{
+    const label n = A.size();
+    SolverReport rep;
+    if (n <= 0)
+    {
+        rep.converged = true;
+        return rep;
+    }
+    std::vector<double> xx(x.begin(), x.end());
+    const std::vector<double> bb = bVec(b);
+    const std::size_t nn = static_cast<std::size_t>(n);
+
+    std::vector<double> invD;
+    if (!precond)
+    {
+        const auto diag = A.diagonal();
+        invD.resize(nn);
+        for (label i = 0; i < n; ++i)
+        {
+            const double d = diag[static_cast<std::size_t>(i)];
+            invD[static_cast<std::size_t>(i)] =
+                (std::abs(d) > 1e-300) ? 1.0 / d : 1.0;
+        }
+    }
+    const auto applyM = [&](const std::vector<double>& r,
+                            std::vector<double>& z) {
+        if (precond)
+        {
+            precond->apply(r, z);
+            z.resize(nn, 0.0);
+        }
+        else
+        {
+            z.resize(nn);
+            for (std::size_t i = 0; i < nn; ++i) z[i] = invD[i] * r[i];
+        }
+    };
+    const auto norm2 = [](const std::vector<double>& v) {
+        return std::sqrt(dot(v, v));
+    };
+
+    std::vector<double> Ax(nn, 0.0), r(nn, 0.0);
+    A.product(xx, Ax);
+    for (std::size_t i = 0; i < nn; ++i) r[i] = bb[i] - Ax[i];
+    rep.initialResidual = infNorm(r);
+    const double bnorm2 = std::max(norm2(bb), 1e-300);
+    if (norm2(r) <= tol * bnorm2)
+    {
+        rep.converged = true;
+        rep.finalResidual = rep.initialResidual;
+        return rep;
+    }
+
+    const int m = std::max(1, restart);
+    const std::size_t mu = static_cast<std::size_t>(m);
+    std::vector<std::vector<double>> V(
+        mu + 1, std::vector<double>(nn, 0.0));
+    std::vector<double> H((mu + 1) * mu, 0.0);
+    std::vector<double> cs(mu, 0.0), sn(mu, 0.0);
+    std::vector<double> g(mu + 1, 0.0), y(mu, 0.0);
+    std::vector<double> w(nn, 0.0), z(nn, 0.0), u(nn, 0.0);
+
+    int totalIters = 0;
+    bool converged = false;
+    while (totalIters < maxIter && !converged)
+    {
+        const double beta = norm2(r);
+        if (beta <= tol * bnorm2)
+        {
+            converged = true;
+            break;
+        }
+        for (std::size_t i = 0; i < nn; ++i) V[0][i] = r[i] / beta;
+        std::fill(g.begin(), g.end(), 0.0);
+        g[0] = beta;
+        std::fill(H.begin(), H.end(), 0.0);
+        int used = 0;
+        for (; used < m && totalIters < maxIter; ++used)
+        {
+            const std::size_t k = static_cast<std::size_t>(used);
+            applyM(V[k], z);
+            A.product(z, w);
+            // modified Gram-Schmidt with one reorthogonalisation pass
+            for (int pass = 0; pass < 2; ++pass)
+                for (std::size_t j = 0; j <= k; ++j)
+                {
+                    const double h = dot(w, V[j]);
+                    H[j * mu + k] += h;
+                    for (std::size_t i = 0; i < nn; ++i) w[i] -= h * V[j][i];
+                }
+            const double hnext = norm2(w);
+            H[(k + 1) * mu + k] = hnext;
+            if (hnext > 1e-300)
+                for (std::size_t i = 0; i < nn; ++i) V[k + 1][i] = w[i] / hnext;
+            else
+                for (std::size_t i = 0; i < nn; ++i) V[k + 1][i] = 0.0;
+            for (std::size_t j = 0; j < k; ++j)
+            {
+                const double h1 = H[j * mu + k];
+                const double h2 = H[(j + 1) * mu + k];
+                H[j * mu + k] = cs[j] * h1 + sn[j] * h2;
+                H[(j + 1) * mu + k] = -sn[j] * h1 + cs[j] * h2;
+            }
+            const double a = H[k * mu + k];
+            const double b2 = H[(k + 1) * mu + k];
+            const double rr = std::hypot(a, b2);
+            if (rr <= 1e-300)
+            {
+                cs[k] = 1.0;
+                sn[k] = 0.0;
+            }
+            else
+            {
+                cs[k] = a / rr;
+                sn[k] = b2 / rr;
+            }
+            H[k * mu + k] = cs[k] * a + sn[k] * b2;
+            H[(k + 1) * mu + k] = 0.0;
+            g[k + 1] = -sn[k] * g[k];
+            g[k] = cs[k] * g[k];
+            ++totalIters;
+            rep.iterations = totalIters;
+            if (std::abs(g[k + 1]) <= tol * bnorm2 || hnext <= 1e-300)
+            {
+                ++used; // the loop's own increment is skipped by the break
+                break;
+            }
+        }
+        // solve the upper-triangular least-squares system for this restart
+        std::fill(y.begin(), y.end(), 0.0);
+        for (int i = used - 1; i >= 0; --i)
+        {
+            const std::size_t iu = static_cast<std::size_t>(i);
+            double s = g[iu];
+            for (int j = i + 1; j < used; ++j)
+                s -= H[iu * mu + static_cast<std::size_t>(j)]
+                   * y[static_cast<std::size_t>(j)];
+            const double d = H[iu * mu + iu];
+            y[iu] = (std::abs(d) > 1e-300) ? s / d : 0.0;
+        }
+        std::fill(u.begin(), u.end(), 0.0);
+        for (int j = 0; j < used; ++j)
+            for (std::size_t i = 0; i < nn; ++i)
+                u[i] += V[static_cast<std::size_t>(j)][i]
+                      * y[static_cast<std::size_t>(j)];
+        applyM(u, z);
+        for (std::size_t i = 0; i < nn; ++i) xx[i] += z[i];
+        // true residual at the end of the restart
+        A.product(xx, Ax);
+        for (std::size_t i = 0; i < nn; ++i) r[i] = bb[i] - Ax[i];
+        rep.finalResidual = infNorm(r);
+        if (norm2(r) <= tol * bnorm2) converged = true;
+    }
+    if (converged)
+    {
+        A.product(xx, Ax);
+        std::vector<double> rr(nn, 0.0);
+        for (std::size_t i = 0; i < nn; ++i) rr[i] = bb[i] - Ax[i];
+        rep.finalResidual = infNorm(rr);
+    }
+    rep.converged = converged;
+    x = Field<double>(xx.begin(), xx.end());
+    return rep;
+}
+
 const char* eigenBackendName()
 {
 #ifdef CHFLOW_WITH_EIGEN

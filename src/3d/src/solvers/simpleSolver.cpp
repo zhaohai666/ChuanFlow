@@ -187,6 +187,11 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         }
 
         fvMatrix::Controls mctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
+        // 5.490 (NATGM): GMRES handles the non-symmetric momentum equation,
+        // so the two GMRES words are handed to the momentum solve as well;
+        // `amg` / `diagonal` keep their original pressure-only scope.
+        if (ctl.linearSolver == "gmres" || ctl.linearSolver == "gmresIlu")
+            mctl.linearSolver = ctl.linearSolver;
         UEqn.solve(mctl);
         const Field<Vector> UOld = U.internalField();
 

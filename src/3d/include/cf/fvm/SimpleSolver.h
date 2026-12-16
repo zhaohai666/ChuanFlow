@@ -37,7 +37,10 @@ struct SimpleControls
     /// only (the momentum equation keeps its native path). Empty -- every
     /// case that has ever run -- is bit for bit the old solve. `amg` is the
     /// aggregation-AMG-preconditioned CG, `diagonal` the native solve with
-    /// the iteration report on; unknown words are refused at parse time.
+    /// the iteration report on; 5.490 (NATGM) adds `gmres` / `gmresIlu`
+    /// (restarted GMRES with inverse diagonal / ILU(0)), which also apply to
+    /// the non-symmetric momentum equation. Unknown words are refused at
+    /// parse time.
     std::string linearSolver;
     scalar relaxU = 0.7;
     scalar relaxP = 0.3;

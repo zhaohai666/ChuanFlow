@@ -68,6 +68,7 @@ struct PisoControls
     int nonOrthCorrectors = 2;
     /// 5.418 (W4): opt-in linear solver for the PRESSURE Poisson equation
     /// only; empty keeps every existing step bit for bit. See SimpleControls.
+    /// 5.490 (NATGM): `gmres` / `gmresIlu` also cover the momentum solve.
     std::string linearSolver;
     /// 5.418 (W4): optional cross-step AMG setup cache owned by the caller
     /// (the app). Null -- every existing caller -- leaves the step function

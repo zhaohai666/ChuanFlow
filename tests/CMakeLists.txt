@@ -591,6 +591,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/sodShockTube/case.dict)
 set_tests_properties(verify.compressibleMuscl PROPERTIES TIMEOUT 900)
 
+# 5.479 (IMP3D): implicit backward Euler on the density-based compressible
+# kernel, opt-in `time{ scheme backwardEuler; }` + `implicit{ ... }`. The
+# checker holds the explicit arms refusing the case dt (face CFL ~4.73), the
+# implicit arm converging at that dt with mass/energy/momentum conservation
+# exact, tolerances and the maxCfl guard behaving as pure convergence controls,
+# first-order temporal convergence against an explicit reference, and the same
+# implicit solve on the Peng-Robinson EOS priced independently in Python.
+add_test(
+    NAME verify.compressibleImplicit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_implicit.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitSod/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPr/case.dict)
+set_tests_properties(verify.compressibleImplicit PROPERTIES TIMEOUT 600)
+
 # Compressible Navier-Stokes (5.129): opt-in Newtonian viscous stress (Stokes)
 # and Fourier heat flux on the HLLC kernel. The checker holds mass/momentum
 # conservation exact, re-derives T=p/(rho R) and c=sqrt(gamma p/rho) from the

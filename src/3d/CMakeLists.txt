@@ -38,6 +38,7 @@ add_library(cf3d STATIC
     src/solvers/pisoSolver.cpp
     src/solvers/wedgeSource.cpp
     src/solvers/energySolver.cpp
+    src/solvers/implicitSolver.cpp
     src/dpm/dpm.cpp
     src/dpm/radiation.cpp
     src/dpm/combustion.cpp

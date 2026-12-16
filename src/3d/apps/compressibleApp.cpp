@@ -17,6 +17,7 @@
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/CompressibleFlow.h"
+#include "cf/fvm/ImplicitSolver.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/Reconstruction.h"
 #include "cf/fvm/VtkWriter.h"
@@ -241,12 +242,76 @@ int main(int argc, char* argv[])
         // exactly conserved (L conserves them at each stage) and the CFL<=1 guard
         // below still bounds stability (SSP coefficient of RK2 is 1).
         const std::string timeScheme = timeD.getWordOr("scheme", "euler");
-        if (timeScheme != "euler" && timeScheme != "rk2")
-            cfFatal("compressible: time scheme must be euler or rk2, got '" + timeScheme
-                    + "' -- a temporal order that is not implemented must not be"
-                      " accepted, because the case would report a convergence order"
-                        " it did not solve");
+        if (timeScheme != "euler" && timeScheme != "rk2" && timeScheme != "backwardEuler")
+            cfFatal("compressible: time scheme must be euler, rk2 or backwardEuler, got '"
+                    + timeScheme + "' -- a temporal scheme that is not implemented must"
+                    " not be accepted, because the case would report a result it did"
+                    " not solve");
         const bool rk2 = timeScheme == "rk2";
+
+        // 5.479 (IMP3D): implicit backward Euler. Opt-in twice over: the time
+        // scheme must name backwardEuler AND the implicit{} block must declare
+        // every control. A missing control is refused rather than defaulted,
+        // because the tolerances and the CFL ceiling are the promise the run
+        // makes about how tightly it solved and how far it stepped; a hidden
+        // default would let a case claim an implicit solve it never asked for.
+        const bool implicitBe = timeScheme == "backwardEuler";
+        if (implicitBe != caseDict.has("implicit"))
+            cfFatal(std::string("compressible: implicit{} and time{ scheme backwardEuler }"
+                    " must be declared together -- ")
+                    + (implicitBe
+                           ? "backwardEuler without implicit{} has no tolerances to"
+                             " solve to"
+                           : "implicit{} would be left unconsumed by scheme '" + timeScheme
+                                 + "'"));
+        implicit::Controls impCtl;
+        scalar impMaxCfl = 0.0;
+        if (implicitBe)
+        {
+            const Dictionary& id = caseDict.getDict("implicit");
+            for (const std::string& k : id.keys())
+            {
+                if (k == "newtonTol" || k == "maxNewton" || k == "gmresTol"
+                    || k == "gmresRestart" || k == "gmresMax" || k == "lineSearchMax"
+                    || k == "maxCfl")
+                    continue;
+                cfFatal("compressible: unknown key '" + k + "' in implicit{}");
+            }
+            for (const char* k : {"newtonTol", "maxNewton", "gmresTol", "gmresRestart",
+                                  "gmresMax", "lineSearchMax", "maxCfl"})
+                if (!id.has(k))
+                    cfFatal(std::string("compressible: implicit{} must declare '") + k
+                            + "' -- no implicit control is defaulted");
+            impCtl.newtonTol = id.getScalar("newtonTol");
+            impCtl.maxNewton = static_cast<int>(id.getInt("maxNewton"));
+            impCtl.gmresTol = id.getScalar("gmresTol");
+            impCtl.gmresRestart = static_cast<int>(id.getInt("gmresRestart"));
+            impCtl.gmresMax = static_cast<int>(id.getInt("gmresMax"));
+            impCtl.lineSearchMax = static_cast<int>(id.getInt("lineSearchMax"));
+            impMaxCfl = id.getScalar("maxCfl");
+            if (!(impCtl.newtonTol > 0.0) || !std::isfinite(impCtl.newtonTol))
+                cfFatal("compressible: implicit newtonTol must be positive and finite");
+            if (!(impCtl.gmresTol > 0.0) || !std::isfinite(impCtl.gmresTol))
+                cfFatal("compressible: implicit gmresTol must be positive and finite");
+            if (impCtl.maxNewton < 1)
+                cfFatal("compressible: implicit maxNewton must be at least 1");
+            if (impCtl.gmresRestart < 1)
+                cfFatal("compressible: implicit gmresRestart must be at least 1");
+            if (impCtl.gmresMax < 1)
+                cfFatal("compressible: implicit gmresMax must be at least 1");
+            if (impCtl.lineSearchMax < 0)
+                cfFatal("compressible: implicit lineSearchMax must be non-negative");
+            if (!(impMaxCfl > 0.0) || !std::isfinite(impMaxCfl))
+                cfFatal("compressible: implicit maxCfl must be positive and finite");
+            // The characteristic open boundary is priced inside computeRHS by
+            // the ideal-gas Riemann invariants; the implicit residual would
+            // consume it as-is, but it has not been graded at CFL > 1, so it is
+            // refused by name instead of being half-honoured.
+            if (caseDict.has("characteristic"))
+                cfFatal("compressible: implicit backward Euler does not carry the"
+                        " characteristic open-boundary arm -- the implicit arm is"
+                        " graded for wall boundaries only");
+        }
 
         // 5.416 (W4): second-order reconstruction, opt-in. Absent (every
         // existing case) the Riemann problem is fed the cell values, which is
@@ -379,6 +444,11 @@ int main(int argc, char* argv[])
                       " Pc ", num(pr->Pc), " omega ", num(pr->omega),
                       " M ", num(pr->molarMass),
                       " transport mu ", num(transport.mu), " kappa ", num(transport.kappa));
+        if (implicitBe)
+            log::info("implicit: scheme backwardEuler newtonTol ", num(impCtl.newtonTol),
+                      " maxNewton ", impCtl.maxNewton, " gmresTol ", num(impCtl.gmresTol),
+                      " gmresRestart ", impCtl.gmresRestart, " gmresMax ", impCtl.gmresMax,
+                      " lineSearchMax ", impCtl.lineSearchMax, " maxCfl ", num(impMaxCfl));
 
         std::vector<scalar> rho(n), p(n), c(n);
         std::vector<Vector> vel(n);
@@ -413,7 +483,7 @@ int main(int argc, char* argv[])
                               std::vector<scalar>& cT, std::vector<Vector>& velT,
                               std::vector<scalar>& dm, std::vector<Vector>& dmom,
                               std::vector<scalar>& dE, scalar& wallRaw,
-                              scalar& amax, scalar& cflMax) -> bool
+                              scalar& amax, scalar& cflMax, bool enforceCfl) -> bool
         {
             for (label i = 0; i < n; ++i)
             {
@@ -445,7 +515,10 @@ int main(int argc, char* argv[])
                 }
                 cflMax = std::max(cflMax, aFace * dt / dn);
             }
-            if (cflMax > 1.0 + 1e-12) return false;
+            // 5.479: the explicit arms keep their stability guard; the implicit
+            // arm evaluates the same flux operator at any CFL and enforces its
+            // own declared maxCfl outside instead.
+            if (enforceCfl && cflMax > 1.0 + 1e-12) return false;
 
             // 5.416 (W4): the face states the Riemann solver is fed. First order
             // takes the cell values; MUSCL extrapolates the upwind side with `phi`
@@ -666,13 +739,48 @@ int main(int argc, char* argv[])
         scalar t = 0;
         scalar impulseX = 0;
         scalar cfl = 0;
+
+        // Report lambda shared by both arms: the exact wording of the standing
+        // frame line, with implicit diagnostics appended only on the implicit
+        // arm, so every existing explicit byte stays where it was.
+        auto reportStep = [&](scalar tNow, const implicit::Report* rep) -> bool
+        {
+            primitives();
+            scalar pmin = p[0], pmax = p[0];
+            for (label i = 0; i < n; ++i)
+            {
+                pmin = std::min(pmin, p[i]);
+                pmax = std::max(pmax, p[i]);
+            }
+            scalar mass = 0, energy = 0, momx = 0;
+            for (label i = 0; i < n; ++i)
+            {
+                mass += massV[i];
+                energy += energyV[i];
+                momx += momV[i].x;
+            }
+            if (rep)
+                log::info("euler t ", num(tNow), " mass ", num(mass), " mom ", num(momx),
+                          " energy ", num(energy), " impulse ", num(impulseX),
+                          " pmin ", num(pmin), " pmax ", num(pmax), " cfl ", num(cfl),
+                          " newton ", rep->newtonIters, " gmres ", rep->gmresIters,
+                          " res ", num(rep->finalResidual));
+            else
+                log::info("euler t ", num(tNow), " mass ", num(mass), " mom ", num(momx),
+                          " energy ", num(energy), " impulse ", num(impulseX),
+                          " pmin ", num(pmin), " pmax ", num(pmax), " cfl ", num(cfl));
+            return std::isfinite(mass) && std::isfinite(energy)
+                && std::isfinite(pmin) && std::isfinite(pmax);
+        };
+
+        if (!implicitBe)
         for (int step = 1; step <= nSteps && ok; ++step)
         {
             std::vector<scalar> dm(n, 0.0), dE(n, 0.0);
             std::vector<Vector> dmom(n, Vector::zero());
             scalar wallRaw = 0, amax = 0, cflMax = 0;
             const bool v1 = computeRHS(massV, momV, energyV, rho, p, c, vel,
-                                       dm, dmom, dE, wallRaw, amax, cflMax);
+                                       dm, dmom, dE, wallRaw, amax, cflMax, true);
             if (!v1)
             {
                 if (!std::isfinite(amax) || amax <= 0)
@@ -714,7 +822,7 @@ int main(int argc, char* argv[])
                 std::vector<Vector> vel2(n), dmom2(n, Vector::zero());
                 scalar wallRaw2 = 0, amax2 = 0, cfl2 = 0;
                 if (!computeRHS(m1, mom1, e1, rho2, p2, c2, vel2,
-                                dm2, dmom2, dE2, wallRaw2, amax2, cfl2))
+                                dm2, dmom2, dE2, wallRaw2, amax2, cfl2, true))
                 {
                     log::error("euler: rk2 stage 2 diverged at step ", step);
                     ok = false;
@@ -734,29 +842,240 @@ int main(int argc, char* argv[])
 
 
             if (step % reportEvery != 0 && step != nSteps) continue;
-            primitives();
-            scalar pmin = p[0], pmax = p[0];
-            for (label i = 0; i < n; ++i)
-            {
-                pmin = std::min(pmin, p[i]);
-                pmax = std::max(pmax, p[i]);
-            }
-            scalar mass = 0, energy = 0, momx = 0;
-            for (label i = 0; i < n; ++i)
-            {
-                mass += massV[i];
-                energy += energyV[i];
-                momx += momV[i].x;
-            }
-            log::info("euler t ", num(t), " mass ", num(mass), " mom ", num(momx),
-                      " energy ", num(energy), " impulse ", num(impulseX),
-                      " pmin ", num(pmin), " pmax ", num(pmax), " cfl ", num(cfl));
-            if (!std::isfinite(mass) || !std::isfinite(energy) ||
-                !std::isfinite(pmin) || !std::isfinite(pmax))
+            if (!reportStep(t, nullptr))
             {
                 log::error("euler: non-finite field at step ", step);
                 ok = false;
                 break;
+            }
+        }
+        else
+        {
+            // 5.479 (IMP3D): implicit backward Euler. Per step solve
+            //   R(U) = U - U^n - dt L(U) = 0
+            // in the scaled unknown w with U = U^n + D w (D is the cell's own
+            // mass / momentum / energy scale), using the Newton-GMRES kernel
+            // cf::implicit::solve. L is the same computeRHS the explicit arms
+            // call with its CFL<=1 guard switched off, so the fixed point is
+            // the implicit equation itself, not a pseudo-time relaxation. The
+            // declared maxCfl is checked on the converged state each step.
+            const std::size_t nU = static_cast<std::size_t>(n) * 5;
+            std::vector<scalar> Ubase(nU), D(nU), w(nU);
+            // primitives scratch written by computeRHS for each trial state
+            std::vector<scalar> rhoT(n), pT(n), cT(n);
+            std::vector<Vector> velT(n);
+            for (int step = 1; step <= nSteps && ok; ++step)
+            {
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t u = static_cast<std::size_t>(i);
+                    const scalar m0 = massV[u];
+                    if (!(m0 > 0.0) || !std::isfinite(m0))
+                    {
+                        log::error("euler: non-positive mass at step ", step);
+                        ok = false;
+                        break;
+                    }
+                    const scalar rho0 = m0 / vol[u];
+                    const Vector v0 = momV[u] / m0;
+                    const scalar eint0 = energyV[u] / m0 - 0.5 * dot(v0, v0);
+                    scalar p0 = 0, c0 = 0;
+                    try
+                    {
+                        p0 = realGas
+                                 ? eos->pressure(rho0, energyV[u] / vol[u], momV[u] / vol[u])
+                                 : (gamma - 1.0) * rho0 * eint0;
+                        c0 = realGas ? eos->soundSpeed(rho0, p0)
+                                     : std::sqrt(gamma * p0 / rho0);
+                    }
+                    catch (const std::exception& e)
+                    {
+                        log::error("euler: implicit scaling state refused at step ", step,
+                                   ": ", e.what());
+                        ok = false;
+                        break;
+                    }
+                    if (!(p0 > 0.0) || !(c0 > 0.0) || !std::isfinite(c0))
+                    {
+                        log::error("euler: non-physical state at step ", step);
+                        ok = false;
+                        break;
+                    }
+                    const std::size_t b = 5 * u;
+                    Ubase[b + 0] = massV[u];
+                    Ubase[b + 1] = momV[u].x;
+                    Ubase[b + 2] = momV[u].y;
+                    Ubase[b + 3] = momV[u].z;
+                    Ubase[b + 4] = energyV[u];
+                    D[b + 0] = m0;
+                    D[b + 1] = m0 * c0;
+                    D[b + 2] = m0 * c0;
+                    D[b + 3] = m0 * c0;
+                    D[b + 4] = m0 * c0 * c0;
+                }
+                if (!ok) break;
+                w.assign(nU, 0.0);
+
+                // Scratch for one residual evaluation. A non-physical trial
+                // state (non-positive mass, a pressure the EOS refuses, a
+                // throw from the real-gas closure) returns false, so the line
+                // search backtracks instead of committing it.
+                scalar lastWallRaw = 0, lastCfl = 0;
+                auto evalResidual = [&](const std::vector<scalar>& wv,
+                                        std::vector<scalar>& f) -> bool
+                {
+                    std::vector<scalar> m(n), e(n), dm(n, 0.0), dE(n, 0.0);
+                    std::vector<Vector> mom(n), dmom(n, Vector::zero());
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const std::size_t b = 5 * static_cast<std::size_t>(i);
+                        m[i] = Ubase[b + 0] + D[b + 0] * wv[b + 0];
+                        mom[i] = Vector(Ubase[b + 1] + D[b + 1] * wv[b + 1],
+                                        Ubase[b + 2] + D[b + 2] * wv[b + 2],
+                                        Ubase[b + 3] + D[b + 3] * wv[b + 3]);
+                        e[i] = Ubase[b + 4] + D[b + 4] * wv[b + 4];
+                        if (!(m[i] > 0.0) || !std::isfinite(m[i]) || !std::isfinite(e[i]))
+                            return false;
+                    }
+                    scalar wallRaw = 0, amax = 0, cflMax = 0;
+                    bool okr = false;
+                    try
+                    {
+                        okr = computeRHS(m, mom, e, rhoT, pT, cT, velT, dm, dmom, dE,
+                                         wallRaw, amax, cflMax, false);
+                    }
+                    catch (const std::exception&)
+                    {
+                        return false;
+                    }
+                    if (!okr) return false;
+                    for (label i = 0; i < n; ++i)
+                        if (!(pT[i] > 0.0) || !std::isfinite(pT[i]) || !(rhoT[i] > 0.0))
+                            return false;
+                    lastWallRaw = wallRaw;
+                    lastCfl = cflMax;
+                    f.resize(nU);
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const std::size_t b = 5 * static_cast<std::size_t>(i);
+                        const scalar fm = (m[i] - Ubase[b + 0] - dt * dm[i]) / D[b + 0];
+                        const scalar fx = (mom[i].x - Ubase[b + 1] - dt * dmom[i].x) / D[b + 1];
+                        const scalar fy = (mom[i].y - Ubase[b + 2] - dt * dmom[i].y) / D[b + 2];
+                        const scalar fz = (mom[i].z - Ubase[b + 3] - dt * dmom[i].z) / D[b + 3];
+                        const scalar fe = (e[i] - Ubase[b + 4] - dt * dE[i]) / D[b + 4];
+                        if (!std::isfinite(fm) || !std::isfinite(fx) || !std::isfinite(fy)
+                            || !std::isfinite(fz) || !std::isfinite(fe))
+                            return false;
+                        f[b + 0] = fm;
+                        f[b + 1] = fx;
+                        f[b + 2] = fy;
+                        f[b + 3] = fz;
+                        f[b + 4] = fe;
+                    }
+                    return true;
+                };
+
+                // Diagonal Jacobi preconditioner: 1 + dt * sum_f (|u_n|+c) A/V
+                // at the current iterate -- the local wave conductance scaled
+                // by dt, since the residual is already dimensionless.
+                auto evalPrecond = [&](const std::vector<scalar>& wv,
+                                       std::vector<scalar>& diag) -> bool
+                {
+                    std::vector<scalar> m(n), e(n), dm(n, 0.0), dE(n, 0.0);
+                    std::vector<Vector> mom(n), dmom(n, Vector::zero());
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const std::size_t b = 5 * static_cast<std::size_t>(i);
+                        m[i] = Ubase[b + 0] + D[b + 0] * wv[b + 0];
+                        mom[i] = Vector(Ubase[b + 1] + D[b + 1] * wv[b + 1],
+                                        Ubase[b + 2] + D[b + 2] * wv[b + 2],
+                                        Ubase[b + 3] + D[b + 3] * wv[b + 3]);
+                        e[i] = Ubase[b + 4] + D[b + 4] * wv[b + 4];
+                    }
+                    scalar wallRaw = 0, amax = 0, cflMax = 0;
+                    bool okr = false;
+                    try
+                    {
+                        okr = computeRHS(m, mom, e, rhoT, pT, cT, velT, dm, dmom, dE,
+                                         wallRaw, amax, cflMax, false);
+                    }
+                    catch (const std::exception&)
+                    {
+                        return false;
+                    }
+                    if (!okr) return false;
+                    std::vector<scalar> sigma(n, 0.0);
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                    {
+                        const std::size_t u = static_cast<std::size_t>(f);
+                        const Vector nHat = sf[u] / magSf[u];
+                        scalar lam = std::abs(dot(velT[owner[u]], nHat)) + cT[owner[u]];
+                        if (f < nInt)
+                        {
+                            const label nn = neighbour[u];
+                            lam = std::max(lam, std::abs(dot(velT[nn], nHat)) + cT[nn]);
+                        }
+                        if (!(lam > 0.0) || !std::isfinite(lam)) return false;
+                        sigma[static_cast<std::size_t>(owner[u])] += lam * magSf[u] / vol[owner[u]];
+                        if (f < nInt)
+                            sigma[static_cast<std::size_t>(neighbour[u])]
+                                += lam * magSf[u] / vol[neighbour[u]];
+                    }
+                    diag.resize(nU);
+                    for (label i = 0; i < n; ++i)
+                    {
+                        const scalar d = 1.0 + dt * sigma[static_cast<std::size_t>(i)];
+                        if (!(d > 0.0) || !std::isfinite(d)) return false;
+                        for (int k = 0; k < 5; ++k)
+                            diag[5 * static_cast<std::size_t>(i) + k] = d;
+                    }
+                    return true;
+                };
+
+                const implicit::Report rep =
+                    implicit::solve(impCtl, evalResidual, evalPrecond, w);
+                if (!rep.converged)
+                {
+                    log::error("euler: implicit Newton did not converge at step ", step,
+                               " (", rep.failure, ") newton ", rep.newtonIters,
+                               " gmres ", rep.gmresIters, " res ", num(rep.finalResidual));
+                    ok = false;
+                    break;
+                }
+                std::vector<scalar> fcheck;
+                if (!evalResidual(w, fcheck))
+                {
+                    log::error("euler: converged implicit state failed evaluation at step ",
+                               step);
+                    ok = false;
+                    break;
+                }
+                if (!(lastCfl <= impMaxCfl))
+                {
+                    log::error("euler: implicit CFL ", num(lastCfl),
+                               " exceeds declared maxCfl ", num(impMaxCfl), " at step ", step);
+                    ok = false;
+                    break;
+                }
+                cfl = lastCfl;
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t b = 5 * static_cast<std::size_t>(i);
+                    massV[i] = Ubase[b + 0] + D[b + 0] * w[b + 0];
+                    momV[i] = Vector(Ubase[b + 1] + D[b + 1] * w[b + 1],
+                                     Ubase[b + 2] + D[b + 2] * w[b + 2],
+                                     Ubase[b + 3] + D[b + 3] * w[b + 3]);
+                    energyV[i] = Ubase[b + 4] + D[b + 4] * w[b + 4];
+                }
+                impulseX += dt * lastWallRaw;
+                t += dt;
+                if (step % reportEvery != 0 && step != nSteps) continue;
+                if (!reportStep(t, &rep))
+                {
+                    log::error("euler: non-finite field at step ", step);
+                    ok = false;
+                    break;
+                }
             }
         }
 

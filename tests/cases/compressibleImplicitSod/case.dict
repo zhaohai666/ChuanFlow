@@ -1,0 +1,64 @@
+// 5.479 (IMP3D): backward-Euler compressible Sod shock tube on the polyhedral
+// kernel, opt-in via `time { scheme backwardEuler; }` + `implicit { ... }`.
+//
+// Same 1 m pipe, 80 cells (dx 0.0125), Sod diaphragm at x = 0.5 (left rho 1,
+// p 1; right rho 0.125, p 0.1), dt 0.02, endTime 0.1. The standing explicit
+// RK2/euler arm refuses this dt: its face CFL (dt * max(|u_n| + c) / dn, the
+// same quantity the app prints) is ~4.73, far above the explicit ceiling of 1.
+// The implicit arm solves
+//     R(U) = U - U^n - dt * L(U) = 0
+// per step with Newton-GMRES over the scaled unknown w (U = U^n + D w), where
+// L is the SAME computeRHS the explicit arms call with its CFL<=1 guard off.
+// The fixed point is therefore backward Euler, not a pseudo-time relaxation:
+// the residual of the converged state is printed as `res` and held below
+// newtonTol, and every control of implicit{} is echoed in the `implicit:` line.
+//
+// What is expected of this case:
+//   * every reported step: mass and total energy unchanged to round-off (the
+//     flux form telescopes over internal faces; walls carry no mass/energy),
+//     momentum == -(accumulated wall impulse) to the solver tolerance;
+//   * positivity: pmin > 0 and all VTK rho/p finite;
+//   * at a dt the explicit arm refuses (cfl ~ 4.73 > 1) the run still reaches
+//     endTime, with newton <= maxNewton, gmres <= gmresMax and res <= newtonTol;
+//   * at a dt inside the explicit limit the implicit solution meets the
+//     explicit one (same physics), and refining dt shows first-order temporal
+//     convergence of backward Euler against an explicit reference.
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (80 1 1);
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 1.0;   u 0.0; p 1.0; }
+    right { rho 0.125; u 0.0; p 0.1; }
+}
+
+time
+{
+    dt 0.02;
+    endTime 0.1;
+    reportEvery 1;
+    scheme backwardEuler;
+}
+
+implicit
+{
+    newtonTol 1e-10;
+    maxNewton 20;
+    gmresTol 1e-10;
+    gmresRestart 40;
+    gmresMax 400;
+    lineSearchMax 10;
+    maxCfl 10.0;
+}
+
+output
+{
+    vtk implicitSod.vtu;
+}

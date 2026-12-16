@@ -25,13 +25,13 @@ target_link_libraries(chflow-3d-ale PRIVATE cf3d)
 add_executable(chflow-piso-foam pisoFoamApp.cpp fluidProperties.cpp)
 target_link_libraries(chflow-piso-foam PRIVATE cf3d cf_pvt)
 
-add_executable(chflow-vof vofApp.cpp)
+add_executable(chflow-vof vofApp.cpp multiphaseProperties.cpp)
 target_link_libraries(chflow-vof PRIVATE cf3d cf_pvt)
 
 # 5.232: the two-fluid Euler-Euler kernel (per-phase velocities, shared
 # pressure, interphase drag) and its case-driven app.
-add_executable(chflow-3d-euler-euler eulerEulerApp.cpp)
-target_link_libraries(chflow-3d-euler-euler PRIVATE cf3d)
+add_executable(chflow-3d-euler-euler eulerEulerApp.cpp multiphaseProperties.cpp)
+target_link_libraries(chflow-3d-euler-euler PRIVATE cf3d cf_pvt)
 
 add_executable(chflow-3d-compressible compressibleApp.cpp)
 # 5.447: the real-gas arm (apps/RealGasEos.h) takes its kappa branch and gas

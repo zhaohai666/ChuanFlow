@@ -26,6 +26,8 @@
 #include "cf/pvt/PvtCase.h"
 #include "cf/pvt/SurfaceTension.h"
 
+#include "MultiphaseProperties.h"
+
 using namespace cf;
 
 namespace
@@ -186,7 +188,14 @@ struct SurfaceTension
     SigmaFromP sigmaModel;
 };
 
-SurfaceTension loadSurfaceTension(const Dictionary& caseDict)
+/// 5.481 (PVTMP): with a case-level `properties{}` block the fluid numbers are
+/// no longer typed here: the block flashes the composition at its own (T, p)
+/// and supplies sigma (Weinaug-Katz), the liquid reference density rhoL and
+/// the liquid kinematic viscosity nuL = muL/rhoL. The one-fluid kinematic
+/// momentum carries a single density and viscosity, so the alpha = 1 phase is
+/// that reference; the vapour phase's rhoV/muV are computed and logged too,
+/// and a per-phase variable-density momentum is not claimed here.
+SurfaceTension loadSurfaceTension(const Dictionary& caseDict, bool fromProperties)
 {
     SurfaceTension st;
     if (!caseDict.has("surfaceTension")) return st;
@@ -194,12 +203,24 @@ SurfaceTension loadSurfaceTension(const Dictionary& caseDict)
     st.enabled = true;
     st.advect = sd.getWordOr("advect", "false") == "true";
     st.plicKappa = sd.getWordOr("kappaPlic", "false") == "true";
+    st.correctors = std::max(1, static_cast<int>(sd.getScalarOr("correctors", 2.0)));
+    st.continuityTol = sd.getScalarOr("continuityTol", 1e-10);
+    if (fromProperties)
+    {
+        // One source per number: the properties block already derives them,
+        // and a typed twin beside it would be silently ignored or summed.
+        for (const char* key : {"sigma", "rho", "nu", "sigmaFromP"})
+            if (sd.has(key))
+                cfFatal(std::string("vof: surfaceTension ") + key
+                        + " and properties{} both declare the fluid; keep one"
+                          " (properties{} derives sigma, rho and nu from the"
+                          " flash)");
+        return st;
+    }
     st.perCellSigma = loadSigmaFromP(sd, st.sigmaModel);
     if (!st.perCellSigma) st.sigma = sd.getScalar("sigma");
     st.rho = sd.getScalarOr("rho", 1.0);
     st.nu = sd.getScalar("nu");
-    st.correctors = std::max(1, static_cast<int>(sd.getScalarOr("correctors", 2.0)));
-    st.continuityTol = sd.getScalarOr("continuityTol", 1e-10);
     if ((!st.perCellSigma && !(st.sigma > 0)) || !(st.rho > 0) || !(st.nu > 0))
         cfFatal("vof: surfaceTension needs positive sigma (or sigmaFromP), rho and nu");
     return st;
@@ -536,11 +557,31 @@ int main(int argc, char** argv)
 
         VelocityField vel;
         const bool transport = loadVelocity(caseDict, vel);
-        const SurfaceTension st = loadSurfaceTension(caseDict);
+        const bool hasProperties = caseDict.has("properties");
+        if (transport && hasProperties)
+            cfFatal("vof: properties{} prices the surface-tension momentum, but"
+                    " this case is driven by velocity{} alone; drop properties{}"
+                    " (the prescribed-velocity transport has no fluid force to"
+                    " price)");
+        if (hasProperties && !caseDict.has("surfaceTension"))
+            cfFatal("vof: properties{} needs a surfaceTension{} block to declare"
+                    " the momentum driver (advect, kappaPlic, correctors,"
+                    " continuityTol); the fluid numbers themselves come from"
+                    " properties{}");
+        SurfaceTension st = loadSurfaceTension(caseDict, hasProperties);
         if (!transport && !st.enabled)
             cfFatal("vof: case needs velocity{} to drive the transport or surfaceTension{} to drive the momentum");
         if (transport && st.enabled)
             cfFatal("vof: a case drives either the transport or the momentum, not both");
+        MultiphaseState mp;
+        if (hasProperties)
+        {
+            mp = loadMultiphaseProperties(caseDict, true);
+            st.sigma = mp.sigma;
+            st.rho = mp.rhoL;
+            st.nu = mp.nuL();
+            log::info(multiphasePropertiesReading(mp));
+        }
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.412 (T12): unlocked. This driver's transport loop now carries the

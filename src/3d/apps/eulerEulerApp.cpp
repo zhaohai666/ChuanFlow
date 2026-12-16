@@ -22,6 +22,8 @@
 #include "cf/fvm/VtkWriter.h"
 #include "cf/multiphase/EulerEuler.h"
 
+#include "MultiphaseProperties.h"
+
 using namespace cf;
 
 namespace
@@ -42,9 +44,30 @@ Vector vectorFromList(const std::vector<double>& v, const std::string& what)
     return Vector{v[0], v[1], v[2]};
 }
 
-eulerEuler::FluidProps loadFluid(const Dictionary& caseDict)
+/// 5.481 (PVTMP): a case-level `properties{}` block flashes the composition at
+/// its own (T, p) and fills the four phase numbers the two-fluid kernel reads:
+/// the gas phase is the flashed vapour (rhoV, muV), the liquid phase is
+/// (rhoL, muL). Declaring both properties{} and fluid{} is refused: one fluid
+/// source per case, for the same reason a typed twin beside properties{} in the
+/// VOF app is refused.
+eulerEuler::FluidProps loadFluid(const Dictionary& caseDict, MultiphaseState& mp)
 {
-    if (!caseDict.has("fluid")) cfFatal("eulerEuler: case has no fluid{} block");
+    const bool hasProperties = caseDict.has("properties");
+    const bool hasFluid = caseDict.has("fluid");
+    if (hasProperties && hasFluid)
+        cfFatal("eulerEuler: properties{} and fluid{} both declare the phase"
+                " properties; keep one");
+    if (hasProperties)
+    {
+        mp = loadMultiphaseProperties(caseDict, false);
+        eulerEuler::FluidProps p;
+        p.rhoG = mp.rhoV;
+        p.rhoL = mp.rhoL;
+        p.muG = mp.muV;
+        p.muL = mp.muL;
+        return p;
+    }
+    if (!hasFluid) cfFatal("eulerEuler: case has no fluid{} block");
     const Dictionary& fd = caseDict.getDict("fluid");
     eulerEuler::FluidProps p;
     p.rhoG = fd.getScalar("rhoG");
@@ -179,7 +202,9 @@ int main(int argc, char** argv)
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
         log::info("mesh: ", mesh.nCells(), " cells, ", mesh.nFaces(), " faces");
 
-        const eulerEuler::FluidProps fluid = loadFluid(caseDict);
+        MultiphaseState mp;
+        const eulerEuler::FluidProps fluid = loadFluid(caseDict, mp);
+        if (mp.enabled) log::info(multiphasePropertiesReading(mp));
         const eulerEuler::DragModel drag = loadDrag(caseDict);
         if (!caseDict.has("fields")) cfFatal("eulerEuler: case has no fields{} block");
         const Dictionary& fd = caseDict.getDict("fields");

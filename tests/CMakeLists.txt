@@ -497,6 +497,24 @@ add_test(
         $<TARGET_FILE:chflow-vof>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofSigmaField/case.dict)
 
+# 5.481 (PVTMP): unified PVT prices the 3D multiphase apps' phase properties.
+# A case-level properties{} block flashes the feed once and feeds both phases
+# to VOF (sigma via Weinaug-Katz, rhoL, nuL = muL/rhoL) and Euler-Euler
+# (rhoG=rhoV, rhoL, muG=muV, muL). The checker re-derives the state in pure
+# Python (PR flash + LBC residual viscosity + WK), repeats chflow-pvt, replays
+# the drag and Schiller-Naumann arms in closed form with the independent
+# numbers, compares typed twins, and covers 28 loud refusals.
+add_test(
+    NAME verify.multiphasePvtProperties
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_multiphase_pvt_properties.py
+        $<TARGET_FILE:chflow-vof>
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofPvtDroplet/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerPvt/case.dict)
+set_tests_properties(verify.multiphasePvtProperties PROPERTIES TIMEOUT 300)
+
 # the two-way loop: the solved flux carries alpha and the force is rebuilt from
 # the shape it leaves, so an ellipse oscillates about the circle; the crossing
 # clock decides the density-matched Lamb period against the free-drop one

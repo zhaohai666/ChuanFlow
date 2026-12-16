@@ -1,0 +1,87 @@
+// 5.481 (PVTMP): the droplet held still while the pressure-velocity coupling
+// answers its surface force -- the vofDroplet geometry -- with the fluid no
+// longer typed by hand. A case-level properties{} block flashes the feed
+// (C1/C2/C3 0.4/0.3/0.3) at T = 280 K, p = 3.0 MPa with cf_pvt: both phases
+// must be present, and the flash supplies
+//   sigma  Weinaug-Katz from the table parachors [N/m]
+//   rhoL   the liquid (alpha = 1) phase mass density [kg/m3]
+//   nuL    muL / rhoL, the liquid kinematic viscosity [m2/s]
+// to the one-fluid kinematic momentum (the alpha = 1 phase is the reference;
+// rhoV/muV are flashed and logged too, a variable-density momentum is not
+// claimed here). At this state beta = 0.699, rhoL ~ 470.1, rhoV ~ 42.48,
+// muL ~ 1.13e-4 Pa s, muV ~ 1.05e-5 Pa s and sigma ~ 4.995e-3 N/m.
+//
+// Verified by tests/check_multiphase_pvt_properties.py:
+//   - the logged state repeats an independent PR flash + LBC viscosity + WK
+//     derivation and chflow-pvt at the same (T, p, composition);
+//   - a typed twin (`surfaceTension{ sigma; rho; nu; }` set to those values,
+//     no properties block) reproduces the .vtu fields to output rounding;
+//   - changing the state to p = 3.5 MPa with SI parachors moves sigma/rho and
+//     csf by the flashed ratio and matches the independent derivation;
+//   - surfaceTension{ sigma|rho|nu|sigmaFromP } beside properties, missing or
+//     malformed keys, a single-phase state and transport-mode use are refused.
+block
+{
+    min   (0 0 0);
+    max   (1 1 0.1);
+    cells (40 40 1);
+
+    xmin  { name left;   type wall;     }
+    xmax  { name right;  type wall;     }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+alpha
+{
+    circle { center (0.5 0.5 0); radius 0.16; smooth 4.0; }
+}
+
+surfaceTension
+{
+    correctors    2;
+    continuityTol 1e-12;
+}
+
+properties
+{
+    model        liveFlash;
+    composition  { methane 0.40; ethane 0.30; propane 0.30; }
+    temperature  280.0;
+    pressure     3.0e6;
+    parachors    fromTable;
+}
+
+patches
+{
+    left   { U (0 0 0); p 0;                 alphaType fixedValue; alpha 0; }
+    right  { U (0 0 0); pType zeroGradient;  alphaType fixedValue; alpha 0; }
+    bottom { U (0 0 0); pType zeroGradient;  alphaType fixedValue; alpha 0; }
+    top    { U (0 0 0); pType zeroGradient;  alphaType fixedValue; alpha 0; }
+}
+
+time
+{
+    dt                 0.002;
+    endTime            0.01;
+    reportEvery        1;
+    interfaceThreshold 0.1;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+solverTol 1e-12;
+
+output
+{
+    vtk         out_vof_pvt_droplet.vtu;
+    vtkInitial  initial_vof_pvt_droplet.vtu;
+}

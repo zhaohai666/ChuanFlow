@@ -1,0 +1,29 @@
+// 5.485 (LIVECL): the fine-dt accuracy arm. Same deck as caseSaddle at
+// dt = 0.01 s / endTime 0.2 s with liveClosures true; the checker compares it
+// with its frozen twin (liveClosures false) at dt and dt/2: both discretise
+// the same continuous two-fluid model with different time levels for the
+// friction/drag closures, so the live/frozen gap must shrink O(dt).
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; waterFraction 0.4; }
+    outlet { type fixedPressure; p 5.4e6; }
+}
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+    saddlePoint true;
+    liveClosures true;
+}
+
+time { dt 0.01; endTime 0.2; reportEvery 1; }

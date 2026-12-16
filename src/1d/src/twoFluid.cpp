@@ -1748,6 +1748,125 @@ double TwoFluidPipe::interfacialDragC(int i, double absSlip, double alphaGas) co
     return c > 0.0 ? c : cl.interfacialDrag;
 }
 
+namespace
+{
+// 5.485 (LIVECL): analytic df/dRe of the Churchill (1977) friction factor,
+// written on the same intermediates as churchillFriction so the chain rule is
+// exact at every branch; the clamp Re >= 1e-12 matches the value routine.
+double churchillFrictionDeriv(double reynolds, double relativeRoughness)
+{
+    const double re = std::max(reynolds, 1e-12);
+    const double r7 = std::pow(7.0 / re, 0.9);
+    const double a1 = r7 + 0.27 * relativeRoughness;
+    if (a1 <= 0) cfFatal("churchillFriction: invalid Re/roughness combination");
+    const double c = 2.457 * std::log(1.0 / a1);
+    const double a = std::pow(c, 16.0);
+    const double b = std::pow(37530.0 / re, 16.0);
+    const double da1 = -0.9 * r7 / re;
+    const double dc = -2.457 * da1 / a1;
+    const double da = 16.0 * std::pow(c, 15.0) * dc;
+    const double db = -16.0 * b / re;
+    const double g = std::pow(a + b, -1.5);
+    const double dg = -1.5 * std::pow(a + b, -2.5) * (da + db);
+    const double r8 = std::pow(8.0 / re, 12.0);
+    const double s = r8 + g;
+    const double ds = -12.0 * r8 / re + dg;
+    return (churchillFriction(re, relativeRoughness) / (12.0 * s)) * ds;
+}
+} // namespace
+
+// 5.485 (LIVECL): the live wall-friction gradient and its slopes. Same law and
+// bore/roughness ownership as the frozen secants in assembleImplicitPV and
+// sixEquationMomentumSolve (deposit/blockage/wear bore, deposit roughness),
+// differentiated exactly:
+//     F(u) = f(Re) * 0.5 * rho * u |u| / d,   Re = rho |u| d / mu,
+//     dF/du    = 0.5 rho |u| / d * (Re f'(Re) + 2 f(Re)),
+//     dF/drho  = 0.5 u |u| / d * (f(Re) + Re f'(Re)),
+// with the laminar limit F -> 32 mu u / d^2 and dF/drho -> 0 as u -> 0.
+void TwoFluidPipe::phaseFrictionAndSlopes(int i, double rho, double mu,
+                                          double u, double& force,
+                                          double& dfdu, double& dfdrho) const
+{
+    force = 0.0;
+    dfdu = 0.0;
+    dfdrho = 0.0;
+    if (!(rho > 0.0) || !(mu > 0.0)) return;
+    const bool depositFb = depositFeedbackOn();
+    const bool fb = layerFeedbackOn();
+    const double d = fb ? dEff_[i] : diameter_;
+    const double rr = depositFb ? depositRoughnessM() / d : relrough_[i];
+    const double v = std::abs(u);
+    if (v == 0.0)
+    {
+        dfdu = mu > 0.0 ? 32.0 * mu / (d * d) : 0.0;
+        return;
+    }
+    const double re = rho * v * d / mu;
+    const double f = churchillFriction(re, rr);
+    const double dfdre = churchillFrictionDeriv(re, rr);
+    force = f * 0.5 * rho * v * u / d;
+    dfdu = 0.5 * rho * v / d * (re * dfdre + 2.0 * f);
+    dfdrho = 0.5 * u * v / d * (f + re * dfdre);
+}
+
+// 5.485 (LIVECL): interfacial drag coefficient with its slopes, on the same
+// law as interfacialDragC (constant, or Schiller-Naumann disperse-inclusion
+// with the plateau 0.44): the value routine above stays bit-for-bit and calls
+// into the same algebra. rhoGas is the live gas inventory density so the
+// liquid-disperse branch prices the continuous-phase density at the iterate
+// rather than at the committed state; the derivative w.r.t. the gas share
+// combines the disperse-fraction term with the density chain in the caller.
+double TwoFluidPipe::interfacialDragSlopes(int i, double absSlip,
+                                           double alphaGas, double rhoGas,
+                                           double& dCdSlip, double& dCdAlpha,
+                                           double& dCdrhoGas) const
+{
+    dCdSlip = 0.0;
+    dCdAlpha = 0.0;
+    dCdrhoGas = 0.0;
+    const TwoFluidClosure& cl = cfg_.closure;
+    if (cl.dragLawModel == 0) return cl.interfacialDrag;
+    const TwoFluidFluid& f = cfg_.fluid;
+    const bool gasDisperse = cl.dragDispersePhase == 0;
+    const bool refRho = cl.dragRefDensity > 0.0;
+    const double rhoC = refRho ? cl.dragRefDensity
+                               : (gasDisperse ? f.rhoL : rhoGas);
+    const double muC = cl.dragRefViscosity > 0.0
+        ? cl.dragRefViscosity : (gasDisperse ? liquidViscosityAt(i) : f.muG);
+    const double alphaD = gasDisperse ? alphaGas : (1.0 - alphaGas);
+    const double db = cl.dropletDiameter;
+    if (!(rhoC > 0.0) || !(muC > 0.0) || !(db > 0.0) || !(alphaD > 0.0))
+        return cl.interfacialDrag;
+    const double re = rhoC * absSlip * db / muC;
+    double cd = 0.0, dcddre = 0.0;
+    if (cl.dragLawModel == 1)
+    {
+        if (re > 0.0 && re < 1000.0)
+        {
+            cd = 24.0 / re * (1.0 + 0.15 * std::pow(re, 0.687));
+            dcddre = 24.0 * (-1.0 / (re * re)
+                             - 0.15 * 0.313 * std::pow(re, -1.313));
+        }
+        else if (re >= 1000.0)
+        {
+            cd = 0.44;
+        }
+    }
+    else
+    {
+        cd = 0.44;
+    }
+    const double c = 0.375 * cd * rhoC * alphaD / db;
+    if (!(c > 0.0)) return cl.interfacialDrag;
+    if (absSlip > 0.0)
+        dCdSlip = 0.375 * alphaD / db * rhoC * dcddre * re / absSlip;
+    const double dCdAlphaD = 0.375 * cd * rhoC / db;
+    dCdAlpha = gasDisperse ? dCdAlphaD : -dCdAlphaD;
+    if (!gasDisperse && !refRho)
+        dCdrhoGas = 0.375 * alphaD / db * (cd + dcddre * re);
+    return c;
+}
+
 void TwoFluidPipe::slipStep(double dt)
 {
     if (cfg_.closure.model == 3)
@@ -2037,7 +2156,8 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                                       BlockTridiagonal& J,
                                       std::vector<double>& dvR,
                                       std::vector<double>& dvX,
-                                      bool saddle) const
+                                      bool saddle,
+                                      bool live) const
 {
     const TwoFluidFluid& f = cfg_.fluid;
     const int n = n_;
@@ -2315,15 +2435,87 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         const double grav = kGravity * sinT_[i];
         const double mEff = std::max(m, mFloor * dx);
 
+        // 5.485 (LIVECL): live closure resultants and their exact slopes at
+        // the iterate X. The gas inventory density rhoX rides alpha and the
+        // per-area gas mass; the liquid density is the declared/flash value
+        // (composition-frozen). Both phases' wall friction and the interfacial
+        // drag are priced here, and the exact resultant derivatives feed the
+        // momentum columns below; the frozen path keeps the secants cG/cL/Kc
+        // at Xc verbatim.
+        double fgLive = 0.0, dfgdu = 0.0, dfgdrho = 0.0;
+        double flLive = 0.0, dfldu = 0.0;
+        double cDrag = 0.0, dDgdu = 0.0, dDgda = 0.0, dDgdm = 0.0;
+        double dRhoDa = 0.0, dRhoDm = 0.0;
+        if (live)
+        {
+            dRhoDa = (1.0 - a > kAgFloor) ? rhoX[i] / ag : 0.0;
+            dRhoDm = 1.0 / (ag * dx);
+            phaseFrictionAndSlopes(i, rhoX[i], f.muG, uG,
+                                   fgLive, dfgdu, dfgdrho);
+            double dflrho = 0.0;
+            phaseFrictionAndSlopes(i, rhoL, liquidViscosityAt(i), uL,
+                                   flLive, dfldu, dflrho);
+            const double s = uG - uL;
+            const double absS = std::abs(s);
+            double dCdS = 0.0, dCdA = 0.0, dCdR = 0.0;
+            cDrag = interfacialDragSlopes(i, absS, ag, rhoX[i],
+                                          dCdS, dCdA, dCdR);
+            // drag on the gas: Dg = C(absS, alpha, rhoG) absS s
+            //   dDg/duG = 2 C absS + absS^2 dC/d|s|  (dDg/duL = -that)
+            //   dDg/dalpha = (dC/dalpha + dC/drhoG drhoG/dalpha) absS s
+            //   dDg/dmG = dC/drhoG /(ag dx) absS s
+            dDgdu = 2.0 * cDrag * absS + absS * absS * dCdS;
+            // alphaGas = 1 - alpha (dag carries the floored derivative), so
+            // the direct share slope enters with dag; rhoG = m/(ag dx) adds
+            // dRhoDa = +rhoG/ag where the floor is inactive
+            const double dCda = dag * dCdA + dCdR * dRhoDa;
+            const double dCdm = dCdR * dRhoDm;
+            dDgda = dCda * absS * s;
+            dDgdm = dCdm * absS * s;
+        }
+
         // R1/R2 momentum rows (or the no-gas / no-liquid exact limits). In
         // the lagged mode dpdx is a known forcing per step, so these rows
         // carry no alpha/mG pressure-derivative columns (only the ag
         // multiplier on the known dpdx and the frozen wall-friction secant);
-        // the saddle mode adds the exact live-pressure columns below.
+        // the saddle mode adds the exact live-pressure columns below. The
+        // live mode replaces the frozen wall-friction/drag secants by the
+        // resultants at X and their exact columns (saddle columns unchanged).
         if (noGas[i])
         {
             R[4 * i + 0] = uG - uL;
             J.D(i, 0, 0) = 1.0; J.D(i, 0, 1) = -1.0;
+        }
+        else if (live)
+        {
+            const double s = uG - uL;
+            R[4 * i + 0] = mEff / dx * (uG - uG0)
+                         + dt * (ag * dpdx[i] + mEff / dx * grav
+                                 + ag * fgLive
+                                 + cDrag * std::abs(s) * s);
+            J.D(i, 0, 0) = mEff / dx + dt * (ag * dfgdu + dDgdu);
+            J.D(i, 0, 1) = -dt * dDgdu;
+            J.D(i, 0, 2) = dt * (dag * (dpdx[i] + fgLive)
+                                 + ag * dfgdrho * dRhoDa + dDgda);
+            J.D(i, 0, 3) = (uG - uG0) / dx
+                         + dt * (grav / dx + ag * dfgdrho * dRhoDm + dDgdm);
+            if (saddle)
+            {
+                // the live-pressure columns: ag * d dpdx / d state through
+                // the same face stencil (the ag multiplier rides the row)
+                J.D(i, 0, 2) += dt * ag * dpdxA(i, i);
+                J.D(i, 0, 3) += dt * ag * dpdxM(i, i);
+                if (i > 0)
+                {
+                    J.L(i, 0, 2) = dt * ag * dpdxA(i, i - 1);
+                    J.L(i, 0, 3) = dt * ag * dpdxM(i, i - 1);
+                }
+                if (i + 1 < n)
+                {
+                    J.U(i, 0, 2) = dt * ag * dpdxA(i, i + 1);
+                    J.U(i, 0, 3) = dt * ag * dpdxM(i, i + 1);
+                }
+            }
         }
         else
         {
@@ -2356,6 +2548,34 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         {
             R[4 * i + 1] = uL - uG;
             J.D(i, 1, 0) = -1.0; J.D(i, 1, 1) = 1.0;
+        }
+        else if (live)
+        {
+            const double s = uG - uL;
+            R[4 * i + 1] = a * rhoL * (uL - uL0)
+                         + dt * (a * dpdx[i] + a * rhoL * grav
+                                 + a * flLive
+                                 - cDrag * std::abs(s) * s);
+            J.D(i, 1, 0) = -dt * dDgdu;
+            J.D(i, 1, 1) = a * rhoL + dt * (a * dfldu + dDgdu);
+            J.D(i, 1, 2) = rhoL * (uL - uL0)
+                         + dt * (dpdx[i] + rhoL * grav + flLive - dDgda);
+            J.D(i, 1, 3) = -dt * dDgdm;
+            if (saddle)
+            {
+                J.D(i, 1, 2) += dt * a * dpdxA(i, i);
+                J.D(i, 1, 3) += dt * a * dpdxM(i, i);
+                if (i > 0)
+                {
+                    J.L(i, 1, 2) = dt * a * dpdxA(i, i - 1);
+                    J.L(i, 1, 3) = dt * a * dpdxM(i, i - 1);
+                }
+                if (i + 1 < n)
+                {
+                    J.U(i, 1, 2) = dt * a * dpdxA(i, i + 1);
+                    J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
+                }
+            }
         }
         else
         {
@@ -2566,7 +2786,8 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
     BlockTridiagonal J, Jt;
     const std::vector<double> Xc = X;
     const bool saddle = se.saddlePoint;
-    assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX, saddle);
+    const bool live = se.liveClosures;
+    assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX, saddle, live);
     double S[4] = {1e-30, 1e-30, 1e-30, 1e-30};
     for (int i = 0; i < n; ++i)
         for (int r = 0; r < 4; ++r)
@@ -2640,7 +2861,7 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
                     Xt[4 * i + 3] = std::max(Xt[4 * i + 3], 0.0);
                 }
                 assembleImplicitPV(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt,
-                                   saddle);
+                                   saddle, live);
                 if (normR(Rt) <= (1.0 - 1e-4 * lam) * phi0
                     || normR(Rt) <= phiFloor) break;
                 lam *= 0.5;
@@ -2654,7 +2875,8 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
                 for (int k = 0; k < 4; ++k)
                     step = std::max(step, std::abs(lam * dX[4 * i + k]) / sc[k]);
             X.swap(Xt);
-            assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX, saddle);
+            assembleImplicitPV(dt, X, Xold, Xc, R, J, dvR, dvX, saddle,
+                               live);
             if (step < se.newtonTol || normR(R) < 10.0 * se.newtonTol)
             {
                 conv = true;
@@ -8404,7 +8626,8 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         const Dictionary& sd = caseDict.getDict("sixEquation");
         static const char* kSixKeys[] = {
             "enable", "writeBack", "uG0", "uL0",
-            "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint"};
+            "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint",
+            "liveClosures"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -8413,7 +8636,8 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             if (!known)
                 cfFatal("twoFluid: sixEquation declares unknown key '" + k
                         + "' (enable, writeBack, uG0, uL0, implicitPV,"
-                        + " newtonTol, newtonMaxIter, saddlePoint)");
+                        + " newtonTol, newtonMaxIter, saddlePoint,"
+                        + " liveClosures)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -8494,6 +8718,26 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         if (c.sixEquation.saddlePoint && !c.sixEquation.implicitPV)
             cfFatal("twoFluid: sixEquation saddlePoint needs implicitPV true:"
                     " the acoustic pressure columns enter the Newton system"
+                    " that implicitPV builds");
+        // 5.485 (LIVECL): live wall-friction / interfacial-drag resultants and
+        // their exact columns. Same word parsing as saddlePoint; it needs the
+        // implicit correction (the live columns live in the Newton matrix).
+        c.sixEquation.liveClosures = false;
+        if (sd.has("liveClosures"))
+        {
+            const std::string w = sd.getWord("liveClosures");
+            if (w == "true") c.sixEquation.liveClosures = true;
+            else if (w == "false") c.sixEquation.liveClosures = false;
+            else cfFatal("twoFluid: sixEquation liveClosures must be true or"
+                         " false");
+        }
+        if (!enable && c.sixEquation.liveClosures)
+            cfFatal("twoFluid: sixEquation liveClosures needs the six-equation"
+                    " rows: enable false leaves no phase momenta to carry the"
+                    " live closures");
+        if (c.sixEquation.liveClosures && !c.sixEquation.implicitPV)
+            cfFatal("twoFluid: sixEquation liveClosures needs implicitPV true:"
+                    " the live friction/drag columns enter the Newton system"
                     " that implicitPV builds");
         if (!enable && c.sixEquation.writeBack)
             cfFatal("twoFluid: sixEquation writeBack needs the six-equation"

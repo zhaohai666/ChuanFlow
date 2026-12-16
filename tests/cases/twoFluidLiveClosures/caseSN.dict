@@ -1,0 +1,37 @@
+// 5.485 (LIVECL): the Schiller-Naumann drag arm of the live closure path.
+// Gas is the dispersed phase in the liquid continuum (dragDispersePhase gas,
+// dropletDiameter 0.02 m), so the drag coefficient C(|slip|, alpha_g) carries
+// a live slip and holdup dependence while the continuous-phase density is the
+// declared liquid density. Coarse dt = 0.25 s on a shorter pipe keeps the
+// transient smooth while the implicit Newton absorbs the stiff drag.
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 5; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure
+{
+    model dynamic;
+    interfacialDrag 2.0;
+    dragLaw schillerNaumann;
+    dropletDiameter 0.02;
+    dragDispersePhase gas;
+}
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; waterFraction 0.4; }
+    outlet { type fixedPressure; p 5.4e6; }
+}
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+    saddlePoint true;
+    liveClosures true;
+}
+
+time { dt 0.25; endTime 2.0; reportEvery 1; }

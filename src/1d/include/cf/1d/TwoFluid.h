@@ -880,6 +880,14 @@ struct TwoFluidSixEquation
     /// flux/upwind branches stay frozen at the old time level. Undeclared
     /// (false), the lagged implicit path is byte-identical.
     bool saddlePoint = false;
+    /// 5.485 (LIVECL): complete the implicit two-fluid Newton by pricing the
+    /// wall friction (both phases) and the interfacial drag at the LIVE
+    /// iterate X and carrying their exact Jacobian columns (dw/duG, dw/duL,
+    /// dw/dalpha, dw/dmG) into the block-tridiagonal system; the fan
+    /// (holdup flux branch, face slip, upwind side) still stays frozen at the
+    /// old time level. Needs implicitPV. Undeclared (false), every existing
+    /// implicitPV / saddlePoint deck is byte-identical.
+    bool liveClosures = false;
 };
 
 struct TwoFluidPigEvent
@@ -2060,6 +2068,11 @@ public:
     /// saddle true (J1 / 5.449) prices dpdx from the LIVE iterate
     /// p(alpha, gasMass) and adds the exact momentum-row pressure columns;
     /// saddle false keeps the lagged old-time pressure verbatim.
+    /// live true (5.485 / LIVECL) prices both phases' wall friction (Churchill
+    /// on the live gas inventory density) and the interfacial drag (constant or
+    /// Schiller-Naumann) at the iterate X and carries their exact columns
+    /// (duG, duL, dalpha, dmG); the holdup/gas-mass flux branches and the
+    /// upwind sides stay frozen at Xc.
     void assembleImplicitPV(double dt,
                             const std::vector<double>& X,
                             const std::vector<double>& Xold,
@@ -2068,7 +2081,8 @@ public:
                             BlockTridiagonal& J,
                             std::vector<double>& dvR,
                             std::vector<double>& dvX,
-                            bool saddle = false) const;
+                            bool saddle = false,
+                            bool live = false) const;
     /// Hydrate volume fraction of the liquid+hydrate slurry per section;
     /// zeros unless the hydrate{} block is present.
     std::vector<double> cellHydrate() const { return hydrate_; }
@@ -3037,6 +3051,22 @@ private:
     // dispersed-inclusion drag built from the slip Reynolds number and the
     // interfacial area concentration (disperse fraction / droplet size).
     double interfacialDragC(int i, double absSlip, double alphaGas) const;
+    /// 5.485 (LIVECL): signed wall friction gradient F [Pa/m] of a phase at
+    /// (rho, mu, u) on the cell's own bore/roughness ownership, with the exact
+    /// slopes dF/du and dF/drho. Churchill f(Re) is differentiated
+    /// analytically; the u -> 0 limit is the laminar slope 32 mu / d^2 and
+    /// dF/drho -> 0.
+    void phaseFrictionAndSlopes(int i, double rho, double mu, double u,
+                                double& force, double& dfdu,
+                                double& dfdrho) const;
+    /// 5.485 (LIVECL): interfacial drag coefficient C [kg/m4] with its slopes
+    /// w.r.t. |slip|, the gas share (direct disperse-fraction term) and the
+    /// live gas density (liquid-disperse continuous-phase density); rhoGas is
+    /// the live inventory density. Constant interfacialDrag -> zero slopes.
+    double interfacialDragSlopes(int i, double absSlip, double alphaGas,
+                                 double rhoGas, double& dCdSlip,
+                                 double& dCdAlpha,
+                                 double& dCdrhoGas) const;
     // 5.483 (REALEOS): `cell` is the adjacent interior section whose gas-phase
     // composition y prices the PR ghost density at (p_b, T_b) when the real-gas
     // composition closure is on (ignored by the ideal-gas law).

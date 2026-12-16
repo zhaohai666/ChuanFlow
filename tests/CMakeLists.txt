@@ -3982,6 +3982,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidImplicitPV/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidImplicitPV_tmp)
 
+# 5.485 (LIVECL): live wall-friction and interfacial-drag closures inside the
+# six-equation implicit Newton. Opt-in default byte-identical, the live and
+# frozen momentum residuals re-derived per frame from the reported columns
+# (each satisfies only its own closure rows), the Schiller-Naumann drag arm,
+# the O(dt) live/frozen gap shrinkage, the lagged-pressure combination and
+# the loud refusals.
+add_test(
+    NAME verify.twoFluidLiveClosures
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_live_closures.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidLiveClosures/caseSaddle.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidLiveClosures_tmp)
+set_tests_properties(verify.twoFluidLiveClosures PROPERTIES TIMEOUT 120)
+
 # 5.450 (J2): the large-dt accuracy anchors. Bit-identical freeze of the
 # exact discrete fixed points (uniform and slug holdup) on both implicit
 # arms, the closed first-moment balances re-derived per frame from the

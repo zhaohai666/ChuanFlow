@@ -282,6 +282,11 @@ int main(int argc, char** argv)
         // the lagged implicit decks keep their header verbatim
         if (c.sixEquationOn && c.sixEquation.saddlePoint)
             log::info("twoFluid sixEquation saddlePoint: true");
+        // 5.485 (LIVECL): the live friction/drag closure names itself only
+        // when declared, so the frozen implicit decks keep their header
+        // verbatim
+        if (c.sixEquationOn && c.sixEquation.liveClosures)
+            log::info("twoFluid sixEquation liveClosures: true");
         // J3 (5.451): the flash -> holdup closure names its own relaxation
         // time, only when declared (standing decks keep the header verbatim)
         if (c.massTransferOn)

@@ -35,6 +35,77 @@ double jEntry(const BlockTridiagonal& J, int row, int col, int r, int c)
     return 0.0;
 }
 
+// 5.485 (LIVECL): central-difference anchor of the live-closure assembly on
+// the frozen-coefficient problem G(X) = R(X; Xold, Xc). The exact derivative
+// is J + dvR dvX^T with the wall-friction and drag resultants (and their
+// columns) priced at X. Returns the worst error ratio (must stay < 1 for the
+// mixed tolerance used by the other anchors).
+double liveJacobianWorst(const TwoFluidPipe& sim, double dt,
+                         const std::vector<double>& X,
+                         const std::vector<double>& Xold, bool saddle,
+                         double mScale, double& wFd, double& wAn, int& wRow,
+                         int& wCol, int& wR, int& wK)
+{
+    const int n = static_cast<int>(X.size() / 4);
+    std::vector<double> R, dvR, dvX;
+    BlockTridiagonal J;
+    sim.assembleImplicitPV(dt, X, Xold, X, R, J, dvR, dvX, saddle, true);
+    const std::vector<double> dvRb = dvR, dvXb = dvX;
+    double worst = 0.0;
+    wRow = wCol = wR = wK = -1;
+    wFd = wAn = 0.0;
+    std::vector<double> rowScale(4 * n, 0.0);
+    for (int row = 0; row < n; ++row)
+        for (int col = std::max(0, row - 1);
+             col <= std::min(n - 1, row + 1); ++col)
+            for (int r = 0; r < 4; ++r)
+                for (int k = 0; k < 4; ++k)
+                    rowScale[4 * row + r] = std::max(
+                        rowScale[4 * row + r],
+                        std::abs(jEntry(J, row, col, r, k))
+                        + std::abs(dvRb[4 * row + r])
+                        * std::abs(dvXb[4 * col + k]));
+    for (int col = 0; col < n; ++col)
+        for (int k = 0; k < 4; ++k)
+        {
+            const double base = X[4 * col + k];
+            const double s = k == 0 || k == 1
+                                 ? std::max(1.0, std::abs(base))
+                             : k == 2 ? 1.0 : mScale;
+            const double h = 1e-6 * s;
+            std::vector<double> Xp = X, Xm = X;
+            Xp[4 * col + k] += h;
+            Xm[4 * col + k] -= h;
+            std::vector<double> Rp, Rm;
+            BlockTridiagonal Jt;
+            sim.assembleImplicitPV(dt, Xp, Xold, X, Rp, Jt, dvR, dvX,
+                                   saddle, true);
+            sim.assembleImplicitPV(dt, Xm, Xold, X, Rm, Jt, dvR, dvX,
+                                   saddle, true);
+            for (int row = std::max(0, col - 1);
+                 row <= std::min(n - 1, col + 1); ++row)
+                for (int r = 0; r < 4; ++r)
+                {
+                    const double fd
+                        = (Rp[4 * row + r] - Rm[4 * row + r]) / (2 * h);
+                    const double an = jEntry(J, row, col, r, k)
+                                    + dvRb[4 * row + r] * dvXb[4 * col + k];
+                    const double tol = 1e-6 * std::max(std::abs(fd),
+                                                       std::abs(an))
+                                     + 1e-9 * rowScale[4 * row + r]
+                                     + 1e-12 * std::abs(R[4 * row + r]) / h;
+                    const double err = std::abs(fd - an) / tol;
+                    if (err > worst)
+                    {
+                        worst = err;
+                        wRow = row; wCol = col; wR = r; wK = k;
+                        wFd = fd; wAn = an;
+                    }
+                }
+        }
+    return worst;
+}
+
 } // namespace
 
 int main()
@@ -365,6 +436,77 @@ int main()
                   << " at row " << wRow << " col " << wCol
                   << " r " << wR << " k " << wK
                   << " fd " << wFd << " an " << wAn << "\n";
+    }
+
+    // ---- anchor 3c (5.485 / LIVECL): the live wall-friction and drag
+    // assembly. Both phases' Churchill wall friction and the interfacial drag
+    // are priced at the iterate X (the gas density is the live inventory
+    // density mG/(ag dx)); the analytic columns d/duG, d/duL, d/dalpha and
+    // d/dmG are re-derived by central differences of the residual. ----
+    {
+        const double dx = c.pipes.front().length / n;
+        const double mScale = std::max(1e-6, c.fluid.rhoG * dx);
+        for (int variant = 0; variant < 2; ++variant)
+        {
+            const bool saddle = variant == 1;
+            double fd = 0.0, an = 0.0;
+            int wr = -1, wc = -1, rr = -1, kk = -1;
+            const double worst = liveJacobianWorst(sim, dt, X, Xold, saddle,
+                                                   mScale, fd, an, wr, wc,
+                                                   rr, kk);
+            CHECK(worst < 1.0, saddle
+                      ? "live+saddle Jacobian matches FD"
+                      : "live Jacobian matches FD");
+            std::cout << "  worst live FD ratio: " << worst
+                      << " at row " << wr << " col " << wc
+                      << " r " << rr << " k " << kk
+                      << " fd " << fd << " an " << an << "\n";
+        }
+        // Schiller-Naumann liquid-disperse drag with the continuous-phase
+        // density taken live from the gas inventory (rhoC = rhoGas, muC = muG,
+        // droplet d_b = 2e-4 so the slip Re sits inside the 24/Re(1+0.15 Re^
+        // 0.687) branch and the slip/alpha/rho slopes are all nonzero).
+        TwoFluidCase cSN = c;
+        cSN.closure.dragLawModel = 1;
+        cSN.closure.dropletDiameter = 2e-4;
+        cSN.closure.dragDispersePhase = 1;
+        cSN.closure.dragRefDensity = 0.0;
+        cSN.closure.dragRefViscosity = 0.0;
+        TwoFluidPipe simSN(cSN);
+        std::vector<double> XsnOld(4 * n), Xsn(4 * n);
+        auto snap = [&](const TwoFluidPipe& s, std::vector<double>& out)
+        {
+            const auto a = s.cellAlpha();
+            const auto m = s.cellGasMass();
+            const auto ug = s.cellGasVelocity();
+            const auto ul = s.cellLiquidVelocity();
+            for (int i = 0; i < n; ++i)
+            {
+                out[4 * i + 0] = ug[i];
+                out[4 * i + 1] = ul[i];
+                out[4 * i + 2] = a[i];
+                out[4 * i + 3] = m[i];
+            }
+        };
+        snap(simSN, XsnOld);
+        for (int k = 0; k < 5; ++k) simSN.step(dt);
+        snap(simSN, Xsn);
+        for (int variant = 0; variant < 2; ++variant)
+        {
+            const bool saddle = variant == 1;
+            double fd = 0.0, an = 0.0;
+            int wr = -1, wc = -1, rr = -1, kk = -1;
+            const double worst = liveJacobianWorst(simSN, dt, Xsn, XsnOld,
+                                                   saddle, mScale, fd, an,
+                                                   wr, wc, rr, kk);
+            CHECK(worst < 1.0, saddle
+                      ? "live SN drag + saddle Jacobian matches FD"
+                      : "live SN drag Jacobian matches FD");
+            std::cout << "  worst live SN FD ratio: " << worst
+                      << " at row " << wr << " col " << wc
+                      << " r " << rr << " k " << kk
+                      << " fd " << fd << " an " << an << "\n";
+        }
     }
 
     // ---- anchor 4 (increment C): the implicit content riders on the coarse

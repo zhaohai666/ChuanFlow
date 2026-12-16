@@ -1,0 +1,32 @@
+// 5.485 (LIVECL): live wall-friction and interfacial-drag closures inside the
+// six-equation implicit Newton. Same coarse saddle deck as 5.449's caseSaddle
+// (dx = 0.5 m, dt = 0.5 s, acoustic CFL ~375) with liveClosures true: both
+// phases' Churchill wall friction (the gas phase on its live inventory density
+// mG/((1-alpha) dx)) and the interfacial drag K = C |uG-uL| are priced at the
+// Newton iterate and their exact columns (duG, duL, dalpha, dmG) enter the
+// block-tridiagonal system. The frozen twin (liveClosures false / key
+// removed) keeps the old-time secants and is byte-identical to 5.449.
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0.3; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; waterFraction 0.4; }
+    outlet { type fixedPressure; p 5.4e6; }
+}
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+    saddlePoint true;
+    liveClosures true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

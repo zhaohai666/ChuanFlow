@@ -642,6 +642,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPr/case.dict)
 set_tests_properties(verify.compressibleImplicit PROPERTIES TIMEOUT 600)
 
+# 5.486 (IMPOPEN): characteristic open boundaries in the implicit compressible
+# arm (the 5.479 wall-only restriction lifted). Uniform subsonic and
+# supersonic fixed points through the Riemann-invariant ghost at CFL > 1, the
+# open-end Sod tube draining with first-order temporal convergence against an
+# explicit reference, the wall twin conserving mass, and the refusals (explicit
+# CFL guard, real-gas + characteristic invariant gate).
+add_test(
+    NAME verify.compressibleImplicitOpen
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_implicit_open.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitOpen/caseUniform.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitOpen/caseSod.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitOpen/caseSupersonic.dict)
+set_tests_properties(verify.compressibleImplicitOpen PROPERTIES TIMEOUT 300)
+
 # 5.480 (PVT3D): unified PVT prices the 3D energy equation. The momentum
 # liveFlash provider's thermo{} block supplies rho/cp/kappa/beta from the same
 # cf_pvt TP flash; the checker pins the state against chflow-pvt and an

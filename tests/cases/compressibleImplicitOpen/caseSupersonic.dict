@@ -1,0 +1,46 @@
+// 5.486 (IMPOPEN): uniform supersonic flow (M = 1.69) through characteristic
+// open ends at CFL ~6.4. Left face is supersonic INFLOW (all far field) and
+// right face supersonic OUTFLOW (all interior); the implicit residual must
+// hold the uniform state exactly through both frozen branches.
+block
+{
+    min (0 0 0);
+    max (1 0.1 0.1);
+    cells (50 1 1);
+    xmin { name left;   type inlet; }
+    xmax { name right;  type outlet; }
+    ymin { name bottom; type wall; }
+    ymax { name top;    type wall; }
+    zmin { name front;  type symmetry; }
+    zmax { name back;   type symmetry; }
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 1e9;
+    left  { rho 1.0; p 1.0; u 2.0; }
+    right { rho 1.0; p 1.0; u 2.0; }
+}
+
+characteristic
+{
+    left  { rho 1.0; p 1.0; velocity (2.0 0 0); }
+    right { rho 1.0; p 1.0; velocity (2.0 0 0); }
+}
+
+time { dt 0.02; endTime 0.2; reportEvery 1; scheme backwardEuler; }
+
+implicit
+{
+    newtonTol 1e-11;
+    maxNewton 20;
+    gmresTol 1e-11;
+    gmresRestart 40;
+    gmresMax 400;
+    lineSearchMax 10;
+    maxCfl 20.0;
+}
+
+output { vtk supersonic.vtu; }

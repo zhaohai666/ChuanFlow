@@ -12,8 +12,10 @@ cannot see:
 
   A. PARSE SURFACE. implicit{} and scheme backwardEuler must be declared
      together; the seven controls are mandatory (no hidden default); every
-     invalid value, unknown key, unknown scheme, empty block, and the
-     characteristic-boundary combination is refused loudly.
+     invalid value, unknown key, unknown scheme and empty block is refused
+     loudly. (5.486 lifted the 5.479 wall-only boundary restriction: the
+     characteristic open-boundary arm is graded in
+     check_compressible_implicit_open.py.)
   B. THE EXPLICIT BOUND IS REAL. The case's dt (0.02) is refused by the
      explicit euler AND rk2 arms with "CFL violated" (face CFL 4.73 > 1), so
      every implicit run below is genuinely past the explicit stability limit.
@@ -232,8 +234,6 @@ empty = re.sub(r"implicit\s*\{[^}]*\}", "implicit { }", sod)
 refuse("empty implicit block", empty, "must declare 'newtonTol'")
 refuse("unknown scheme", set_key(sod, "time", "scheme", "crankNicolson"),
        "time scheme must be euler, rk2 or backwardEuler")
-char = sod + "\ncharacteristic { left { rho 1.0; p 1.0; velocity (0 0 0); } }\n"
-refuse("characteristic with implicit", char, "characteristic open-boundary")
 refuse("maxCfl 2 below converged 4.73", set_key(sod, "implicit", "maxCfl", "2.0"),
        "exceeds declared maxCfl")
 refuse("maxNewton 1 too small", set_key(sod, "implicit", "maxNewton", "1"),

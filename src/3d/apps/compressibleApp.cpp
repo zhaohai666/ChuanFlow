@@ -303,14 +303,14 @@ int main(int argc, char* argv[])
                 cfFatal("compressible: implicit lineSearchMax must be non-negative");
             if (!(impMaxCfl > 0.0) || !std::isfinite(impMaxCfl))
                 cfFatal("compressible: implicit maxCfl must be positive and finite");
-            // The characteristic open boundary is priced inside computeRHS by
-            // the ideal-gas Riemann invariants; the implicit residual would
-            // consume it as-is, but it has not been graded at CFL > 1, so it is
-            // refused by name instead of being half-honoured.
-            if (caseDict.has("characteristic"))
-                cfFatal("compressible: implicit backward Euler does not carry the"
-                        " characteristic open-boundary arm -- the implicit arm is"
-                        " graded for wall boundaries only");
+            // 5.486 (IMPOPEN): the characteristic open boundary is priced
+            // inside computeRHS by the ideal-gas Riemann invariants (a ghost
+            // built from the far field's incoming and the interior's outgoing
+            // characteristics), so the implicit residual consumes the SAME
+            // boundary operator the explicit arm uses, and the Newton FD
+            // Jacobian-vector product sees the ghost's interior dependence.
+            // The wall-only refusal of 5.479 is lifted; realGas +
+            // characteristic is still refused below by the invariant gate.
         }
 
         // 5.416 (W4): second-order reconstruction, opt-in. Absent (every
@@ -483,7 +483,8 @@ int main(int argc, char* argv[])
                               std::vector<scalar>& cT, std::vector<Vector>& velT,
                               std::vector<scalar>& dm, std::vector<Vector>& dmom,
                               std::vector<scalar>& dE, scalar& wallRaw,
-                              scalar& amax, scalar& cflMax, bool enforceCfl) -> bool
+                              scalar& amax, scalar& cflMax, bool enforceCfl,
+                              const std::vector<signed char>* charBranch = nullptr) -> bool
         {
             for (label i = 0; i < n; ++i)
             {
@@ -660,11 +661,22 @@ int main(int argc, char* argv[])
                 const scalar unG = dot(ff.vel, nHat);
                 scalar rhoF, pF, cF;
                 Vector vF;
-                if (un >= cT[o])            // supersonic outflow: all interior
+                // 5.486 (IMPOPEN): the implicit Newton freezes the boundary
+                // BRANCH (1 supersonic outflow, 2 supersonic inflow,
+                // 3 subsonic outflow, 4 subsonic inflow) at the step start;
+                // the branch-free residual (explicit arms, null pointer) keeps
+                // the original inline choice bit for bit. Within a branch the
+                // ghost still rides the live interior invariants, so the
+                // residual is smooth for the FD Jacobian.
+                const int br = charBranch
+                    ? static_cast<int>((*charBranch)[static_cast<std::size_t>(f)]) : 0;
+                const bool supOut = br != 0 ? br == 1 : un >= cT[o];
+                const bool supIn = br != 0 ? br == 2 : un <= -ff.c;
+                if (supOut)                 // supersonic outflow: all interior
                 {
                     rhoF = rhoT[o]; pF = pT[o]; cF = cT[o]; vF = vi;
                 }
-                else if (un <= -ff.c)       // supersonic inflow: all far field
+                else if (supIn)             // supersonic inflow: all far field
                 {
                     rhoF = ff.rho; pF = ff.p; cF = ff.c; vF = ff.vel;
                 }
@@ -679,7 +691,8 @@ int main(int argc, char* argv[])
                                 " non-positive sound speed -- the far field and"
                                   " the interior state cannot be joined by a"
                                     " subsonic boundary");
-                    if (un > 0.0)   // subsonic outflow: interior entropy/tangent
+                    const bool subOut = br != 0 ? br == 3 : un > 0.0;
+                    if (subOut)     // subsonic outflow: interior entropy/tangent
                     {
                         rhoF = rhoT[o] * std::pow(cF / cT[o], 2.0 / (gamma - 1.0));
                         vF = (vi - nHat * un) + nHat * uF;
@@ -864,6 +877,41 @@ int main(int argc, char* argv[])
             // primitives scratch written by computeRHS for each trial state
             std::vector<scalar> rhoT(n), pT(n), cT(n);
             std::vector<Vector> velT(n);
+            // 5.486 (IMPOPEN): frozen characteristic boundary branches per
+            // boundary face (0 = wall / non-characteristic). The implicit
+            // residual uses the same 5.445 Riemann-invariant ghost, but the
+            // discrete branch choice (1 supersonic outflow, 2 supersonic
+            // inflow, 3 subsonic outflow, 4 subsonic inflow) is held fixed
+            // inside one Newton solve and re-checked at the converged state;
+            // if a face switched branch, the step is re-solved warm-started on
+            // the new branch set, so the converged state satisfies the exact
+            // branch-consistent residual without differentiating across the
+            // boundary's discontinuity.
+            std::vector<signed char> charBranch(
+                static_cast<std::size_t>(mesh.nFaces()), 0);
+            auto setCharBranches = [&](const std::vector<scalar>& rr,
+                                       const std::vector<scalar>& pp,
+                                       const std::vector<scalar>& cc,
+                                       const std::vector<Vector>& vv,
+                                       std::vector<signed char>& out)
+            {
+                std::fill(out.begin(), out.end(), static_cast<signed char>(0));
+                for (label f = nInt; f < mesh.nFaces(); ++f)
+                {
+                    const label pid = facePatch[static_cast<std::size_t>(f)];
+                    if (pid < 0 || !charOn[static_cast<std::size_t>(pid)]) continue;
+                    const label o = owner[f];
+                    const FarField& ff = charPatch[static_cast<std::size_t>(pid)];
+                    const Vector nHat = sf[f] / magSf[f];
+                    const scalar un = dot(vv[o], nHat);
+                    const scalar cb = cc[o];
+                    signed char b = 4;
+                    if (un >= cb) b = 1;
+                    else if (un <= -ff.c) b = 2;
+                    else if (un > 0.0) b = 3;
+                    out[static_cast<std::size_t>(f)] = b;
+                }
+            };
             for (int step = 1; step <= nSteps && ok; ++step)
             {
                 for (label i = 0; i < n; ++i)
@@ -915,6 +963,9 @@ int main(int argc, char* argv[])
                 }
                 if (!ok) break;
                 w.assign(nU, 0.0);
+                // freeze the characteristic branches at the step-start state
+                primitives();
+                setCharBranches(rho, p, c, vel, charBranch);
 
                 // Scratch for one residual evaluation. A non-physical trial
                 // state (non-positive mass, a pressure the EOS refuses, a
@@ -942,7 +993,7 @@ int main(int argc, char* argv[])
                     try
                     {
                         okr = computeRHS(m, mom, e, rhoT, pT, cT, velT, dm, dmom, dE,
-                                         wallRaw, amax, cflMax, false);
+                                         wallRaw, amax, cflMax, false, &charBranch);
                     }
                     catch (const std::exception&)
                     {
@@ -997,7 +1048,7 @@ int main(int argc, char* argv[])
                     try
                     {
                         okr = computeRHS(m, mom, e, rhoT, pT, cT, velT, dm, dmom, dE,
-                                         wallRaw, amax, cflMax, false);
+                                         wallRaw, amax, cflMax, false, &charBranch);
                     }
                     catch (const std::exception&)
                     {
@@ -1032,8 +1083,41 @@ int main(int argc, char* argv[])
                     return true;
                 };
 
-                const implicit::Report rep =
-                    implicit::solve(impCtl, evalResidual, evalPrecond, w);
+                // 5.486 (IMPOPEN): solve on the frozen branch set, verify the
+                // converged state's branch set and re-solve warm-started when a
+                // characteristic face switched (branch continuation).
+                implicit::Report rep;
+                bool settled = false;
+                for (int bIt = 0; bIt < 8; ++bIt)
+                {
+                    const implicit::Report r =
+                        implicit::solve(impCtl, evalResidual, evalPrecond, w);
+                    rep.newtonIters += r.newtonIters;
+                    rep.gmresIters += r.gmresIters;
+                    if (bIt == 0) rep.initialResidual = r.initialResidual;
+                    rep.finalResidual = r.finalResidual;
+                    rep.converged = r.converged;
+                    if (!r.converged)
+                    {
+                        rep.failure = r.failure;
+                        break;
+                    }
+                    std::vector<scalar> fcheck;
+                    if (!evalResidual(w, fcheck))
+                    {
+                        rep.converged = false;
+                        rep.failure = "converged state failed evaluation";
+                        break;
+                    }
+                    std::vector<signed char> nb(
+                        static_cast<std::size_t>(mesh.nFaces()), 0);
+                    setCharBranches(rhoT, pT, cT, velT, nb);
+                    bool same = true;
+                    for (std::size_t k = 0; k < nb.size(); ++k)
+                        if (nb[k] != charBranch[k]) { same = false; break; }
+                    if (same) { settled = true; break; }
+                    charBranch.swap(nb);
+                }
                 if (!rep.converged)
                 {
                     log::error("euler: implicit Newton did not converge at step ", step,
@@ -1042,11 +1126,10 @@ int main(int argc, char* argv[])
                     ok = false;
                     break;
                 }
-                std::vector<scalar> fcheck;
-                if (!evalResidual(w, fcheck))
+                if (!settled)
                 {
-                    log::error("euler: converged implicit state failed evaluation at step ",
-                               step);
+                    log::error("euler: characteristic boundary branch did not settle"
+                               " within 8 re-solves at step ", step);
                     ok = false;
                     break;
                 }

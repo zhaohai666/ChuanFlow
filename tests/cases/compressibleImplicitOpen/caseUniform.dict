@@ -1,0 +1,47 @@
+// 5.486 (IMPOPEN): uniform subsonic flow through characteristic open ends,
+// solved by the implicit backward-Euler arm at CFL ~5.9 (past the explicit
+// limit). The ideal-gas Riemann-invariant ghost reproduces the interior state
+// exactly, so this is the fixed point of the open-boundary implicit residual:
+// mass, momentum and energy must stay frozen, p uniform, wall impulse zero.
+block
+{
+    min (0 0 0);
+    max (1 0.1 0.1);
+    cells (50 1 1);
+    xmin { name left;   type inlet; }
+    xmax { name right;  type outlet; }
+    ymin { name bottom; type wall; }
+    ymax { name top;    type wall; }
+    zmin { name front;  type symmetry; }
+    zmax { name back;   type symmetry; }
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 1e9;
+    left  { rho 1.0; p 1.0; u 0.3; }
+    right { rho 1.0; p 1.0; u 0.3; }
+}
+
+characteristic
+{
+    left  { rho 1.0; p 1.0; velocity (0.3 0 0); }
+    right { rho 1.0; p 1.0; velocity (0.3 0 0); }
+}
+
+time { dt 0.04; endTime 0.4; reportEvery 1; scheme backwardEuler; }
+
+implicit
+{
+    newtonTol 1e-11;
+    maxNewton 20;
+    gmresTol 1e-11;
+    gmresRestart 40;
+    gmresMax 400;
+    lineSearchMax 10;
+    maxCfl 10.0;
+}
+
+output { vtk uniform.vtu; }

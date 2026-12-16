@@ -1,0 +1,48 @@
+// 5.486 (IMPOPEN): Sod shock tube with characteristic open ends, implicit
+// backward Euler at CFL ~3.2 (50 cells, dx 0.02; dt 0.02 is refused by the
+// explicit arm). Far fields match the initial left/right states, so the
+// boundary branches stay consistent while the waves leave through the open
+// ends (mass drains) — the implicit residual consumes the same 5.445
+// Riemann-invariant ghost operator as the explicit arm.
+block
+{
+    min (0 0 0);
+    max (1 0.1 0.1);
+    cells (50 1 1);
+    xmin { name left;   type inlet; }
+    xmax { name right;  type outlet; }
+    ymin { name bottom; type wall; }
+    ymax { name top;    type wall; }
+    zmin { name front;  type symmetry; }
+    zmax { name back;   type symmetry; }
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 1.0; p 1.0; u 0.0; }
+    right { rho 0.125; p 0.1; u 0.0; }
+}
+
+characteristic
+{
+    left  { rho 1.0; p 1.0; velocity (0 0 0); }
+    right { rho 0.125; p 0.1; velocity (0 0 0); }
+}
+
+time { dt 0.02; endTime 1.0; reportEvery 1; scheme backwardEuler; }
+
+implicit
+{
+    newtonTol 1e-10;
+    maxNewton 25;
+    gmresTol 1e-10;
+    gmresRestart 40;
+    gmresMax 400;
+    lineSearchMax 12;
+    maxCfl 10.0;
+}
+
+output { vtk sod.vtu; }

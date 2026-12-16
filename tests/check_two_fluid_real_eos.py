@@ -47,7 +47,8 @@ point on the real-gas closure at acoustic CFL > 1: the Newton system uses the
 PR pressure and its exact derivative columns; the run completes with the PR
 state law holding on every reported cell and the ideal-gas twin (same deck,
 eos ideal) reports the different p = rhoG gasR T. The loud refusals: unknown
-eos word, non-word eos, eos without gasR, eos + threePhase, eos + acoustics.
+eos word, non-word eos, eos without gasR, eos + threePhase, eos + acoustics
+nonlinear (the linear acoustic arms are covered by the 5.484 REALAC checker).
 """
 
 import math
@@ -703,11 +704,12 @@ expect_fatal("eos_threePhase",
                           "    eos pengRobinson;\n    threePhase true;\n"
                           "    waterComponent nHexane;", "t"),
              "threePhase")
-expect_fatal("eos_acoustics",
+expect_fatal("eos_acoustics_nonlinear",
              must_replace(textB, "time { dt 0.02; endTime 0.3; reportEvery 1; }",
-                          "acoustics { enable true; initialGauge 1e5; }\n"
+                          "acoustics { enable true; initialGauge 1e5;"
+                          " nonlinear true; }\n"
                           "time { dt 0.02; endTime 0.3; reportEvery 1; }", "a"),
-             "acoustics")
+             "nonlinear")
 
 print()
 if FAILS:

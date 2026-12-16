@@ -3263,6 +3263,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealEos/caseImplicit.dict)
 set_tests_properties(verify.twoFluidRealEos PROPERTIES TIMEOUT 120)
 
+# 5.484 (REALAC): Peng-Robinson real-gas wave speed in the two-fluid linear
+# acoustic layer. Independent replay of the implicit midpoint / explicit
+# leapfrog acoustic steps from the reported frame medium (gas PR isothermal
+# derivative + flash liquid density in Wood's compliance), eos ideal twins,
+# aModel wood / eos / soundSpeed override variants, and the nonlinear-arm
+# refusal.
+add_test(
+    NAME verify.twoFluidRealAcoustics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_real_acoustics.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealAcoustics/caseGas.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealAcoustics/caseBubble.dict)
+set_tests_properties(verify.twoFluidRealAcoustics PROPERTIES TIMEOUT 120)
+
 # D2 increment 1 (5.96): wax precipitation / dissolution. Separate checker
 # (check_two_fluid_wax.py) because the van't Hoff recoil is re-derived from a
 # per-frame temperature recursion rather than a single steady state.

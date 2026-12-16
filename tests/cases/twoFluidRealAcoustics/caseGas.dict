@@ -1,0 +1,36 @@
+// 5.484 (REALAC): sealed gas bore whose linear acoustic layer rides the
+// Peng-Robinson isothermal wave speed. With composition{ eos pengRobinson; }
+// the gas compliance term of Wood's mixture rule is no longer the declared
+// gasR*T but the PR isothermal derivative aG^2 = (dp/drho)_T at the cell's gas
+// inventory density rhoG = 2 kg/m3 and the last-flash gas composition of the
+// feed (0.95 methane / 0.05 propane, 300 K). The line is hydraulically sealed
+// so the mean state stays static and the acoustic pair is a pure linear wave:
+// initialGauge 1e5 vents at the outlet and reflects off the hard-wall inlet.
+fluid { rhoL 800; rhoG 2; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 60; diameter 0.1; roughness 0; angleDeg 0; sections 60; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0; water 0; temperature 300; }
+
+composition
+{
+    methane 0.95;
+    propane 0.05;
+    eos pengRobinson;
+}
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+acoustics
+{
+    enable true;
+    initialGauge 1e5;   // Pa, uniform acoustic overpressure at t = 0
+    soundSpeed 0;       // 0 = the model path (PR isothermal wave speed)
+    cfl 0.5;            // bounds the explicit arm only; this deck is implicit
+    openEnd outlet;     // pressure-release outlet, hard-wall inlet
+    implicit true;      // implicit midpoint (CFL-free)
+}
+
+time { dt 0.02; endTime 0.2; reportEvery 1; }

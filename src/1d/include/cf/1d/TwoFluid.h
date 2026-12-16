@@ -2796,6 +2796,13 @@ private:
     /// (beta < 1), the declared fluid.rhoL where the flash is vapour-only or
     /// the real-gas closure is off (then it is fluid.rhoL bit for bit).
     double compositionLiquidDensity(int i) const;
+    /// 5.484 (REALAC): isothermal gas wave speed squared aG^2 = (dp/drho)_T
+    /// that the linear acoustic compliance reads. Ideal-gas path: the declared
+    /// gasR * T bit for bit; real-gas path (composition eos pengRobinson):
+    /// the PR isothermal derivative at the cell's gas inventory density and
+    /// last-flash gas composition. A gas-free cell (ag <= 1e-12) has no gas
+    /// inventory to price and keeps the declared ideal-gas limit.
+    double acousticGasSpeed2(int i) const;
     void waxStep(double dt);
     // 5.474 (F3): generic freezeout / ice precipitation: solubility ->
     // supersaturation -> first-order deposition, the waxStep recursion.

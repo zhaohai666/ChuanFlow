@@ -851,6 +851,33 @@ double TwoFluidPipe::compositionLiquidDensity(int i) const
     return cfg_.fluid.rhoL;
 }
 
+// 5.484 (REALAC): the gas compliance term of the linear acoustic layer. The
+// ideal-gas path returns the declared gasR * T bit for bit (so every existing
+// acoustic deck stays byte-identical). With composition eos pengRobinson the
+// isothermal derivative dp/drho of the PR state at the cell's gas inventory
+// density (gasMass/(ag dx)) and last-flash gas composition replaces gasR * T:
+// the same derivative the pressure closure and the implicit saddle point use,
+// so the acoustic layer waves at the same real-gas speed the mean state is
+// priced at. A cell with no gas inventory (ag <= 1e-12) or a non-positive
+// inventory density has no state to price and keeps the declared ideal limit
+// (the dilute-gas branch of the closure).
+double TwoFluidPipe::acousticGasSpeed2(int i) const
+{
+    const double T = sectionTemperature(i);
+    if (!realGasOn()) return cfg_.fluid.gasR * T;
+    const double ag = 1.0 - alpha_[i];
+    if (!(ag > 1e-12)) return cfg_.fluid.gasR * T;
+    const double rhoG = cellGasDensity(i);
+    if (!(rhoG > 0.0)) return cfg_.fluid.gasR * T;
+    double p = 0.0, dpdrho = 0.0;
+    realGasState(realGasCellY(i), T, rhoG, p, dpdrho);
+    if (!(dpdrho > 0.0))
+        cfFatal("twoFluid: acoustic real-gas wave speed is not positive in"
+                " cell " + std::to_string(i) + " (dp/drho = "
+                + std::to_string(dpdrho) + " Pa m3/kg)");
+    return dpdrho;
+}
+
 double TwoFluidPipe::mixtureRhoCell(int i) const
 {
     // 5.431 (T33): with composition flash feedback the flash's no-slip
@@ -5949,6 +5976,12 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
     // The legacy pure-gas-everywhere path is still selectable as aModel eos;
     // aModel wood is the same mixture law but requires a declared aL; a
     // declared soundSpeed replaces any model wholesale.
+    // 5.484 (REALAC): with composition eos pengRobinson the gas term aG^2 is
+    // the PR isothermal derivative dp/drho at the cell's gas inventory density
+    // (acousticGasSpeed2) and the liquid compliance reads the flash liquid
+    // density (compositionLiquidDensity), the same prices the mean state uses;
+    // with the real-gas closure off both are the declared gasR T / rhoL bit
+    // for bit, so every existing acoustic deck is unchanged.
     std::vector<double> a2(n_), rho(n_);
     double aMax = 0.0, dxMin = 1e300;
     for (int i = 0; i < n_; ++i)
@@ -5958,12 +5991,13 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
         else if (ac.aModel == "wood")
         {
             const double gasShare = 1.0 - alpha_[i];
-            const double aG2 = cfg_.fluid.gasR * sectionTemperature(i);
+            const double aG2 = acousticGasSpeed2(i);
             const double rhoG = cellGasDensity(i);
+            const double rhoL = compositionLiquidDensity(i);
             // the compliance sum; the degenerate single-phase cells
             // drop the vanishing phase's term by its alpha weight
             const double compliance
-                = alpha_[i] / (cfg_.fluid.rhoL * ac.liquidSoundSpeed
+                = alpha_[i] / (rhoL * ac.liquidSoundSpeed
                                * ac.liquidSoundSpeed)
                 + (gasShare > 0 ? gasShare / (rhoG * aG2) : 0.0);
             a = std::sqrt(1.0 / (compliance * mixtureRhoCell(i)));
@@ -5976,7 +6010,7 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
             // EOS derivative exactly; two-phase cells get the mixture speed a
             // depressurization wave actually rides, not the pure-gas speed.
             const double gasShare = 1.0 - alpha_[i];
-            const double aG2 = cfg_.fluid.gasR * sectionTemperature(i);
+            const double aG2 = acousticGasSpeed2(i);
             const double rhoG = cellGasDensity(i);
             if (!(gasShare > 0))
             {
@@ -5991,15 +6025,16 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
             }
             else
             {
+                const double rhoL = compositionLiquidDensity(i);
                 const double liquidCompliance = ac.liquidSoundSpeed > 0
-                    ? alpha_[i] / (cfg_.fluid.rhoL * ac.liquidSoundSpeed
+                    ? alpha_[i] / (rhoL * ac.liquidSoundSpeed
                                    * ac.liquidSoundSpeed)
                     : 0.0;
                 const double compliance = liquidCompliance + gasShare / (rhoG * aG2);
                 a = std::sqrt(1.0 / (compliance * mixtureRhoCell(i)));
             }
         }
-        else a = std::sqrt(cfg_.fluid.gasR * sectionTemperature(i)); // eos legacy
+        else a = std::sqrt(acousticGasSpeed2(i)); // eos legacy
         a2[i] = a * a;
         rho[i] = mixtureRhoCell(i);
         if (a > aMax) aMax = a;
@@ -8527,10 +8562,12 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: composition eos pengRobinson conflicts with"
                     " threePhase true: the aqueous partition is not priced by"
                     " the real-gas pressure closure yet");
-        if (c.acousticsOn)
-            cfFatal("twoFluid: composition eos pengRobinson conflicts with an"
-                    " enabled acoustics{} block: the linear acoustic"
-                    " compliance is priced on the ideal-gas law yet");
+        if (c.acousticsOn && c.acoustics.nonlinear)
+            cfFatal("twoFluid: composition eos pengRobinson conflicts with"
+                    " acoustics nonlinear true: the finite-amplitude"
+                    " barotropic closure is calibrated on the ideal-gas p-V"
+                    " law yet - use the linear acoustics arms (explicit or"
+                    " implicit)");
     }
 
     return c;

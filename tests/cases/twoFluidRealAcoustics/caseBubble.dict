@@ -1,0 +1,37 @@
+// 5.484 (REALAC): sealed two-phase line (alpha 0.5) whose linear acoustic
+// layer rides Wood's mixture compliance with BOTH phase prices taken from the
+// Peng-Robinson closure: the gas term is aG^2 = (dp/drho)_T from PR at the
+// gas inventory density rhoG = 20 kg/m3 and the last-flash gas composition,
+// and the liquid term is the flash liquid density rhoL (beta < 1) instead of
+// the declared fluid.rhoL. Without a declared liquidSoundSpeed the liquid is
+// incompressible (zero compliance). The mean state is hydraulically sealed and
+// uniform, so it stays static and the acoustic pair is a pure linear wave.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 40; diameter 0.2; roughness 0; angleDeg 0; sections 40; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    eos pengRobinson;
+}
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+acoustics
+{
+    enable true;
+    initialGauge 1e4;   // Pa, uniform acoustic overpressure at t = 0
+    soundSpeed 0;       // 0 = the model path (Wood mixture, PR prices)
+    cfl 0.5;            // bounds the explicit arm only; this deck is implicit
+    openEnd outlet;     // pressure-release outlet, hard-wall inlet
+    implicit true;      // implicit midpoint (CFL-free)
+}
+
+time { dt 0.05; endTime 0.2; reportEvery 1; }

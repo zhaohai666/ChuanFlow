@@ -73,6 +73,19 @@ int main(int argc, char** argv)
                     " (model constant reproduces exactly what it said)");
         const scalar nu = props ? props->nuCell()[0] : caseDict.getScalar("nu");
 
+        // 5.482 (VARDEN): variable-density momentum is declared in piso{}.
+        // Read the toggle here (word validated) so the boundary block below
+        // can refuse the patch models this step does not carry.
+        bool varDensity = false;
+        if (caseDict.has("piso"))
+        {
+            const Dictionary& pd0 = caseDict.getDict("piso");
+            const std::string w = pd0.getWordOr("variableDensity", "no");
+            if (w == "yes" || w == "true" || w == "on") varDensity = true;
+            else if (w != "no" && w != "false" && w != "off")
+                cfFatal("piso: variableDensity must be yes or no, got '" + w + "'");
+        }
+
         volVectorField U(mesh, "U");
         volScalarField p(mesh, "p");
         surfaceScalarField phi(mesh, "phi", 0.0);
@@ -149,12 +162,23 @@ int main(int argc, char** argv)
                     }
                 }
                 const Dictionary& pd = ps.getDict(name);
+                if (varDensity && pd.has("totalPressure"))
+                    cfFatal("piso-foam: variableDensity does not carry"
+                            " totalPressure{} on patch '" + name + "': its flux"
+                            " law is volumetric while the pressure Poisson"
+                            " closes on mass flux here");
                 const label patch = mesh.patchIdByName(name);
                 const bool isOutlet
                     = mesh.patches()[static_cast<std::size_t>(patch)].type
                       == "pressureOutlet";
                 if (isOutlet)
                 {
+                    if (varDensity)
+                        cfFatal("piso-foam: variableDensity does not carry the"
+                                " pressureOutlet patch '" + name + "': the"
+                                " outlet's backflow model prescribes a"
+                                " volumetric flux, not a mass flux; use a"
+                                " fixed-p patch with UType zeroGradient");
                     if (!pd.has("p"))
                     {
                         log::error("piso-foam: patch '", name,
@@ -363,6 +387,37 @@ int main(int argc, char** argv)
                       "mean ", num(props->nuCell()[0]), ", online ",
                       ctl.propsOnline ? "yes" : "no");
         }
+        // 5.482 (VARDEN): variable-density momentum and EOS density coupling.
+        IDensityFromPressure* densityEos = nullptr;
+        if (varDensity)
+        {
+            if (pRgh)
+                cfFatal("piso: variableDensity needs the full absolute pressure"
+                        " p [Pa]; pRgh absorbs a uniform force into p_rgh ="
+                        " p - force.x, which is a kinematic potential and"
+                        " cannot seed the EOS -- drop pRgh (declare force"
+                        " inside piso{} and seed initial p)");
+            if (!props)
+                cfFatal("piso: variableDensity needs a properties{} provider for"
+                        " the EOS density and viscosity; the case declares none");
+            if (!ctl.propsOnline)
+                cfFatal("piso: variableDensity re-prices the density from the"
+                        " pressure every step, so properties must stay online"
+                        " (online yes, the default); online no was declared");
+            densityEos = dynamic_cast<IDensityFromPressure*>(props.get());
+            if (!densityEos)
+                cfFatal("piso: the properties provider '" + props->modelName()
+                        + "' has no EOS density hook; variableDensity carries"
+                          " model constant (density fixed) and liveFlash"
+                          " (density from the flash at each cell's pressure)");
+            ctl.densityEos = densityEos;
+            ctl.props = props.get();
+            ctl.propsOnline = true;
+            log::info("piso: variable-density momentum on (provider '",
+                      props->modelName(), "', density model '",
+                      densityEos->densityName(), "'); p is absolute Pa and rho"
+                      " is re-priced from it each step");
+        }
         if (pRgh)
         {
             grav = ctl.bodyForce;
@@ -381,6 +436,11 @@ int main(int argc, char** argv)
         const WedgeSource wedge = WedgeSource::fromDict(caseDict);
         Field<Vector> wedgeForce;
         Field<scalar> wedgeCont;
+        if (varDensity && wedge.active())
+            cfFatal("piso: variableDensity does not carry the axisymmetric wedge"
+                    " source: its 1/r momentum and continuity terms have not"
+                    " been priced with rho; drop axisymmetric{} or"
+                    " variableDensity");
         if (wedge.active())
         {
             log::info("axisymmetric wedge source: origin (", num(wedge.origin().x), " ",
@@ -391,7 +451,7 @@ int main(int argc, char** argv)
 
         phi.correctBoundaryFlux(U);
         app::seedInitialVelocity(caseDict, mesh, U, phi);
-
+        app::seedInitialPressure(caseDict, mesh, p);
         // The model transports k and the dissipation variable with phi and the
         // current U, so it is created once the initial flux exists.
         const std::unique_ptr<RansModel> turb =
@@ -419,6 +479,8 @@ int main(int argc, char** argv)
         PisoStepResult res;
         long propsUpdates = 0;
         label propsMovedLast = 0;
+        long densityUpdates = 0;
+        label densityMovedLast = 0;
 
         // 5.401 (N1): the third time level BDF2 needs. `levelOld` is U as the
         // step being taken starts from (the solver reads it itself), so the
@@ -463,6 +525,8 @@ int main(int argc, char** argv)
             ++step;
             propsUpdates += res.propsUpdates;
             propsMovedLast = res.propsMoved;
+            densityUpdates += res.densityUpdates;
+            densityMovedLast = res.densityMoved;
             maxCorrectors = std::max(maxCorrectors, res.correctorsUsed);
             maxBackflow = std::max(maxBackflow, res.backflowFaces);
             worstContinuity = std::max(worstContinuity, res.continuityError);
@@ -567,22 +631,56 @@ int main(int argc, char** argv)
         log::info("p range: ", num(p.min()), " .. ", num(p.max()));
         if (props)
         {
-            // The state the flow actually reached, re-asked of the fluid: the
-            // count is the honest answer to "was a constant viscosity safe here".
-            const label moved = props->update(p.internalField(), Field<scalar>(), 1.0e-6);
-            log::info(propertiesReading(*props, moved));
-            scalar rlo = 0.0, rhi = 0.0;
-            propertyRange(props->rhoCell(), rlo, rhi);
-            // The kinematic solve carries m2/s2; rho is what the user needs it in.
-            log::info("p dynamic range [Pa]: ",
-                      num((p.max() - p.min()) * (rlo > 0.0 ? rlo : 1.0)), " at rho ",
-                      num(rlo));
-            if (propertiesHasThermo(*props))
-                log::info(propertiesThermoReading(
-                    *props, energy.model ? energy.model->fluidUpdates() : 0,
-                    energy.model ? energy.model->fluidMovedCount() : 0));
+            if (varDensity)
+            {
+                // 5.482: p is already absolute Pa and rho was priced by the EOS
+                // at the solved state of the last step; re-interpreting p as a
+                // kinematic field (the update below) would corrupt the state.
+                log::info(propertiesReading(*props, densityMovedLast));
+                scalar rlo = 0.0, rhi = 0.0;
+                propertyRange(props->rhoCell(), rlo, rhi);
+                const Field<scalar>& slope = densityEos->drhoDpCell();
+                scalar slo = 0.0, shi = 0.0;
+                if (!slope.empty())
+                {
+                    slo = slope[0];
+                    shi = slope[0];
+                    for (std::size_t i = 1; i < slope.size(); ++i)
+                    {
+                        slo = std::min(slo, slope[i]);
+                        shi = std::max(shi, slope[i]);
+                    }
+                }
+                log::info("variable density: model ",
+                          densityEos->densityName(),
+                          " updates ", densityUpdates, " moved ", densityMovedLast,
+                          " rho ", num(rlo), " .. ", num(rhi), " [kg/m3] p ",
+                          num(p.min()), " .. ", num(p.max()), " [Pa] psi ",
+                          num(slo), " .. ", num(shi), " [kg/(m3 Pa)]");
+                if (propertiesHasThermo(*props))
+                    log::info(propertiesThermoReading(
+                        *props, energy.model ? energy.model->fluidUpdates() : 0,
+                        energy.model ? energy.model->fluidMovedCount() : 0));
+            }
+            else
+            {
+                // The state the flow actually reached, re-asked of the fluid: the
+                // count is the honest answer to "was a constant viscosity safe here".
+                const label moved = props->update(p.internalField(), Field<scalar>(), 1.0e-6);
+                log::info(propertiesReading(*props, moved));
+                scalar rlo = 0.0, rhi = 0.0;
+                propertyRange(props->rhoCell(), rlo, rhi);
+                // The kinematic solve carries m2/s2; rho is what the user needs it in.
+                log::info("p dynamic range [Pa]: ",
+                          num((p.max() - p.min()) * (rlo > 0.0 ? rlo : 1.0)), " at rho ",
+                          num(rlo));
+                if (propertiesHasThermo(*props))
+                    log::info(propertiesThermoReading(
+                        *props, energy.model ? energy.model->fluidUpdates() : 0,
+                        energy.model ? energy.model->fluidMovedCount() : 0));
+            }
         }
-        if (props)
+        if (props && !varDensity)
             log::info("properties online: updates ", propsUpdates,
                       " moved ", propsMovedLast,
                       ctl.propsOnline ? " (online)" : " (offline: one post-solve ask)");
@@ -632,6 +730,19 @@ int main(int argc, char** argv)
                 else
                 {
                     w.addCellScalar("p", p.internalField());
+                }
+                // 5.482: the EOS density the variable-density step ran on, so a
+                // checker compares it against the pressure field it was priced
+                // from rather than against a declared constant. The writer holds
+                // a reference, so muOut has to outlive w.write below.
+                if (varDensity && props)
+                    w.addCellScalar("rho", props->rhoCell());
+                Field<scalar> muOut(static_cast<std::size_t>(mesh.nCells()), 0.0);
+                if (varDensity && props)
+                {
+                    for (std::size_t c = 0; c < muOut.size(); ++c)
+                        muOut[c] = props->rhoCell()[c] * props->nuCell()[c];
+                    w.addCellScalar("mu", muOut);
                 }
                 // Only write turbulence fields the model actually transports:
                 // the laminar model (explicit `model laminar`) owns no k, no

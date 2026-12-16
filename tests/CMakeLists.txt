@@ -515,6 +515,23 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerPvt/case.dict)
 set_tests_properties(verify.multiphasePvtProperties PROPERTIES TIMEOUT 300)
 
+# 5.482 (VARDEN): variable-density 3D momentum coupled to a real-gas EOS.
+# `piso{ variableDensity yes; }` re-prices rho from the absolute pressure
+# field [Pa] every step through the provider's IDensityFromPressure hook,
+# solves the mass-based momentum and mass-flux pressure projection with the
+# d(rho)/dp storage diagonal, and writes rho/mu. The checker re-derives the
+# methane channel in pure Python (PR76 + LBC + central-difference slope),
+# pins the one-step EOS lag with a 4/5-step pair, proves the constant-density
+# twin is the kinematic step scaled by rho (U bit-identical), and covers the
+# 16 loud refusals of unsupported options.
+add_test(
+    NAME verify.vardenEos3d
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_varden_eos3d.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fvm3dVardenEos/case.dict)
+set_tests_properties(verify.vardenEos3d PROPERTIES TIMEOUT 300)
+
 # the two-way loop: the solved flux carries alpha and the force is rebuilt from
 # the shape it leaves, so an ellipse oscillates about the circle; the crossing
 # clock decides the density-matched Lamb period against the free-drop one

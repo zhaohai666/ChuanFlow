@@ -41,17 +41,46 @@ bool yesNo(const Dictionary& d, const std::string& key, bool def, const std::str
 /// (a study that varies nu deliberately, or a 3D block mirroring a 1D line that
 /// was itself given constants). Both numbers are demanded, because a density
 /// that only scales a report is still a number the user must have chosen.
-class ConstantFluid : public IProperties
+class ConstantFluid : public IProperties, public IDensityFromPressure
 {
 public:
-    ConstantFluid(label nCells, scalar nu, scalar rho) : impl_(nCells, nu, rho) {}
+    ConstantFluid(label nCells, scalar nu, scalar rho)
+        : impl_(nCells, nu, rho), zeroSlope_(static_cast<std::size_t>(nCells), 0.0)
+    {
+    }
     const Field<scalar>& nuCell() const override { return impl_.nuCell(); }
     const Field<scalar>& rhoCell() const override { return impl_.rhoCell(); }
     label update(const Field<scalar>&, const Field<scalar>&, scalar) override { return 0; }
     std::string modelName() const override { return "constant"; }
 
+    /// 5.482 (VARDEN): a constant density has no EOS to re-price, so nothing
+    /// moves. The absolute pressure field is still checked: a variable-density
+    /// step with no positive pressure seed (or a kinematic p field in Pa's
+    /// place) would otherwise be accepted as a state and the refusal would
+    /// surface later as an incomprehensible pressure force.
+    label refreshDensity(const Field<scalar>& pPa, const Field<scalar>&,
+                         scalar) override
+    {
+        for (std::size_t i = 0; i < pPa.size(); ++i)
+        {
+            if (!(pPa[i] > 0.0) || !std::isfinite(pPa[i]))
+                cfFatal("properties: variable-density momentum needs a positive"
+                        " absolute pressure [Pa] at every cell; cell "
+                        + std::to_string(i) + " carries "
+                        + std::to_string(pPa[i]) + " -- seed initial { p ...; }"
+                          " or fix a pressure boundary in Pa");
+        }
+        return 0;
+    }
+    /// A constant density does not move with pressure, so the storage term
+    /// d(rho)/dp is identically zero and the projection stays the original
+    /// divergence-free one (bit for bit at any matched scaling).
+    const Field<scalar>& drhoDpCell() const override { return zeroSlope_; }
+    std::string densityName() const override { return "constant"; }
+
 private:
     ConstantProperties impl_;
+    Field<scalar> zeroSlope_;
 };
 
 std::unique_ptr<IProperties> loadProperties(const Dictionary& caseDict, label nCells)

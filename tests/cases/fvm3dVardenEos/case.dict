@@ -1,0 +1,62 @@
+// 5.482 (VARDEN): variable-density low-Mach momentum with a real-gas EOS.
+//
+// A 40-cell methane-vapour channel (10 x 4 x 1, 10 mm x 4 um x 1 um) held
+// between 4.0 MPa and 3.0 MPa at 300 K. `properties{ model liveFlash; }`
+// flashes methane at each cell's absolute pressure every step and hands the
+// vapour density and viscosity to the mass-based momentum (rho dU/dt +
+// div(rho_f phi, U) - div(mu grad U) = -grad p + rho f) and to the mass-flux
+// pressure projection (div(rho_f phi) + d(rho)/dp V/dt (p - pStart) = 0).
+// With p absolute [Pa] the methane vapour density runs ~20.99 .. 27.65 kg/m3
+// (real-gas compression, not the ideal-gas 19.7 .. 25.5) and the isothermal
+// slope d(rho)/dp ~7.29e-6 .. 7.54e-6 kg/(m3 Pa) closes mass conservation.
+//
+// Verified by tests/check_varden_eos3d.py: the final rho/mu/psi fields match
+// an independent pure-Python PR76 + LBC derivation at each cell's pressure,
+// mass flow is conserved across the channel, a constant-density twin is
+// bit-identical to the kinematic step at rho x pressure, a 5-step twin shows
+// the one-step EOS lag exactly, and every unsupported option is refused.
+block
+{
+    min   (0 0 0);
+    max   (0.01 4.0e-6 1.0e-6);
+    cells (10 4 1);
+    xmin  { name left;   type patch; }
+    xmax  { name right;  type patch; }
+    ymin  { name bottom; type wall;  }
+    ymax  { name top;    type wall;  }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+properties
+{
+    model         liveFlash;
+    composition   { methane 1.0; }
+    temperature   300.0;
+    pressure      3.5e6;
+    phase         vapour;
+}
+initial { p 3.5e6; }
+piso
+{
+    dt            5.0e-7;
+    endTime       2.0e-4;
+    correctors    2;
+    continuityTol 1.0e-6;
+    reportEvery   50;
+    variableDensity yes;
+}
+patches
+{
+    left  { UType zeroGradient; p 4.0e6; pType fixedValue; }
+    right { UType zeroGradient; p 3.0e6; pType fixedValue; }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+output { vtk varden_eos.vtu; }

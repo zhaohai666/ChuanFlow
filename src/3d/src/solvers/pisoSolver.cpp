@@ -100,6 +100,54 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
 
     if (ctl.dt <= 0) cfFatal("PISO: non-positive time step");
 
+    // 5.482 (VARDEN): variable-density momentum. Non-null densityEos switches
+    // the step from the kinematic equation to the mass-based one:
+    //   rho V dU/dt + div(rho_f phi, U) - div(mu grad U) = -V grad(p) + rho V f
+    //   div(rho_f phi) = 0,  mu = rho nu,  p in Pa,  phi still volumetric;
+    // with rho re-priced from the ABSOLUTE pressure at the start of the step
+    // (one EOS lag; density frozen while this step's equations are solved).
+    // Anything the mass-based assembly does not carry is refused here rather
+    // than silently dropped; null leaves every existing step byte for byte.
+    const bool varDen = ctl.densityEos != nullptr;
+    if (varDen)
+    {
+        if (!ctl.props)
+            cfFatal("PISO: variable-density momentum needs the properties"
+                    " provider for rho and nu (IProperties); none was passed");
+        if (ctl.dual.on)
+            cfFatal("PISO: variable-density momentum does not carry dualTime:"
+                    " the pseudo-time term is priced on V/dtau, not rho V/dtau,"
+                    " so a converged inner loop would relax a different"
+                    " equation; run without dualTime{}");
+        if (ctl.porous || ctl.mrf || ctl.cellForce || ctl.continuitySource
+            || ctl.cellInvRho || ctl.meshVertexVel || ctl.cellVolumesOld)
+            cfFatal("PISO: variable-density momentum does not carry porous"
+                    " zones, the rotating frame, an external cellForce, an"
+                    " axisymmetric continuity source, cellInvRho or ALE mesh"
+                    " motion; none has been priced with rho here and the step"
+                    " refuses them instead of dropping them");
+        if (ctl.backflowPatch >= 0)
+            cfFatal("PISO: variable-density momentum does not carry the"
+                    " backflow patch model: its prescribed backflow velocity"
+                    " would enter continuity as a volumetric flux, not"
+                    " rho*U.Sf");
+        const std::string ddtU = schemes.ddtFor("U");
+        if (ddtU != "Euler" && !ddtU.empty())
+            cfFatal("PISO: variable-density momentum is implemented for the"
+                    " Euler ddt only (got '" + ddtU + "'); a second-order rho"
+                    " history would also need the density of the older levels");
+        for (label patch = 0; patch < mesh.nPatches(); ++patch)
+        {
+            scalar tp0 = 0;
+            Vector tdir;
+            const volScalarField* tpress = nullptr;
+            if (U.totalPressureBc(patch, tp0, tdir, tpress))
+                cfFatal("PISO: variable-density momentum does not carry total-"
+                        "pressure patches: their flux law is volumetric while"
+                        " the pressure Poisson closes on mass flux here");
+        }
+    }
+
     // ---------------- 5.446 (A1/A2): ALE relative flux ----------------
     // The caller moves the mesh, hands the vertex velocity that moved it and
     // the volumes from before the move, and the step closes on the ALE
@@ -151,7 +199,20 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // from, before the momentum equation is assembled, so a transient run's
     // viscosity follows its own pressure (and temperature, when supplied)
     // instead of the state the case was loaded with.
-    if (ctl.props && ctl.propsOnline)
+    if (varDen)
+    {
+        // Re-price rho from the absolute pressure this step starts from (the
+        // state the previous step left). The provider interprets the field as
+        // Pa; the kinematic p->Pa conversion of the online property hook is
+        // not used here because p IS Pa in this mode.
+        const label moved = ctl.densityEos->refreshDensity(
+            p.internalField(),
+            ctl.temperature ? *ctl.temperature : Field<scalar>(),
+            ctl.propsTol);
+        res.densityUpdates = 1;
+        res.densityMoved = moved;
+    }
+    else if (ctl.props && ctl.propsOnline)
     {
         const label moved = ctl.props->update(
             p.internalField(),
@@ -173,8 +234,80 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                     " the face viscosity, and the turbulence field already carries"
                     " the laminar nu -- adding them would double the viscosity in"
                     " silence, so declare one of the two");
-        nuPropFace = nuFaceForMomentum(mesh, *ctl.props);
-        nuEffFace = &nuPropFace;
+        // 5.482 (VARDEN): in variable-density mode the diffusion coefficient is
+        // the dynamic viscosity mu = rho*nu, so the harmonically averaged nu
+        // field is not the one the momentum laplacian reads.
+        if (!varDen)
+        {
+            nuPropFace = nuFaceForMomentum(mesh, *ctl.props);
+            nuEffFace = &nuPropFace;
+        }
+    }
+
+    // 5.482 (VARDEN): per-cell rho, the face mass-density and the face dynamic
+    // viscosity this step's mass-based assembly reads. Validated here so a
+    // provider that returns a non-positive density or viscosity cannot reach
+    // the matrix.
+    const Field<scalar>* vdRho = nullptr;
+    Field<scalar> vdRhoFace;
+    Field<scalar> vdMuFace;
+    // 5.482: per-cell EOS mass storage d(rho)/dp * V/dt [kg/(s Pa)] and the
+    // step's starting absolute pressure [Pa], which the storage term relaxes
+    // from in the pressure equation.
+    Field<scalar> vdStorage;
+    Field<scalar> pStart;
+    if (varDen)
+    {
+        const Field<scalar>& rhoCell = ctl.props->rhoCell();
+        const Field<scalar>& nuCell = ctl.props->nuCell();
+        if (rhoCell.size() != static_cast<std::size_t>(nC)
+            || nuCell.size() != static_cast<std::size_t>(nC))
+            cfFatal("PISO: the variable-density provider carries "
+                    + std::to_string(rhoCell.size()) + "/"
+                    + std::to_string(nuCell.size()) + " rho/nu cells for a mesh"
+                    " of " + std::to_string(nC));
+        Field<scalar> muCell(static_cast<std::size_t>(nC));
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            if (!(rhoCell[u] > 0.0) || !std::isfinite(rhoCell[u])
+                || !(nuCell[u] > 0.0) || !std::isfinite(nuCell[u]))
+                cfFatal("PISO: variable-density cell " + std::to_string(c)
+                        + " has rho " + std::to_string(rhoCell[u]) + " kg/m3,"
+                        " nu " + std::to_string(nuCell[u]) + " m2/s; the EOS"
+                        " must price a positive finite density and viscosity"
+                        " at the state this step starts from");
+            muCell[u] = rhoCell[u] * nuCell[u];
+        }
+        vdRho = &rhoCell;
+        vdRhoFace = interpolateToFaces(mesh, rhoCell);
+        vdMuFace = harmonicFaceGamma(mesh, muCell);
+        // 5.482: the EOS density slope that closes mass conservation. The
+        // pressure equation keeps the flux mass-based (rho_f*phi) and adds
+        // d(rho)/dp * V/dt on the diagonal, so a pressure change prices the
+        // density change the next step starts from instead of leaving it as an
+        // explicit feedback through the lagged face density.
+        const Field<scalar>& psiCell = ctl.densityEos->drhoDpCell();
+        if (psiCell.size() != static_cast<std::size_t>(nC))
+            cfFatal("PISO: the variable-density provider carries "
+                    + std::to_string(psiCell.size()) + " d(rho)/dp cells for a"
+                    " mesh of " + std::to_string(nC));
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            if (!(psiCell[u] >= 0.0) || !std::isfinite(psiCell[u]))
+                cfFatal("PISO: variable-density cell " + std::to_string(c)
+                        + " carries d(rho)/dp = " + std::to_string(psiCell[u])
+                        + " kg/(m3 Pa); the EOS must price a finite non-negative"
+                          " isothermal density slope for the mass-storage term");
+        }
+        vdStorage.resize(static_cast<std::size_t>(nC));
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            vdStorage[u] = psiCell[u] * vol[u] / ctl.dt;
+        }
+        pStart = p.internalField();
     }
     // the buoyancy of the temperature the previous step left behind; it rides
     // into HbyA with the other forces, so it reaches the flux the same way
@@ -280,7 +413,24 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // momentum at first order while the transported fields go quadratic (or the
     // other way round) - which is the only way to attribute a Richardson slope
     // to one equation instead of to the run.
-    if (schemes.ddtFor("U") == "backward")
+    if (varDen)
+    {
+        // 5.482: rho V (U - U_old)/dt with the density the EOS priced at the
+        // start of this step (Euler only; validated above). Non-conservative
+        // in rho because the density time level is not predicted here; with
+        // div(rho_f phi) = 0 this is the low-Mach equation pair.
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            const scalar a = (*vdRho)[u] * vol[u] / ctl.dt;
+            for (int comp = 0; comp < 3; ++comp)
+            {
+                UEqn.addDiag(c, comp, a);
+                UEqn.addRhs(c, comp, a * UOld[u][comp]);
+            }
+        }
+    }
+    else if (schemes.ddtFor("U") == "backward")
     {
         // A caller that has no third level yet -- the first step of the run --
         // arrives with a null history, and that is the start-up every
@@ -319,12 +469,35 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                 UEqn.addRhs(c, comp, -dVdt[u] * UOld[u][comp]);
         }
     }
-    fvm::div(UEqn, phi.values(), schemes.div);
-    if (nuEffFace) fvm::laplacianFace(UEqn, *nuEffFace, schemes.laplacian, -1);
-    else fvm::laplacian(UEqn, nu, schemes.laplacian, -1);
+    if (varDen)
+    {
+        // 5.482: convection carries the face mass flux rho_f*phi and diffusion
+        // the face dynamic viscosity mu = rho*nu (both with the same schemes
+        // as the kinematic step).
+        Field<scalar> massFlux(phi.values().size());
+        for (std::size_t f = 0; f < massFlux.size(); ++f)
+            massFlux[f] = vdRhoFace[f] * phi.values()[f];
+        fvm::div(UEqn, massFlux, schemes.div);
+        fvm::laplacianFace(UEqn, vdMuFace, schemes.laplacian, -1);
+    }
+    else
+    {
+        fvm::div(UEqn, phi.values(), schemes.div);
+        if (nuEffFace) fvm::laplacianFace(UEqn, *nuEffFace, schemes.laplacian, -1);
+        else fvm::laplacian(UEqn, nu, schemes.laplacian, -1);
+    }
     for (label c = 0; c < nC; ++c)
     {
         const std::size_t u = static_cast<std::size_t>(c);
+        if (varDen)
+        {
+            // 5.482: rho V (f - grad p), p in Pa, f an acceleration so the
+            // body force is per mass and has to be multiplied by rho here.
+            const Vector force = ctl.bodyForce + (buoy ? (*buoy)[u] : Vector::zero());
+            const Vector rhs = vol[u] * ((*vdRho)[u] * force - gradPn[u]);
+            for (int comp = 0; comp < 3; ++comp) UEqn.addRhs(c, comp, rhs[comp]);
+            continue;
+        }
         // 5.444 (M1): the rotating-frame acceleration, lagged on the velocity
         // of the pass being assembled (centrifugal is position-only; Coriolis
         // rides U the way the porous sink's quadratic term does).
@@ -492,6 +665,9 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     // PISO neighbour correction, so later correctors lower the time-splitting
     // error rather than re-solving the same fixed point. Non-orthogonal
     // correction work stays inside the Poisson solve (ctl.nonOrthCorrectors).
+    // 5.482 (VARDEN): scratch mass-flux field (rho_f*phi); used only when the
+    // mass-based projection is on.
+    surfaceScalarField phiMass(mesh, "phiMass", 0.0);
     for (int corr = 1; corr <= ctl.correctors; ++corr)
     {
         if (corr > 1)
@@ -507,16 +683,55 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                                      applyOutletBackflow(mesh, U, phi,
                                                          ctl.backflowPatch,
                                                          ctl.backflowVelocity, fmvp));
-        res.predictedContinuityError = continuityError(
-            mesh, phi, dVdt.empty() ? nullptr : &dVdt);
+        if (varDen)
+        {
+            for (std::size_t f = 0; f < phiMass.values().size(); ++f)
+                phiMass.values()[f] = vdRhoFace[f] * phi.values()[f];
+            res.predictedContinuityError = continuityError(mesh, phiMass);
+        }
+        else
+        {
+            res.predictedContinuityError = continuityError(
+                mesh, phi, dVdt.empty() ? nullptr : &dVdt);
+        }
 
-        const Field<scalar> divPhi = fvc::divPhi(mesh, phi.values());
+        const Field<scalar> divPhi = varDen
+            ? fvc::divPhi(mesh, phiMass.values())
+            : fvc::divPhi(mesh, phi.values());
 
         fvMatrix pEqn(mesh, viewOf(p), "pEqn");
         pEqn.schemes() = schemes;
         pEqn.schemes().relaxation = 1.0;
         pEqn.solution()[0] = p.internalField(); // start from the previous iterate
-        fvm::laplacianFace(pEqn, rAUf, schemes.laplacian, -1);
+        if (varDen)
+        {
+            // 5.482: mass-based projection coefficient rho_f * rAUf. With
+            // constant rho this is the kinematic Poisson scaled by rho and the
+            // pressure comes out in Pa directly.
+            Field<scalar> rhoRauf(rAUf.size());
+            for (std::size_t f = 0; f < rhoRauf.size(); ++f)
+                rhoRauf[f] = vdRhoFace[f] * rAUf[f];
+            fvm::laplacianFace(pEqn, rhoRauf, schemes.laplacian, -1);
+            // 5.482: mass storage from the EOS slope. The row is
+            //   L p + C (p - pStart) = -div(phiMass_pred),  C = d(rho)/dp V/dt,
+            // i.e. div(rho_f phi) = -C (p - pStart) = -(rho(p) - rho(pStart)) V/dt
+            // to first order: mass conservation with the density the EOS will
+            // price from the pressure this solve leaves. C = 0 (constant
+            // density) adds nothing and keeps the original equation bit for bit.
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                if (vdStorage[u] > 0.0)
+                {
+                    pEqn.addDiag(c, 0, vdStorage[u]);
+                    pEqn.addRhs(c, 0, vdStorage[u] * pStart[u]);
+                }
+            }
+        }
+        else
+        {
+            fvm::laplacianFace(pEqn, rAUf, schemes.laplacian, -1);
+        }
         for (label c = 0; c < nC; ++c)
         {
             scalar rhs = -divPhi[static_cast<std::size_t>(c)];
@@ -532,7 +747,7 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         // this very unknown; without their response the Poisson closes the old
         // flux and the boundary then re-reads the new pressure, and the
         // invisible loop (p drops -> faster inflow -> p drops) grows.
-        coupleTotalPressureFlux(mesh, U, p.internalField(), pEqn);
+        if (!varDen) coupleTotalPressureFlux(mesh, U, p.internalField(), pEqn);
         const Field<scalar> pBefore = p.internalField();
         // 5.418 (W4): opt-in linear solver on the pressure Poisson only.
         fvMatrix::Controls pctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
@@ -562,7 +777,7 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         // 5.445: the total-pressure faces are the boundary's law, not the
         // predictor's flux: re-read them from the solved pressure so the
         // closed flux is the one the boundary actually carries.
-        closeTotalPressureFlux(mesh, U, p.internalField(), phi);
+        if (!varDen) closeTotalPressureFlux(mesh, U, p.internalField(), phi);
         // the closed flux is what continuity is reported on, so the backflow
         // has to survive into it: the pressure correction may have turned an
         // outflowing face into an inflowing one.
@@ -572,7 +787,27 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                                                          ctl.backflowVelocity, fmvp));
 
         res.correctorsUsed = corr;
-        res.continuityError = continuityError(mesh, phi, dVdt.empty() ? nullptr : &dVdt);
+        if (varDen)
+        {
+            for (std::size_t f = 0; f < phiMass.values().size(); ++f)
+                phiMass.values()[f] = vdRhoFace[f] * phi.values()[f];
+            // 5.482: the closed mass balance residual carries the storage term
+            // too: div(rho_f phi) + C (p - pStart) is what the EOS mass
+            // equation says is zero. Reporting div(phi) alone would call a
+            // legitimate density change a continuity error.
+            Field<scalar> storage(static_cast<std::size_t>(nC), 0.0);
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                if (vdStorage[u] > 0.0)
+                    storage[u] = vdStorage[u] * (p.internalField()[u] - pStart[u]);
+            }
+            res.continuityError = continuityError(mesh, phiMass, &storage);
+        }
+        else
+        {
+            res.continuityError = continuityError(mesh, phi, dVdt.empty() ? nullptr : &dVdt);
+        }
         res.correctorResiduals.push_back(res.continuityError);
         if (!std::isfinite(res.continuityError) || !std::isfinite(pDeltaMax))
         {

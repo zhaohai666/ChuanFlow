@@ -9,6 +9,7 @@
 #include "cf/pvt/ThermalConductivity.h"
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -49,7 +50,7 @@ struct PvtThermoConfig
 /// bits. That identity is the point of the increment: a 3D wellbore section and
 /// the 1D network it hangs off must not disagree about what the fluid weighs,
 /// because today the 3D case types `nu 1.0e-5;` and the 1D case flashes it.
-class PvtProperties : public IProperties, public IEnergyFluid
+class PvtProperties : public IProperties, public IEnergyFluid, public IDensityFromPressure
 {
 public:
     PvtProperties(label nCells, const cf::pvt::Mixture& feed, scalar T, scalar pRefPa,
@@ -62,7 +63,8 @@ public:
           controls_(fc),
           perCell_(perCell),
           nuCell_(static_cast<std::size_t>(nCells), 0.0),
-          rhoCell_(static_cast<std::size_t>(nCells), 0.0)
+          rhoCell_(static_cast<std::size_t>(nCells), 0.0),
+          drhoDpCell_(static_cast<std::size_t>(nCells), 0.0)
     {
         // one flash at the declared state, applied to every cell: the mesh is
         // born with properties, not with zeros it may never overwrite.
@@ -127,6 +129,89 @@ public:
         return changed_;
     }
 
+    /// 5.482 (VARDEN): re-price the density from an ABSOLUTE pressure field
+    /// [Pa] (optional per-cell temperature [K]) with the same
+    /// flowPhaseProperties flash the momentum viscosity uses. The pressure is
+    /// the solved p itself in variable-density mode, so each cell's (T, p) is
+    /// flashed and the declared phase's density/viscosity replace the cell's
+    /// pair. Returns the count of cells whose density moved by more than `tol`
+    /// relative. A cell whose state loses the declared phase is refused by
+    /// flashCell, exactly like a load-time state.
+    label refreshDensity(const Field<scalar>& pPa, const Field<scalar>& T,
+                         scalar tol) override
+    {
+        if (pPa.size() != static_cast<std::size_t>(nCells_))
+            cfFatal("properties: refreshDensity needs one pressure per cell ("
+                    + std::to_string(pPa.size()) + " given, "
+                    + std::to_string(nCells_) + " expected)");
+        if (!T.empty() && T.size() != static_cast<std::size_t>(nCells_))
+            cfFatal("properties: refreshDensity temperature carries "
+                    + std::to_string(T.size()) + " cells for a mesh of "
+                    + std::to_string(nCells_));
+        label moved = 0;
+        scalar maxRel = 0.0;
+        for (label c = 0; c < nCells_; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            const scalar p = pPa[u];
+            if (!(p > 0.0) || !std::isfinite(p))
+                cfFatal("properties: variable-density EOS needs an absolute"
+                        " positive pressure [Pa]; cell " + std::to_string(c)
+                        + " carries " + std::to_string(p) + " -- seed the"
+                          " absolute pressure (initial { p ...; }) or fix a"
+                          " pressure boundary in Pa");
+            const scalar Tc = T.empty() ? T_ : T[u];
+            if (!(Tc > 0.0) || !std::isfinite(Tc))
+                cfFatal("properties: variable-density EOS temperature at cell "
+                        + std::to_string(c) + " is " + std::to_string(Tc)
+                        + " K; it must be positive and finite");
+            const scalar old = rhoCell_[u] > 0.0 ? rhoCell_[u] : 1.0;
+            flashCell(c, Tc, p);
+            const scalar rel = std::fabs(rhoCell_[u] - old) / old;
+            if (rel > tol) ++moved;
+            if (rel > maxRel) maxRel = rel;
+            // 5.482: isothermal density slope from the same flash, central
+            // difference at p*(1 +/- 1e-6) on the declared phase. A flank that
+            // leaves the phase (or fails to converge) falls back to the side
+            // that answered; both gone is a refusal, not a zero slope.
+            const scalar dp = std::max(1.0, std::fabs(p)) * 1.0e-6;
+            const scalar rp = densityAt(Tc, p + dp);
+            const scalar rm = densityAt(Tc, p - dp);
+            const scalar rho0 = rhoCell_[u];
+            scalar slope = 0.0;
+            const bool okP = std::isfinite(rp);
+            const bool okM = std::isfinite(rm);
+            if (okP && okM)
+                slope = (rp - rm) / (2.0 * dp);
+            else if (okP)
+                slope = (rp - rho0) / dp;
+            else if (okM)
+                slope = (rho0 - rm) / dp;
+            else
+                cfFatal("properties: the EOS density derivative at cell "
+                        + std::to_string(c) + " (T " + std::to_string(Tc)
+                        + " K, p " + std::to_string(p) + " Pa) cannot be"
+                          " priced: neither the p+dp nor the p-dp flash"
+                          " answered for the declared phase");
+            if (!std::isfinite(slope) || slope < 0.0)
+                cfFatal("properties: the EOS gives d(rho)/dp = "
+                        + std::to_string(slope) + " kg/(m3 Pa) at cell "
+                        + std::to_string(c) + " (T " + std::to_string(Tc)
+                        + " K, p " + std::to_string(p) + " Pa); the pressure"
+                          " equation needs a finite non-negative isothermal"
+                          " density slope (a compression must not lighten the"
+                          " fluid)");
+            drhoDpCell_[u] = slope;
+        }
+        densityMoved_ = moved;
+        densityMaxRel_ = maxRel;
+        return moved;
+    }
+    const Field<scalar>& drhoDpCell() const override { return drhoDpCell_; }
+    label densityMovedCount() const { return densityMoved_; }
+    scalar densityMaxRelativeChange() const { return densityMaxRel_; }
+    std::string densityName() const override { return "liveFlashEos"; }
+
     /// Cells whose last update() moved by more than the tolerance, and the worst
     /// relative change -- the reading that tells a user whether the constant-nu
     /// assumption this case replaces was ever safe.
@@ -147,6 +232,23 @@ public:
     }
 
 private:
+    /// 5.482: declared-phase density at (T, p) from the library flash, or NaN
+    /// when the flank state is not the declared phase / did not converge. Used
+    /// only for the derivative; leaves every stored cell field untouched.
+    scalar densityAt(scalar T, scalar pPa) const
+    {
+        const cf::pvt::FlowPhaseProperties fp =
+            cf::pvt::flowPhaseProperties(feed_, T, pPa, controls_, declaredVc_);
+        if (!fp.converged) return std::numeric_limits<scalar>::quiet_NaN();
+        if (fp.singlePhase)
+        {
+            if (vapour_ && !(fp.beta > 0.0)) return std::numeric_limits<scalar>::quiet_NaN();
+            if (!vapour_ && fp.beta >= 1.0) return std::numeric_limits<scalar>::quiet_NaN();
+        }
+        const scalar r = vapour_ ? fp.rhoV : fp.rhoL;
+        return (r > 0.0 && std::isfinite(r)) ? r : std::numeric_limits<scalar>::quiet_NaN();
+    }
+
     /// One call into `cf_pvt`, one set of numbers. The library function is the
     /// same one a 1D case reaches, so the phase densities and viscosities this
     /// mesh is built on cannot drift from what `chflow-pvt` reports for the same
@@ -342,6 +444,7 @@ private:
     bool perCell_ = false;
     Field<scalar> nuCell_;
     Field<scalar> rhoCell_;
+    Field<scalar> drhoDpCell_;
 
     std::vector<scalar> declaredVc_;
 
@@ -353,6 +456,8 @@ private:
 
     label changed_ = 0;
     scalar maxRel_ = 0.0;
+    label densityMoved_ = 0;
+    scalar densityMaxRel_ = 0.0;
     scalar lastRhoL_ = 0.0, lastMuL_ = 0.0, lastRhoV_ = 0.0, lastMuV_ = 0.0;
     scalar lastBeta_ = 0.0;
     bool lastSingle_ = false;

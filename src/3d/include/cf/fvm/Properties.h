@@ -97,6 +97,36 @@ private:
 /// take the owner's cell value, exactly as `harmonicFaceGamma` does.
 Field<scalar> nuFaceForMomentum(const polyMesh& mesh, const IProperties& props);
 
+/// 5.482 (VARDEN): the EOS hook a provider implements when the variable-
+/// density momentum step is to re-price its density from an ABSOLUTE pressure
+/// field [Pa]. The provider keeps answering rho through `IProperties::rhoCell`
+/// and dynamic viscosity through rho*nu (`rhoCell()*nuCell()`); this adds only
+/// the pressure-density coupling the kinematic solvers never needed: at the
+/// start of each step the step hands the absolute pressure [Pa] (and the
+/// temperature field when the case solves one) to `refreshDensity`, which
+/// returns how many cells' densities moved by more than `tol` relative. A
+/// provider without an EOS (constant density) implements it as "no cell
+/// moves" but still validates the pressure field so an unseeded absolute
+/// pressure cannot pass as a state.
+class IDensityFromPressure
+{
+public:
+    virtual ~IDensityFromPressure() = default;
+
+    virtual label refreshDensity(const Field<scalar>& pPa,
+                                 const Field<scalar>& T, scalar tol) = 0;
+    /// 5.482 (VARDEN): isothermal density slope d(rho)/dp [kg/(m3 Pa)] per
+    /// cell as priced by the last `refreshDensity`. The pressure equation adds
+    /// it as the storage term (d(rho)/dt = d(rho)/dp dp/dt) so the EOS density
+    /// closes mass conservation instead of entering only through the lagged
+    /// face flux: the lag-only form was measured unstable on a fine channel
+    /// (80 cells, 3-4 MPa methane vapour) while a constant-density twin was
+    /// exact. A constant-density provider returns a zero slope field and keeps
+    /// the original divergence-free projection bit for bit.
+    virtual const Field<scalar>& drhoDpCell() const = 0;
+    virtual std::string densityName() const = 0;
+};
+
 /// 5.480 (PVT3D): the scalar thermodynamic set the 3D energy equation reads
 /// when a case lets one `cf_pvt` state price both the flow and the heat
 /// transport. Before this, a case that flashed its momentum viscosity still

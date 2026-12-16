@@ -113,6 +113,27 @@ struct PisoControls
     scalar propsTol = 1e-6;
     const Field<scalar>* temperature = nullptr;
 
+    /// 5.482 (VARDEN): variable-density (low-Mach) momentum and EOS density
+    /// coupling. Non-null switches the step from the kinematic equation
+    ///   dU/dt + div(phi,U) - laplacian(nu,U) = -grad(p_kin) + f
+    /// to the mass-based one (rho from `props->rhoCell()`, mu = rho*nu):
+    ///   rho dU/dt + div(rho_f phi, U) - div(mu grad U) = -grad(p) + rho f,
+    ///   (rho(p) - rho(pStart)) V/dt + div(rho_f phi) = 0,  p in Pa,
+    ///   phi still volumetric (m3/s). The last term is linearised as
+    ///   d(rho)/dp * V/dt * (p - pStart): a diagonal mass-storage term from
+    ///   `densityEos->drhoDpCell()`, so the EOS density closes mass
+    ///   conservation instead of entering only through the lagged face flux.
+    /// At the start of each step `densityEos->refreshDensity(p, T, propsTol)`
+    /// re-prices rho from the ABSOLUTE pressure field p [Pa] (one EOS lag per
+    /// step: density frozen while the momentum and pressure equations of that
+    /// step are solved), and `drhoDpCell()` must be finite and non-negative.
+    /// Null -- every existing case -- keeps the kinematic step bit for bit.
+    /// Requires `props`; the options it does not carry (dual time, porous,
+    /// mrf, cellForce, continuitySource, cellInvRho, ALE, backflow patch,
+    /// total-pressure patches, backward ddt) are refused in the solver rather
+    /// than silently dropped.
+    IDensityFromPressure* densityEos = nullptr;
+
     /// Optional per-cell 1/rho multiplying the momentum response rAU, so the
     /// pressure correction (and the flux built from rAUf) sees the mixture
     /// density of a two-phase field. Null (the only value every existing case
@@ -203,6 +224,11 @@ struct PisoStepResult
     /// count the last one moved past `propsTol`.
     long propsUpdates = 0;
     label propsMoved = 0;
+
+    /// 5.482 (VARDEN): EOS density refreshes this step performed and the cell
+    /// count whose density the last refresh moved past `propsTol`.
+    long densityUpdates = 0;
+    label densityMoved = 0;
 
     /// 5.446 (A2): max |dV/dt - sum_f U_m,f.Sf_f| over the cells, the Geometric
     /// Conservation Law defect of the mesh motion this step was given. 0 when

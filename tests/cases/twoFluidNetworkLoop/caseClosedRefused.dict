@@ -1,0 +1,60 @@
+// 5.489 (NETLOOP) refusal companion: a closed three-pipe ring with NO
+// fixed-pressure far end anywhere. No junction owns a pressure reference and
+// no span-pipe path reaches one, so the junction pressure level is
+// undetermined; the loader/constructor must refuse the deck loudly instead
+// of solving a singular pressure system.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+    cL   4180;
+    cG   2150;
+    gasR 0;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0.5;
+    temperature 300;
+}
+
+network
+{
+    pipes
+    {
+        ab { length 8; diameter 0.02; roughness 0; angleDeg 0; sections 8; }
+        bc { length 6; diameter 0.02; roughness 0; angleDeg 0; sections 6; }
+        ca { length 4; diameter 0.02; roughness 0; angleDeg 0; sections 4; }
+    }
+
+    junctions
+    {
+        J1 { ends ( ab.inlet ca.outlet ); }
+        J2 { ends ( ab.outlet bc.inlet ); }
+        J3 { ends ( bc.outlet ca.inlet ); }
+    }
+}
+
+thermal
+{
+    wallHeatTransfer 0;
+    wallModel constant;
+    wallTemperature 300;
+}
+
+time
+{
+    dt 0.1;
+    endTime 10;
+    reportEvery 1;
+}

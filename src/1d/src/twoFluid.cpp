@@ -9177,6 +9177,13 @@ TwoFluidNetwork::TwoFluidNetwork(const TwoFluidNetworkCase& c)
     for (int i = 0; i < static_cast<int>(cfg_.pipes.size()); ++i)
         pipeIndex_[cfg_.pipes[i].name] = i;
 
+    // 5.489 (NETLOOP): a junction's pressure reference need not sit on one of
+    // its own far ends; through span pipes it may be inherited from any
+    // junction in the same connected component (a ring anchored at one node
+    // is determined). localRef records which junctions carry their own
+    // fixed-pressure far end; components and loop warm starts are resolved
+    // after all junctions are built.
+    std::vector<bool> localRef;
     for (const TwoFluidJunctionSpec& js : cfg_.junctions)
     {
         Junction jn;
@@ -9216,29 +9223,122 @@ TwoFluidNetwork::TwoFluidNetwork(const TwoFluidNetworkCase& c)
                         == TwoFluidBoundary::Type::fixedPressure;
             jn.ends.push_back(e);
         }
-        if (!pressureRef)
-            cfFatal("twoFluid: junction '" + jn.name + "' has no pressure"
-                    " reference (needs a fixed-pressure far end)");
-        // initial junction pressure: the steady conductance-weighted mean
-        // of the far fixed pressures (the t = 0 report and the Newton
-        // warm start)
+        localRef.push_back(pressureRef);
+        jn.p = 0.0; // non-local junctions are filled by the loop warm start
+                    // below; local ones keep the conductance-weighted mean of
+                    // their far fixed pressures (the t = 0 report and the
+                    // Newton warm start)
+        if (pressureRef)
+        {
+            const TwoFluidFluid& f = cfg_.perPipe.fluid;
+            const double a0 = cfg_.perPipe.alpha0;
+            const double muBar = a0 * f.muL + (1.0 - a0) * f.muG;
+            double num = 0, den = 0;
+            for (const EndRef& e : jn.ends)
+            {
+                if (e.far.type != TwoFluidBoundary::Type::fixedPressure)
+                    continue;
+                const TwoFluidGeo& g = cfg_.pipes[e.pipe];
+                const double cond = M_PI * g.diameter * g.diameter / 4.0
+                                  * g.diameter * g.diameter
+                                  / (32.0 * muBar * g.length);
+                num += cond * e.far.pressure;
+                den += cond;
+            }
+            jn.p = num / den;
+        }
+        junctions_.push_back(jn);
+    }
+
+    // 5.489 (NETLOOP): validate the pressure reference per connected
+    // component of the span-pipe graph, then warm-start the junctions that
+    // have no local fixed-pressure far end from the steady laminar
+    // conductance solution over that graph (local junctions keep the exact
+    // 5.77 formula above, so existing topologies are unchanged bit for bit).
+    {
+        const int nj = static_cast<int>(junctions_.size());
+        const int nPipes = static_cast<int>(cfg_.pipes.size());
+        std::vector<int> jIn(nPipes, -1), jOut(nPipes, -1);
+        for (int j = 0; j < nj; ++j)
+            for (const EndRef& e : junctions_[j].ends)
+                (e.atOutlet ? jOut : jIn)[e.pipe] = j;
         const TwoFluidFluid& f = cfg_.perPipe.fluid;
         const double a0 = cfg_.perPipe.alpha0;
         const double muBar = a0 * f.muL + (1.0 - a0) * f.muG;
-        double num = 0, den = 0;
-        for (const EndRef& e : jn.ends)
+        // span-pipe graph: an edge between the two junctions of a pipe
+        // whose ends both sit on junctions; its weight is the laminar
+        // conductance A D^2 / (32 mu L) used by the local mean above
+        std::vector<std::vector<std::pair<int, double>>> adj(nj);
+        for (int i = 0; i < nPipes; ++i)
         {
-            if (e.far.type != TwoFluidBoundary::Type::fixedPressure)
-                continue;
-            const TwoFluidGeo& g = cfg_.pipes[e.pipe];
+            if (jIn[i] < 0 || jOut[i] < 0 || jIn[i] == jOut[i]) continue;
+            const TwoFluidGeo& g = cfg_.pipes[i];
             const double cond = M_PI * g.diameter * g.diameter / 4.0
                               * g.diameter * g.diameter
                               / (32.0 * muBar * g.length);
-            num += cond * e.far.pressure;
-            den += cond;
+            adj[jIn[i]].push_back({jOut[i], cond});
+            adj[jOut[i]].push_back({jIn[i], cond});
         }
-        jn.p = num / den;
-        junctions_.push_back(jn);
+        std::vector<int> comp(nj, -1);
+        int nComp = 0;
+        for (int j = 0; j < nj; ++j)
+        {
+            if (comp[j] >= 0) continue;
+            std::vector<int> stack(1, j);
+            comp[j] = nComp;
+            bool hasRef = false;
+            while (!stack.empty())
+            {
+                const int u = stack.back();
+                stack.pop_back();
+                hasRef = hasRef || localRef[u];
+                for (const auto& nb : adj[u])
+                    if (comp[nb.first] < 0)
+                    {
+                        comp[nb.first] = nComp;
+                        stack.push_back(nb.first);
+                    }
+            }
+            if (!hasRef)
+                cfFatal("twoFluid: junction '" + junctions_[j].name
+                        + "' has no pressure reference (needs a fixed-pressure"
+                          " far end in its connected component)");
+            ++nComp;
+        }
+        // loop warm start: solve sum_neighbors c (p_j - p_k) = 0 on the
+        // junctions without a local far fixed pressure, with the local
+        // junctions held at their conductance-weighted values
+        std::vector<int> freeJ;
+        std::vector<int> posJ(nj, -1);
+        for (int j = 0; j < nj; ++j)
+            if (!localRef[j])
+            {
+                posJ[j] = static_cast<int>(freeJ.size());
+                freeJ.push_back(j);
+            }
+        const int m = static_cast<int>(freeJ.size());
+        if (m > 0)
+        {
+            std::vector<std::vector<double>> A(
+                m, std::vector<double>(m, 0.0));
+            std::vector<double> rhs(m, 0.0);
+            for (int k = 0; k < m; ++k)
+            {
+                const int j = freeJ[k];
+                double diag = 0.0;
+                for (const auto& nb : adj[j])
+                {
+                    diag += nb.second;
+                    if (localRef[nb.first])
+                        rhs[k] += nb.second * junctions_[nb.first].p;
+                    else
+                        A[k][posJ[nb.first]] -= nb.second;
+                }
+                A[k][k] += diag;
+            }
+            detail::solveDenseLinear(A, rhs);
+            for (int k = 0; k < m; ++k) junctions_[freeJ[k]].p = rhs[k];
+        }
     }
 
     for (int i = 0; i < static_cast<int>(cfg_.pipes.size()); ++i)
@@ -9614,10 +9714,16 @@ void TwoFluidNetwork::solveNetwork(double dt)
                 // mixture rate. Summing the branch rates then reproduces
                 // the junction's phase rates exactly, so a slip closure can
                 // no longer create or destroy phase volume at the node.
+                // 5.489: the imposed boundary fluxes follow the pipe's own
+                // +x convention -- a branch fed through its inlet takes
+                // positive flux, one fed through its outlet (a loop branch
+                // whose declared orientation opposes the flow) takes
+                // negative flux, matching its negative mixture velocity.
                 const double vMag = std::abs(uOf(e.pipe, x));
+                const double dirIn = e.atOutlet ? -1.0 : 1.0;
                 b.type = TwoFluidBoundary::Type::phaseRates;
-                b.vsl = vMag * jn.alphaJ;
-                b.vsg = vMag * (1.0 - jn.alphaJ);
+                b.vsl = dirIn * vMag * jn.alphaJ;
+                b.vsg = dirIn * vMag * (1.0 - jn.alphaJ);
             }
             if (e.atOutlet) p.setOutletBoundary(b);
             else p.setInletBoundary(b);

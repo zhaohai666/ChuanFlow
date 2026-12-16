@@ -1,0 +1,92 @@
+// 5.489 (NETLOOP): general loop/ring support in the distributed two-fluid
+// branch network. Three span pipes (`ab`, `bc`, `ca`) form a ring between
+// junctions J1, J2, J3; a pressure-driven source leg `src` anchors J1 at
+// 200 Pa and a sink leg `sink` anchors J3 at 0 Pa. J2 has no fixed-pressure
+// far end of its own: it is a loop interior node whose pressure reference is
+// inherited through the span-pipe graph from J1/J3 (5.489 lifts the 5.77
+// rule that every junction had to own a fixed-pressure far end).
+//
+// Uniform holdup alpha0 = 0.5 and Wallis slip 0 keep the mixture properties
+// constant, so the coupled transient is exactly the laminar resistance
+// network
+//   I_i du_i/dt + K_i u_i = p_endIn - p_endOut,  I_i = rho_m L_i,
+//   K_i = 32 mu_m L_i / D_i^2,
+// closed by sum s A u = 0 at each junction, with the loop currents split
+// between the direct leg `ca` (L 4 m) and the series path `ab` + `bc`
+// (L 8 m + 6 m). `ca` is declared inlet-at-J3 / outlet-at-J1 while the
+// pressure drive pushes it J1 -> J3, so that loop branch carries a NEGATIVE
+// velocity: the span feeds J3 and is supplied through its outlet at J1
+// (5.489 signs the junction-imposed boundary flux with the branch
+// orientation). tests/check_two_fluid_network_loop.py solves the coupled
+// 8x8 laminar system independently every step and anchors the transient and
+// the nodal steady state.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+    cL   4180;
+    cG   2150;
+    gasR 0;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0.5;
+    temperature 300;
+}
+
+network
+{
+    pipes
+    {
+        src  { length 10; diameter 0.02; roughness 0; angleDeg 0;
+               sections 10; }
+        ab   { length 8;  diameter 0.02; roughness 0; angleDeg 0;
+               sections 8; }
+        bc   { length 6;  diameter 0.02; roughness 0; angleDeg 0;
+               sections 6; }
+        ca   { length 4;  diameter 0.02; roughness 0; angleDeg 0;
+               sections 4; }
+        sink { length 5;  diameter 0.03; roughness 0; angleDeg 0;
+               sections 5; }
+    }
+
+    junctions
+    {
+        J1 { ends ( src.outlet ab.inlet ca.outlet ); }
+        J2 { ends ( ab.outlet bc.inlet ); }
+        J3 { ends ( bc.outlet ca.inlet sink.inlet ); }
+    }
+
+    boundaries
+    {
+        src.inlet   { type fixedPressure; p 200; alpha 0.5;
+                      waterFraction 0.5; temperature 300; }
+        sink.outlet { type fixedPressure; p 0; alpha 0.5;
+                      waterFraction 0.5; temperature 300; }
+    }
+}
+
+thermal
+{
+    wallHeatTransfer 0;
+    wallModel constant;
+    wallTemperature 300;
+}
+
+time
+{
+    dt 0.1;
+    endTime 1000;
+    reportEvery 100;
+}

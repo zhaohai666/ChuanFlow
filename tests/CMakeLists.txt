@@ -2829,6 +2829,23 @@ foreach(tcase twoFluidFront twoFluidSteadyHoldupWallis
             ${mode})
 endforeach()
 
+# 5.489 (NETLOOP): general loop/ring topology in the distributed two-fluid
+# branch network. A junction inherits its pressure reference through the
+# span-pipe graph (each connected component needs one fixed-pressure far
+# end), non-local junctions are warm-started from the steady laminar
+# conductance solution, and a span branch declared opposite to the flow is
+# supplied through its outlet with orientation-signed phase rates. The
+# checker solves the coupled laminar ring transient independently, anchors
+# the nodal steady state, and holds the closed-ring no-reference refusal.
+add_test(
+    NAME verify.twoFluidNetworkLoop
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_network_loop.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidNetworkLoop/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidNetworkLoop/caseClosedRefused.dict)
+set_tests_properties(verify.twoFluidNetworkLoop PROPERTIES TIMEOUT 120)
+
 # G8 emulsion mixing viscosity + G5 thermodynamic hydrate inhibition
 # (benchmark_alignment gap list): the mixing law on the transported water
 # cut, the Hammerschmidt-offset equilibrium line, the dry-line identity and

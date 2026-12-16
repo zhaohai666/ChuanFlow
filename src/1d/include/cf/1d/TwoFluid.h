@@ -3478,8 +3478,15 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict);
 /// momentum residual per driven pipe (analytic sensitivity to the junction
 /// pressures at its ends) and the volume balance sum(s A vM) = 0 per
 /// junction. Rate-driven far ends fix their branch velocity, sealed far
-/// ends are dead legs; each junction needs at least one fixed-pressure far
-/// end as its pressure reference. After the solve every junction mixes its
+/// ends are dead legs; 5.489 (NETLOOP) lets a junction inherit its pressure
+/// reference through the span-pipe graph, so each connected component of
+/// that graph (not each individual junction) needs at least one
+/// fixed-pressure far end: a general ring/loop anchored at any node is
+/// solved by the same global Newton, with non-local junctions warm-started
+/// from the steady laminar conductance solution over the component. A
+/// supplied branch whose junction sits at its outlet (a span whose declared
+/// orientation opposes the flow) receives orientation-signed phase rates.
+/// After the solve every junction mixes its
 /// inflows (holdup/water/hydrate/droplet volume-flow-weighted, temperature
 /// heat-capacity-flow-weighted, gas density mass-flux-weighted) and every
 /// junction face is set: feeding branches get a fixed-pressure ghost at

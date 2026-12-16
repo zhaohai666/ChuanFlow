@@ -3245,6 +3245,24 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compositionFlashFeedback/case.dict)
 
+# 5.483 (REALEOS): transient Peng-Robinson EOS closure for the two-fluid
+# composition path (composition{ eos pengRobinson; }). Independent PR replay
+# of the sealed closed loop (p, alpha, beta, z, rG, rL, y every frame), the
+# flowing line state law + one-step flash lag + gas-mass transport with PR
+# upwind/ghost densities, the vapour-only rhoL fallback, the six-equation
+# implicit PR saddle point at acoustic CFL > 1, the eos ideal twin, and five
+# loud refusals.
+add_test(
+    NAME verify.twoFluidRealEos
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_real_eos.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealEos/caseSealed.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealEos/caseLine.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealEos/caseSingle.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidRealEos/caseImplicit.dict)
+set_tests_properties(verify.twoFluidRealEos PROPERTIES TIMEOUT 120)
+
 # D2 increment 1 (5.96): wax precipitation / dissolution. Separate checker
 # (check_two_fluid_wax.py) because the van't Hoff recoil is re-derived from a
 # per-frame temperature recursion rather than a single steady state.

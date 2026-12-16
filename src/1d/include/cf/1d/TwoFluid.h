@@ -1845,6 +1845,17 @@ struct TwoFluidCase
     // conserved phase inventories; it never touches gasMass_ (so it cannot
     // drive the gas-mass guard) and is mass-conserving in the liveFlash sense.
     bool compositionFlashFeedback = false;
+    // 5.483 (REALEOS): `composition { eos pengRobinson; }` - the transient gas
+    // phase is priced by the Peng-Robinson EOS instead of the ideal-gas law
+    // p = rhoG gasR T. Cell pressure: p_i = p_PR(rhoG_i, T_i, y_i) with rhoG_i
+    // the inventory share gasMass_i/((1 - alpha_i) dx_i) and y_i the gas-phase
+    // mole fractions of the cell's last flash; the flash liquid density prices
+    // the liquid holdup, the mixture density and the interphase mass-transfer
+    // exchange; the boundary ghost density is the PR vapour root at the
+    // boundary (p, T, zInlet); the six-equation implicit pressure columns use
+    // the PR isothermal derivative dp/drho in place of gasR T. Default off ->
+    // every existing case is bit-identical.
+    bool compositionRealGas = false;
     // 5.458 (C1): resolve a FREE AQUEOUS PHASE inside the per-cell composition
     // flash. `threePhase true` makes compositionStep price the cell with the
     // sequential VLE-then-LLE decomposition (cf/pvt/ThreePhase.h): the PR vapour,
@@ -2316,6 +2327,27 @@ public:
     {
         return cfg_.compositionOn ? compRhoMix_ : std::vector<double>();
     }
+    /// 5.483 (REALEOS): true when composition{ eos pengRobinson; } was declared
+    /// (the transient gas phase is priced by the PR EOS, not p = rhoG gasR T).
+    bool compositionRealGas() const
+    {
+        return cfg_.compositionOn && cfg_.compositionRealGas;
+    }
+    /// 5.483: the transient real-gas cell state the closure prices: the actual
+    /// gas mass density rhoG = gasMass/((1 - alpha) dx) and the liquid density
+    /// the holdup inertia and the interphase exchange read (the last flash's
+    /// liquid density where it found one, the declared fluid.rhoL where the
+    /// flash is vapour-only). Both zero when the real-gas closure is off.
+    struct CellRealGasState
+    {
+        double rhoG = 0.0;
+        double rhoL = 0.0;
+    };
+    CellRealGasState cellRealGasState(int i) const;
+    /// 5.483: the gas-phase mole fractions y of the cell's last flash in the
+    /// declared component order (k < N - 1 stored; the last closes by 1 - sum);
+    /// empty unless composition{ eos pengRobinson; } is declared.
+    std::vector<double> cellGasComposition(int k) const;
     /// 5.458 (C1): true when composition{ threePhase true; } was declared.
     bool compositionThreePhase() const { return cfg_.compositionThreePhase; }
     /// The aqueous component's index in the declared composition order, else -1.
@@ -2736,6 +2768,34 @@ private:
     /// implicit Euler point update (unconditionally stable, exactly
     /// mass-conserving: the holdup moves by the transferred liquid volume).
     void massTransferStep(double dt);
+    /// 5.483 (REALEOS): true when the real-gas composition closure is active.
+    bool realGasOn() const
+    {
+        return cfg_.compositionOn && cfg_.compositionRealGas;
+    }
+    /// Full cell gas-phase mole fraction vector y of the last flash; the
+    /// declared feed until a flash has written one. Empty unless realGasOn().
+    std::vector<double> realGasCellY(int i) const;
+    /// PR state of a gas of composition y at (T [K], rho [kg/m3]): the
+    /// density-driven closure p = RT/(v - b) - a / (v(v+b) + b(v-b)) with
+    /// v = M(y)/rho, and its exact isothermal derivative dp/drho. a(T), b come
+    /// from cf::pvt::mixtureParameters (the single source the flash shares).
+    void realGasState(const std::vector<double>& y, double T, double rho,
+                      double& p, double& dpdrho) const;
+    /// PR vapour-root mass density at (y, T [K], p [Pa]): the ghost density a
+    /// fixed-pressure boundary feeds the upwind gas flux with.
+    double realGasDensityAt(const std::vector<double>& y, double T,
+                            double p) const;
+    /// Cell gas pressure from the per-area gas mass and the gas share ag;
+    /// writes the exact derivatives w.r.t. the mass and the holdup (the
+    /// pressure columns the implicit saddle point hands the Newton system).
+    double realGasPressureAg(int i, double mass, double ag,
+                             double& dpdm, double& dpda) const;
+    /// Liquid density the cell's holdup inertia and interphase exchange are
+    /// priced at: the last flash's liquid density when it found a liquid
+    /// (beta < 1), the declared fluid.rhoL where the flash is vapour-only or
+    /// the real-gas closure is off (then it is fluid.rhoL bit for bit).
+    double compositionLiquidDensity(int i) const;
     void waxStep(double dt);
     // 5.474 (F3): generic freezeout / ice precipitation: solubility ->
     // supersaturation -> first-order deposition, the waxStep recursion.
@@ -2970,7 +3030,10 @@ private:
     // dispersed-inclusion drag built from the slip Reynolds number and the
     // interfacial area concentration (disperse fraction / droplet size).
     double interfacialDragC(int i, double absSlip, double alphaGas) const;
-    double ghostGasDensity(const TwoFluidBoundary& b) const;
+    // 5.483 (REALEOS): `cell` is the adjacent interior section whose gas-phase
+    // composition y prices the PR ghost density at (p_b, T_b) when the real-gas
+    // composition closure is on (ignored by the ideal-gas law).
+    double ghostGasDensity(const TwoFluidBoundary& b, int cell) const;
 
     TwoFluidCase cfg_;
     int n_ = 0;
@@ -3139,6 +3202,10 @@ private:
     // J3 (5.451): the flash's equilibrium vapour MASS fraction per cell
     // (0 when massTransfer is not declared - the array stays empty).
     std::vector<double> compWV_;
+    // 5.483 (REALEOS): gas-phase mole fractions y of the last flash per cell,
+    // (N - 1) x n_ like compZ_ (last component closes by 1 - sum). Sized and
+    // filled only when composition{ eos pengRobinson; } is declared.
+    std::vector<std::vector<double>> compY_;
     double flashPRef_ = 0; // fixedPressure boundary pressure used as the
                            // flash pressure where the cell EOS pressure is
                            // unavailable (0 = none declared)

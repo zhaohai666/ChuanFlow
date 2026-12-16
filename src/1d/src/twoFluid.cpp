@@ -587,6 +587,16 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         compRhoL_.assign(n_, 0.0);
         compRhoG_.assign(n_, 0.0);
         compRhoMix_.assign(n_, 0.0); // 5.431: 0 until a feedback flash sets it
+        // 5.483 (REALEOS): the gas-phase mole fractions of the last flash,
+        // seeded with the declared feed so the t=0 pressure closure has a
+        // composition before compositionStep(0.0) writes the first one
+        if (cfg_.compositionRealGas)
+        {
+            compY_.assign(nc - 1, std::vector<double>(n_, 0.0));
+            for (int k = 0; k < nc - 1; ++k)
+                std::fill(compY_[k].begin(), compY_[k].end(),
+                          cfg_.compositionZ0[k]);
+        }
         // J3 (5.451): the equilibrium vapour mass fraction rides every flash
         // the mass-transfer closure consumes
         if (cfg_.massTransferOn) compWV_.assign(n_, 0.0);
@@ -811,9 +821,34 @@ double TwoFluidPipe::gasVolumeFlux(double alpha, double s, int cell) const
 // inertia, the gravity head and the water column follow the separated profile.
 double TwoFluidPipe::liquidRhoCell(int i) const
 {
-    if (!cfg_.waterPhaseOn) return cfg_.fluid.rhoL;
+    // 5.483 (REALEOS): with composition{ eos pengRobinson; } the flash liquid
+    // density (fallback: the declared fluid.rhoL where the flash found no
+    // liquid) is the oil density; bit-identical to the declared value when the
+    // real-gas closure is off.
+    const double rhoOil = compositionLiquidDensity(i);
+    if (!cfg_.waterPhaseOn) return rhoOil;
     const double fw = std::min(std::max(water_[i], 0.0), 1.0);
-    return fw * cfg_.waterPhase.rhoWater + (1.0 - fw) * cfg_.fluid.rhoL;
+    return fw * cfg_.waterPhase.rhoWater + (1.0 - fw) * rhoOil;
+}
+
+// 5.483 (REALEOS): the oil density the holdup inertia and the interphase
+// exchange read. The flash prices a liquid at the cell's own (T, p): where it
+// found a liquid phase (beta < 1, including the single-phase liquid collapse
+// beta == 0) its liquid density is the holdup density; a vapour-only flash
+// (beta == 1) has no liquid root and leaves the declared fluid.rhoL pricing
+// the holdup. Off (realGas off) every cell returns the declared density.
+double TwoFluidPipe::compositionLiquidDensity(int i) const
+{
+    if (!realGasOn()) return cfg_.fluid.rhoL;
+    // before the composition block is sized (construction-order calls from the
+    // initial momentum/slip seeds) the declared density is the only price
+    if (static_cast<int>(compRhoL_.size()) != n_
+        || static_cast<int>(compBeta_.size()) != n_)
+        return cfg_.fluid.rhoL;
+    if (i >= 0 && i < n_ && compRhoL_[i] > 0.0
+        && compBeta_[i] < 1.0 - 1e-12)
+        return compRhoL_[i];
+    return cfg_.fluid.rhoL;
 }
 
 double TwoFluidPipe::mixtureRhoCell(int i) const
@@ -928,8 +963,21 @@ TwoFluidRiskReadout TwoFluidPipe::riskReadout() const
 }
 
 std::vector<double> TwoFluidPipe::cellPressure() const
-{    std::vector<double> p(n_, 0.0);
+{
+    std::vector<double> p(n_, 0.0);
     if (!eosOn()) return p;
+    if (realGasOn())
+    {
+        // 5.483 (REALEOS): p = p_PR(rhoG, T, y) from the transcript's gas
+        // inventory and holdup - not the ideal-gas p = rhoG gasR T
+        for (int i = 0; i < n_; ++i)
+        {
+            double dpdm = 0.0, dpda = 0.0;
+            p[i] = realGasPressureAg(i, gasMass_[i], 1.0 - alpha_[i],
+                                     dpdm, dpda);
+        }
+        return p;
+    }
     for (int i = 0; i < n_; ++i)
     {
         const double ag = 1.0 - alpha_[i];
@@ -941,6 +989,107 @@ std::vector<double> TwoFluidPipe::cellPressure() const
     return p;
 }
 
+// 5.483 (REALEOS): the gas-phase mole fractions of the cell's last flash (the
+// declared feed until one is written). The last component closes by 1 - sum.
+std::vector<double> TwoFluidPipe::realGasCellY(int i) const
+{
+    const int nc = static_cast<int>(cfg_.compositionZ0.size());
+    std::vector<double> y(nc, 0.0);
+    if (static_cast<int>(compY_.size()) == nc - 1 && i >= 0 && i < n_)
+    {
+        double s = 0.0;
+        for (int k = 0; k < nc - 1; ++k)
+        {
+            y[k] = compY_[k][i];
+            s += y[k];
+        }
+        y[nc - 1] = std::max(1.0 - s, 0.0);
+        return y;
+    }
+    return cfg_.compositionZ0;
+}
+
+// 5.483 (REALEOS): the density-driven Peng-Robinson closure. The EOS is the
+// published PR (1976) form p = RT/(v - b) - a(T)/(v(v+b) + b(v-b)) evaluated
+// at the molar volume v = M(y)/rho of the stated gas composition, with a(T), b
+// from cf::pvt::mixtureParameters - the single source the flash derives its
+// roots and fugacities from, so the pressure and the flash cannot disagree on
+// the EOS. dp/drho is the exact isothermal derivative of the same expression.
+void TwoFluidPipe::realGasState(const std::vector<double>& y, double T,
+                                double rho, double& p, double& dpdrho) const
+{
+    const int nc = static_cast<int>(cfg_.compositionNames.size());
+    if (!(T > 0.0))
+        cfFatal("twoFluid: composition realGas: non-positive section"
+                " temperature");
+    if (!(rho > 0.0) || !std::isfinite(rho))
+        cfFatal("twoFluid: composition realGas: gas density must be positive"
+                " and finite");
+    pvt::Mixture mix;
+    for (int k = 0; k < nc; ++k)
+        mix.add(pvt::requireComponent(cfg_.compositionNames[k]), 1.0);
+    mix.setFractions(y);
+    // p only enters the dimensionless A, B this density-driven closure does
+    // not read; mixtureParameters validates p > 0, so pass the ideal estimate
+    const double pEst = rho * cfg_.fluid.gasR * T;
+    const pvt::PengRobinsonParams prm
+        = pvt::mixtureParameters(mix, T, pEst > 0.0 ? pEst : 1.0);
+    const double v = mix.molarMass() / rho; // m3/mol
+    const double b = prm.bMix;
+    if (!(v > b))
+        cfFatal("twoFluid: composition realGas: gas molar volume is below the"
+                " PR co-volume (rhoG " + std::to_string(rho) + " kg/m3) -"
+                " reduce dt");
+    const double RT = pvt::kGasConstant * T;
+    const double vmb = v - b;
+    const double D = v * (v + b) + b * (v - b);
+    p = RT / vmb - prm.aMix / D;
+    // dp/dv = -RT/(v-b)^2 + a(2v + 2b)/D^2 and drho/dv = -rho/v
+    const double dpdv = -RT / (vmb * vmb)
+                      + prm.aMix * (2.0 * v + 2.0 * b) / (D * D);
+    dpdrho = -(v / rho) * dpdv;
+    if (!std::isfinite(p) || !std::isfinite(dpdrho))
+        cfFatal("twoFluid: composition realGas: non-finite PR pressure in a"
+                " cell");
+}
+
+// 5.483 (REALEOS): the cell gas pressure and its exact derivatives w.r.t. the
+// per-area gas mass and the gas share ag = 1 - alpha. dp/drho is the PR
+// isothermal derivative at the state; drho/dm = 1/(ag dx) and
+// drho/dalpha = rho/ag, so dpdm = dpdrho/(ag dx) and dpda = dpdrho rho/ag -
+// the ideal-gas columns m gasR T/(ag^2 dx) and gasR T/(ag dx) with gasR T
+// replaced by dp/drho.
+double TwoFluidPipe::realGasPressureAg(int i, double mass, double ag,
+                                       double& dpdm, double& dpda) const
+{
+    dpdm = 0.0;
+    dpda = 0.0;
+    const double T = sectionTemperature(i);
+    if (!(ag > 1e-12)) return 0.0; // a gas-free section has no pressure
+    if (!(mass > 0.0))
+    {
+        // empty gas share: p -> 0 with the dilute limit dp/drho = RT/M(y)
+        const std::vector<double> y = realGasCellY(i);
+        const int nc = static_cast<int>(cfg_.compositionNames.size());
+        pvt::Mixture mix;
+        for (int k = 0; k < nc; ++k)
+            mix.add(pvt::requireComponent(cfg_.compositionNames[k]), 1.0);
+        mix.setFractions(y);
+        dpdm = (pvt::kGasConstant * T / mix.molarMass()) / (ag * dxs_[i]);
+        return 0.0;
+    }
+    const double rho = mass / (ag * dxs_[i]);
+    double p = 0.0, dpdrho = 0.0;
+    realGasState(realGasCellY(i), T, rho, p, dpdrho);
+    dpdm = dpdrho / (ag * dxs_[i]);
+    dpda = dpdrho * rho / ag;
+    if (!(p > 0.0))
+        cfFatal("twoFluid: composition realGas: PR pressure is not positive"
+                " in cell " + std::to_string(i) + " (rhoG "
+                + std::to_string(rho) + " kg/m3) - reduce dt");
+    return p;
+}
+
 double TwoFluidPipe::cellGasDensity(int i) const
 {
     const double ag = 1.0 - alpha_[i];
@@ -948,11 +1097,44 @@ double TwoFluidPipe::cellGasDensity(int i) const
                                  : cfg_.fluid.rhoG;
 }
 
-double TwoFluidPipe::ghostGasDensity(const TwoFluidBoundary& b) const
+// 5.483 (REALEOS): the fixed-pressure boundary ghost density is the PR vapour
+// root at the boundary (p, T, zInlet) instead of p/(gasR T).
+double TwoFluidPipe::realGasDensityAt(const std::vector<double>& y, double T,
+                                      double p) const
+{
+    const int nc = static_cast<int>(cfg_.compositionNames.size());
+    if (!(p > 0.0))
+        cfFatal("twoFluid: composition realGas: boundary ghost needs a"
+                " positive pressure");
+    pvt::Mixture mix;
+    for (int k = 0; k < nc; ++k)
+        mix.add(pvt::requireComponent(cfg_.compositionNames[k]), 1.0);
+    mix.setFractions(y);
+    const pvt::EosState st
+        = pvt::pengRobinsonState(mix, T, p, pvt::RootPreference::Vapor);
+    if (!(st.massDensity > 0.0))
+        cfFatal("twoFluid: composition realGas: PR ghost density is not"
+                " positive");
+    return st.massDensity;
+}
+
+double TwoFluidPipe::ghostGasDensity(const TwoFluidBoundary& b, int cell) const
 {
     if (!eosOn()) return cfg_.fluid.rhoG;
-    return gasDensityOf(b.pressure,
-                        b.temperature > 0 ? b.temperature : cfg_.temperature0);
+    const double T = b.temperature > 0 ? b.temperature : cfg_.temperature0;
+    if (realGasOn())
+    {
+        // a sealed end declares no pressure (its face flux is identically
+        // zero, so the ghost density is never weighed): the declared reference
+        // density prices it, as it does through the ideal-gas gasDensityOf(0)
+        if (!(b.pressure > 0.0)) return cfg_.fluid.rhoG;
+        // the ghost carries the adjacent section's gas-phase composition (its
+        // last flash's y), the upwind interior state the pressure boundary
+        // extrapolates - not the liquid-carried feed zInlet, which can sit in
+        // the single-phase liquid region where it has no vapour root
+        return realGasDensityAt(realGasCellY(cell), T, b.pressure);
+    }
+    return gasDensityOf(b.pressure, T);
 }
 
 // Emulsion mixing viscosity (G8): the transported water cut prices the
@@ -1603,7 +1785,6 @@ void TwoFluidPipe::slipStep(double dt)
     // sigma = C s |s| the interfacial drag. The drag is semi-implicit as
     // the secant through the origin, which is unconditionally stable and
     // lands exactly on the terminal slip s* = sign(R) sqrt(|R|/(C D)).
-    const TwoFluidFluid& f = cfg_.fluid;
     const double aM = (vM_ - vMOld_) / dt;
     std::vector<double> old = slip_;
     for (int i = 0; i < n_; ++i)
@@ -1620,15 +1801,16 @@ void TwoFluidPipe::slipStep(double dt)
         // per-section gas density: with the EOS the slip inertia factor,
         // drive and drag denominator are section-local
         const double rhoG = cellGasDensity(i);
-        const double invRhoDiff = 1.0 / rhoG - 1.0 / f.rhoL;
-        const double drho = rhoG - f.rhoL;
-        const double ks = 1.0 + a * ag * drho * drho / (f.rhoL * rhoG);
+        const double rhoLiq = compositionLiquidDensity(i);
+        const double invRhoDiff = 1.0 / rhoG - 1.0 / rhoLiq;
+        const double drho = rhoG - rhoLiq;
+        const double ks = 1.0 + a * ag * drho * drho / (rhoLiq * rhoG);
         const double loss = (vM_ >= 0 ? cellFriction(i, vM_)
                                       : -cellFriction(i, vM_))
                           + mixtureRhoCell(i) * kGravity * sinT_[i] * dxs_[i];
         const double drive = invRhoDiff
                            * (mixtureRhoCell(i) * aM + loss / dxs_[i]);
-        const double d = 1.0 / (f.rhoL * a) + 1.0 / (rhoG * ag);
+        const double d = 1.0 / (rhoLiq * a) + 1.0 / (rhoG * ag);
         const double rate = interfacialDragC(i, std::abs(old[i]), ag)
                           * std::abs(old[i]) * d / ks;
         slip_[i] = (old[i] / dt + drive / ks) / (1.0 / dt + rate);
@@ -1712,7 +1894,7 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
         const double a = alpha_[i];
         const double ag = 1.0 - a;
         const double rhoG = cellGasDensity(i);
-        const double rhoL = f.rhoL;
+        const double rhoL = compositionLiquidDensity(i);
         const double pFaceL = i == 0 ? p[0] : 0.5 * (p[i - 1] + p[i]);
         const double pFaceR = i == n_ - 1 ? p[n_ - 1]
                                           : 0.5 * (p[i] + p[i + 1]);
@@ -1779,8 +1961,9 @@ double TwoFluidPipe::mixtureVelocityFromPhases() const
         const double a = alpha_[i];
         const double ag = 1.0 - a;
         const double rhoG = cellGasDensity(i);
-        mom += (ag * rhoG * uG_[i] + a * cfg_.fluid.rhoL * uL_[i]) * dxs_[i];
-        mass += (ag * rhoG + a * cfg_.fluid.rhoL) * dxs_[i];
+        const double rhoL = compositionLiquidDensity(i);
+        mom += (ag * rhoG * uG_[i] + a * rhoL * uL_[i]) * dxs_[i];
+        mass += (ag * rhoG + a * rhoL) * dxs_[i];
     }
     return mass > 0 ? mom / mass : 0.0;
 }
@@ -1866,6 +2049,18 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
     {
         for (int i = 0; i < n; ++i)
         {
+            if (cfg_.compositionRealGas)
+            {
+                // 5.483 (REALEOS): the live pressure p(mG, alpha) is the PR
+                // law at the frozen flash gas composition y_i; the columns
+                // carry its exact isothermal derivative dp/drho in place of
+                // gasR T (dpdm = dpdrho/(ag dx), dpda = dpdrho rho/ag)
+                pS[i] = realGasPressureAg(i, mX[i], agX[i], dpdm[i], dpda[i]);
+                // d p / d alpha vanishes where the gas share sits on the floor
+                // (the same regularisation convention as the ideal columns)
+                if (!(1.0 - aX[i] > kAgFloor)) dpda[i] = 0.0;
+                continue;
+            }
             pS[i] = mX[i] * f.gasR * sectionTemperature(i)
                   / (agX[i] * dxs_[i]);
             // d p / d alpha vanishes where the gas share sits on the floor
@@ -1881,6 +2076,12 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         for (int i = 0; i < n; ++i)
         {
             const double ag0 = std::max(1.0 - Xold[4 * i + 2], kAgFloor);
+            if (cfg_.compositionRealGas)
+            {
+                double dm0 = 0.0, da0 = 0.0;
+                pS[i] = realGasPressureAg(i, Xold[4 * i + 3], ag0, dm0, da0);
+                continue;
+            }
             pS[i] = Xold[4 * i + 3] * f.gasR * sectionTemperature(i)
                     / (ag0 * dxs_[i]);
         }
@@ -1933,8 +2134,9 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         // ag rhoG dx collapses to the per-area mass where the gate passes
         const double ag = 1.0 - aC[i];
         const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
-        mom += (ag * rg * uGC[i] + aC[i] * f.rhoL * uLC[i]) * dxs_[i];
-        mass += (ag * rg + aC[i] * f.rhoL) * dxs_[i];
+        const double rlC = compositionLiquidDensity(i);
+        mom += (ag * rg * uGC[i] + aC[i] * rlC * uLC[i]) * dxs_[i];
+        mass += (ag * rg + aC[i] * rlC) * dxs_[i];
     }
     const double vMc = mass > 0 ? mom / mass : 0.0;
 
@@ -1946,9 +2148,10 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
     {
         const double ag = 1.0 - aX[i];
         const double rg = ag > kDegFloor ? mX[i] / (ag * dxs_[i]) : f.rhoG;
-        momX += (ag * rg * X[4 * i + 0] + aX[i] * f.rhoL * X[4 * i + 1])
+        const double rlX = compositionLiquidDensity(i);
+        momX += (ag * rg * X[4 * i + 0] + aX[i] * rlX * X[4 * i + 1])
               * dxs_[i];
-        massX += (ag * rg + aX[i] * f.rhoL) * dxs_[i];
+        massX += (ag * rg + aX[i] * rlX) * dxs_[i];
     }
     const double vMtrue = massX > 0 ? momX / massX : 0.0;
 
@@ -1968,9 +2171,10 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         cG[i] = vg == 0 ? 0.0
               : churchillFriction(rg * vg * d / f.muG, rr) * 0.5 * rg * vg / d;
         const double vl = std::abs(uLC[i]);
+        const double rlC = compositionLiquidDensity(i);
         cL[i] = vl == 0 ? 0.0
-              : churchillFriction(f.rhoL * vl * d / liquidViscosityAt(i), rr)
-                  * 0.5 * f.rhoL * vl / d;
+              : churchillFriction(rlC * vl * d / liquidViscosityAt(i), rr)
+                  * 0.5 * rlC * vl / d;
     }
 
     // ---- face drift-flux coefficients and the implicit-path flux ----
@@ -2058,12 +2262,12 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         const double gvolC = vMc - fFaceC(j);
         if (gvolC >= 0)
         {
-            if (j == 0) { sideF[j] = -1; rhoUpF[j] = ghostGasDensity(cfg_.inlet); }
+            if (j == 0) { sideF[j] = -1; rhoUpF[j] = ghostGasDensity(cfg_.inlet, 0); }
             else { sideF[j] = j - 1; rhoUpF[j] = rhoX[j - 1]; }
         }
         else
         {
-            if (j == n) { sideF[j] = -2; rhoUpF[j] = ghostGasDensity(cfg_.outlet); }
+            if (j == n) { sideF[j] = -2; rhoUpF[j] = ghostGasDensity(cfg_.outlet, n_ - 1); }
             else { sideF[j] = j; rhoUpF[j] = rhoX[j]; }
         }
     }
@@ -2075,6 +2279,9 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         const double uG = X[4 * i + 0], uL = X[4 * i + 1];
         const double a = aX[i], m = mX[i];
         const double ag = agX[i], dx = dxs_[i];
+        // 5.483 (REALEOS): the liquid holdup inertia reads the flash liquid
+        // density where the real-gas closure is on (declared rhoL off)
+        const double rhoL = compositionLiquidDensity(i);
         const double uG0 = Xold[4 * i + 0], uL0 = Xold[4 * i + 1];
         const double a0 = Xold[4 * i + 2], m0 = Xold[4 * i + 3];
         const double dag = (1.0 - a > kAgFloor) ? -1.0 : 0.0;
@@ -2125,13 +2332,13 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         }
         else
         {
-            R[4 * i + 1] = a * f.rhoL * (uL - uL0)
-                         + dt * (a * dpdx[i] + a * f.rhoL * grav
+            R[4 * i + 1] = a * rhoL * (uL - uL0)
+                         + dt * (a * dpdx[i] + a * rhoL * grav
                                  + a * cL[i] * uL + Kc[i] * (uL - uG));
             J.D(i, 1, 0) = -dt * Kc[i];
-            J.D(i, 1, 1) = a * f.rhoL + dt * (a * cL[i] + Kc[i]);
-            J.D(i, 1, 2) = f.rhoL * (uL - uL0)
-                         + dt * (dpdx[i] + f.rhoL * grav + cL[i] * uL);
+            J.D(i, 1, 1) = a * rhoL + dt * (a * cL[i] + Kc[i]);
+            J.D(i, 1, 2) = rhoL * (uL - uL0)
+                         + dt * (dpdx[i] + rhoL * grav + cL[i] * uL);
             J.D(i, 1, 3) = 0.0;
             if (saddle)
             {
@@ -2244,10 +2451,11 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             if (massX > 0.0)
             {
                 const double d = dxs_[i];
+                const double rlD = compositionLiquidDensity(i);
                 dvX[4 * i + 0] = mX[i] / massX;
-                dvX[4 * i + 1] = aX[i] * f.rhoL * d / massX;
+                dvX[4 * i + 1] = aX[i] * rlD * d / massX;
                 dvX[4 * i + 2]
-                    = f.rhoL * d * (X[4 * i + 1] - vMtrue) / massX;
+                    = rlD * d * (X[4 * i + 1] - vMtrue) / massX;
                 dvX[4 * i + 3] = (X[4 * i + 0] - vMtrue) / massX;
             }
         }
@@ -3066,12 +3274,12 @@ void TwoFluidPipe::transportStep(double dt)
                     ? (j == 0
                            ? (in.type == TwoFluidBoundary::Type::phaseRates
                                   ? rhoIn0
-                                  : ghostGasDensity(in))
+                                  : ghostGasDensity(in, 0))
                            : j == n_ ? cellGasDensity(n_ - 1)
                                      : cellGasDensity(j - 1))
                     : (j == n_ ? (out.type == TwoFluidBoundary::Type::phaseRates
                                       ? rhoInN
-                                      : ghostGasDensity(out))
+                                      : ghostGasDensity(out, n_ - 1))
                                : cellGasDensity(j));
             gmflux[j] = rhoUp * gvol[j];
         }
@@ -3540,6 +3748,13 @@ void TwoFluidPipe::compositionStep(double)
         compBeta_[i] = fr.vaporFraction;
         compRhoL_[i] = fr.liquidMassDensity;
         compRhoG_[i] = fr.vapourMassDensity;
+        // 5.483 (REALEOS): the gas-phase mole fractions of this flash price
+        // the next step's cell pressure closure - one EOS lag per step, the
+        // same freezing philosophy as the VARDEN 3D closure (single-phase
+        // flashes return y = z, the flash's incipient-vapour convention)
+        if (cfg_.compositionRealGas)
+            for (int k = 0; k < nc - 1; ++k)
+                compY_[k][i] = fr.vapourComposition[k];
         // J3 (5.451): the same mole->mass reweighting the 5.431 feedback
         // uses, kept for the mass-transfer closure to consume
         if (cfg_.massTransferOn)
@@ -3598,9 +3813,11 @@ void TwoFluidPipe::massTransferStep(double dt)
     if (!cfg_.massTransferOn) return;
     const double r = dt / cfg_.massTransferTau;
     const double w = r / (1.0 + r);
-    const double rhoL = cfg_.fluid.rhoL;
     for (int i = 0; i < n_; ++i)
     {
+        // 5.483 (REALEOS): the exchange prices the liquid holdup at the
+        // cell's own flash liquid density (declared rhoL when realGas off)
+        const double rhoL = compositionLiquidDensity(i);
         const double mTotal = gasMass_[i] + rhoL * alpha_[i] * dxs_[i];
         const double mGEq = compWV_[i] * mTotal;
         const double dM = (mGEq - gasMass_[i]) * w;
@@ -3621,6 +3838,35 @@ std::vector<double> TwoFluidPipe::cellComposition(int k) const
     {
         double s = 0.0;
         for (int j = 0; j < nc - 1; ++j) s += compZ_[j][i];
+        out[i] = 1.0 - s;
+    }
+    return out;
+}
+
+// 5.483 (REALEOS): the transient real-gas cell state (actual gas density and
+// the liquid density the closure prices) reported for the independent check.
+TwoFluidPipe::CellRealGasState TwoFluidPipe::cellRealGasState(int i) const
+{
+    CellRealGasState r;
+    if (!realGasOn() || i < 0 || i >= n_) return r;
+    const double ag = 1.0 - alpha_[i];
+    r.rhoG = ag > 1e-12 ? gasMass_[i] / (ag * dxs_[i]) : 0.0;
+    r.rhoL = compositionLiquidDensity(i);
+    return r;
+}
+
+std::vector<double> TwoFluidPipe::cellGasComposition(int k) const
+{
+    if (!compositionRealGas()) return {};
+    const int nc = static_cast<int>(cfg_.compositionZ0.size());
+    if (k < 0 || k >= nc)
+        cfFatal("twoFluid: cellGasComposition: component index out of range");
+    if (k < nc - 1) return compY_[k];
+    std::vector<double> out(n_, 0.0); // the closed fraction
+    for (int i = 0; i < n_; ++i)
+    {
+        double s = 0.0;
+        for (int j = 0; j < nc - 1; ++j) s += compY_[j][i];
         out[i] = 1.0 - s;
     }
     return out;
@@ -4426,7 +4672,7 @@ void TwoFluidPipe::thermalStep(double dt)
     for (int i = 0; i < n_; ++i)
     {
         const double cap = area * dxs_[i]
-                         * (alpha_[i] * f.rhoL * f.cL
+                         * (alpha_[i] * compositionLiquidDensity(i) * f.cL
                             + (1.0 - alpha_[i]) * cellGasDensity(i) * f.cG);
         const double kw = th.wallHeatTransfer * dxs_[i];
         // 5.230: the implicit source is evaluated at the step's END time;
@@ -4473,13 +4719,13 @@ void TwoFluidPipe::thermalStep(double dt)
             return j == 0
                 ? (cfg_.inlet.type == TwoFluidBoundary::Type::phaseRates
                        ? injectedRhoG(cfg_.inlet)
-                       : ghostGasDensity(cfg_.inlet))
+                       : ghostGasDensity(cfg_.inlet, 0))
                 : j == n_ ? cellGasDensity(n_ - 1) : cellGasDensity(j - 1);
         if (q < 0)
             return j == n_
                 ? (cfg_.outlet.type == TwoFluidBoundary::Type::phaseRates
                        ? injectedRhoG(cfg_.outlet)
-                       : ghostGasDensity(cfg_.outlet))
+                       : ghostGasDensity(cfg_.outlet, n_ - 1))
                 : cellGasDensity(j);
         return 0.0;
     };
@@ -4515,9 +4761,26 @@ void TwoFluidPipe::thermalStep(double dt)
     };
 
     inletHeatRate_ = 0;
+    // 5.483 (REALEOS): the liquid capacity flux upwinds the EOS liquid density
+    // on the liquid flux direction (the declared rhoL when realGas is off)
+    auto liqRho = [&](int j) -> double
+    {
+        if (!realGasOn()) return f.rhoL;
+        const double q = liquidFaceFlux_[j];
+        if (q > 0)
+        {
+            if (j == 0) return compositionLiquidDensity(0);
+            return j == n_ ? compositionLiquidDensity(n_ - 1)
+                           : compositionLiquidDensity(j - 1);
+        }
+        if (q < 0)
+            return j == n_ ? compositionLiquidDensity(n_ - 1)
+                           : compositionLiquidDensity(j);
+        return f.rhoL;
+    };
     for (int j = 0; j <= n_; ++j)
     {
-        const double kl = area * f.rhoL * f.cL
+        const double kl = area * liqRho(j) * f.cL
                         * std::abs(liquidFaceFlux_[j]);
         const double kg = area * gasRho(j) * f.cG
                         * std::abs(gasFaceFlux_[j]);
@@ -6776,12 +7039,29 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         }
         if (cd.has("waterComponent"))
             c.compositionWater = cd.getWord("waterComponent");
+        // 5.483 (REALEOS): the gas-phase EOS of the transient closure.
+        // `ideal` (default) keeps p = rhoG gasR T; `pengRobinson` prices the
+        // cell pressure from the gas density, the section temperature and the
+        // gas-phase mole fractions of the last flash with the PR kernel.
+        if (cd.has("eos"))
+        {
+            const Dictionary::Node& en = cd.find("eos");
+            if (en.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: composition eos wants a word (ideal or"
+                        " pengRobinson)");
+            const std::string w = en.word;
+            if (w == "ideal") c.compositionRealGas = false;
+            else if (w == "pengRobinson") c.compositionRealGas = true;
+            else
+                cfFatal("twoFluid: composition eos '" + w + "' is not"
+                        " recognised (ideal or pengRobinson)");
+        }
         double sum = 0;
         for (const std::string& key : cd.keys())
         {
-            // options, not components (5.431 / 5.458)
+            // options, not components (5.431 / 5.458 / 5.483)
             if (key == "flashFeedback" || key == "threePhase"
-                || key == "waterComponent") continue;
+                || key == "waterComponent" || key == "eos") continue;
             const Dictionary::Node& node = cd.find(key);
             if (node.kind != Dictionary::Kind::scalar)
                 cfFatal("twoFluid: composition entry '" + key + "' must be"
@@ -8232,6 +8512,25 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                         " the mixture row the phase rows derive");
         }
         c.sixEquationOn = enable;
+    }
+
+    // 5.483 (REALEOS): the cross-block gates of composition{ eos pengRobinson; }.
+    // The closure prices a gas inventory with the PR kernel and the last flash's
+    // gas composition; the blocks below either have no gas inventory to price,
+    // no PR liquid partition yet, or a compliance still derived from gasR T.
+    if (c.compositionRealGas)
+    {
+        if (!(c.fluid.gasR > 0))
+            cfFatal("twoFluid: composition eos pengRobinson needs the gas EOS"
+                    " (fluid gasR > 0): the closure prices a gas inventory");
+        if (c.compositionThreePhase)
+            cfFatal("twoFluid: composition eos pengRobinson conflicts with"
+                    " threePhase true: the aqueous partition is not priced by"
+                    " the real-gas pressure closure yet");
+        if (c.acousticsOn)
+            cfFatal("twoFluid: composition eos pengRobinson conflicts with an"
+                    " enabled acoustics{} block: the linear acoustic"
+                    " compliance is priced on the ideal-gas law yet");
     }
 
     return c;

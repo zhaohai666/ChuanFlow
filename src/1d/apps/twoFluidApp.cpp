@@ -53,6 +53,19 @@ std::string compositionReport(const TwoFluidPipe& s, int i)
     const int nc = s.compositionCount();
     for (int k = 0; k < nc; ++k)
         out += " z" + std::to_string(k) + " " + num(s.cellComposition(k)[i]);
+    // 5.483 (REALEOS): the transient real-gas state the closure prices - the
+    // actual gas mass density rhoG, the liquid density the holdup inertia and
+    // the exchange read, and the gas-phase mole fractions of the last flash.
+    // Appended only when composition{ eos pengRobinson; } is declared, so the
+    // default column list is untouched.
+    if (s.compositionRealGas())
+    {
+        const TwoFluidPipe::CellRealGasState rg = s.cellRealGasState(i);
+        out += " rG " + num17(rg.rhoG) + " rL " + num17(rg.rhoL);
+        for (int k = 0; k < nc; ++k)
+            out += " y" + std::to_string(k) + " "
+                 + num17(s.cellGasComposition(k)[i]);
+    }
     return out;
 }
 
@@ -64,6 +77,7 @@ std::string compositionDecl(const TwoFluidCase& c)
                      + " components";
     for (std::size_t k = 0; k < c.compositionNames.size(); ++k)
         line += " " + c.compositionNames[k] + " " + num(c.compositionZ0[k]);
+    if (c.compositionRealGas) line += " eos pengRobinson";
     return line;
 }
 } // namespace

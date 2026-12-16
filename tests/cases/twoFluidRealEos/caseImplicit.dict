@@ -1,0 +1,33 @@
+// 5.483 (REALEOS): the six-equation implicit pressure-velocity system on the
+// real-gas closure. The saddle-point Newton carries the PR pressure
+// p(mG, alpha) = PR(mG/((1-alpha) dx), T, y_i) with its exact isothermal
+// derivative columns dp/dm and dp/da in place of the ideal-gas gasR T
+// columns; the step is the damped block-tridiagonal solve on
+// [uG, uL, alpha, gasMass] at acoustic CFL > 1 (a = sqrt(dp/drho) ~ 216 m/s,
+// dt 0.2, dx 16.67 m -> CFL ~ 2.6).
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 6; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    eos pengRobinson;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 2.2e6; alpha 0.5; }
+    outlet { type fixedPressure; p 2.0e6; alpha 0.5; }
+}
+
+sixEquation { uG0 1.0; uL0 0.5; implicitPV true; saddlePoint true;
+              newtonTol 1e-9; newtonMaxIter 20; }
+
+time { dt 0.2; endTime 0.4; reportEvery 1; }

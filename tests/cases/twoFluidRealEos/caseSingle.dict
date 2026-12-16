@@ -1,0 +1,23 @@
+// 5.483 (REALEOS): sealed vapour-only state of a light feed. The flash of
+// (methane 0.95, propane 0.05) at the PR-closed pressure finds no liquid
+// root (beta == 1): the closure keeps the declared fluid.rhoL as the liquid
+// holdup density (no liquid root to read), the gas pressure is the PR state
+// of the inventory density and the reported rL proves the fallback.
+fluid { rhoL 800; rhoG 2; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 2; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+composition
+{
+    methane 0.95;
+    propane 0.05;
+    eos pengRobinson;
+}
+
+time { dt 0.05; endTime 0.1; reportEvery 1; }

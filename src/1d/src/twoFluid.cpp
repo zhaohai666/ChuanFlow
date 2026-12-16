@@ -599,7 +599,11 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         }
         // J3 (5.451): the equilibrium vapour mass fraction rides every flash
         // the mass-transfer closure consumes
-        if (cfg_.massTransferOn) compWV_.assign(n_, 0.0);
+        if (cfg_.massTransferOn)
+        {
+            compWV_.assign(n_, 0.0);
+            massTransferDelta_.assign(n_, 0.0); // 5.487
+        }
         // 5.458 (C1): the three-phase partition, sized only when declared so an
         // undeclared case never pays for it and no existing column changes.
         if (cfg_.compositionThreePhase)
@@ -2435,6 +2439,27 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         const double grav = kGravity * sinT_[i];
         const double mEff = std::max(m, mFloor * dx);
 
+        // 5.487 (MTFULL): the implicit interphase mass-transfer source at the
+        // iterate X, from the equilibrium vapour mass fraction wV of the last
+        // committed flash:
+        //   Gamma(a, m) = (wV (m + rhoL a dx) - m) / tau
+        // which is exactly linear in (alpha, m), so its columns are exact:
+        //   dGamma/dalpha = wV rhoL dx / tau,  dGamma/dm = (wV - 1) / tau.
+        // The degenerate single-phase cells (noGas / noLiq replacement rows
+        // from Xc) carry no transfer source (v1 boundary: the replacement row
+        // pins the absent phase and has no flux balance to add Gamma to).
+        const bool mtOn = cfg_.massTransferOn && cfg_.massTransferImplicit
+                       && !noGas[i] && !noLiq[i];
+        double mtGamma = 0.0, mtDgda = 0.0, mtDgdm = 0.0;
+        if (mtOn)
+        {
+            const double wV = compWV_[i];
+            const double tau = cfg_.massTransferTau;
+            mtGamma = (wV * (m + rhoL * a * dx) - m) / tau;
+            mtDgda = wV * rhoL * dx / tau;
+            mtDgdm = (wV - 1.0) / tau;
+        }
+
         // 5.485 (LIVECL): live closure resultants and their exact slopes at
         // the iterate X. The gas inventory density rhoX rides alpha and the
         // per-area gas mass; the liquid density is the declared/flash value
@@ -2544,6 +2569,26 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                 }
             }
         }
+        // 5.487 (MTFULL): interphase momentum exchange. Mass crossing the
+        // interface carries the donor's momentum: evaporation (Gamma > 0)
+        // moves liquid momentum into the gas at uL, condensation (Gamma < 0)
+        // moves gas momentum into the liquid at uG. The two sources are equal
+        // and opposite, so the mixture momentum is untouched - only the
+        // phase split responds. Columns carry both the Gamma dependence
+        // (alpha, m) and the donor-velocity dependence (the donor branch is
+        // the one the iterate's Gamma sign selects; a sign flip across zero
+        // is the piecewise boundary of the source).
+        if (mtOn && cfg_.massTransferMomentum)
+        {
+            const bool evap = mtGamma > 0.0;
+            const double uD = evap ? uL : uG;
+            const double sG = mtGamma * uD;
+            R[4 * i + 0] -= dt * sG;
+            if (!evap) J.D(i, 0, 0) -= dt * mtGamma;
+            if (evap) J.D(i, 0, 1) -= dt * mtGamma;
+            J.D(i, 0, 2) -= dt * uD * mtDgda;
+            J.D(i, 0, 3) -= dt * uD * mtDgdm;
+        }
         if (noLiq[i])
         {
             R[4 * i + 1] = uL - uG;
@@ -2604,6 +2649,18 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             }
         }
 
+        if (mtOn && cfg_.massTransferMomentum)
+        {
+            const bool evap = mtGamma > 0.0;
+            const double uD = evap ? uL : uG;
+            const double sG = mtGamma * uD;
+            R[4 * i + 1] += dt * sG;
+            if (!evap) J.D(i, 1, 0) += dt * mtGamma;
+            if (evap) J.D(i, 1, 1) += dt * mtGamma;
+            J.D(i, 1, 2) += dt * uD * mtDgda;
+            J.D(i, 1, 3) += dt * uD * mtDgdm;
+        }
+
         // R3 holdup row: alpha - alpha0 + dt/dx (F_{i+1} - F_i)
         R[4 * i + 2] = a - a0 + dt / dx * (Ff[i + 1] - Ff[i]);
         J.D(i, 2, 2) = 1.0 + dt / dx * (dFL[i + 1] - dFR[i]);
@@ -2651,6 +2708,19 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                 J.U(i, 3, 2) = dt * (dgmA(i + 1, i + 1) - dgmA(i, i + 1));
                 J.U(i, 3, 3) = dt * (dgmM(i + 1, i + 1) - dgmM(i, i + 1));
             }
+        }
+
+        // 5.487 (MTFULL): the implicit transfer source in the two continuity
+        // rows - Gamma into the gas inventory (R4) and its liquid volume out
+        // of the holdup (R3, -Gamma/(rhoL dx)) - with the exact columns.
+        if (mtOn)
+        {
+            R[4 * i + 2] += dt * mtGamma / (rhoL * dx);
+            R[4 * i + 3] -= dt * mtGamma;
+            J.D(i, 2, 2) += dt * mtDgda / (rhoL * dx);
+            J.D(i, 2, 3) += dt * mtDgdm / (rhoL * dx);
+            J.D(i, 3, 2) -= dt * mtDgda;
+            J.D(i, 3, 3) -= dt * mtDgdm;
         }
     }
 
@@ -2906,6 +2976,28 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
     std::vector<double> slipOld(n);
     for (int i = 0; i < n; ++i) slipOld[i] = uGOld[i] - uLOld[i];
     recomputeImplicitFaceFluxes(slipOld);
+    // 5.487 (MTFULL): the transfer the converged step actually booked (the
+    // same Gamma the Newton residual carried, evaluated at the committed
+    // state; zero in the degenerate single-phase cells the source skipped),
+    // handed to thermalStep's latent-heat source.
+    if (cfg_.massTransferOn && cfg_.massTransferImplicit)
+        for (int i = 0; i < n; ++i)
+        {
+            const double a0 = aOld[i];
+            const bool deg = a0 <= 1e-12 || 1.0 - a0 <= 1e-12;
+            if (deg)
+            {
+                massTransferDelta_[i] = 0.0;
+                continue;
+            }
+            const double rhoL = compositionLiquidDensity(i);
+            const double wV = compWV_[i];
+            const double m = gasMass_[i];
+            const double a = alpha_[i];
+            const double gamma
+                = (wV * (m + rhoL * a * dxs_[i]) - m) / cfg_.massTransferTau;
+            massTransferDelta_[i] = dt * gamma;
+        }
 }
 
 // 5.433 (T35): the committed implicit state's own face fluxes, the same
@@ -4060,6 +4152,11 @@ void TwoFluidPipe::compositionStep(double)
 void TwoFluidPipe::massTransferStep(double dt)
 {
     if (!cfg_.massTransferOn) return;
+    // 5.487 (MTFULL): with implicit true the six-equation block-Newton rows
+    // (assembleImplicitPV R3/R4) own the transfer; the fractional point update
+    // must not run again and double-count it. The per-cell delta is filled
+    // there after the converged commit (for the latent-heat rider).
+    if (cfg_.massTransferImplicit) return;
     const double r = dt / cfg_.massTransferTau;
     const double w = r / (1.0 + r);
     for (int i = 0; i < n_; ++i)
@@ -4070,6 +4167,8 @@ void TwoFluidPipe::massTransferStep(double dt)
         const double mTotal = gasMass_[i] + rhoL * alpha_[i] * dxs_[i];
         const double mGEq = compWV_[i] * mTotal;
         const double dM = (mGEq - gasMass_[i]) * w;
+        // 5.487: the transferred mass this step, positive into the gas
+        massTransferDelta_[i] = dM;
         gasMass_[i] += dM;
         alpha_[i] -= dM / (rhoL * dxs_[i]);
     }
@@ -4951,6 +5050,16 @@ void TwoFluidPipe::thermalStep(double dt)
             // (dissolution absorbs it), the same source structure
             rhs[i] += cfg_.freezeout.latentHeat * freezeDelta_[i] * area
                     * dxs_[i] / dt;
+        }
+        if (cfg_.massTransferOn && cfg_.massTransferLatentHeat > 0.0
+            && static_cast<int>(massTransferDelta_.size()) == n_)
+        {
+            // 5.487 (MTFULL): the transferred mass's enthalpy. delta is the
+            // per-area gas mass gained by the transfer this step (kg/m2), so
+            // delta * area is the cell's transferred mass (kg); evaporation
+            // (delta > 0) absorbs latentHeat * dm, condensation releases it
+            rhs[i] -= cfg_.massTransferLatentHeat * massTransferDelta_[i]
+                    * area / dt;
         }
     }
 
@@ -7376,7 +7485,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     if (caseDict.has("massTransfer"))
     {
         const Dictionary& md = caseDict.getDict("massTransfer");
-        static const char* kMassKeys[] = {"relaxation"};
+        static const char* kMassKeys[] = {"relaxation", "implicit",
+                                          "latentHeat", "momentum"};
         for (const std::string& k : md.keys())
         {
             bool known = false;
@@ -7384,13 +7494,48 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 if (k == w) { known = true; break; }
             if (!known)
                 cfFatal("twoFluid: massTransfer declares unknown key '" + k
-                        + "' (relaxation)");
+                        + "' (relaxation, implicit, latentHeat, momentum)");
         }
         c.massTransferOn = true;
         c.massTransferTau = md.getScalar("relaxation");
         if (!(c.massTransferTau > 0.0))
             cfFatal("twoFluid: massTransfer relaxation needs a positive"
                     " relaxation time");
+        // 5.487 (MTFULL): the three complete-closure keys, each opt-in and
+        // each only altering the deck that names it
+        c.massTransferImplicit = false;
+        if (md.has("implicit"))
+        {
+            const std::string w = md.getWord("implicit");
+            if (w == "true") c.massTransferImplicit = true;
+            else if (w == "false") c.massTransferImplicit = false;
+            else cfFatal("twoFluid: massTransfer implicit must be true or"
+                         " false");
+        }
+        c.massTransferLatentHeat = 0.0;
+        if (md.has("latentHeat"))
+        {
+            c.massTransferLatentHeat = md.getScalar("latentHeat");
+            if (!(c.massTransferLatentHeat > 0.0))
+                cfFatal("twoFluid: massTransfer latentHeat needs a positive"
+                        " specific enthalpy (J/kg)");
+            if (!c.thermalOn)
+                cfFatal("twoFluid: massTransfer latentHeat needs thermal{}:"
+                        " the latent heat enters the section temperature"
+                        " equation");
+        }
+        c.massTransferMomentum = false;
+        if (md.has("momentum"))
+        {
+            const std::string w = md.getWord("momentum");
+            if (w == "true") c.massTransferMomentum = true;
+            else if (w == "false") c.massTransferMomentum = false;
+            else cfFatal("twoFluid: massTransfer momentum must be true or"
+                         " false");
+        }
+        if (c.massTransferMomentum && !c.massTransferImplicit)
+            cfFatal("twoFluid: massTransfer momentum needs implicit true:"
+                    " the phase momentum exchange enters the Newton rows");
         if (!c.compositionOn)
             cfFatal("twoFluid: massTransfer closes the composition flash"
                     " loop: declare a composition{} feed");
@@ -8792,6 +8937,15 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         }
         c.sixEquationOn = enable;
     }
+
+    // 5.487 (MTFULL): massTransfer implicit true lives in the six-equation
+    // block-Newton rows, which are only built by sixEquation implicitPV; the
+    // block is parsed before sixEquation{}, so the cross gate waits here.
+    if (c.massTransferOn && c.massTransferImplicit
+        && !(c.sixEquationOn && c.sixEquation.implicitPV))
+        cfFatal("twoFluid: massTransfer implicit needs sixEquation"
+                " implicitPV true: the transfer source enters the"
+                " block-Newton rows implicitPV builds");
 
     // 5.483 (REALEOS): the cross-block gates of composition{ eos pengRobinson; }.
     // The closure prices a gas inventory with the PR kernel and the last flash's

@@ -4042,6 +4042,23 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/massTransfer/caseCondense.dict
         ${CMAKE_CURRENT_BINARY_DIR}/massTransfer_tmp)
 
+# 5.487 (MTFULL): the complete interphase mass-transfer closure. Each opt-in
+# key is byte-identical by default; the sealed condensation line keeps the
+# exact discrete decay and books the latent heat in the section capacity; on
+# the coupled six-equation deck every Newton row (R1-R4) and the thermal row
+# are re-derived per frame with the transfer, momentum-exchange and latent
+# sources (dropping any source breaks its row); implicit vs fractional split,
+# momentum on/off and first-order dt convergence close the mechanisms, and
+# the nine declaration refusals are loud.
+add_test(
+    NAME verify.twoFluidMassTransferFull
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_mass_transfer_full.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidMassTransferFull/caseImplicit.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidMassTransferFull_tmp)
+set_tests_properties(verify.twoFluidMassTransferFull PROPERTIES TIMEOUT 120)
+
 # 5.452 (J4): the transient node network energy equation. The mixing arm's
 # whole temperature trajectory is replayed frame by frame from the reported
 # committed rates (the implicit Euler balance to machine precision), the

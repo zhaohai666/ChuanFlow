@@ -1,0 +1,33 @@
+// 5.487 (MTFULL) B: the implicit six-equation interphase transfer with the
+// momentum exchange and the latent heat, all on one deck. Six-equation
+// implicitPV (saddle pressure, frozen wall/drag secants) on a 10 m / 0.2 m
+// line, heavy nPentane/nHexane feed so the flash is all-liquid (wV = 0,
+// reported comp 0 on every frame): Gamma = -mG/tau condensation enters the
+// Newton rows R3 (holdup, +dt Gamma/(rhoL dx)) and R4 (gas mass, -dt Gamma)
+// with its exact alpha/mG columns, the momentum exchange moves the donor
+// momentum between R1/R2 (-/+ dt Gamma u_donor; condensation donor = gas),
+// and the thermal block books latentHeat * dt Gamma in the section
+// temperature. Crossing the face-flux columns the checker re-derives every
+// row from consecutive frames.
+fluid { cL 4180; cG 2150; rhoL 800; rhoG 36.666666666666664; muL 0.05; muG 1e-4; gasR 500; }
+
+pipe { length 10; diameter 0.05; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries {
+    inlet  { type fixedPressure; p 5.5e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 5.4e6; alpha 0.5; temperature 300; }
+}
+
+composition { nPentane 0.5; nHexane 0.5; }
+
+thermal { wallHeatTransfer 0; wallModel constant; wallTemperature 300; }
+
+massTransfer { relaxation 200.0; implicit true; momentum true; latentHeat 250000.0; }
+
+sixEquation { enable true; implicitPV true; saddlePoint true; uG0 0.25; uL0 0.05; newtonTol 1e-10; newtonMaxIter 20; }
+
+time { dt 0.02; endTime 1.0; reportEvery 1; }

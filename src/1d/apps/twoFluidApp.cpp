@@ -290,7 +290,16 @@ int main(int argc, char** argv)
         // J3 (5.451): the flash -> holdup closure names its own relaxation
         // time, only when declared (standing decks keep the header verbatim)
         if (c.massTransferOn)
-            log::info("twoFluid massTransfer: tau ", num(c.massTransferTau));
+        {
+            // 5.487 (MTFULL): the complete-closure keys echo only when set,
+            // so every standing massTransfer deck keeps its header verbatim
+            std::string mt = "";
+            if (c.massTransferImplicit) mt += " implicit true";
+            if (c.massTransferLatentHeat > 0.0)
+                mt += " latentHeat " + num(c.massTransferLatentHeat);
+            if (c.massTransferMomentum) mt += " momentum true";
+            log::info("twoFluid massTransfer: tau ", num(c.massTransferTau), mt);
+        }
         // 5.402: the opt-in separated water phase names its own closure
         if (c.waterPhaseOn)
             log::info("twoFluid waterPhase: rhoWater ",

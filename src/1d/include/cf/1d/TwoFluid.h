@@ -1885,6 +1885,20 @@ struct TwoFluidCase
     // condensed/evolved mass moves the holdup by its liquid volume.
     bool massTransferOn = false;
     double massTransferTau = 0;
+    // 5.487 (MTFULL): the complete two-fluid interphase mass-transfer closure
+    // beyond the 5.451 lagged fractional step. implicit true moves the
+    // transfer Gamma = (wV mTotal - mG)/tau into the six-equation implicitPV
+    // block-Newton rows (holdup R3 and gas mass R4) with its exact alpha /
+    // gas-mass columns, so the transfer is solved implicitly with the phase
+    // state (equilibrium wV still rides the last committed flash, one step
+    // lagged); latentHeat L (J/kg) books the transferred mass's enthalpy in
+    // the section temperature equation (evaporation absorbs, condensation
+    // releases); momentum true adds the interphase momentum exchange
+    // -dt Gamma u_donor to the gas momentum row and +dt Gamma u_donor to the
+    // liquid row (donor = gas for condensation, liquid for evaporation).
+    bool massTransferImplicit = false;
+    double massTransferLatentHeat = 0;
+    bool massTransferMomentum = false;
     bool slugOn = false;         // slug-body statistics solved (slug{} present)
     TwoFluidSlug slug;
     bool slugTrackingOn = false; // Lagrangian slug tracking solved
@@ -3239,6 +3253,10 @@ private:
     // J3 (5.451): the flash's equilibrium vapour MASS fraction per cell
     // (0 when massTransfer is not declared - the array stays empty).
     std::vector<double> compWV_;
+    // 5.487 (MTFULL): the per-area gas mass the step's transfer moved
+    // (kg/m2, positive = evaporated into the gas), consumed by thermalStep's
+    // latent-heat source. Sized with compWV_ when massTransfer is declared.
+    std::vector<double> massTransferDelta_;
     // 5.483 (REALEOS): gas-phase mole fractions y of the last flash per cell,
     // (N - 1) x n_ like compZ_ (last component closes by 1 - sum). Sized and
     // filled only when composition{ eos pengRobinson; } is declared.

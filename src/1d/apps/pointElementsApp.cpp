@@ -25,6 +25,7 @@
 #include "cf/1d/SurfaceFacilities.h"
 #include "cf/1d/TemaExchanger.h"
 #include "cf/1d/FiredHeater.h"
+#include "cf/1d/Demister.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -100,6 +101,7 @@ int main(int argc, char** argv)
         const Dictionary& declines = *section(caseDict, "declineCurves");
         const Dictionary& dropSet = *section(caseDict, "dropletSettling");
         const Dictionary& firedHeaters = *section(caseDict, "firedHeaters");
+        const Dictionary& demisters = *section(caseDict, "demisters");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -1305,6 +1307,44 @@ int main(int argc, char** argv)
                           num(p.reynolds), " cd ", num(p.drag), " stokes ",
                           num(p.stokes), " ratio ", num(p.ratio), " eta ",
                           num(p.efficiency));
+        }
+
+        // 5.513 (DEMISTER): wire-mesh demister pad pressure drop and capture.
+        for (const std::string& name : demisters.keys())
+        {
+            const Dictionary& d = demisters.getDict(name);
+            for (const std::string& key : d.keys())
+                if (key != "gasRate" && key != "gasArea"
+                    && key != "gasDensity" && key != "gasViscosity"
+                    && key != "liquidDensity" && key != "padThickness"
+                    && key != "wireDiameter" && key != "voidage"
+                    && key != "frictionLaw" && key != "droplets"
+                    && key != "fractions")
+                    cfFatal("pointElements: demister '" + name
+                            + "' has an unknown entry '" + key + "'");
+            DemisterPad c;
+            c.gasRate = d.getScalar("gasRate");
+            c.gasArea = d.getScalar("gasArea");
+            c.gasDensity = d.getScalar("gasDensity");
+            c.gasViscosity = d.getScalar("gasViscosity");
+            c.liquidDensity = d.getScalar("liquidDensity");
+            c.padThickness = d.getScalar("padThickness");
+            c.wireDiameter = d.getScalar("wireDiameter");
+            c.voidage = d.getScalar("voidage");
+            c.frictionLaw = d.getWordOr("frictionLaw", "correlation");
+            c.diameters = d.getScalarList("droplets");
+            c.fractions = d.getScalarList("fractions");
+            const DemisterSolution s = demisterSolve(c);
+            log::info("demister ", name, " law ", s.frictionLaw, " uGas ",
+                      num(s.gasVelocity), " rew ", num(s.wireReynolds),
+                      " fric ", num(s.frictionFactor), " dP ",
+                      num(s.pressureDrop), " alpha ",
+                      num(s.solidFraction), " sweep ", num(s.sweep),
+                      " overall ", num(s.overallEfficiency));
+            for (const DemisterPoint& pt : s.points)
+                log::info("demisterPoint ", name, " d ", num(pt.diameter),
+                          " psi ", num(pt.stokes), " etaI ", num(pt.target),
+                          " eta ", num(pt.efficiency));
         }
 
         log::info("point elements solved");

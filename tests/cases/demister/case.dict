@@ -1,0 +1,43 @@
+// 5.513 (DEMISTER): wire-mesh demister pad pressure drop and capture.
+// SP        standard pad (voidage 0.9788, wire 0.19 mm, 150 mm thick),
+//           default friction correlation f = 5.3 Re_w^-0.32
+// DP        high-density pad (voidage 0.9765, wire 0.28 mm, 120 mm thick)
+// Metal     metal pad constant friction f = 1.5 arm
+// Sulfuric  sulfuric-acid-plant fit f = 2.3 - 0.16 V_g (wire 0.16 mm)
+demisters
+{
+    SP
+    {
+        gasRate 12.0; gasArea 6.0;
+        gasDensity 10.57; gasViscosity 1.2e-5; liquidDensity 1000.0;
+        padThickness 0.15; wireDiameter 0.19e-3; voidage 0.9788;
+        droplets (1.0e-6 5.0e-6 1.0e-5 2.0e-5 5.0e-5);
+        fractions (0.05 0.15 0.30 0.30 0.20);
+    }
+    DP
+    {
+        gasRate 10.0; gasArea 5.0;
+        gasDensity 15.0; gasViscosity 1.4e-5; liquidDensity 900.0;
+        padThickness 0.12; wireDiameter 0.28e-3; voidage 0.9765;
+        droplets (2.0e-6 8.0e-6 2.0e-5);
+        fractions (0.10 0.50 0.40);
+    }
+    Metal
+    {
+        gasRate 8.0; gasArea 4.0;
+        gasDensity 20.0; gasViscosity 1.5e-5; liquidDensity 850.0;
+        padThickness 0.10; wireDiameter 0.28e-3; voidage 0.984;
+        frictionLaw metal;
+        droplets (2.0e-6 1.0e-5 3.0e-5);
+        fractions (0.20 0.50 0.30);
+    }
+    Sulfuric
+    {
+        gasRate 9.0; gasArea 6.0;
+        gasDensity 2.5; gasViscosity 1.8e-5; liquidDensity 980.0;
+        padThickness 0.12; wireDiameter 0.16e-3; voidage 0.98;
+        frictionLaw sulfuric;
+        droplets (1.0e-6 5.0e-6 2.0e-5);
+        fractions (0.10 0.40 0.50);
+    }
+}

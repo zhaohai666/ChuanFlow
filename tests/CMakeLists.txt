@@ -5999,3 +5999,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/firedHeater/case.dict)
 set_tests_properties(verify.firedHeater PROPERTIES TIMEOUT 300)
+
+# 5.513 (DEMISTER): wire-mesh demister pad internals -- gas-side pressure drop
+# on the HG/T 21586 / handbook geometric form (f = 5.3 Re_w^-0.32 default,
+# constant f = 1.5 for metal pads, sulfuric-plant fit f = 2.3 - 0.16 V_g) and
+# per-droplet inertial capture (Landahl-Hermann target eta_I on the
+# Kleinschmidt 1 - exp(-4 alpha H eta/(pi D(1-alpha))) penetration law) with
+# fraction-weighted overall efficiency. The checker re-derives every printed
+# value independently, pins the three friction laws, the rationalised and
+# direct eta_I forms, monotonicity in droplet diameter, the arm contrasts,
+# the gated twin and twenty-one loud refusals.
+add_test(
+    NAME verify.demister
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_demister.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/demister/case.dict)
+set_tests_properties(verify.demister PROPERTIES TIMEOUT 300)

@@ -19,6 +19,7 @@ add_library(cf1d STATIC
     src/declineCurve.cpp
     src/dropletSettling.cpp
     src/firedHeater.cpp
+    src/demister.cpp
     src/slugCatcher.cpp
     src/gasLiftPhysical.cpp
     src/compressor.cpp

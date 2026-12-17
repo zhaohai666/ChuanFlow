@@ -7,6 +7,7 @@
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
+#include "cf/fvm/Reconstruction.h"
 #include "cf/fvm/VtkWriter.h"
 #include "cf/fvm/WedgeSource.h"
 
@@ -97,8 +98,7 @@ int main(int argc, char** argv)
         // iterates the assembly until the field stops moving. The two-point schemes
         // (upwind/linear/blend) take exactly one assembly, so their result is bit
         // for bit the pre-5.427 single solve.
-        const bool limitedDiv = schemes.div == "minmod" || schemes.div == "vanLeer"
-                             || schemes.div == "MC" || schemes.div == "superbee";
+        const bool limitedDiv = reconstruction::isDeferredDivScheme(schemes.div);
         const int outerMax = limitedDiv
             ? static_cast<int>(caseDict.getScalarOr("correctionIters", 50.0)) : 1;
 

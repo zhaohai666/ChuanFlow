@@ -242,7 +242,7 @@ const char* profileName(AnalyticField::Profile p)
 
 struct Controls
 {
-    bool muscl = false;
+    std::string mode = "none"; // none | muscl | quick | nvd | weno
     reconstruction::Limiter limiter = reconstruction::Limiter::Minmod;
 };
 
@@ -257,9 +257,14 @@ Controls loadControls(const Dictionary& caseDict)
         mode = sd.getWordOr("reconstruction", "none");
         limiterName = sd.getWordOr("limiter", "minmod");
     }
-    if (mode != "none" && mode != "muscl")
-        cfFatal("reconstruction: schemes reconstruction must be none or muscl");
-    c.muscl = (mode == "muscl");
+    // 5.495: the QUICK / NVD / WENO face reconstructions share the same
+    // standalone verifier; canonicalDivScheme accepts the upper-case words.
+    const std::string canonical = reconstruction::canonicalDivScheme(mode);
+    if (mode != "none" && mode != "muscl" && canonical != "quick"
+        && canonical != "nvd" && canonical != "weno")
+        cfFatal("reconstruction: schemes reconstruction must be none, muscl,"
+                " quick, nvd or weno");
+    c.mode = mode == "none" || mode == "muscl" ? mode : canonical;
     c.limiter = reconstruction::parseLimiter(limiterName); // rejects unknown limiters
     return c;
 }
@@ -343,12 +348,20 @@ int main(int argc, char** argv)
             phi[static_cast<std::size_t>(f)] = dot(vel.at(fc[static_cast<std::size_t>(f)]),
                                                    sf[static_cast<std::size_t>(f)]);
 
-        const Field<scalar> faceT = ctl.muscl
-            ? reconstruction::musclFaceValues(mesh, cellT, phi, ctl.limiter)
-            : reconstruction::upwindFaceValues(mesh, cellT, phi);
+        Field<scalar> faceT;
+        if (ctl.mode == "quick")
+            faceT = reconstruction::quickFaceValues(mesh, cellT, phi);
+        else if (ctl.mode == "nvd")
+            faceT = reconstruction::nvdFaceValues(mesh, cellT, phi);
+        else if (ctl.mode == "weno")
+            faceT = reconstruction::wenoFaceValues(mesh, cellT, phi);
+        else if (ctl.mode == "muscl")
+            faceT = reconstruction::musclFaceValues(mesh, cellT, phi, ctl.limiter);
+        else
+            faceT = reconstruction::upwindFaceValues(mesh, cellT, phi);
 
         log::info("reconstruction: profile=", profileName(field.profile),
-                  " mode=", ctl.muscl ? "muscl" : "none",
+                  " mode=", ctl.mode,
                   " limiter=", reconstruction::limiterName(ctl.limiter),
                   " cells=", nCells, " faces=", nFaces,
                   " internal=", mesh.nInternalFaces());
@@ -391,7 +404,7 @@ int main(int argc, char** argv)
         const scalar meanErr = nSample > 0 ? sumErr / static_cast<scalar>(nSample) : 0.0;
         std::ostringstream sum;
         sum << "reconstruction summary: profile=" << profileName(field.profile)
-            << " mode=" << (ctl.muscl ? "muscl" : "none")
+            << " mode=" << ctl.mode
             << " limiter=" << reconstruction::limiterName(ctl.limiter)
             << " faces=" << nSample
             << " L1=" << num(meanErr)

@@ -104,6 +104,66 @@ void div(fvMatrix& eqn, const Field<scalar>& phi, const std::string& scheme, int
         return;
     }
 
+    // 5.495: QUICK / NVD / WENO high-order convection as the same bounded
+    // deferred correction: the implicit matrix keeps the first-order upwind
+    // fluxes (an M-matrix, no new diagonals) and the anti-diffusive excess
+    // p (T_f - T_U) of the reconstructed face value is added explicitly from
+    // the current iterate. Boundary faces keep the first-order upwind of the
+    // BC value, identical to the limited branch.
+    const std::string divWord = reconstruction::canonicalDivScheme(scheme);
+    if (divWord == "quick" || divWord == "nvd" || divWord == "weno")
+    {
+        const auto& own = mesh.owner();
+        const auto& nb = mesh.neighbour();
+        const label nInt = mesh.nInternalFaces();
+        eqn.markNonSymmetric();
+        for (int comp = 0; comp < T.nComp; ++comp)
+        {
+            Field<scalar> data(static_cast<std::size_t>(mesh.nCells()));
+            for (label c = 0; c < mesh.nCells(); ++c)
+                data[static_cast<std::size_t>(c)] = T.cell(c, comp);
+            Field<scalar> faceData;
+            if (divWord == "quick")
+                faceData = reconstruction::quickFaceValues(mesh, data, phi);
+            else if (divWord == "nvd")
+                faceData = reconstruction::nvdFaceValues(mesh, data, phi);
+            else
+                faceData = reconstruction::wenoFaceValues(mesh, data, phi);
+
+            for (label f = 0; f < nInt; ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const label o = own[u], n = nb[u];
+                const scalar p = phi[u];
+                const scalar wPo = p >= 0 ? 1.0 : 0.0;
+                const scalar wNo = 1.0 - wPo;
+                const scalar fp = sign * p * wPo;
+                const scalar fn = sign * p * wNo;
+                eqn.addDiag(o, comp, fp);
+                eqn.addOffDiag(o, n, comp, fn);
+                eqn.addDiag(n, comp, -fn);
+                eqn.addOffDiag(n, o, comp, -fp);
+
+                const label U = p >= 0 ? o : n;
+                const scalar corr = p * (faceData[u] - data[static_cast<std::size_t>(U)]);
+                if (corr == 0.0) continue;
+                eqn.addRhs(o, comp, -sign * corr);
+                eqn.addRhs(n, comp, sign * corr);
+            }
+            for (label f = nInt; f < mesh.nFaces(); ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const label o = own[u];
+                const scalar p = phi[u];
+                scalar cB = 0, kB = 0;
+                T.lin(f, comp, cB, kB);
+                eqn.addDiag(o, comp, sign * p * cB);
+                eqn.addRhs(o, comp, -sign * p * kB);
+            }
+        }
+        return;
+    }
+
     Field<scalar> ow = makeInternalOwnerWeights(mesh);
     eqn.markNonSymmetric();
 

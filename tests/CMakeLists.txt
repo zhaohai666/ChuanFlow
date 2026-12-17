@@ -5711,3 +5711,20 @@ add_test(
         $<TARGET_FILE:chflow-3d-euler-euler>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerThermal/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerThermal_tmp)
+
+# 5.495: the QUICK / NVD / WENO high-order convection family on the implicit
+# Gauss div, assembled as the same deferred correction as the limited family
+# (implicit upwind matrix + explicit anti-diffusive face excess). Proves the
+# PDE convergence/boundedness of QUICK/NVD/WENO and their upper-case aliases
+# on the steady 1D advection-diffusion case, the deferred loop running, direct
+# face-value exactness/step/refinement arms through the reconstruction app,
+# and loud refusals of unknown div words.
+add_test(
+    NAME verify.highOrderSchemes
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_highOrderSchemes.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        $<TARGET_FILE:chflow-reconstruction>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/highOrderSchemes_tmp)
+set_tests_properties(verify.highOrderSchemes PROPERTIES TIMEOUT 300)

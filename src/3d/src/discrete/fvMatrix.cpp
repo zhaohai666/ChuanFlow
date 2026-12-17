@@ -7,6 +7,7 @@
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/AmgPreconditioner.h"
+#include "cf/fvm/Reconstruction.h"
 
 namespace cf
 {
@@ -367,17 +368,16 @@ Schemes loadSchemes(const Dictionary& caseDict)
         && s.ddt != "backward")
         cfFatal("schemes ddt '" + s.ddt + "' is not a time scheme: the transient"
                 " step honours Euler and backward (BDF2)");
-    // 5.427 (T30): the convection scheme word is validated where it is read. The
-    // linear two-point family plus the second-order limited (TVD) family; any
-    // other word is a typo that would otherwise silently fall back to upwind and
-    // be mistaken for the scheme the case asked for.
-    if (s.div != "upwind" && s.div != "linear" && s.div != "blend"
-        && s.div != "minmod" && s.div != "vanLeer" && s.div != "MC"
-        && s.div != "superbee")
+    // 5.427 (T30) / 5.495: the convection scheme word is validated where it is
+    // read. The linear two-point family plus the second-order limited (TVD)
+    // family and the QUICK / NVD / WENO high-order family; any other word is
+    // a typo that would otherwise silently fall back to upwind and be mistaken
+    // for the scheme the case asked for.
+    if (!reconstruction::isKnownDivScheme(s.div))
         cfFatal("schemes div '" + s.div + "' is not a convection scheme: this"
-                " kernel honours upwind / linear / blend (two-point) and minmod /"
-                  " vanLeer / MC / superbee (second-order limited, deferred"
-                    " correction)");
+                " kernel honours upwind / linear / blend (two-point), minmod /"
+                " vanLeer / MC / superbee (limited TVD, deferred correction) and"
+                " QUICK / NVD / WENO (high order, deferred correction)");
     return s;
 }
 

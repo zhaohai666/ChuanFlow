@@ -142,7 +142,7 @@ else:
     fail("C: overshoot outside [0,1]: " + ", ".join(bad))
 
 # ---------------------------------------------------------------- D refusal
-rc_bad, out_bad, _ = run(with_div(SRC, "quick", 100), "d")
+rc_bad, out_bad, _ = run(with_div(SRC, "fourier", 100), "d")
 if rc_bad != 0 or "is not a convection scheme" in out_bad:
     ok("D: an unknown convection word is refused at parse (would be mistaken for upwind)")
 else:

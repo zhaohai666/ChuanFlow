@@ -20,6 +20,7 @@
 #include "cf/1d/ProgressiveCavityPump.h"
 #include "cf/1d/Separator.h"
 #include "cf/1d/StrictChoke.h"
+#include "cf/1d/SurfaceFacilities.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -85,6 +86,12 @@ int main(int argc, char** argv)
         const Dictionary& perfs = *section(caseDict, "perforations");
         const Dictionary& meters = *section(caseDict, "flowMeters");
         const Dictionary& glvs = *section(caseDict, "gasLiftValves");
+        const Dictionary& multiCmps = *section(caseDict, "multiCompressors");
+        const Dictionary& surges = *section(caseDict, "surgeControls");
+        const Dictionary& expanders = *section(caseDict, "expanders");
+        const Dictionary& heaters = *section(caseDict, "heaters");
+        const Dictionary& coolers = *section(caseDict, "coolers");
+        const Dictionary& tpSeps = *section(caseDict, "threePhaseSeparators");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -693,6 +700,199 @@ int main(int argc, char** argv)
                       num(pc >= t.openingPressure ? 1.0 : 0.0), " m ",
                       num(f.massRate), " choked ",
                       num(f.choked ? 1.0 : 0.0));
+        }
+
+        // 5.502 (SURFDEEP): surface-facility point elements -- staged
+        // compression with interstage cooling, anti-surge recycle, expander,
+        // fired heater, UA-rated cooler and three-phase separator rating.
+        for (const std::string& name : multiCmps.keys())
+        {
+            const Dictionary& d = multiCmps.getDict(name);
+            MultiStageCompressor c;
+            c.stages = d.getScalar("stages");
+            c.suctionPressure = d.getScalar("suctionPressure");
+            c.suctionTemperature = d.getScalar("suctionTemperature");
+            c.rate = d.getScalar("rate");
+            c.pressureRatio = d.getScalar("pressureRatio");
+            c.polytropicEfficiency =
+                d.getScalarOr("polytropicEfficiency", 1.0);
+            c.kappa = d.getScalar("kappa");
+            c.specificGasConstant = d.getScalar("specificGasConstant");
+            c.compressibility = d.getScalarOr("compressibility", 1.0);
+            c.coolerTemperature = d.getScalarOr("coolerTemperature", 0.0);
+            c.coolerEffectiveness =
+                d.getScalarOr("coolerEffectiveness", 1.0);
+
+            const MultiStageCompressorSolution s = multiStageCompressorSolve(c);
+            log::info("multiCmp ", name, " stages ", s.stages, " pr ",
+                      num(s.pressureRatio), " prStage ", num(s.stageRatio),
+                      " p1 ", num(s.pressureIn), " t1 ",
+                      num(s.temperatureIn), " q ", num(s.rate), " p2 ",
+                      num(s.pressureOut), " t2 ", num(s.temperatureOut),
+                      " m ", num(s.massRate), " h ", num(s.totalHead),
+                      " w0 ", num(s.powerIdeal), " w ", num(s.powerShaft),
+                      " eta ", num(c.polytropicEfficiency));
+            for (std::size_t i = 0; i < s.stageDetail.size(); ++i)
+            {
+                const MultiStageStageSolution& st = s.stageDetail[i];
+                log::info("multiCmpStage ", name, " ", i, " pin ",
+                          num(st.pressureIn), " pout ", num(st.pressureOut),
+                          " tin ", num(st.temperatureIn), " tout ",
+                          num(st.temperatureOut), " h ", num(st.head),
+                          " w0 ", num(st.idealPower), " w ",
+                          num(st.shaftPower));
+            }
+        }
+
+        for (const std::string& name : surges.keys())
+        {
+            const Dictionary& d = surges.getDict(name);
+            SurgeControl c;
+            c.ratedRate = d.getScalar("ratedRate");
+            c.pressureRatio = d.getScalar("pressureRatio");
+            c.shutoffRatio = d.getScalarOr("shutoffRatio", c.pressureRatio);
+            c.surgeFraction = d.getScalar("surgeFraction");
+            c.processRate = d.getScalar("processRate");
+            c.suctionPressure = d.getScalar("suctionPressure");
+            c.suctionTemperature = d.getScalar("suctionTemperature");
+            c.polytropicEfficiency =
+                d.getScalarOr("polytropicEfficiency", 1.0);
+            c.kappa = d.getScalar("kappa");
+            c.specificGasConstant = d.getScalar("specificGasConstant");
+            c.compressibility = d.getScalarOr("compressibility", 1.0);
+
+            const SurgeControlSolution s = surgeControlSolve(c);
+            log::info("surgeCtl ", name, " status ",
+                      s.recycling ? "RECYCLE" : "STABLE", " qproc ",
+                      num(s.processRate), " qmach ", num(s.machineRate),
+                      " qrec ", num(s.recycleRate), " qsurge ",
+                      num(s.surgeRate), " margin ", num(s.surgeMargin),
+                      " pr ", num(s.pressureRatio), " p1 ",
+                      num(s.pressureIn), " p2 ", num(s.pressureOut), " t1 ",
+                      num(s.temperatureIn), " t2 ", num(s.temperatureOut),
+                      " m ", num(s.massRate), " h ", num(s.head),
+                      " w0 ", num(s.powerIdeal), " w ", num(s.powerShaft));
+        }
+
+        for (const std::string& name : expanders.keys())
+        {
+            const Dictionary& d = expanders.getDict(name);
+            Expander e;
+            e.suctionPressure = d.getScalar("suctionPressure");
+            e.dischargePressure = d.getScalar("dischargePressure");
+            e.suctionTemperature = d.getScalar("suctionTemperature");
+            e.rate = d.getScalar("rate");
+            e.isentropicEfficiency =
+                d.getScalarOr("isentropicEfficiency", 1.0);
+            e.kappa = d.getScalar("kappa");
+            e.specificGasConstant = d.getScalar("specificGasConstant");
+            e.compressibility = d.getScalarOr("compressibility", 1.0);
+
+            const ExpanderSolution s = expanderSolve(e);
+            log::info("expander ", name, " pr ", num(s.pressureRatio),
+                      " p1 ", num(s.pressureIn), " p2 ", num(s.pressureOut),
+                      " t1 ", num(s.temperatureIn), " t2s ",
+                      num(s.temperatureIsentropic), " t2 ",
+                      num(s.temperatureOut), " q ", num(s.rate), " m ",
+                      num(s.massRate), " ws ",
+                      num(s.specificWorkIsentropic), " w ",
+                      num(s.specificWork), " w0 ", num(s.isentropicPower),
+                      " pw ", num(s.power));
+        }
+
+        for (const std::string& name : heaters.keys())
+        {
+            const Dictionary& d = heaters.getDict(name);
+            Heater h;
+            h.pressure = d.getScalar("pressure");
+            h.temperatureIn = d.getScalar("temperatureIn");
+            h.temperatureOut = d.getScalar("temperatureOut");
+            h.rate = d.getScalar("rate");
+            h.heatCapacity = d.getScalar("heatCapacity");
+            h.efficiency = d.getScalar("efficiency");
+            h.specificGasConstant = d.getScalar("specificGasConstant");
+            h.compressibility = d.getScalarOr("compressibility", 1.0);
+
+            const HeaterSolution s = heaterSolve(h);
+            log::info("heater ", name, " p ", num(s.pressure), " t1 ",
+                      num(s.temperatureIn), " t2 ", num(s.temperatureOut),
+                      " q ", num(s.rate), " m ", num(s.massRate), " duty ",
+                      num(s.processDuty), " qfuel ", num(s.firedDuty),
+                      " eff ", num(s.efficiency));
+        }
+
+        for (const std::string& name : coolers.keys())
+        {
+            const Dictionary& d = coolers.getDict(name);
+            Cooler c;
+            c.pressure = d.getScalar("pressure");
+            c.temperatureIn = d.getScalar("temperatureIn");
+            c.rate = d.getScalar("rate");
+            c.heatCapacity = d.getScalar("heatCapacity");
+            c.ua = d.getScalar("ua");
+            c.coolantTemperature = d.getScalar("coolantTemperature");
+            c.specificGasConstant = d.getScalar("specificGasConstant");
+            c.compressibility = d.getScalarOr("compressibility", 1.0);
+
+            const CoolerSolution s = coolerSolve(c);
+            log::info("cooler ", name, " p ", num(s.pressure), " t1 ",
+                      num(s.temperatureIn), " t2 ", num(s.temperatureOut),
+                      " q ", num(s.rate), " m ", num(s.massRate), " C ",
+                      num(s.capacityRate), " ntu ", num(s.ntu), " eps ",
+                      num(s.effectiveness), " duty ", num(s.processDuty),
+                      " ua ", num(s.ua), " tc ", num(s.coolantTemperature));
+        }
+
+        for (const std::string& name : tpSeps.keys())
+        {
+            const Dictionary& d = tpSeps.getDict(name);
+            const Dictionary& bd = d.getDict("fluid").getDict("blackoil");
+            pvt::BlackOilFluid fluid;
+            fluid.gasGravity = bd.getScalarOr("gasGravity", fluid.gasGravity);
+            fluid.oilDensityStd =
+                bd.getScalarOr("oilDensity", fluid.oilDensityStd);
+            fluid.gorStd = bd.getScalarOr("gor", fluid.gorStd);
+            fluid.waterCut = bd.getScalarOr("waterCut", fluid.waterCut);
+            fluid.waterDensity =
+                bd.getScalarOr("waterDensity", fluid.waterDensity);
+
+            ThreePhaseSeparator sep;
+            sep.feedRateSm3PerS = d.getScalar("feedRate");
+            sep.pressurePa = d.getScalar("pressure");
+            sep.temperatureK = d.getScalar("temperature");
+            sep.diameter = d.getScalar("diameter");
+            sep.length = d.getScalar("length");
+            sep.effectiveLengthFraction =
+                d.getScalarOr("effectiveLengthFraction", 1.0);
+            sep.liquidLevelFraction = d.getScalar("liquidLevelFraction");
+            sep.weirHeightFraction = d.getScalar("weirHeightFraction");
+            sep.kFactor = d.getScalar("kFactor");
+            sep.oilRetentionTime = d.getScalar("oilRetentionTime");
+            sep.waterRetentionTime = d.getScalar("waterRetentionTime");
+
+            static const char* govName[] = {"gas", "oil", "water"};
+            const ThreePhaseSeparatorSolution s =
+                threePhaseSeparatorRate(fluid, sep);
+            log::info("threePhaseSep ", name, " status ",
+                      s.ok ? "OK" : "OVER", " governing ",
+                      govName[static_cast<int>(s.governing)], " p ",
+                      num(s.pressure), " T ", num(s.temperature), " rs ",
+                      num(s.rs), " bo ", num(s.bo), " bg ", num(s.bg),
+                      " z ", num(s.z), " rhoG ", num(s.rhoGas), " rhoL ",
+                      num(s.rhoLiquid), " qo ", num(s.oilRate), " qw ",
+                      num(s.waterRate), " qg ", num(s.gasRate), " Agas ",
+                      num(s.gasArea), " Aoil ", num(s.oilArea), " Awater ",
+                      num(s.waterArea), " vGas ", num(s.vaporVelocity),
+                      " vMax ", num(s.vaporMax), " ug ",
+                      num(s.gasUtilization), " uo ", num(s.oilUtilization),
+                      " uw ", num(s.waterUtilization), " umax ",
+                      num(s.maxUtilization), " toRes ", num(s.oilResidence),
+                      " twRes ", num(s.waterResidence), " leff ",
+                      num(s.effectiveLength), " qgcap ", num(s.gasCapacity),
+                      " Voil ", num(s.oilVolume), " Vwater ",
+                      num(s.waterVolume), " mf ", num(s.feedMassRate),
+                      " ml ", num(s.liquidMassRate), " mg ",
+                      num(s.gasMassRate), " closure ", num(s.closure));
         }
 
         log::info("point elements solved");

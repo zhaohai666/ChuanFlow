@@ -1,0 +1,157 @@
+// 5.502 (SURFDEEP): surface-facility point elements. Each block is an
+// independent closed-form rating; the checker recomputes every printed value
+// from the declarations here.
+
+// Staged compression with interstage cooling:
+// M3    three stages, equal ratio 8^(1/3), cooler 310 K at 85% effectiveness
+// M1    single-stage twin at the same overall ratio and eta (no cooler)
+// M3Dry three stages with coolerEffectiveness 0 (no intercooling)
+// M3Ideal three stages cooled back to the suction temperature (eps = 1)
+multiCompressors
+{
+    M3
+    {
+        stages 3; suctionPressure 2.0e5; suctionTemperature 300;
+        rate 2.5; pressureRatio 8.0; polytropicEfficiency 0.78;
+        kappa 1.3; specificGasConstant 480; compressibility 0.92;
+        coolerTemperature 310; coolerEffectiveness 0.85;
+    }
+    M1
+    {
+        stages 1; suctionPressure 2.0e5; suctionTemperature 300;
+        rate 2.5; pressureRatio 8.0; polytropicEfficiency 0.78;
+        kappa 1.3; specificGasConstant 480; compressibility 0.92;
+    }
+    M3Dry
+    {
+        stages 3; suctionPressure 2.0e5; suctionTemperature 300;
+        rate 2.5; pressureRatio 8.0; polytropicEfficiency 0.78;
+        kappa 1.3; specificGasConstant 480; compressibility 0.92;
+        coolerTemperature 310; coolerEffectiveness 0.0;
+    }
+    M3Ideal
+    {
+        stages 3; suctionPressure 2.0e5; suctionTemperature 300;
+        rate 2.5; pressureRatio 8.0; polytropicEfficiency 0.78;
+        kappa 1.3; specificGasConstant 480; compressibility 0.92;
+        coolerTemperature 300; coolerEffectiveness 1.0;
+    }
+}
+
+// Anti-surge recycle control on the quadratic ratio curve:
+// SStable process above surge (margin > 0, no recycle)
+// SRecycle process below surge (machine held at surge flow, excess recycled)
+// SZero   no process flow (full recycle at surge flow)
+// SAtSurge process exactly at surge flow (no recycle, zero margin)
+surgeControls
+{
+    SStable
+    {
+        ratedRate 3.0; pressureRatio 3.0; shutoffRatio 4.2;
+        surgeFraction 0.35; processRate 2.0;
+        suctionPressure 1.5e5; suctionTemperature 305;
+        polytropicEfficiency 0.8; kappa 1.28;
+        specificGasConstant 500; compressibility 0.94;
+    }
+    SRecycle
+    {
+        ratedRate 3.0; pressureRatio 3.0; shutoffRatio 4.2;
+        surgeFraction 0.35; processRate 0.6;
+        suctionPressure 1.5e5; suctionTemperature 305;
+        polytropicEfficiency 0.8; kappa 1.28;
+        specificGasConstant 500; compressibility 0.94;
+    }
+    SZero
+    {
+        ratedRate 3.0; pressureRatio 3.0; shutoffRatio 4.2;
+        surgeFraction 0.35; processRate 0.0;
+        suctionPressure 1.5e5; suctionTemperature 305;
+        polytropicEfficiency 0.8; kappa 1.28;
+        specificGasConstant 500; compressibility 0.94;
+    }
+    SAtSurge
+    {
+        ratedRate 3.0; pressureRatio 3.0; shutoffRatio 4.2;
+        surgeFraction 0.35; processRate 1.05;
+        suctionPressure 1.5e5; suctionTemperature 305;
+        polytropicEfficiency 0.8; kappa 1.28;
+        specificGasConstant 500; compressibility 0.94;
+    }
+}
+
+// Turboexpander: real (eta_s 0.85) and isentropic (eta_s 1.0) arms.
+expanders
+{
+    E1
+    {
+        suctionPressure 6.0e6; dischargePressure 2.0e6;
+        suctionTemperature 380; rate 3.0; isentropicEfficiency 0.85;
+        kappa 1.3; specificGasConstant 460; compressibility 0.9;
+    }
+    EIsen
+    {
+        suctionPressure 6.0e6; dischargePressure 2.0e6;
+        suctionTemperature 380; rate 3.0; isentropicEfficiency 1.0;
+        kappa 1.3; specificGasConstant 460; compressibility 0.9;
+    }
+}
+
+// Fired heater: process duty and fired duty at 85% efficiency.
+heaters
+{
+    H1
+    {
+        pressure 4.0e6; temperatureIn 300; temperatureOut 360;
+        rate 1.5; heatCapacity 2400; efficiency 0.85;
+        specificGasConstant 480; compressibility 0.95;
+    }
+}
+
+// UA-rated cooler against an isothermal coolant: rated and UA = 0 identity.
+coolers
+{
+    C1
+    {
+        pressure 4.0e6; temperatureIn 360; rate 1.5;
+        heatCapacity 2400; ua 5000; coolantTemperature 300;
+        specificGasConstant 480; compressibility 0.95;
+    }
+    C0
+    {
+        pressure 4.0e6; temperatureIn 360; rate 1.5;
+        heatCapacity 2400; ua 0; coolantTemperature 300;
+        specificGasConstant 480; compressibility 0.95;
+    }
+}
+
+// Three-phase horizontal separator rating at declared geometry and levels.
+threePhaseSeparators
+{
+    TP1
+    {
+        feedRate 0.02; pressure 1.2e6; temperature 330;
+        diameter 2.2; length 6.0; effectiveLengthFraction 0.9;
+        liquidLevelFraction 0.5; weirHeightFraction 0.25;
+        kFactor 0.07; oilRetentionTime 180; waterRetentionTime 300;
+        fluid { blackoil { gasGravity 0.72; oilDensity 840; gor 150;
+                           waterCut 0.25; waterDensity 1020; } }
+    }
+    TP2
+    {
+        feedRate 0.02; pressure 1.2e6; temperature 330;
+        diameter 1.2; length 4.0; effectiveLengthFraction 0.9;
+        liquidLevelFraction 0.6; weirHeightFraction 0.2;
+        kFactor 0.07; oilRetentionTime 180; waterRetentionTime 300;
+        fluid { blackoil { gasGravity 0.72; oilDensity 840; gor 150;
+                           waterCut 0.25; waterDensity 1020; } }
+    }
+    TP3
+    {
+        feedRate 0.02; pressure 1.2e6; temperature 330;
+        diameter 2.2; length 6.0; effectiveLengthFraction 0.9;
+        liquidLevelFraction 0.5; weirHeightFraction 0.25;
+        kFactor 0.02; oilRetentionTime 180; waterRetentionTime 300;
+        fluid { blackoil { gasGravity 0.72; oilDensity 840; gor 150;
+                           waterCut 0.25; waterDensity 1020; } }
+    }
+}

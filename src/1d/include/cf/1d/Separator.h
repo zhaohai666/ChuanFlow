@@ -66,4 +66,97 @@ SeparatorSolution separatorSolve(const pvt::BlackOilFluid& fluid,
                                  double efficiency,
                                  double dPPa);
 
+/// 5.502 (SURFDEEP): the three-phase (gas / oil / water) horizontal separator
+/// as a sizing RATING at declared geometry: given a vessel diameter and
+/// length, a total liquid level and an oil-water weir level (both as
+/// fractions of the diameter from the bottom), and the internals reduced to
+/// the three declarations that price them -- a Souders-Brown gas K factor,
+/// an oil retention time and a water retention time -- the element reports
+/// the gas, oil and water utilizations and which one governs.
+///
+/// The flash is the same black-oil one the single-stage separator uses at
+/// the vessel (p, T): per sm3 of stock-tank oil the operating rates are
+///     Q_o = bo,   Q_w = waterCut/(1-waterCut) (water FVF = 1),
+///     Q_g = (gor - rs) bg,
+/// and the liquid density is the operating-volume-weighted oil/water mix.
+/// The circular-segment cross-sections give the gas area above the liquid
+/// level and the oil band between the weir and the liquid level. The gas
+/// limit is v_max = K sqrt((rho_L - rho_g)/rho_g); the residence times are
+/// V = area * effectiveLength over each phase rate. A utilization is the
+/// demand over the capacity (gas) or the required holdup over the available
+/// holdup (oil, water); the vessel is OK when the largest is <= 1.
+struct ThreePhaseSeparator
+{
+    double feedRateSm3PerS = 0;         // sm3/s stock-tank oil
+    double pressurePa = 0;              // Pa abs
+    double temperatureK = 0;            // K
+    double diameter = 0;                // m, internal diameter
+    double length = 0;                  // m, tangent-to-tangent
+    double effectiveLengthFraction = 1; // in (0,1]: derates length for internals
+    double liquidLevelFraction = 0;     // liquid height / D, in (0,1)
+    double weirHeightFraction = 0;      // oil-water interface height / D
+    double kFactor = 0;                 // Souders-Brown K, m/s, > 0
+    double oilRetentionTime = 0;        // s, > 0
+    double waterRetentionTime = 0;      // s, > 0
+};
+
+enum class ThreePhaseGoverning
+{
+    gas = 0,
+    oil = 1,
+    water = 2,
+};
+
+struct ThreePhaseSeparatorSolution
+{
+    double pressure = 0;
+    double temperature = 0;
+    double rs = 0;
+    double bo = 1;
+    double bg = 1;
+    double z = 1;
+    double rhoGasStd = 0;
+    double rhoGas = 0;     // kg/m3 at (p,T)
+    double rhoOil = 0;     // kg/m3 live oil at (p,T)
+    double rhoLiquid = 0;  // kg/m3 operating oil/water volume mix
+    double oilRate = 0;    // m3/s at (p,T)
+    double waterRate = 0;  // m3/s at (p,T)
+    double gasRate = 0;    // m3/s at (p,T)
+    double oilRetentionTime = 0;   // s echo
+    double waterRetentionTime = 0; // s echo
+    double totalArea = 0;    // m2
+    double liquidArea = 0;   // m2 below the liquid level
+    double gasArea = 0;      // m2 above the liquid level
+    double oilArea = 0;      // m2 oil band between weir and liquid level
+    double waterArea = 0;    // m2 below the weir
+    double effectiveLength = 0; // m
+    double vaporVelocity = 0;   // m/s, Q_g / A_gas
+    double vaporMax = 0;        // m/s, Souders-Brown limit
+    double gasCapacity = 0;     // m3/s, vaporMax * A_gas
+    double oilVolume = 0;       // m3 available
+    double waterVolume = 0;     // m3 available
+    double gasUtilization = 0;  // Q_g / gasCapacity
+    double oilUtilization = 0;  // Q_o t_o / V_oil
+    double waterUtilization = 0; // Q_w t_w / V_water
+    double maxUtilization = 0;
+    double oilResidence = 0;    // s, V_oil / Q_o
+    double waterResidence = 0;  // s, V_water / Q_w
+    ThreePhaseGoverning governing = ThreePhaseGoverning::gas;
+    bool ok = false;
+    double feedMassRate = 0;
+    double liquidMassRate = 0;
+    double gasMassRate = 0;
+    double closure = 0;
+};
+
+/// Rate one three-phase separator at declared geometry. Refused loudly:
+/// non-positive feed/pressure/temperature/diameter/length/K/retention times,
+/// effectiveLengthFraction outside (0,1], levels outside their intervals
+/// (weir below the liquid level and above the bottom), a fluid with no
+/// waterCut in (0,1) (a three-phase separator needs a water stream), and a
+/// liquid that is not heavier than the gas. A geometry that leaves any of
+/// the three cross-sections empty is refused too.
+ThreePhaseSeparatorSolution threePhaseSeparatorRate(
+    const pvt::BlackOilFluid& fluid, const ThreePhaseSeparator& sep);
+
 } // namespace cf

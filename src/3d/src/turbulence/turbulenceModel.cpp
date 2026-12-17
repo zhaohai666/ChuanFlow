@@ -10,6 +10,7 @@
 #include "cf/common/Log.h"
 #include "cf/turbulence/DesModel.h"
 #include "cf/turbulence/KEpsilon.h"
+#include "cf/turbulence/KEpsilonVariants.h"
 #include "cf/turbulence/KOmegaSST.h"
 #include "cf/turbulence/TransitionModel.h"
 
@@ -75,6 +76,18 @@ std::unique_ptr<RansModel> RansModel::create(const polyMesh& mesh,
         m->init();
         return m;
     }
+    if (cfg.model == "kEpsilonRealizable")
+    {
+        auto m = std::make_unique<KEpsilonRealizable>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "kEpsilonRNG")
+    {
+        auto m = std::make_unique<KEpsilonRNG>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
     if (cfg.model == "kOmegaSST")
     {
         auto m = std::make_unique<KOmegaSST>(mesh, U, phi, nu, schemes, cfg);
@@ -94,7 +107,8 @@ std::unique_ptr<RansModel> RansModel::create(const polyMesh& mesh,
         return m;
     }
     cfFatal("turbulence: unknown model '" + cfg.model
-            + "' (laminar | kEpsilon | kOmegaSST | des | gammaTransition)");
+            + "' (laminar | kEpsilon | kEpsilonRealizable | kEpsilonRNG"
+              " | kOmegaSST | des | gammaTransition)");
 }
 
 // ------------------------------------------------------------------

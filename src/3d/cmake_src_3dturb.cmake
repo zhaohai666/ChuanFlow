@@ -7,5 +7,6 @@ set(CF3D_TURB_SRCS
     src/turbulence/rsmModel.cpp
     src/turbulence/desModel.cpp
     src/turbulence/transitionModel.cpp
+    src/turbulence/kEpsilonVariants.cpp
     src/solvers/cavitationModel.cpp
 )

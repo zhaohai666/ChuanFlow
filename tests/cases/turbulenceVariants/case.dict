@@ -1,0 +1,112 @@
+// 5.491 (KEEPS): the turbulent plane-channel column of the k-epsilon variants.
+//
+// The channel is driven by a uniform body force across a domain invariant in
+// x, so the wall shear is not a prediction but the momentum balance itself:
+// tau_w = u_tau^2 = force * H/2 (u_tau = 0.6245 m/s, Re_tau = 833). What the
+// model has to predict is the bulk velocity that balance sustains and the
+// turbulence fields the variant closures produce. The first cell centre sits
+// at y+ ~ 52, inside the log layer where the wall function belongs.
+//
+// The checker rewrites the model word for kEpsilon, kEpsilonRealizable and
+// kEpsilonRNG, runs the steady SIMPLE app on all three (the baseline supplies
+// the ordering reference) and the transient PISO app on the two variants, and
+// re-derives from the vtu fields:
+//   - the variable-C_mu realizable law: C_mu = 1/(A0 + As k U*/eps) with
+//     As = 3/sqrt(2), U* = |G| on this plane shear, nut = C_mu k^2/eps;
+//   - the RNG law: nut = 0.0845 k^2/eps, wall cell k = u_tau^2/sqrt(0.0845)
+//     and the log-layer dissipation eps = u_tau^3/(kappa y);
+//   - the discrete epsilon-equation balance of interior cells under each
+//     variant's production/destruction closure (and that the standard closure
+//     leaves O(0.1) residuals on the same fields);
+//   - steady state, wall-shear balance, law of the wall, symmetry, monotone
+//     profile, the friction-law band, and the turbulent-dissipation heat
+//     balance (source = volume integral of eps; the 300 K walls carry it out).
+//
+// The energy block carries rho = cp = 1, turbulentDissipation on, and 300 K
+// walls so the generated heat leaves only through the walls.
+block
+{
+    min   (0 0 0);
+    max   (0.02 0.04 0.02);
+    cells (1 16 1);
+
+    xmin  { name left;   type symmetry; }
+    xmax  { name right;  type symmetry; }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.5e-5;
+
+// A started velocity: the law-of-the-wall closure needs a log-layer speed in
+// the near-wall cells, and the inlet value also seeds the turbulence scale.
+initial
+{
+    U (8 0 0);
+}
+
+patches
+{
+    // x-invariant flow: zero normal gradient on both ends, one pressure anchor
+    left  { UType zeroGradient; p 0; pType fixedValue; }
+    right { UType zeroGradient; pType zeroGradient;    }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+}
+
+energy
+{
+    rho 1;
+    cp 1;
+    kappa 1.5e-5;
+    turbulentDissipation true;
+    initialT 300;
+    relaxation 1;
+}
+
+turbulence
+{
+    model       kEpsilonRealizable;   // the checker rewrites this per model
+    intensity   0.05;
+    lengthScale 0.0056;               // 7% of D_h
+    relaxation  0.7;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    // Streamwise-uniform column: every phi is zero and continuity holds from
+    // the first iteration; momentumTol is the criterion that decides the run.
+    maxIterations 200;
+    continuityTol 1e-8;
+    momentumTol   1e-7;
+    relaxU        0.9;
+    relaxP        0.8;
+    force         (19.5 0 0);
+}
+
+piso
+{
+    // nu_eff*dt/dy^2 = 3.3e-4*4e-3/6.25e-6 = 0.21, inside the documented
+    // PisoSolver diffusion-number band.
+    dt            0.004;
+    endTime       8;
+    correctors    2;
+    continuityTol 1e-8;
+    reportEvery   250;
+    force         (19.5 0 0);
+}
+
+output
+{
+    vtk out_turbulence_variants.vtu;
+}

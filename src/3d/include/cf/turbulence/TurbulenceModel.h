@@ -33,7 +33,9 @@ inline constexpr int linearMaxIter = 2000;
 /// Turbulence settings of a case:
 ///   turbulence
 ///   {
-///       model        kOmegaSST;   // laminar | kEpsilon | kOmegaSST
+///       model        kOmegaSST;   // laminar | kEpsilon | kEpsilonRealizable
+///                                   // | kEpsilonRNG | kOmegaSST | des
+///                                   // | gammaTransition
 ///       intensity    0.05;        // inlet turbulence intensity, u'/U
 ///       lengthScale  0.02;        // inlet turbulence length scale
 ///       relaxation   0.7;         // under-relaxation of k and of the

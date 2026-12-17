@@ -16,6 +16,7 @@
 #include "cf/fvm/EnergySolver.h"
 #include "cf/fvm/Fields.h"
 #include "cf/turbulence/KEpsilon.h"
+#include "cf/turbulence/KEpsilonVariants.h"
 #include "cf/turbulence/KOmegaSST.h"
 #include "cf/turbulence/TurbulenceModel.h"
 #include "cf/turbulence/WallFunction.h"
@@ -343,6 +344,86 @@ int main()
             CHECK(m->k()[0] > turb::kFloor && m->dissipation()[0] > turb::dissFloor,
                   model + ": production raises k above the floor");
         }
+    }
+
+    // ---------------- 5.491: k-epsilon variants ----------------
+    {
+        // Realizable k-epsilon: C_mu is a function of the local strain and
+        // rotation invariants rather than a constant, so nut must follow the
+        // AS/A0 formula cell by cell. A plane shear U_x = G y has S_and_omega
+        // squared norms equal to G^2/2, U* = |G| and tr(S^3) = 0 (so As = 3/sqrt2).
+        Box box(true);
+        const std::size_t nC = static_cast<std::size_t>(box.mesh.nCells());
+        constexpr scalar G = 200.0;
+        for (std::size_t c = 0; c < nC; ++c)
+            box.U.internalField()[c] = Vector{G * box.yOf(static_cast<label>(c)), 0, 0};
+
+        auto mr = RansModel::create(box.mesh, box.U, box.phi, NU_AIR, Schemes{},
+                                    cfg("kEpsilonRealizable"));
+        CHECK(mr->name() == "kEpsilonRealizable", "realizable k-epsilon is a factory model");
+        mr->initializeUniform(0.02, 50.0);
+        mr->correctTurbulence(0.0);
+
+        bool formula = true;
+        int interior = 0;
+        for (label c = 0; c < box.mesh.nCells(); ++c)
+        {
+            const scalar y = box.yOf(c);
+            if (y < 0.004 || y > 0.016) continue; // rows next to the walls have one-sided stencils
+            ++interior;
+            const scalar k = std::max(mr->k()[static_cast<std::size_t>(c)], turb::kFloor);
+            const scalar e = std::max(mr->dissipation()[static_cast<std::size_t>(c)],
+                                      turb::dissFloor);
+            const scalar as = 3.0 / std::sqrt(2.0);
+            const scalar cmu = 1.0 / (KEpsilonRealizable::A0 + as * k * std::abs(G) / e);
+            formula = formula && relNear(mr->nut()[static_cast<std::size_t>(c)],
+                                         cmu * k * k / e, 1e-9);
+        }
+        CHECK(interior >= 3, "the shear column has interior cells to test");
+        CHECK(formula, "realizable k-epsilon: nut follows the variable-C_mu formula");
+
+        // RNG k-epsilon: the algebraic nut is the fixed-C_mu law, and the wall
+        // cell's log-layer pair gives the RNG log-layer viscosity kappa u_tau y.
+        auto mg = RansModel::create(box.mesh, box.U, box.phi, NU_AIR, Schemes{},
+                                    cfg("kEpsilonRNG"));
+        CHECK(mg->name() == "kEpsilonRNG", "RNG k-epsilon is a factory model");
+        mg->initializeUniform(0.02, 50.0);
+        mg->correctTurbulence(0.0);
+
+        bool rngNut = true, rngWall = true;
+        for (std::size_t c = 0; c < nC; ++c)
+        {
+            const scalar k = std::max(mg->k()[c], turb::kFloor);
+            const scalar e = std::max(mg->dissipation()[c], turb::dissFloor);
+            rngNut = rngNut && relNear(mg->nut()[c], KEpsilonRNG::CmuRNG * k * k / e, 1e-9);
+        }
+        for (std::size_t i = 0; i < mg->wallFaces().size(); ++i)
+        {
+            const scalar uTau = mg->wallUTau()[i];
+            const scalar y = mg->wallDistance()[i];
+            const std::size_t c = static_cast<std::size_t>(
+                mg->mesh().owner()[static_cast<std::size_t>(mg->wallFaces()[i])]);
+            const scalar kEq = uTau * uTau / std::sqrt(KEpsilonRNG::CmuRNG);
+            const scalar eEq = std::pow(uTau, 3) / (turb::kappa * y);
+            rngWall = rngWall && relNear(mg->k()[c], kEq, 1e-9)
+                   && relNear(mg->dissipation()[c], eEq, 1e-9)
+                   && relNear(mg->nut()[c], turb::kappa * uTau * y, 1e-9);
+        }
+        CHECK(rngNut, "RNG k-epsilon: nut = CmuRNG k^2/eps everywhere");
+        CHECK(rngWall, "RNG k-epsilon: wall cell pair implies kappa u_tau y");
+
+        bool listed = false;
+        try
+        {
+            RansModel::create(box.mesh, box.U, box.phi, NU_AIR, Schemes{}, cfg("kLlama"));
+        }
+        catch (const Error& e)
+        {
+            const std::string msg = e.what();
+            listed = msg.find("kEpsilonRealizable") != std::string::npos
+                  && msg.find("kEpsilonRNG") != std::string::npos;
+        }
+        CHECK(listed, "the unknown-model refusal names the k-epsilon variants");
     }
 
     // ---------------- omega production limiter (Menter 2003) ----------------

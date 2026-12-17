@@ -5643,3 +5643,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/kernelHxTwoPass/case.dict)
+
+# 5.491 (KEEPS): the k-epsilon variants -- realizable (Shih-Zhu-Lumley
+# variable C_mu from strain/rotation invariants) and RNG (fixed C_mu 0.0845
+# with the eta^3 production/destruction correction) -- on the force-driven
+# turbulent channel column. Rewrites the model word and re-derives from the
+# vtu: wall-cell log-layer pair, cell-wise nut closure (exact Cmu formula /
+# CmuRNG k^2/eps), the discrete interior epsilon balance under each closure
+# (and the large residual of the standard closure on the same fields),
+# transient/steady couplings, and the turbulent-dissipation heat balance.
+add_test(
+    NAME verify.turbulenceVariants
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_turbulence_variants.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/turbulenceVariants/case.dict)

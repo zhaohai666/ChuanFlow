@@ -1049,11 +1049,21 @@ int main(int argc, char** argv)
                       num(s.gasMassRate), " closure ", num(s.closure));
         }
 
-        // 5.503 (TEMARATE): TEMA E-shell shell-and-tube heat exchanger rating.
+        // 5.503 (TEMARATE) / 5.511 (shellPasses) / 5.514 (shellType):
+        // TEMA shell-and-tube heat exchanger rating.
         for (const std::string& name : temas.keys())
         {
             const Dictionary& d = temas.getDict(name);
             TemaExchanger c;
+            const std::string shellType = d.getWordOr("shellType", "E");
+            if (shellType == "E") c.shellType = TemaShellType::E;
+            else if (shellType == "F") c.shellType = TemaShellType::F;
+            else if (shellType == "G") c.shellType = TemaShellType::G;
+            else if (shellType == "H") c.shellType = TemaShellType::H;
+            else if (shellType == "J") c.shellType = TemaShellType::J;
+            else
+                cfFatal("pointElements: tema '" + name
+                        + "' shellType must be E, F, G, H or J");
             c.tubeOuterDiameter = d.getScalar("tubeOuterDiameter");
             c.tubeInnerDiameter = d.getScalar("tubeInnerDiameter");
             c.tubeLength = d.getScalar("tubeLength");
@@ -1117,7 +1127,11 @@ int main(int argc, char** argv)
                       " fs ", num(s.shellFriction), " fric ",
                       num(s.tubeFriction), " ns ", num(s.shellPasses),
                       " fts ", num(s.ftSingle), " Ps ",
-                      num(s.perShellP), " fss ", num(s.perShellFt));
+                      num(s.perShellP), " fss ", num(s.perShellFt),
+                      " st ", shellType, " nstr ", num(s.shellStreams),
+                      " afac ", num(s.shellAreaFactor), " lfac ",
+                      num(s.shellLengthFactor), " psh ",
+                      num(s.shellPassesPerShell));
         }
 
         // 5.512 (FIREDHEAT): fired-heater combustion and tube wall temperature.

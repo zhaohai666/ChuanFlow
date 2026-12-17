@@ -26,11 +26,22 @@ Every printed `tema` line is re-derived from the case declarations alone:
     expm1 form, R = 1 limit), overall F_T = tema_ft(P_s, R) read on the
     single-shell chart, UA = N_s UA_shell, and an independent check of P_s
     by solving the counter-currently coupled cascade of N shell maps
-    S' = (1 - R P_s) S + R P_s t, t' = P_s S + (1 - P_s) t by bisection.
+    S' = (1 - R P_s) S + R P_s t, t' = P_s S + (1 - P_s) t by bisection;
+  * 5.514 shell types: shellType E/F/G/H/J declares the shell-side stream
+    topology (streams, areaFactor, pathFactor, passes) which scales the
+    Kern shell-side kernel; F carries two shell passes (series relation at
+    2 N_s, F_T = 1 for two tube passes); G/H/J with one tube pass use the
+    equal-split two-half effectiveness model (one counter-current and one
+    co-current half, UA/2 each) verified here independently by a
+    finite-difference march of the tube/shell ODEs, and the series
+    composition P = (B^N - 1)/(B^N - R); G/H/J with even tube passes use the
+    single-shell TEMA E chart at the per-shell P_s (declared approximation).
 
 Out-of-envelope declarations are refused loudly (diameter ordering, pitch,
 layout, whole-number counts, odd tube passes > 1, bundle fit, fouling /
-roughness sign, stream properties, hot/cold inversion, bad hotSide word).
+roughness sign, stream properties, hot/cold inversion, bad hotSide word,
+bad shellType word, F shell with an odd or 6-mod-4 tube-pass count, F shell
+shellPasses above 500).
 
 usage: check_tema_exchanger.py <pointExe> <case.dict>
 """
@@ -272,6 +283,95 @@ def log_mean(dT1, dT2):
     return (dT1 - dT2) / math.log(dT1 / dT2)
 
 
+def split_shell_p(ua_shell, cap_t, cap_s):
+    """5.514 equal-split single-tube-pass split-flow per-shell tube-side
+    effectiveness: shell splits into two halves C_s/2, one counter-current
+    and one co-current half, UA/2 each."""
+    c_half = 0.5 * cap_s
+    cmin = min(cap_t, c_half)
+    cmax = max(cap_t, c_half)
+    cr = cmin / cmax
+    ntu = 0.5 * ua_shell / cmin
+    if cr >= 1.0 - 1e-12:
+        eps_cf = ntu / (1.0 + ntu)
+    else:
+        e = math.exp(-ntu * (1.0 - cr))
+        eps_cf = (1.0 - e) / (1.0 - cr * e)
+    phi_a = eps_cf * cmin / cap_t
+    eps_par = (1.0 - math.exp(-ntu * (1.0 + cr))) / (1.0 + cr)
+    phi_b = eps_par * cmin / cap_t * (1.0 - phi_a)
+    return phi_a + phi_b
+
+
+def split_series_p(ps, cap_t, cap_s, nsh):
+    if nsh <= 1:
+        return ps
+    r = cap_t / cap_s
+    if abs(r - 1.0) < 1e-12:
+        return nsh * ps / (1.0 + (nsh - 1.0) * ps)
+    b = (1.0 - ps * r) / (1.0 - ps)
+    bn = b ** nsh
+    return (bn - 1.0) / (bn - r)
+
+
+def split_numeric_duty(ua, cap_t, cap_s, t_in, T_in, M=80):
+    """Independent finite-difference march of the split-flow ODEs.
+    Half 1 (tube inlet end to mid-span, xi 0..1): tube enters at t_in,
+    shell enters at mid-span with T_in:
+        dt/dxi = (ua_h/ct)(T - t),  dT/dxi = +(ua_h/ch)(T - t),
+        t(0) = t_in, T(1) = T_in.
+    Half 2 (mid-span to outlet, co-current):
+        dt/dxi = (ua_h/ct)(T - t),  dT/dxi = -(ua_h/ch)(T - t),
+        t(0) = t_mid, T(0) = T_in.
+    Trapezoidal (central) discretisation, solved densely; returns the signed
+    tube duty Ct (t_out - t_in)."""
+    ch = 0.5 * cap_s
+    ua_h = 0.5 * ua
+    A = ua_h / cap_t
+    B = ua_h / ch
+    n = M + 1
+    N = 2 * n
+    h = 1.0 / M
+
+    def solve_half(t0, wT, sign, t_boundary_index):
+        mat = [[0.0] * N for _ in range(N)]
+        rhs = [0.0] * N
+        row = 0
+        mat[row][0] = 1.0
+        rhs[row] = t0
+        row += 1
+        mat[row][n + t_boundary_index] = 1.0
+        rhs[row] = wT
+        row += 1
+        for i in range(M):
+            # t eq
+            r = row
+            row += 1
+            mat[r][i + 1] += 1.0
+            mat[r][i] -= 1.0
+            mat[r][n + i] -= 0.5 * h * A
+            mat[r][n + i + 1] -= 0.5 * h * A
+            mat[r][i] += 0.5 * h * A
+            mat[r][i + 1] += 0.5 * h * A
+            # T eq
+            r = row
+            row += 1
+            mat[r][n + i + 1] += 1.0
+            mat[r][n + i] -= 1.0
+            mat[r][n + i] -= sign * 0.5 * h * B
+            mat[r][n + i + 1] -= sign * 0.5 * h * B
+            mat[r][i] += sign * 0.5 * h * B
+            mat[r][i + 1] += sign * 0.5 * h * B
+        x = solve_dense(mat, rhs)
+        return x
+
+    x1 = solve_half(t_in, T_in, +1.0, M)
+    t_mid = x1[M]
+    x2 = solve_half(t_mid, T_in, -1.0, 0)
+    t_out = x2[M]
+    return cap_t * (t_out - t_in)
+
+
 def rate(arm):
     do_ = scalar(arm, "tubeOuterDiameter")
     di = scalar(arm, "tubeInnerDiameter")
@@ -288,6 +388,7 @@ def rate(arm):
     Rfo = scalar(arm, "foulingShell", 0.0)
     rough = scalar(arm, "tubeRoughness", 0.0)
     hot_side = word(arm, "hotSide", "shell")
+    shell_type = word(arm, "shellType", "E")
     ms = scalar(arm, "shellMassRate")
     rhos = scalar(arm, "shellDensity")
     cps = scalar(arm, "shellCp")
@@ -318,22 +419,32 @@ def rate(arm):
     ht = Nut * kt / di
     dpt = n_p * (fric * L / di + 4.0) * Gt * Gt / (2.0 * rhot)
 
-    # shell side
+    # shell side (Kern, per declared shell-type stream topology 5.514)
+    topo = {
+        "E": (1, 1.0, 1.0, 1),
+        "F": (1, 0.5, 1.0, 2),
+        "G": (2, 0.5, 0.5, 1),
+        "H": (4, 0.5, 0.25, 1),
+        "J": (2, 1.0, 0.5, 1),
+    }[shell_type]
+    nstr, afac, lfac, psh = topo
     B = L / (Nb + 1.0)
-    As = Ds * (Pt - do_) * B / Pt
+    AsE = Ds * (Pt - do_) * B / Pt
+    As = AsE * afac
     triangular = abs(angle - 30.0) < 1e-9
     De = (4.0 * (math.sqrt(3.0) * 0.5 * Pt * Pt
                  - math.pi * do_ * do_ / 4.0) / (math.pi * do_)
           if triangular else
           4.0 * (Pt * Pt - math.pi * do_ * do_ / 4.0) / (math.pi * do_))
-    Gs = ms / As
+    Gs = (ms / nstr) / As
     us = Gs / rhos
     Res = De * Gs / mus
     Prs = cps * mus / ks
     Nus = 0.36 * (Res ** 0.55) * (Prs ** (1.0 / 3.0))
     hs = Nus * ks / De
     fs = math.exp(0.576 - 0.19 * math.log(Res))
-    dps = fs * Gs * Gs * Ds * (Nb + 1.0) / (2.0 * rhos * De)
+    dps = (fs * Gs * Gs * Ds * (psh * lfac * (Nb + 1.0))
+           / (2.0 * rhos * De))
 
     # overall (single shell geometry; the series carries Ns such shells)
     Ao1 = Nt * math.pi * do_ * L
@@ -352,6 +463,8 @@ def rate(arm):
     Th_in = Tsin if hot_shell else Ttin
     Tc_in = Ttin if hot_shell else Tsin
     Qmax = Cmin * (Th_in - Tc_in)
+    shell_passes_total = psh * Ns
+    split_single = shell_type in ("G", "H", "J") and n_p == 1
 
     def ev(Q):
         if hot_shell:
@@ -366,8 +479,9 @@ def rate(arm):
         if Q > 1e-14 * Qmax:
             P = (tb_out - Ttin) / (Tsin - Ttin)
             R = (Tsin - sh_out) / (tb_out - Ttin)
-            ps = per_shell_p(P, R, Ns)
-            if n_p == 1:
+            ps = per_shell_p(P, R, shell_passes_total)
+            f_counter = shell_type == "F" and n_p == 2
+            if n_p == 1 or f_counter:
                 fts = fss = ft = 1.0
             else:
                 fts = tema_ft(P, R)
@@ -378,22 +492,42 @@ def rate(arm):
             fts = fss = ft = 1.0
         return sh_out, tb_out, lm, ft, P, R, fts, ps, fss
 
-    lo, hi = 0.0, Qmax
-    for _ in range(120):
-        mid = 0.5 * (lo + hi)
-        if mid == lo or mid == hi:
-            break
-        _s, _t, lm, ft, _p, _r, _f1, _ps, _f2 = ev(mid)
-        if mid - UA * ft * lm < 0.0:
-            lo = mid
+    if split_single:
+        ua_shell = UA / shell_passes_total
+        ps = split_shell_p(ua_shell, Ct, Ch)
+        p_over = split_series_p(ps, Ct, Ch, shell_passes_total)
+        Q = Ct * p_over * abs(Tsin - Ttin)
+        if hot_shell:
+            sh_out = Tsin - Q / Ch
+            tb_out = Ttin + Q / Ct
         else:
-            hi = mid
-        if hi - lo <= 1e-15 * max(Qmax, 1.0):
-            break
-    Q = 0.5 * (lo + hi)
-    sh_out, tb_out, lm, ft, P, R, fts, ps, fss = ev(Q)
-    hot_out = sh_out if hot_shell else tb_out
-    cold_out = tb_out if hot_shell else sh_out
+            sh_out = Tsin + Q / Ch
+            tb_out = Ttin - Q / Ct
+        hot_out = sh_out if hot_shell else tb_out
+        cold_out = tb_out if hot_shell else sh_out
+        lm = log_mean(Th_in - cold_out, hot_out - Tc_in)
+        P = (tb_out - Ttin) / (Tsin - Ttin)
+        R = (Tsin - sh_out) / (tb_out - Ttin)
+        fts = tema_ft(P, R)
+        fss = tema_ft(ps, R)
+        ft = Q / (UA * lm)
+    else:
+        lo, hi = 0.0, Qmax
+        for _ in range(120):
+            mid = 0.5 * (lo + hi)
+            if mid == lo or mid == hi:
+                break
+            _s, _t, lm, ft, _p, _r, _f1, _ps, _f2 = ev(mid)
+            if mid - UA * ft * lm < 0.0:
+                lo = mid
+            else:
+                hi = mid
+            if hi - lo <= 1e-15 * max(Qmax, 1.0):
+                break
+        Q = 0.5 * (lo + hi)
+        sh_out, tb_out, lm, ft, P, R, fts, ps, fss = ev(Q)
+        hot_out = sh_out if hot_shell else tb_out
+        cold_out = tb_out if hot_shell else sh_out
 
     return {
         "hot": hot_side, "q": Q, "th1": Th_in, "th2": hot_out,
@@ -405,6 +539,8 @@ def rate(arm):
         "us": us, "ut": ut, "gs": Gs, "gt": Gt, "dps": dps, "dpt": dpt,
         "de": De, "as": As, "b": B, "fs": fs, "fric": fric,
         "ns": float(Ns), "fts": fts, "Ps": ps, "fss": fss,
+        "st": shell_type, "nstr": float(nstr), "afac": afac, "lfac": lfac,
+        "psh": float(psh), "_split_single": split_single,
         "_Qmax": Qmax,
     }
 
@@ -415,7 +551,7 @@ keys = ("q", "th1", "th2", "tc1", "tc2", "sh1", "sh2", "tb1", "tb2",
         "Ch", "Ct", "Cmin", "Cr", "eps", "lmtd", "ft", "P", "R", "u",
         "ua", "ao", "hs", "ht", "Res", "Ret", "Prs", "Prt", "Nus", "Nut",
         "us", "ut", "gs", "gt", "dps", "dpt", "de", "as", "b", "fs",
-        "fric", "ns", "fts", "Ps", "fss")
+        "fric", "ns", "fts", "Ps", "fss", "nstr", "afac", "lfac", "psh")
 
 for name, w in want.items():
     if name not in got:
@@ -424,6 +560,8 @@ for name, w in want.items():
     g = got[name]
     check(f"tema {name} hot side", g.get("hot") == w["hot"],
           f"got {g.get('hot')} want {w['hot']}")
+    check(f"tema {name} shellType", g.get("st") == w["st"],
+          f"got {g.get('st')} want {w['st']}")
     for key in keys:
         cnum(f"tema {name} {key}", g.get(key), w[key])
     # Physical identities from the printed numbers.
@@ -438,10 +576,11 @@ for name, w in want.items():
     check(f"tema {name} effectiveness between 0 and 1",
           0.0 < g["eps"] < 1.0)
     check(f"tema {name} overall F_T is the per-shell chart value",
-          near(g["fss"], g["ft"], 1e-12, 1e-12))
-    # 5.511: per-shell P_s from the independent counter-current cascade.
+          w["_split_single"] or near(g["fss"], g["ft"], 1e-12, 1e-12))
+    # 5.511 / 5.514: per-shell-pass P_s from the counter-current cascade.
     if g["P"] > 0.0:
-        ps_c = cascade_p(g["P"], g["R"], int(g["ns"]))
+        sh_total = int(round(g["psh"] * g["ns"]))
+        ps_c = cascade_p(g["P"], g["R"], sh_total)
         check(f"tema {name} per-shell P_s equals the cascade solve",
               near(g["Ps"], ps_c, 1e-8, 1e-10),
               f"got {g['Ps']} cascade {ps_c}")
@@ -558,6 +697,145 @@ if all(n in want for n in ("T2", "T2Square", "T1") + multi):
     cnum("T1Multi2 duty equals counterflow eps-NTU at double UA",
          w["q"], q_cf, rtol=1e-8, atol=1e-6)
 
+# --------------------------------------------------- 5.514 shell-type arms
+shell_arms = ("T2E", "T2F", "T2F4", "T2SF", "T2G", "T1G", "T1H", "T1J",
+              "T1GMulti2", "SymT1G2")
+if all(n in want for n in shell_arms + ("T1", "T2", "T2Square")):
+    # T2E declares shellType E and must reproduce T2 on every field.
+    for key in keys:
+        cnum(f"T2E shellType E twin {key}", got["T2E"].get(key),
+             got["T2"].get(key), rtol=1e-12, atol=1e-12)
+    check("T2E shellType E twin st", got["T2E"]["st"] == "E")
+    # Topology table as printed.
+    for arm, st, nstr, afac, lfac, psh in (
+            ("T2F", "F", 1.0, 0.5, 1.0, 2.0),
+            ("T2G", "G", 2.0, 0.5, 0.5, 1.0),
+            ("T1H", "H", 4.0, 0.5, 0.25, 1.0),
+            ("T1J", "J", 2.0, 1.0, 0.5, 1.0)):
+        g = got[arm]
+        check(f"{arm} shellType word", g["st"] == st)
+        cnum(f"{arm} streams", g["nstr"], nstr)
+        cnum(f"{arm} areaFactor", g["afac"], afac)
+        cnum(f"{arm} pathFactor", g["lfac"], lfac)
+        cnum(f"{arm} shellPassesPerShell", g["psh"], psh)
+
+    w1, w2 = want["T1"], want["T2"]
+    # F shell: half cross-section per pass doubles flux and Re, h scales by
+    # 2^0.55, two passes double the path -> dP scales by 2 * 2^(2-0.19).
+    f2 = want["T2F"]
+    cnum("T2F shell flux doubles", f2["gs"], 2.0 * w2["gs"])
+    cnum("T2F shell Re doubles", f2["Res"], 2.0 * w2["Res"])
+    cnum("T2F shell h scales as 2^0.55", f2["hs"], w2["hs"] * 2.0 ** 0.55)
+    cnum("T2F shell dP scales as 2^(2.81)", f2["dps"],
+         w2["dps"] * 2.0 ** 2.81)
+    check("T2F shell dP above 6x E", f2["dps"] > 6.0 * w2["dps"])
+    check("T2F shell h above E", f2["hs"] > w2["hs"])
+    check("T2F U above T2 U", f2["u"] > w2["u"])
+    check("T2F duty above T2 duty", f2["q"] > w2["q"])
+    check("T2F F_T is 1 (matched two shell/two tube passes)",
+          f2["ft"] == 1.0 and f2["fts"] == 1.0 and f2["fss"] == 1.0)
+    # F shell with hot shell: pure counterflow eps-NTU at its own UA.
+    for arm in ("T2F", "T2SF"):
+        w = want[arm]
+        ntu = w["ua"] / w["Cmin"]
+        cr = w["Cr"]
+        e = (1.0 - math.exp(-ntu * (1.0 - cr))) \
+            / (1.0 - cr * math.exp(-ntu * (1.0 - cr)))
+        q_cf = e * w["Cmin"] * (w["th1"] - w["tc1"])
+        cnum(f"{arm} duty equals counterflow eps-NTU", w["q"], q_cf,
+             rtol=1e-8, atol=1e-6)
+        check(f"{arm} F_T is 1", w["ft"] == 1.0)
+    w = want["T2SF"]
+    check("T2SF hot stream is the tube side", w["hot"] == "tube")
+    check("T2SF shell (cold) heats and tube cools",
+          w["sh2"] > w["sh1"] and w["tb2"] < w["tb1"])
+    cnum("T2SF shell flux doubles", w["gs"], 2.0 * want["T2Square"]["gs"])
+
+    # F with four tube passes (two per shell pass): series relation at 2 Ns.
+    f4 = want["T2F4"]
+    ps2 = per_shell_p(f4["P"], f4["R"], 2)
+    check("T2F4 per-shell P_s uses two shell passes",
+          near(f4["Ps"], ps2, 1e-9, 1e-10),
+          f"got {f4['Ps']} want {ps2}")
+    cnum("T2F4 F_T is temaFt at per-shell P_s", f4["ft"],
+         tema_ft(ps2, f4["R"]), rtol=1e-9, atol=1e-10)
+    check("T2F4 F_T in (0.8, 1)", 0.8 < f4["ft"] < 1.0)
+    cnum("T2F4 shell h equals T2F shell h", f4["hs"], f2["hs"])
+    cnum("T2F4 shell dP equals T2F shell dP", f4["dps"], f2["dps"])
+    cnum("T2F4 single-shell E chart reference", f4["fts"],
+         tema_ft(f4["P"], f4["R"]))
+
+    # G/H/J hydraulic ratios against the E-shell T1/T2 arms.
+    g1, h1, j1 = want["T1G"], want["T1H"], want["T1J"]
+    cnum("T1G shell flux equals T1", g1["gs"], w1["gs"])
+    cnum("T1G shell h equals T1", g1["hs"], w1["hs"])
+    cnum("T1G shell dP is half of T1", g1["dps"], 0.5 * w1["dps"])
+    cnum("T1G cross area is half of T1", g1["as"], 0.5 * w1["as"])
+    cnum("T1J shell flux halves", j1["gs"], 0.5 * w1["gs"])
+    cnum("T1J shell h scales as 2^-0.55", j1["hs"],
+         w1["hs"] * 2.0 ** -0.55)
+    cnum("T1J shell dP scales as 2^0.19 / 8", j1["dps"],
+         w1["dps"] * 2.0 ** 0.19 / 8.0)
+    cnum("T1J cross area equals T1", j1["as"], w1["as"])
+    cnum("T1H shell flux equals T1J", h1["gs"], j1["gs"])
+    cnum("T1H shell h equals T1J", h1["hs"], j1["hs"])
+    cnum("T1H shell dP is half of T1J", h1["dps"], 0.5 * j1["dps"])
+    check("split shell dP ordering T1H < T1J < T1G < T1",
+          h1["dps"] < j1["dps"] < g1["dps"] < w1["dps"])
+
+    # G/H/J single tube pass: equal-split two-half model, verified against
+    # an independent finite-difference march of the tube/shell ODEs.
+    for arm in ("T1G", "T1H", "T1J"):
+        w = want[arm]
+        ps_c = split_shell_p(w["ua"] / w["ns"], w["Ct"], w["Ch"])
+        cnum(f"{arm} Ps equals the two-half split model",
+             w["Ps"], ps_c, rtol=1e-9, atol=1e-12)
+        p_c = split_series_p(ps_c, w["Ct"], w["Ch"], int(w["ns"]))
+        cnum(f"{arm} P equals the split series composition",
+             w["P"], p_c, rtol=1e-9, atol=1e-12)
+        cnum(f"{arm} F_T equals Q/(UA LMTD)", w["ft"],
+             w["q"] / (w["ua"] * w["lmtd"]), rtol=1e-9, atol=1e-10)
+        check(f"{arm} split F_T below unity", 0.0 < w["ft"] < 1.0)
+        cnum(f"{arm} single-shell E chart reference fts", w["fts"],
+             tema_ft(w["P"], w["R"]), rtol=1e-12, atol=1e-12)
+        cnum(f"{arm} per-shell E chart reference fss", w["fss"],
+             tema_ft(w["Ps"], w["R"]), rtol=1e-12, atol=1e-12)
+        q_num = split_numeric_duty(w["ua"], w["Ct"], w["Ch"],
+                                   w["tb1"], w["sh1"])
+        cnum(f"{arm} duty equals the finite-difference split model",
+             abs(q_num), w["q"], rtol=2e-3, atol=1e-3)
+        check(f"{arm} split duty below E-shell one-pass duty",
+              w["q"] < w1["q"])
+    w = want["T1G"]
+    check("T1G effectiveness below E one-pass effectiveness",
+          w["eps"] < w1["eps"])
+    check("T1G shell-side identical to T1 (same h, half dP)",
+          near(w["hs"], w1["hs"]) and near(w["dps"], 0.5 * w1["dps"]))
+
+    # Two G shells in series (single tube pass): per-shell split map and
+    # series composition; the overall effective F_T is unchanged.
+    w = want["T1GMulti2"]
+    ps_m = split_shell_p(w["ua"] / 2.0, w["Ct"], w["Ch"])
+    cnum("T1GMulti2 per-shell P_s equals the split model",
+         w["Ps"], ps_m, rtol=1e-9, atol=1e-12)
+    cnum("T1GMulti2 P equals the split series composition",
+         w["P"], split_series_p(ps_m, w["Ct"], w["Ch"], 2),
+         rtol=1e-9, atol=1e-12)
+    cnum("T1GMulti2 F_T equals single-shell T1G F_T",
+         w["ft"], want["T1G"]["ft"], rtol=1e-9, atol=1e-10)
+    check("T1GMulti2 duty above T1G", w["q"] > want["T1G"]["q"])
+    check("T1GMulti2 UA doubles T1G UA", near(w["ua"], 2.0 * want["T1G"]["ua"]))
+    # Equal capacities: R = 1 limit of the split series composition.
+    w = want["SymT1G2"]
+    check("SymT1G2 has R = 1", abs(w["R"] - 1.0) < 1e-12)
+    ps_s = split_shell_p(w["ua"] / 2.0, w["Ct"], w["Ch"])
+    cnum("SymT1G2 per-shell P_s equals the split model",
+         w["Ps"], ps_s, rtol=1e-9, atol=1e-12)
+    cnum("SymT1G2 P equals the R = 1 limit N Ps/(1 + (N-1) Ps)",
+         w["P"], 2.0 * ps_s / (1.0 + ps_s), rtol=1e-9, atol=1e-12)
+    cnum("SymT1G2 F_T equals Q/(UA LMTD)", w["ft"],
+         w["q"] / (w["ua"] * w["lmtd"]), rtol=1e-9, atol=1e-10)
+
 # ------------------------------------------------------------- rejections
 base = text
 rejections = [
@@ -627,6 +905,22 @@ rejections = [
      re.sub(r"tubeOuterDiameter 0\.01905;", "tubeOuterDiameter 0;",
             base, count=1),
      "tubeOuterDiameter must be positive"),
+    ("F shell with one tube pass",
+     re.sub(r"tubePasses 2; shellType F;", "tubePasses 1; shellType F;",
+            base, count=1),
+     "F shell pairs two shell passes"),
+    ("F shell with six tube passes",
+     re.sub(r"tubePasses 2; shellType F;", "tubePasses 6; shellType F;",
+            base, count=1),
+     "F shell tube passes must be 2 or a multiple of 4"),
+    ("F shell above the doubled series cap",
+     re.sub(r"tubeCount 300; tubePasses 2; shellType F;",
+            "tubeCount 300; tubePasses 2; shellPasses 501; shellType F;",
+            base, count=1),
+     "F shell doubles the shell-pass count"),
+    ("unknown shellType word",
+     re.sub(r"shellType F;", "shellType Q;", base, count=1),
+     "shellType must be E, F, G, H or J"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

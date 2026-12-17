@@ -20,7 +20,98 @@ double logMeanTemperature(double dT1, double dT2)
     return (dT1 - dT2) / std::log(dT1 / dT2);
 }
 
+// 5.514: per-shell tube-stream effectiveness of the equal-split single-tube-
+// pass split-flow shell. The shell stream enters at mid-span and divides
+// into two equal halves C_h = C_s/2; one half runs counter-current to the
+// tube over UA/2, the other co-current over UA/2. phi_A is the tube
+// temperature rise fraction of the counter-current half, phi_B that of the
+// co-current half fed by the tube temperature the first half left behind.
+double splitShellEffectiveness(double uaShell, double capacityTube,
+                               double capacityShell)
+{
+    const double cHalf = 0.5 * capacityShell;
+    const double cMin = std::min(capacityTube, cHalf);
+    const double cMax = std::max(capacityTube, cHalf);
+    const double cr = cMin / cMax;
+    const double ntu = 0.5 * uaShell / cMin;
+    double epsCounter = 0.0;
+    if (cr >= 1.0 - 1e-12)
+        epsCounter = ntu / (1.0 + ntu);
+    else
+    {
+        const double e = std::exp(-ntu * (1.0 - cr));
+        epsCounter = (1.0 - e) / (1.0 - cr * e);
+    }
+    const double phiA = epsCounter * cMin / capacityTube;
+    const double epsParallel = (1.0 - std::exp(-ntu * (1.0 + cr)))
+                             / (1.0 + cr);
+    const double phiB = epsParallel * cMin / capacityTube * (1.0 - phiA);
+    return phiA + phiB;
+}
+
+// 5.514: compose N identical single-shell-pass split-flow shells in series
+// on both streams. B = (1 - P_s R)/(1 - P_s) with R = C_t/C_s, overall
+// P = (B^N - 1)/(B^N - R); the R = 1 limit is N P_s/(1 + (N-1) P_s).
+double splitSeriesEffectiveness(double ps, double capacityTube,
+                                double capacityShell, int shells)
+{
+    if (shells <= 1) return ps;
+    const double r = capacityTube / capacityShell;
+    if (std::abs(r - 1.0) < 1e-12)
+        return shells * ps / (1.0 + (shells - 1.0) * ps);
+    const double b = (1.0 - ps * r) / (1.0 - ps);
+    if (!(b > 0.0)) return 0.0;
+    const double bn = std::pow(b, shells);
+    const double p = (bn - 1.0) / (bn - r);
+    return p > 0.0 ? p : 0.0;
+}
+
 } // namespace
+
+TemaShellTopology temaShellTopology(TemaShellType type)
+{
+    // Declared stream topology of each TEMA shell arrangement (5.514):
+    //   E  single pass, one stream through the full bundle and length
+    //   F  longitudinal baffle: two series passes over half the bundle
+    //      cross-section each, full length per pass (velocity doubled)
+    //   G  split flow: two parallel streams over half the length, each in
+    //      half the cross-section held by the central support/partition
+    //   H  double split flow: four parallel streams over a quarter of the
+    //      length, two G units combined (each stream in half the
+    //      cross-section)
+    //   J  divided flow: two parallel streams over half the length through
+    //      the full open cross-section (no segmental baffles)
+    TemaShellTopology t;
+    switch (type)
+    {
+        case TemaShellType::E: break;
+        case TemaShellType::F:
+            t.streams = 1;
+            t.areaFactor = 0.5;
+            t.pathFactor = 1.0;
+            t.passes = 2;
+            break;
+        case TemaShellType::G:
+            t.streams = 2;
+            t.areaFactor = 0.5;
+            t.pathFactor = 0.5;
+            t.passes = 1;
+            break;
+        case TemaShellType::H:
+            t.streams = 4;
+            t.areaFactor = 0.5;
+            t.pathFactor = 0.25;
+            t.passes = 1;
+            break;
+        case TemaShellType::J:
+            t.streams = 2;
+            t.areaFactor = 1.0;
+            t.pathFactor = 0.5;
+            t.passes = 1;
+            break;
+    }
+    return t;
+}
 
 double temaFt(double P, double R)
 {
@@ -90,10 +181,24 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
     if (nPasses != 1 && (nPasses % 2 != 0))
         cfFatal("tema: tubePasses must be 1 or an even number: the 1-shell-"
                 "pass TEMA correction covers 1 and 2n tube passes");
+    const bool fShell = c.shellType == TemaShellType::F;
+    if (fShell)
+    {
+        if (nPasses % 2 != 0)
+            cfFatal("tema: F shell pairs two shell passes and requires an "
+                    "even number of tube passes");
+        const int perPass = nPasses / 2;
+        if (perPass != 1 && (perPass % 2 != 0))
+            cfFatal("tema: F shell tube passes must be 2 or a multiple of "
+                    "4 (1 or an even number per shell pass)");
+    }
     if (!(c.shellPasses >= 1.0) || std::floor(c.shellPasses) != c.shellPasses
         || c.shellPasses > 1000.0)
         cfFatal("tema: shellPasses must be a whole number in [1, 1000]");
     const int nShell = static_cast<int>(c.shellPasses);
+    if (fShell && nShell > 500)
+        cfFatal("tema: F shell doubles the shell-pass count, so shellPasses "
+                "must sit in [1, 500]");
     if (!(c.tubePitch > 0.0))
         cfFatal("tema: tubePitch must be positive");
     if (!(c.tubePitch > c.tubeOuterDiameter))
@@ -184,16 +289,23 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
                        * s.tubeMassFlux * s.tubeMassFlux
                        / (2.0 * c.tubeDensity);
 
-    // ---- shell side (Kern) ----
+    // ---- shell side (Kern, per declared shell-type stream topology) ----
+    const TemaShellTopology topo = temaShellTopology(c.shellType);
+    s.shellStreams = topo.streams;
+    s.shellAreaFactor = topo.areaFactor;
+    s.shellLengthFactor = topo.pathFactor;
+    s.shellPassesPerShell = topo.passes;
     s.baffleSpacing = L / (Nb + 1.0);
     const double clearance = Pt - do_;
-    s.shellCrossArea = Ds * clearance * s.baffleSpacing / Pt;
+    const double crossAreaE = Ds * clearance * s.baffleSpacing / Pt;
+    s.shellCrossArea = crossAreaE * topo.areaFactor;
     s.shellEquivalentDiameter =
         triangular
             ? 4.0 * (std::sqrt(3.0) * 0.5 * Pt * Pt
                      - M_PI * do_ * do_ / 4.0) / (M_PI * do_)
             : 4.0 * (Pt * Pt - M_PI * do_ * do_ / 4.0) / (M_PI * do_);
-    s.shellMassFlux = c.shellMassRate / s.shellCrossArea;
+    const double streamRate = c.shellMassRate / topo.streams;
+    s.shellMassFlux = streamRate / s.shellCrossArea;
     s.shellVelocity = s.shellMassFlux / c.shellDensity;
     s.shellRe = s.shellEquivalentDiameter * s.shellMassFlux
               / c.shellViscosity;
@@ -203,8 +315,10 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
     s.shellH = s.shellNu * c.shellConductivity
              / s.shellEquivalentDiameter;
     s.shellFriction = std::exp(0.576 - 0.19 * std::log(s.shellRe));
+    const double shellSections =
+        topo.passes * topo.pathFactor * (Nb + 1.0);
     s.shellPressureDrop = s.shellFriction * s.shellMassFlux * s.shellMassFlux
-                        * Ds * (Nb + 1.0)
+                        * Ds * shellSections
                         / (2.0 * c.shellDensity * s.shellEquivalentDiameter);
 
     // ---- overall coefficient (outer area basis) ----
@@ -253,6 +367,11 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
         double r = 0;
     };
     const double Qmax = s.capacityMin * (ThIn - TcIn);
+    const int shellPassesTotal = topo.passes * nShell;
+    const bool splitShell = c.shellType == TemaShellType::G
+                         || c.shellType == TemaShellType::H
+                         || c.shellType == TemaShellType::J;
+    const bool splitSingle = splitShell && nPasses == 1;
     const auto eval = [&](double Q)
     {
         Point pt;
@@ -278,8 +397,9 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
                  / (c.shellInletTemperature - c.tubeInletTemperature);
             pt.r = (c.shellInletTemperature - pt.shellOut)
                  / (pt.tubeOut - c.tubeInletTemperature);
-            pt.pShell = temaPerShellP(pt.p, pt.r, nShell);
-            if (nPasses == 1)
+            pt.pShell = temaPerShellP(pt.p, pt.r, shellPassesTotal);
+            const bool fPureCounter = fShell && (nPasses == 2);
+            if (nPasses == 1 || fPureCounter)
             {
                 pt.ft = 1.0;
                 pt.ftSingle = 1.0;
@@ -288,7 +408,7 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
             else
             {
                 pt.ftSingle = temaFt(pt.p, pt.r);
-                pt.ftShell = nShell == 1
+                pt.ftShell = (shellPassesTotal == 1)
                                  ? pt.ftSingle
                                  : temaFt(pt.pShell, pt.r);
                 pt.ft = pt.ftShell;
@@ -303,19 +423,58 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
         return pt;
     };
 
-    double lo = 0.0, hi = Qmax;
-    for (int it = 0; it < 120; ++it)
+    double Q = 0.0;
+    Point fin;
+    if (splitSingle)
     {
-        const double mid = 0.5 * (lo + hi);
-        if (mid == lo || mid == hi) break;
-        const Point pt = eval(mid);
-        const double residual = mid - s.ua * pt.ft * pt.lmtd;
-        if (residual < 0.0) lo = mid;
-        else hi = mid;
-        if (hi - lo <= 1e-15 * std::max(Qmax, 1.0)) break;
+        // 5.514: equal-split single-tube-pass split-flow shell, direct duty
+        // from the two-half model (no root needed).
+        const double uaShell = s.ua / shellPassesTotal;
+        const double ps = splitShellEffectiveness(uaShell, s.capacityTube,
+                                                  s.capacityShell);
+        const double pOver = splitSeriesEffectiveness(
+            ps, s.capacityTube, s.capacityShell, shellPassesTotal);
+        Q = s.capacityTube * pOver
+          * std::abs(c.shellInletTemperature - c.tubeInletTemperature);
+        if (c.hotShell)
+        {
+            fin.shellOut = c.shellInletTemperature - Q / s.capacityShell;
+            fin.tubeOut = c.tubeInletTemperature + Q / s.capacityTube;
+        }
+        else
+        {
+            fin.shellOut = c.shellInletTemperature + Q / s.capacityShell;
+            fin.tubeOut = c.tubeInletTemperature - Q / s.capacityTube;
+        }
+        fin.hotOut = c.hotShell ? fin.shellOut : fin.tubeOut;
+        fin.coldOut = c.hotShell ? fin.tubeOut : fin.shellOut;
+        fin.lmtd = logMeanTemperature(ThIn - fin.coldOut,
+                                     fin.hotOut - TcIn);
+        fin.p = (fin.tubeOut - c.tubeInletTemperature)
+              / (c.shellInletTemperature - c.tubeInletTemperature);
+        fin.r = (c.shellInletTemperature - fin.shellOut)
+              / (fin.tubeOut - c.tubeInletTemperature);
+        fin.pShell = ps;
+        fin.ftSingle = temaFt(fin.p, fin.r);
+        fin.ftShell = temaFt(ps, fin.r);
+        fin.ft = fin.lmtd > 0.0 ? Q / (s.ua * fin.lmtd) : 1.0;
     }
-    const double Q = 0.5 * (lo + hi);
-    const Point fin = eval(Q);
+    else
+    {
+        double lo = 0.0, hi = Qmax;
+        for (int it = 0; it < 120; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            if (mid == lo || mid == hi) break;
+            const Point pt = eval(mid);
+            const double residual = mid - s.ua * pt.ft * pt.lmtd;
+            if (residual < 0.0) lo = mid;
+            else hi = mid;
+            if (hi - lo <= 1e-15 * std::max(Qmax, 1.0)) break;
+        }
+        Q = 0.5 * (lo + hi);
+        fin = eval(Q);
+    }
     s.duty = Q;
     s.shellOutletTemperature = fin.shellOut;
     s.tubeOutletTemperature = fin.tubeOut;

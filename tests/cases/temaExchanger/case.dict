@@ -1,5 +1,6 @@
 // 5.503 (TEMARATE): TEMA E-shell shell-and-tube rating.
 // 5.511 adds shellPasses (N identical shells in series).
+// 5.514 adds shellType E/F/G/H/J (shell arrangement, default E).
 // T2        two tube passes, hot shell, triangular 30 deg layout
 // T1        same geometry and streams, one tube pass (pure counterflow)
 // T2Square  two tube passes, hot tube, square 90 deg layout, wider pitch
@@ -135,6 +136,169 @@ temaExchangers
     {
         tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
         tubeLength 6.0; tubeCount 300; tubePasses 2; shellPasses 2;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 25; tubeDensity 780; tubeCp 2200;
+        tubeViscosity 3.0e-4; tubeConductivity 0.13;
+        tubeInletTemperature 300;
+    }
+    // 5.514 (SHELLTYPE): TEMA F/G/H/J shell arrangements.
+    // T2E        T2 with shellType E declared explicitly (gated twin)
+    // T2F        T2 geometry with shellType F (two shell passes, pure counterflow)
+    // T2F4       T2 geometry with four tube passes and shellType F
+    // T2SF       T2Square (hot tube) with shellType F
+    // T2G        T2 geometry with shellType G (even tube passes, E chart)
+    // T1G        T1 geometry with shellType G (split-flow single tube pass)
+    // T1H        T1 geometry with shellType H (double split flow)
+    // T1J        T1 geometry with shellType J (divided flow)
+    // T1GMulti2  T1 geometry, two G shells in series
+    // SymT1G2    equal capacities (R = 1), two G shells in series
+    T2E
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 2; shellType E;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T2F
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 2; shellType F;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T2F4
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 4; shellType F;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T2SF
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 2; shellType F;
+        tubePitch 0.025; layoutAngle 90;
+        shellDiameter 0.8; baffleCount 8; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide tube;
+        tubeMassRate 25; tubeDensity 780; tubeCp 2200;
+        tubeViscosity 3.0e-4; tubeConductivity 0.13;
+        tubeInletTemperature 420;
+        shellMassRate 30; shellDensity 995; shellCp 4180;
+        shellViscosity 7.0e-4; shellConductivity 0.61;
+        shellInletTemperature 300;
+    }
+    T2G
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 2; shellType G;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T1G
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 1; shellType G;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T1H
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 1; shellType H;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T1J
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 1; shellType J;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    T1GMulti2
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 1; shellPasses 2;
+        shellType G;
+        tubePitch 0.02381; layoutAngle 30;
+        shellDiameter 0.8; baffleCount 10; wallConductivity 45;
+        foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;
+        hotSide shell;
+        shellMassRate 25; shellDensity 780; shellCp 2200;
+        shellViscosity 3.0e-4; shellConductivity 0.13;
+        shellInletTemperature 420;
+        tubeMassRate 30; tubeDensity 995; tubeCp 4180;
+        tubeViscosity 7.0e-4; tubeConductivity 0.61;
+        tubeInletTemperature 300;
+    }
+    SymT1G2
+    {
+        tubeOuterDiameter 0.01905; tubeInnerDiameter 0.01575;
+        tubeLength 6.0; tubeCount 300; tubePasses 1; shellPasses 2;
+        shellType G;
         tubePitch 0.02381; layoutAngle 30;
         shellDiameter 0.8; baffleCount 10; wallConductivity 45;
         foulingTube 1.7e-4; foulingShell 1.7e-4; tubeRoughness 4.5e-5;

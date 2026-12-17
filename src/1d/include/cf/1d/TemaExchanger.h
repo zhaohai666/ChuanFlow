@@ -78,6 +78,71 @@ namespace cf
 ///   (Th,out - Tc,in), by bracketed bisection on [0, C_min (Th,in-Tc,in)]
 ///   (the left residual is negative, the right positive). Outlet
 ///   temperatures follow from Q/C_h and Q/C_c.
+/// 5.514 (SHELLTYPE): TEMA shell-side arrangements. E is the default
+/// single-pass shell. F adds a longitudinal baffle (two shell passes over
+/// half the bundle each). G splits the shell stream at mid-span into two
+/// parallel half-length streams (each held in half the shell cross-section
+/// by the central support/partition), H is the double-split layout (four
+/// quarter-length streams, two G units combined) and J is the divided-flow
+/// shell (two parallel half-length streams through the full open
+/// cross-section, no segmental baffles).
+enum class TemaShellType
+{
+    E = 0,
+    F = 1,
+    G = 2,
+    H = 3,
+    J = 4
+};
+
+/// 5.514: declared shell-side stream topology relative to the E-shell Kern
+/// cross-flow model (5.503):
+///   streams      parallel shell-side streams sharing the shell mass rate
+///   areaFactor   fraction of the E-shell cross-flow area A_s per stream
+///   pathFactor   fraction of the E-shell path (N_b + 1 cross-flow passes)
+///                traversed by each stream
+///   passes       series shell passes carried by one shell (F only: 2)
+///
+/// The shell-side kernel then evaluates the declared Kern laws on
+///   m' = m_s / streams,  A_s' = areaFactor * A_s,
+///   G_s' = m' / A_s',  Re' = De G_s' / mu,
+///   Nu' = 0.36 Re'^0.55 Pr^(1/3),  h_o = Nu' k_s / De,
+///   f' = exp(0.576 - 0.19 ln Re'),
+///   dp_s = f' G_s'^2 Ds (passes * pathFactor) (N_b + 1) / (2 rho_s De),
+/// so E recovers the 5.503 formulas exactly and F/G/H/J express the
+/// published velocity / path changes rather than fitted multiplier tables
+/// (those conflict across sources, see README 5.514).
+struct TemaShellTopology
+{
+    int streams = 1;
+    double areaFactor = 1.0;
+    double pathFactor = 1.0;
+    int passes = 1;
+};
+
+TemaShellTopology temaShellTopology(TemaShellType type);
+
+/// 5.514 (SHELLTYPE) thermal rules: shellType selects the shell arrangement:
+///   F  two shell passes in series per shell, so the assembly carries
+///      2 N_s shell passes and the 5.511 series relation is read at
+///      2 N_s; tube passes must be even, with 1 tube pass per shell pass
+///      (n_p = 2) the arrangement is pure counterflow and F_T = 1.
+///   G/H/J  single shell pass; with n_p = 1 the temperature correction is
+///      the equal-split two-half model: the tube stream passes once
+///      through the full length while the shell stream enters at
+///      mid-span, splits into two equal halves (one counter-current, one
+///      co-current to the tube, UA/2 each) and mixes at the two end
+///      nozzles; the per-shell tube effectiveness is
+///        P_s = phi_A + phi_B,  phi_A = eps_cf (C_min/C_t),
+///        phi_B = eps_par (C_min/C_t)(1 - phi_A),  C_h = C_s/2,
+///      with the standard counter-current / parallel-flow eps-NTU values
+///      at NTU = (UA_shell/2)/C_min, and N shells in series follow the
+///      series relation P = (B^N - 1)/(B^N - R), B = (1 - P_s R)/(1 - P_s)
+///      (R = C_t/C_s; R = 1 limit N P_s/(1 + (N-1) P_s)). With even
+///      n_p > 1 the single-shell TEMA E chart at the per-shell P_s is
+///      used, declared approximation: TEMA has separate G/H/J charts
+///      (Jaw 1964, Murty 1983, Palen & Ishihara 1986) and the published
+///      J-shell F_T sits below the E value near the temperature cross.
 struct TemaExchanger
 {
     // Geometry
@@ -113,6 +178,7 @@ struct TemaExchanger
     double tubeInletTemperature = 0; // K
 
     bool hotShell = true;         // hotSide shell (true) or tube (false)
+    TemaShellType shellType = TemaShellType::E; // 5.514 shell arrangement
 };
 
 struct TemaExchangerSolution
@@ -167,6 +233,12 @@ struct TemaExchangerSolution
     double shellNu = 0;
     double shellH = 0;                // W/(m2 K)
     double shellPressureDrop = 0;     // Pa
+
+    // Shell type topology (5.514)
+    int shellStreams = 1;             // parallel shell-side streams
+    double shellAreaFactor = 1.0;     // per-stream A_s' / A_s(E)
+    double shellLengthFactor = 1.0;   // per-stream path / L(E)
+    double shellPassesPerShell = 1;   // shell passes per shell (2 for F)
 };
 
 /// TEMA temperature correction F_T for one shell pass and an even number of
@@ -195,7 +267,9 @@ double temaFtMulti(double P, double R, int shellPasses);
 /// with cellArea Pt^2 sqrt(3)/2 for layout 30 and Pt^2 for 45/90), negative
 /// fouling or roughness, non-positive mass rates or inlet temperatures, and
 /// equal or inverted inlet temperatures (the hot inlet must sit above the
-/// cold inlet).
+/// cold inlet). With shellType F: shellPasses must sit in [1, 500] (two
+/// shell passes per shell), tubePasses must be even, and tubePasses/2 must
+/// be 1 or an even number (1 or an even number per shell pass).
 TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c);
 
 } // namespace cf

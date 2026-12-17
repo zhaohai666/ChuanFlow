@@ -43,6 +43,34 @@ double temaFt(double P, double R)
     return std::min(1.0, f);
 }
 
+double temaPerShellP(double P, double R, int shellPasses)
+{
+    if (shellPasses < 1) return 0.0;
+    if (!(P > 0.0) || !(R > 0.0)) return 0.0;
+    if (!(P < 1.0) || !(P * R < 1.0)) return 0.0;
+    if (shellPasses == 1) return P;
+    if (std::abs(R - 1.0) < 1e-12)
+        return P / (shellPasses - (shellPasses - 1.0) * P);
+    // A = (1 - P R)/(1 - P) = 1 + P (1 - R)/(1 - P); both expm1 terms carry
+    // the sign of 1 - R, so the quotient has no cancellation near R = 1.
+    const double q = P / (1.0 - P);
+    const double e = std::expm1(std::log1p(q * (1.0 - R)) / shellPasses);
+    const double den = e + (1.0 - R);
+    if (den == 0.0) return 0.0;
+    const double ps = e / den;
+    if (!(ps > 0.0)) return 0.0;
+    return ps;
+}
+
+double temaFtMulti(double P, double R, int shellPasses)
+{
+    if (shellPasses < 1) return 0.0;
+    if (shellPasses == 1) return temaFt(P, R);
+    const double ps = temaPerShellP(P, R, shellPasses);
+    if (!(ps > 0.0)) return 0.0;
+    return temaFt(ps, R);
+}
+
 TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
 {
     if (!(c.tubeOuterDiameter > 0.0))
@@ -62,6 +90,10 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
     if (nPasses != 1 && (nPasses % 2 != 0))
         cfFatal("tema: tubePasses must be 1 or an even number: the 1-shell-"
                 "pass TEMA correction covers 1 and 2n tube passes");
+    if (!(c.shellPasses >= 1.0) || std::floor(c.shellPasses) != c.shellPasses
+        || c.shellPasses > 1000.0)
+        cfFatal("tema: shellPasses must be a whole number in [1, 1000]");
+    const int nShell = static_cast<int>(c.shellPasses);
     if (!(c.tubePitch > 0.0))
         cfFatal("tema: tubePitch must be positive");
     if (!(c.tubePitch > c.tubeOuterDiameter))
@@ -176,7 +208,9 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
                         / (2.0 * c.shellDensity * s.shellEquivalentDiameter);
 
     // ---- overall coefficient (outer area basis) ----
-    s.area = Nt * M_PI * do_ * L;
+    // Every shell of the series carries the same bundle and streams, so the
+    // bare area and UA of the series are N_s times one shell's.
+    s.area = nShell * Nt * M_PI * do_ * L;
     const double resistance =
         do_ / (di * s.tubeH)
         + do_ * std::log(do_ / di) / (2.0 * c.wallConductivity)
@@ -212,6 +246,9 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
         double coldOut = 0;
         double lmtd = 0;
         double ft = 0;
+        double ftSingle = 0;
+        double pShell = 0;
+        double ftShell = 0;
         double p = 0;
         double r = 0;
     };
@@ -241,11 +278,27 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
                  / (c.shellInletTemperature - c.tubeInletTemperature);
             pt.r = (c.shellInletTemperature - pt.shellOut)
                  / (pt.tubeOut - c.tubeInletTemperature);
-            pt.ft = nPasses == 1 ? 1.0 : temaFt(pt.p, pt.r);
+            pt.pShell = temaPerShellP(pt.p, pt.r, nShell);
+            if (nPasses == 1)
+            {
+                pt.ft = 1.0;
+                pt.ftSingle = 1.0;
+                pt.ftShell = 1.0;
+            }
+            else
+            {
+                pt.ftSingle = temaFt(pt.p, pt.r);
+                pt.ftShell = nShell == 1
+                                 ? pt.ftSingle
+                                 : temaFt(pt.pShell, pt.r);
+                pt.ft = pt.ftShell;
+            }
         }
         else
         {
             pt.ft = 1.0;
+            pt.ftSingle = 1.0;
+            pt.ftShell = 1.0;
         }
         return pt;
     };
@@ -272,6 +325,10 @@ TemaExchangerSolution temaExchangerSolve(const TemaExchanger& c)
     s.ft = fin.ft;
     s.pFactor = fin.p;
     s.rFactor = fin.r;
+    s.shellPasses = nShell;
+    s.ftSingle = fin.ftSingle;
+    s.perShellP = fin.pShell;
+    s.perShellFt = fin.ftShell;
     s.effectiveness = Q / Qmax;
     return s;
 }

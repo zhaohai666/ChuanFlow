@@ -1055,6 +1055,7 @@ int main(int argc, char** argv)
             c.tubeLength = d.getScalar("tubeLength");
             c.tubeCount = d.getScalar("tubeCount");
             c.tubePasses = d.getScalar("tubePasses");
+            c.shellPasses = d.getScalarOr("shellPasses", 1.0);
             c.tubePitch = d.getScalar("tubePitch");
             c.layoutAngle = d.getScalar("layoutAngle");
             c.shellDiameter = d.getScalar("shellDiameter");
@@ -1110,7 +1111,9 @@ int main(int argc, char** argv)
                       num(s.shellEquivalentDiameter), " as ",
                       num(s.shellCrossArea), " b ", num(s.baffleSpacing),
                       " fs ", num(s.shellFriction), " fric ",
-                      num(s.tubeFriction));
+                      num(s.tubeFriction), " ns ", num(s.shellPasses),
+                      " fts ", num(s.ftSingle), " Ps ",
+                      num(s.perShellP), " fss ", num(s.perShellFt));
         }
 
         // 5.509 (DCLARPS): Arps decline-curve production forecast.

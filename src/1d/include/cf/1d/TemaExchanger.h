@@ -50,6 +50,21 @@ namespace cf
 ///   1/U_o = do/(di h_i) + do ln(do/di)/(2 k_w)
 ///           + R_fi (do/di) + R_fo + 1/h_o.
 ///
+/// 5.511: N identical TEMA E shells in series (N shell passes, 2N tube
+/// passes when each shell carries one shell pass and 2n tube passes),
+/// counter-currently coupled, with per-shell area UA_shell and capacity
+/// ratio R. Given the overall temperature effectiveness
+///   P = (tube out - tube in)/(shell in - tube in)
+/// the per-shell effectiveness P_s solves
+///   (1 - P R)/(1 - P) = [(1 - P_s R)/(1 - P_s)]^N
+/// or, in the stable log1p/expm1 form used here (A = 1 + P(1-R)/(1-P)),
+///   P_s = expm1(ln A / N) / [expm1(ln A / N) + (1 - R)],
+/// with the R = 1 limit P_s = P/(N - (N-1) P). The overall temperature
+/// correction is the single-shell TEMA F_T read at the per-shell P_s,
+/// F_T = temaFt(P_s, R), so UA_total F_T = N UA_shell F_T equals the
+/// counterflow UA required by the overall P, R. N = 1 reduces to
+/// temaFt(P, R).
+///
 /// Duty (constant stream properties at the declared values):
 ///   The 1-shell-pass even-tube-pass temperature correction is the TEMA
 ///   Bowman-Mueller-Nagel closed form
@@ -71,6 +86,7 @@ struct TemaExchanger
     double tubeLength = 0;        // L, m
     double tubeCount = 0;         // N_t, whole number >= 1
     double tubePasses = 0;        // n_p, 1 or an even number
+    double shellPasses = 1;       // N_s, whole number in [1, 1000]
     double tubePitch = 0;         // Pt, m, > do
     double layoutAngle = 0;       // 30, 45 or 90
     double shellDiameter = 0;     // Ds, m
@@ -120,9 +136,13 @@ struct TemaExchangerSolution
     double ft = 1;                    // TEMA temperature correction
     double pFactor = 0;               // P
     double rFactor = 0;               // R
+    double shellPasses = 1;           // N_s
+    double ftSingle = 1;              // temaFt(P, R), or 1 for one tube pass
+    double perShellP = 0;             // P_s of the series relation
+    double perShellFt = 1;            // temaFt(P_s, R), overall F_T when n_p even
     double overallU = 0;              // W/(m2 K), outer area basis
-    double area = 0;                  // N_t pi do L, m2
-    double ua = 0;                    // W/K
+    double area = 0;                  // N_s N_t pi do L, m2
+    double ua = 0;                    // W/K (all N_s shells)
 
     // Tube side
     double tubeFlowArea = 0;          // m2 per pass
@@ -156,10 +176,21 @@ struct TemaExchangerSolution
 /// applied by the solver (n_p = 1) rather than here.
 double temaFt(double P, double R);
 
+/// Per-shell temperature effectiveness P_s for shellPasses identical shells
+/// in series at overall P and R (5.511). Returns 0 outside the domain
+/// (P <= 0, R <= 0, P >= 1, P R >= 1 or an invalid count); R within 1e-12
+/// of unity uses the limit P/(N - (N-1) P).
+double temaPerShellP(double P, double R, int shellPasses);
+
+/// Overall temperature correction for shellPasses shells in series:
+/// temaFt(P, R) for N = 1, otherwise temaFt(temaPerShellP(P, R, N), R).
+double temaFtMulti(double P, double R, int shellPasses);
+
 /// Rate one TEMA E-shell operating point. Refused loudly: non-positive
 /// geometry or stream properties, di not strictly inside (0, do), pitch not
 /// above do, tube count / baffle count not a whole number >= 1, tube passes
-/// neither 1 nor an even number, layout not 30/45/90, a tube bundle that
+/// neither 1 nor an even number, shellPasses not a whole number in
+/// [1, 1000], layout not 30/45/90, a tube bundle that
 /// does not fit inside the declared shell area (N_t * cellArea > pi Ds^2/4
 /// with cellArea Pt^2 sqrt(3)/2 for layout 30 and Pt^2 for 45/90), negative
 /// fouling or roughness, non-positive mass rates or inlet temperatures, and

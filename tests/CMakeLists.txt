@@ -3559,6 +3559,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCoupledFlash/caseSingle.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCoupledFlash/caseImplicit.dict)
 
+# 5.518 (BLACKOIL): opt-in transient black-oil closure for the two-fluid path
+# (top-level blackOil{} block: Standing/Vazquez-Beggs/Beggs-Robinson/Lee/DAK
+# priced per cell, gas EOS inversion for the pressure closure, solution-gas
+# point exchange with blackOil{ relaxation }). The checker re-derives every
+# correlation, the inversion, the exchange replay and the transport closure
+# independently, plus the twins and loud refusals.
+add_test(
+    NAME verify.twoFluidBlackOil
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_black_oil.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackOil/caseSealed.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackOil/caseExchange.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackOil/caseLine.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackOil/caseImplicit.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

@@ -8,6 +8,7 @@
 
 #include "cf/common/BlockTridiagonal.h"
 #include "cf/common/Dictionary.h"
+#include "cf/pvt/BlackOil.h"
 #include "cf/pvt/ThreePhase.h"
 
 namespace cf
@@ -1942,6 +1943,32 @@ struct TwoFluidCase
     bool compositionCoupledFlash = false;
     double compositionCoupledTol = 1e-10; // max |y_new - y_old|
     int compositionCoupledMaxIter = 50;
+    // 5.518 (BLACKOIL): opt-in transient black-oil closure. The top-level
+    // `blackOil { gasGravity; oilDensityStd; gorStd; waterCut;
+    // waterDensity; waterViscosity; surfaceTension; relaxation?; }` block
+    // carries the pvt::BlackOilFluid stream and prices the transient solve
+    // with the published black-oil correlations (Standing bubble point,
+    // Vazquez-Beggs Rs/Bo, Beggs-Robinson viscosities, DAK Z) at every
+    // cell's own temperature (blackOilAtTemperature):
+    //  - gas pressure closure: the cell inventory density rhoG = mG/(ag dx)
+    //    is mapped to p by inverting rhoGas(p) = p M_g/(z(p) R T); the exact
+    //    dp/drho (1/(drhoGas/dp)) feeds the implicit pressure columns;
+    //  - liquid density: blackOilLiquid() volume-weighted live-oil/water
+    //    density replaces the declared fluid.rhoL in every closure that
+    //    reads the liquid density (the 5.483 seam);
+    //  - boundary ghost density: rhoGas(p_b) at the boundary pressure;
+    //  - relaxation tau > 0 enables the solution-gas point exchange: the
+    //    cell's free gas mass relaxes towards the equilibrium free-gas mass
+    //    fraction freeGas(p) rhoGasStd / blackOilMassPerOilSm3(p) with the
+    //    same implicit-Euler point update and frozen-rhoL mass conservation
+    //    as the 5.451 mass transfer, so dissolved gas is liberated and
+    //    re-dissolved as the pressure moves.
+    // Default off -> every existing case is bit-identical.
+    bool blackOilOn = false;
+    pvt::BlackOilFluid blackOilFluid;
+    double blackOilRelaxation = 0.0; // seconds; <=0 disables the exchange
+    double blackOilTol = 1e-12;
+    int blackOilMaxIter = 100;
     // 5.458 (C1): resolve a FREE AQUEOUS PHASE inside the per-cell composition
     // flash. `threePhase true` makes compositionStep price the cell with the
     // sequential VLE-then-LLE decomposition (cf/pvt/ThreePhase.h): the PR vapour,
@@ -2469,6 +2496,37 @@ public:
         return cfg_.compositionOn && cfg_.compositionRealGas
             && cfg_.compositionCoupledFlash;
     }
+    /// 5.518 (BLACKOIL): true when the transient blackOil{} block was declared.
+    bool blackOilOn() const { return cfg_.blackOilOn; }
+    /// 5.518: the declared black-oil stream (prices per cell at the cell T).
+    const pvt::BlackOilFluid& blackOilFluid() const
+    {
+        return cfg_.blackOilFluid;
+    }
+    double blackOilRelaxation() const { return cfg_.blackOilRelaxation; }
+    /// 5.518: the black-oil PVT state a cell's closure prices at its own
+    /// pressure and temperature (inventory gas density, pressure, flash-free
+    /// correlation props and the volume-weighted liquid density/viscosity).
+    /// All zero/false when the black-oil block is off.
+    struct CellBlackOilState
+    {
+        bool on = false;
+        double p = 0.0;       // Pa, inverted from rhoG
+        double rhoG = 0.0;    // kg/m3, cell gas inventory density
+        double bo = 0.0;      // rm3/sm3 oil
+        double rs = 0.0;      // sm3/sm3 dissolved gas
+        double bg = 0.0;      // rm3/sm3 free gas
+        double pb = 0.0;      // Pa, stream bubble point
+        double z = 1.0;       // free-gas deviation factor
+        double freeGas = 0.0; // sm3/sm3 free gas
+        double rhoOil = 0.0;
+        double rhoWater = 0.0;
+        double rhoL = 0.0;
+        double muOil = 0.0;
+        double muGas = 0.0;
+        double muL = 0.0;
+    };
+    CellBlackOilState cellBlackOilState(int i) const;
     /// 5.483: the transient real-gas cell state the closure prices: the actual
     /// gas mass density rhoG = gasMass/((1 - alpha) dx) and the liquid density
     /// the holdup inertia and the interphase exchange read (the last flash's
@@ -2961,6 +3019,21 @@ private:
     /// flash fixed point resolved at each probe), not the frozen-y PR slope.
     double coupledRealGasPressureAg(int i, double mass, double ag,
                                     double& dpdm, double& dpda) const;
+    /// 5.518 (BLACKOIL): the declared stream at the cell's section temperature.
+    pvt::BlackOilFluid blackOilAtCellT(int i) const;
+    /// 5.518: invert the black-oil gas EOS rhoGas(p) = p M_g/(z(p) R T) for
+    /// the pressure at density rho and return dp/drho = 1/(drhoGas/dp).
+    double blackOilPressureFromRho(int i, double rho, double& dpdrho) const;
+    /// 5.518: cell black-oil pressure from the per-area gas mass and gas
+    /// share plus its derivatives wrt mass and ag (dpdm = dpdrho/(ag dx),
+    /// dpda = dpdrho rho/ag).
+    double blackOilPressureAg(int i, double mass, double ag,
+                              double& dpdm, double& dpda) const;
+    /// 5.518: the volume-weighted live-oil/water liquid density at the cell's
+    /// black-oil state (declared fluid.rhoL when the block is off).
+    double blackOilLiquidDensity(int i) const;
+    /// 5.518: the solution-gas point exchange step (blackOil{ relaxation }).
+    void blackOilStep(double dt);
     /// Liquid density the cell's holdup inertia and interphase exchange are
     /// priced at: the last flash's liquid density when it found a liquid
     /// (beta < 1), the declared fluid.rhoL where the flash is vapour-only or

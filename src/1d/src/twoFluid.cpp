@@ -933,6 +933,9 @@ double TwoFluidPipe::liquidRhoCell(int i) const
 // the holdup. Off (realGas off) every cell returns the declared density.
 double TwoFluidPipe::compositionLiquidDensity(int i) const
 {
+    // 5.518 (BLACKOIL): the black-oil closure prices the liquid density with
+    // the volume-weighted live-oil/water density (blackOilLiquid)
+    if (cfg_.blackOilOn) return blackOilLiquidDensity(i);
     if (!realGasOn()) return cfg_.fluid.rhoL;
     // before the composition block is sized (construction-order calls from the
     // initial momentum/slip seeds) the declared density is the only price
@@ -958,6 +961,19 @@ double TwoFluidPipe::compositionLiquidDensity(int i) const
 double TwoFluidPipe::acousticGasSpeed2(int i) const
 {
     const double T = sectionTemperature(i);
+    if (cfg_.blackOilOn)
+    {
+        // 5.518 (BLACKOIL): the inverted black-oil gas EOS derivative
+        const double ag = 1.0 - alpha_[i];
+        if (!(ag > 1e-12)) return cfg_.fluid.gasR * T;
+        double dpdm = 0.0, dpda = 0.0;
+        blackOilPressureAg(i, gasMass_[i], ag, dpdm, dpda);
+        const double dpdrho = dpdm * ag * dxs_[i];
+        if (!(dpdrho > 0.0))
+            cfFatal("twoFluid: blackOil: acoustic wave speed is not positive"
+                    " in cell " + std::to_string(i));
+        return dpdrho;
+    }
     if (!realGasOn()) return cfg_.fluid.gasR * T;
     const double ag = 1.0 - alpha_[i];
     if (!(ag > 1e-12)) return cfg_.fluid.gasR * T;
@@ -1097,6 +1113,18 @@ std::vector<double> TwoFluidPipe::cellPressure() const
 {
     std::vector<double> p(n_, 0.0);
     if (!eosOn()) return p;
+    if (cfg_.blackOilOn)
+    {
+        // 5.518 (BLACKOIL): p inverted from the gas inventory density through
+        // the black-oil gas EOS rhoGas(p) = p M_g/(z(p) R T)
+        for (int i = 0; i < n_; ++i)
+        {
+            double dpdm = 0.0, dpda = 0.0;
+            p[i] = blackOilPressureAg(i, gasMass_[i], 1.0 - alpha_[i],
+                                      dpdm, dpda);
+        }
+        return p;
+    }
     if (realGasOn())
     {
         // 5.483 (REALEOS): p = p_PR(rhoG, T, y) from the transcript's gas
@@ -1412,6 +1440,190 @@ double TwoFluidPipe::coupledRealGasPressureAg(int i, double mass, double ag,
     return st.p;
 }
 
+// 5.518 (BLACKOIL): the declared stream priced at the cell's section
+// temperature through the published T-dependent correlations (the
+// blackOilAtTemperature helper of the pvt layer).
+pvt::BlackOilFluid TwoFluidPipe::blackOilAtCellT(int i) const
+{
+    return pvt::blackOilAtTemperature(cfg_.blackOilFluid, sectionTemperature(i));
+}
+
+// 5.518 (BLACKOIL): invert the black-oil gas EOS at the cell temperature,
+// rhoGas(p) = p M_g / (z(p) R T) with z the DAK deviation factor, for the
+// pressure at the inventory density rho. Fixed point on
+// p = rho R T z(p) / M_g (contractive: z varies slowly with p), then the
+// residual |rhoGas(p) - rho|/rho is asserted and dp/drho = 1/(drhoGas/dp) is
+// a central difference of the same correlation map.
+double TwoFluidPipe::blackOilPressureFromRho(int i, double rho,
+                                             double& dpdrho) const
+{
+    dpdrho = 0.0;
+    if (!(rho > 0.0) || !std::isfinite(rho))
+        cfFatal("twoFluid: blackOil: gas density must be positive and finite"
+                " in cell " + std::to_string(i));
+    const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+    // M_air = 28.9647 g/mol, the constant the black-oil layer uses
+    const double mGas = fl.gasGravity * 0.0289647;
+    const double RT = pvt::kGasConstant * fl.temperature;
+    double p = rho * RT / mGas; // ideal seed, z = 1
+    bool converged = false;
+    for (int it = 1; it <= cfg_.blackOilMaxIter; ++it)
+    {
+        const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, p);
+        const double pn = rho * RT * st.z / mGas;
+        if (!(pn > 0.0) || !std::isfinite(pn))
+            cfFatal("twoFluid: blackOil: non-positive inverted pressure in"
+                    " cell " + std::to_string(i));
+        if (std::fabs(pn - p) <= cfg_.blackOilTol * std::max(pn, 1.0))
+        {
+            p = pn;
+            converged = true;
+            break;
+        }
+        p = pn;
+    }
+    if (!converged)
+        cfFatal("twoFluid: blackOil: gas EOS inversion did not converge in"
+                " cell " + std::to_string(i) + " within "
+                + std::to_string(cfg_.blackOilMaxIter) + " iterations");
+    const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, p);
+    if (!(st.rhoGas > 0.0)
+        || std::fabs(st.rhoGas - rho) > 1e-9 * std::max(rho, 1e-12))
+        cfFatal("twoFluid: blackOil: inverted pressure residual too large in"
+                " cell " + std::to_string(i) + " (rho "
+                + std::to_string(rho) + ", rhoGas " + std::to_string(st.rhoGas)
+                + ")");
+    const double hp = 1.0e-6 * p;
+    const pvt::BlackOilState sp = pvt::evaluateBlackOil(fl, p + hp);
+    const pvt::BlackOilState sm = pvt::evaluateBlackOil(fl, p - hp);
+    const double slope = (sp.rhoGas - sm.rhoGas) / (2.0 * hp);
+    if (!(slope > 0.0) || !std::isfinite(slope))
+        cfFatal("twoFluid: blackOil: drhoGas/dp is not positive in cell "
+                + std::to_string(i));
+    dpdrho = 1.0 / slope;
+    return p;
+}
+
+// 5.518 (BLACKOIL): the cell gas pressure and its derivatives wrt the
+// per-area gas mass and the gas share. A gas-free cell has no pressure; an
+// empty gas share keeps the dilute ideal limit dp/drho = R T / M_g (z -> 1).
+double TwoFluidPipe::blackOilPressureAg(int i, double mass, double ag,
+                                        double& dpdm, double& dpda) const
+{
+    dpdm = 0.0;
+    dpda = 0.0;
+    if (!(ag > 1e-12)) return 0.0;
+    if (!(mass > 0.0))
+    {
+        const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+        const double mGas = fl.gasGravity * 0.0289647;
+        dpdm = (pvt::kGasConstant * fl.temperature / mGas) / (ag * dxs_[i]);
+        return 0.0;
+    }
+    const double rho = mass / (ag * dxs_[i]);
+    double dpdrho = 0.0;
+    const double p = blackOilPressureFromRho(i, rho, dpdrho);
+    dpdm = dpdrho / (ag * dxs_[i]);
+    dpda = dpdrho * rho / ag;
+    return p;
+}
+
+// 5.518 (BLACKOIL): the volume-weighted live-oil/water liquid density of the
+// cell's black-oil state (blackOilLiquid: reservoir oil at Bo mixed with the
+// water leg at the declared water cut). Priced from the cell's own pressure;
+// a gas-free cell falls back to the p -> 0 state (stock-tank-ish liquid).
+double TwoFluidPipe::blackOilLiquidDensity(int i) const
+{
+    if (!cfg_.blackOilOn || i < 0 || i >= n_) return cfg_.fluid.rhoL;
+    if (static_cast<int>(alpha_.size()) != n_
+        || static_cast<int>(gasMass_.size()) != n_)
+        return cfg_.fluid.rhoL;
+    const double ag = 1.0 - alpha_[i];
+    double dpdm = 0.0, dpda = 0.0;
+    double p = 0.0;
+    if (ag > 1e-12 && gasMass_[i] > 0.0)
+        p = blackOilPressureAg(i, gasMass_[i], ag, dpdm, dpda);
+    const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+    const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, p);
+    double rhoL = cfg_.fluid.rhoL, muL = cfg_.fluid.muL;
+    pvt::blackOilLiquid(fl, st, rhoL, muL);
+    return rhoL > 0.0 ? rhoL : cfg_.fluid.rhoL;
+}
+
+// 5.518 (BLACKOIL): the black-oil PVT state of a cell for the report and the
+// independent checker: pressure inverted from the gas inventory density and
+// the full correlation state (Bo, Rs, Bg, pb, Z, freeGas, oil/gas/water
+// densities and viscosities, volume-weighted liquid density/viscosity) at the
+// cell's section temperature.
+TwoFluidPipe::CellBlackOilState TwoFluidPipe::cellBlackOilState(int i) const
+{
+    CellBlackOilState r;
+    if (!cfg_.blackOilOn || i < 0 || i >= n_) return r;
+    r.on = true;
+    const double ag = 1.0 - alpha_[i];
+    r.rhoG = ag > 1e-12 ? gasMass_[i] / (ag * dxs_[i]) : 0.0;
+    double dpdm = 0.0, dpda = 0.0;
+    r.p = ag > 1e-12 ? blackOilPressureAg(i, gasMass_[i], ag, dpdm, dpda)
+                     : 0.0;
+    const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+    const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, r.p);
+    r.bo = st.bo;
+    r.rs = st.rs;
+    r.bg = st.bg;
+    r.pb = st.pb;
+    r.z = st.z;
+    r.freeGas = st.freeGas;
+    r.rhoOil = st.rhoOil;
+    r.rhoWater = st.rhoWater;
+    r.muOil = st.muOil;
+    r.muGas = st.muGas;
+    pvt::blackOilLiquid(fl, st, r.rhoL, r.muL);
+    return r;
+}
+
+// 5.518 (BLACKOIL): the solution-gas point exchange. The per-cell free gas
+// inventory relaxes towards the equilibrium free-gas MASS fraction of the
+// stream at the cell's black-oil state,
+//   wV_eq = freeGas(p) * rhoGasStd / blackOilMassPerOilSm3,
+// with the same implicit-Euler point update and frozen-rhoL conservation the
+// 5.451 mass transfer uses:
+//   mG_new = (mG + (dt/tau) wV_eq mTotal) / (1 + dt/tau)
+//   alpha_new = alpha - (mG_new - mG) / (rhoL dx)
+// so dissolved gas is liberated below the bubble point and re-dissolved
+// above it while the cell's total mass is invariant to the last bit. The
+// report is priced on demand from the post-exchange inventory.
+void TwoFluidPipe::blackOilStep(double dt)
+{
+    if (!cfg_.blackOilOn || !(cfg_.blackOilRelaxation > 0.0)) return;
+    const double r = dt / cfg_.blackOilRelaxation;
+    const double w = r / (1.0 + r);
+    const std::vector<double> p = cellPressure();
+    for (int i = 0; i < n_; ++i)
+    {
+        const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+        const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, p[i]);
+        double rhoL = cfg_.fluid.rhoL, muL = cfg_.fluid.muL;
+        pvt::blackOilLiquid(fl, st, rhoL, muL);
+        if (!(rhoL > 0.0))
+            cfFatal("twoFluid: blackOil: non-positive liquid density in cell"
+                    " " + std::to_string(i));
+        // standard-condition gas mass density (same constant as the layer)
+        const double mGas = fl.gasGravity * 0.0289647;
+        const double rhoGasStd
+            = 101325.0 * mGas / (pvt::kGasConstant * 288.15);
+        const double massPerOil = pvt::blackOilMassPerOilSm3(fl);
+        if (!(massPerOil > 0.0))
+            cfFatal("twoFluid: blackOil: non-positive stream mass per oil sm3"
+                    " in cell " + std::to_string(i));
+        const double wVeq = st.freeGas * rhoGasStd / massPerOil;
+        const double mTotal = gasMass_[i] + rhoL * alpha_[i] * dxs_[i];
+        const double mGEq = wVeq * mTotal;
+        const double dM = (mGEq - gasMass_[i]) * w;
+        gasMass_[i] += dM;
+        alpha_[i] -= dM / (rhoL * dxs_[i]);
+    }
+}
+
 double TwoFluidPipe::cellGasDensity(int i) const
 {
     const double ag = 1.0 - alpha_[i];
@@ -1444,6 +1656,16 @@ double TwoFluidPipe::ghostGasDensity(const TwoFluidBoundary& b, int cell) const
 {
     if (!eosOn()) return cfg_.fluid.rhoG;
     const double T = b.temperature > 0 ? b.temperature : cfg_.temperature0;
+    if (cfg_.blackOilOn)
+    {
+        // 5.518 (BLACKOIL): the boundary ghost carries the black-oil gas
+        // density at the boundary pressure and temperature
+        if (!(b.pressure > 0.0)) return cfg_.fluid.rhoG;
+        const pvt::BlackOilFluid fl
+            = pvt::blackOilAtTemperature(cfg_.blackOilFluid, T);
+        const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, b.pressure);
+        return st.rhoGas > 0.0 ? st.rhoGas : cfg_.fluid.rhoG;
+    }
     if (realGasOn())
     {
         // a sealed end declares no pressure (its face flux is identically
@@ -2491,6 +2713,14 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
     {
         for (int i = 0; i < n; ++i)
         {
+            if (cfg_.blackOilOn)
+            {
+                // 5.518 (BLACKOIL): live black-oil pressure p(mG, alpha) and
+                // its dp/drho columns (dg/dp inverted gas EOS)
+                pS[i] = blackOilPressureAg(i, mX[i], agX[i], dpdm[i], dpda[i]);
+                if (!(1.0 - aX[i] > kAgFloor)) dpda[i] = 0.0;
+                continue;
+            }
             if (cfg_.compositionRealGas)
             {
                 // 5.483 (REALEOS): the live pressure p(mG, alpha) is the PR
@@ -2525,6 +2755,12 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         for (int i = 0; i < n; ++i)
         {
             const double ag0 = std::max(1.0 - Xold[4 * i + 2], kAgFloor);
+            if (cfg_.blackOilOn)
+            {
+                double dm0 = 0.0, da0 = 0.0;
+                pS[i] = blackOilPressureAg(i, Xold[4 * i + 3], ag0, dm0, da0);
+                continue;
+            }
             if (cfg_.compositionRealGas)
             {
                 double dm0 = 0.0, da0 = 0.0;
@@ -5326,6 +5562,8 @@ void TwoFluidPipe::step(double dt)
     if (cfg_.compositionCoupledFlash && cfg_.massTransferOn
         && !cfg_.massTransferImplicit)
         compositionStep(dt);
+    // 5.518 (BLACKOIL): solution-gas exchange (opt-in blackOil{ relaxation })
+    blackOilStep(dt);
     thermalStep(dt);
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
     piggingStep(dt); // E6 (5.176): reduced pig rides the final holdup field
@@ -7788,6 +8026,66 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         }
     }
 
+    // 5.518 (BLACKOIL): opt-in transient black-oil closure. The block carries
+    // the pvt::BlackOilFluid stream (correlations priced per cell at the
+    // section temperature) and the optional solution-gas relaxation time.
+    // Unknown keys are loud: a misspelt stream property must not silently
+    // leave its default.
+    if (caseDict.has("blackOil"))
+    {
+        c.blackOilOn = true;
+        const Dictionary& bo = caseDict.getDict("blackOil");
+        for (const std::string& key : bo.keys())
+        {
+            if (key != "gasGravity" && key != "oilDensityStd"
+                && key != "gorStd" && key != "waterCut"
+                && key != "waterDensity" && key != "waterViscosity"
+                && key != "surfaceTension" && key != "relaxation")
+                cfFatal("twoFluid: blackOil declares unknown key '" + key
+                        + "' (gasGravity, oilDensityStd, gorStd, waterCut,"
+                        " waterDensity, waterViscosity, surfaceTension,"
+                        " relaxation)");
+        }
+        c.blackOilFluid.gasGravity = bo.getScalarOr("gasGravity", 0.65);
+        c.blackOilFluid.oilDensityStd = bo.getScalarOr("oilDensityStd", 850.0);
+        c.blackOilFluid.gorStd = bo.getScalarOr("gorStd", 0.0);
+        c.blackOilFluid.waterCut = bo.getScalarOr("waterCut", 0.0);
+        c.blackOilFluid.waterDensity = bo.getScalarOr("waterDensity", 1000.0);
+        c.blackOilFluid.waterViscosity = bo.getScalarOr("waterViscosity", 1e-3);
+        c.blackOilFluid.surfaceTension = bo.getScalarOr("surfaceTension", 0.03);
+        // the temperature is priced per cell through blackOilAtTemperature;
+        // the struct datum is the 300 K default of the pvt layer
+        c.blackOilFluid.temperature = 300.0;
+        c.blackOilRelaxation = bo.getScalarOr("relaxation", 0.0);
+        if (!(c.blackOilFluid.gasGravity > 0.0)
+            || !std::isfinite(c.blackOilFluid.gasGravity))
+            cfFatal("twoFluid: blackOil gasGravity must be positive and finite");
+        if (!(c.blackOilFluid.oilDensityStd > 0.0)
+            || !std::isfinite(c.blackOilFluid.oilDensityStd))
+            cfFatal("twoFluid: blackOil oilDensityStd must be positive and"
+                    " finite");
+        if (!(c.blackOilFluid.gorStd >= 0.0) || !std::isfinite(c.blackOilFluid.gorStd))
+            cfFatal("twoFluid: blackOil gorStd must be non-negative and finite");
+        if (!(c.blackOilFluid.waterCut >= 0.0)
+            || !(c.blackOilFluid.waterCut < 1.0))
+            cfFatal("twoFluid: blackOil waterCut must lie in [0, 1)");
+        if (!(c.blackOilFluid.waterDensity > 0.0)
+            || !std::isfinite(c.blackOilFluid.waterDensity))
+            cfFatal("twoFluid: blackOil waterDensity must be positive and"
+                    " finite");
+        if (!(c.blackOilFluid.waterViscosity > 0.0)
+            || !std::isfinite(c.blackOilFluid.waterViscosity))
+            cfFatal("twoFluid: blackOil waterViscosity must be positive and"
+                    " finite");
+        if (!(c.blackOilFluid.surfaceTension >= 0.0)
+            || !std::isfinite(c.blackOilFluid.surfaceTension))
+            cfFatal("twoFluid: blackOil surfaceTension must be non-negative"
+                    " and finite");
+        if (!(c.blackOilRelaxation >= 0.0) || !std::isfinite(c.blackOilRelaxation))
+            cfFatal("twoFluid: blackOil relaxation must be non-negative and"
+                    " finite (0 disables the solution-gas exchange)");
+    }
+
     if (caseDict.has("composition"))
     {
         // G1: named feed components, each with its mole fraction. Loud on
@@ -9470,6 +9768,29 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         cfFatal("twoFluid: composition coupledFlash true needs eos"
                 " pengRobinson: the fixed point closes the PR pressure"
                 " against the per-cell flash");
+
+    // 5.518 (BLACKOIL): the cross-block gates of blackOil{}. The closure
+    // prices a gas inventory with the black-oil gas EOS and resolves its own
+    // solution-gas exchange, so it needs the gas inventory path, cannot share
+    // a cell with the composition flash, and the finite-amplitude acoustic
+    // closure is calibrated on the ideal-gas p-V law.
+    if (c.blackOilOn)
+    {
+        if (!(c.fluid.gasR > 0))
+            cfFatal("twoFluid: blackOil needs the gas EOS (fluid gasR > 0):"
+                    " the closure prices a gas inventory");
+        if (c.compositionOn)
+            cfFatal("twoFluid: blackOil conflicts with composition: one"
+                    " transient fluid model per deck");
+        // massTransfer{} requires composition{} (its own cross gate), which
+        // this block already refuses; the solution-gas exchange is
+        // blackOil{ relaxation tau; }.
+        if (c.acousticsOn && c.acoustics.nonlinear)
+            cfFatal("twoFluid: blackOil conflicts with acoustics nonlinear"
+                    " true: the finite-amplitude barotropic closure is"
+                    " calibrated on the ideal-gas p-V law yet - use the"
+                    " linear acoustics arms (explicit or implicit)");
+    }
 
     // 5.483 (REALEOS): the cross-block gates of composition{ eos pengRobinson; }.
     // The closure prices a gas inventory with the PR kernel and the last flash's

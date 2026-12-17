@@ -1,0 +1,29 @@
+// 5.518 (BLACKOIL): sealed line with the opt-in solution-gas exchange
+// (blackOil{ relaxation 1.0; }). The free gas inventory relaxes towards the
+// equilibrium free-gas mass fraction freeGas(p) rhoGasStd / massPerOilSm3
+// with the implicit-Euler point update at frozen black-oil liquid density,
+// conserving the cell's total mass while dissolved gas is liberated or
+// re-dissolved as the pressure moves.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+blackOil
+{
+    gasGravity 0.65;
+    oilDensityStd 850;
+    gorStd 120;
+    waterCut 0.2;
+    waterDensity 1000;
+    waterViscosity 1e-3;
+    surfaceTension 0.03;
+    relaxation 1.0;
+}
+
+time { dt 0.1; endTime 1.0; reportEvery 1; }

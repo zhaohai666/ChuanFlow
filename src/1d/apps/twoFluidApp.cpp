@@ -101,6 +101,37 @@ void logCompositionZones(const TwoFluidCase& c)
         log::info(line);
     }
 }
+
+// 5.518 (BLACKOIL): the black-oil cell columns: the correlation state the
+// closure prices at the cell's own (T, p) - Bo, solution GOR, liquid density,
+// gas density and the live-oil/gas viscosities. Empty unless blackOil{} is
+// declared, so every existing report stays byte-identical.
+std::string blackOilReport(const TwoFluidPipe& s, int i)
+{
+    if (!s.blackOilOn()) return std::string();
+    const TwoFluidPipe::CellBlackOilState b = s.cellBlackOilState(i);
+    return " bo " + num17(b.bo) + " rs " + num17(b.rs) + " rL "
+         + num17(b.rhoL) + " rG " + num17(b.rhoG) + " muL " + num17(b.muL)
+         + " muG " + num17(b.muGas);
+}
+
+// 5.518 (BLACKOIL): the declaration line naming the stream properties and the
+// optional solution-gas relaxation time. Emits nothing when not declared.
+void logBlackOil(const TwoFluidCase& c)
+{
+    if (!c.blackOilOn) return;
+    std::string line = "twoFluid blackOil: gasGravity "
+                     + num(c.blackOilFluid.gasGravity) + " oilDensityStd "
+                     + num(c.blackOilFluid.oilDensityStd) + " gorStd "
+                     + num(c.blackOilFluid.gorStd) + " waterCut "
+                     + num(c.blackOilFluid.waterCut) + " waterDensity "
+                     + num(c.blackOilFluid.waterDensity) + " waterViscosity "
+                     + num(c.blackOilFluid.waterViscosity) + " surfaceTension "
+                     + num(c.blackOilFluid.surfaceTension);
+    if (c.blackOilRelaxation > 0.0)
+        line += " relaxation " + num(c.blackOilRelaxation);
+    log::info(line);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -140,6 +171,7 @@ int main(int argc, char** argv)
                 log::info(compositionDecl(nc.perPipe)); // G1
                 logCompositionZones(nc.perPipe);        // 5.516
             }
+            if (nc.perPipe.blackOilOn) logBlackOil(nc.perPipe); // 5.518
 
             TwoFluidNetwork net(nc);
             auto emit = [&](const TwoFluidNetwork& n)
@@ -238,7 +270,8 @@ int main(int argc, char** argv)
                                   teq.empty() ? ""
                                               : (" Teq " + num(teq[i])
                                                  + " dTsub " + num(dts[i])),
-                                  compositionReport(s, i));
+                                  compositionReport(s, i),
+                                  blackOilReport(s, i));
                 }
             };
 
@@ -344,6 +377,7 @@ int main(int argc, char** argv)
             log::info(compositionDecl(c)); // G1
             logCompositionZones(c);        // 5.516
         }
+        logBlackOil(c); // 5.518
         // 5.474 (F3): the generic freezeout primitive names its declared
         // species constants (only when declared, so standing decks keep
         // their header verbatim)
@@ -709,7 +743,8 @@ int main(int argc, char** argv)
                                         + " wS " + num17(wsl[i])),
                           su.empty() ? "" : (" susp " + num17(su[i])
                                              + " sandbed " + num17(sb[i])),
-                          compositionReport(s, i));
+                          compositionReport(s, i),
+                          blackOilReport(s, i));
             }
             // 5.195 (G10 fix): the clamp that used to drop sand silently. It
             // prints only when it fired (the cumulative volume the transport

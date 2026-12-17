@@ -5693,3 +5693,21 @@ add_test(
         $<TARGET_FILE:chflow-3d-euler-euler>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWall/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerWall_tmp)
+
+# 5.494 (EETHERM): the Euler-Euler interphase heat transfer (Ranz-Marshall
+# Nu = 2 + 0.6 Re^(1/2) Pr^(1/3), spherical interface area 6 alphaG / d) and
+# thermal phase change (two-resistance interface at Tsat with evaporation /
+# condensation mass source, latent heat and phase-fraction + continuity
+# volume sources). The checker derives every arm from the declared case:
+# closed-form implicit sensible-pair replay over all frames, nonzero-slip
+# Re arm, equal-density enthalpy-conserving evaporation/condensation and
+# superheated-gas arms, realistic-density source replay, volume-source flow
+# sign in a top-outlet box, byte-identical default/absent block, and loud
+# refusals.
+add_test(
+    NAME verify.eulerEulerThermal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_thermal.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerThermal/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerThermal_tmp)

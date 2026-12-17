@@ -122,6 +122,26 @@ eulerEuler::WallLubricationModel loadWallLubrication(const Dictionary& caseDict)
     return m;
 }
 
+/// 5.494: optional heatTransfer{ model ranzMarshall; diameter; cpG; cpL;
+/// kG; kL; phaseChange none|thermal; Tsat; latentHeat; } block; absent is
+/// the standing isothermal kernel (`none`).
+eulerEuler::HeatTransferModel loadHeatTransfer(const Dictionary& caseDict)
+{
+    eulerEuler::HeatTransferModel m;
+    if (!caseDict.has("heatTransfer")) return m;
+    const Dictionary& hd = caseDict.getDict("heatTransfer");
+    m.model = hd.getWordOr("model", "none");
+    m.diameter = hd.getScalarOr("diameter", 0.0);
+    m.cpG = hd.getScalarOr("cpG", 0.0);
+    m.cpL = hd.getScalarOr("cpL", 0.0);
+    m.kG = hd.getScalarOr("kG", 0.0);
+    m.kL = hd.getScalarOr("kL", 0.0);
+    m.phaseChange = hd.getWordOr("phaseChange", "none");
+    m.Tsat = hd.getScalarOr("Tsat", 0.0);
+    m.latentHeat = hd.getScalarOr("latentHeat", 0.0);
+    return m;
+}
+
 /// 5.492: optional linear initial velocity seed for the lift verification:
 ///   UGgrad / ULgrad { x (dU/dx dU/dy dU/dz); y (...); z (...); }
 /// adds G . (x - x_min) to the uniform seed already in the field. Every row
@@ -276,10 +296,30 @@ int main(int argc, char** argv)
         const eulerEuler::DragModel drag = loadDrag(caseDict);
         const eulerEuler::LiftModel lift = loadLift(caseDict);
         const eulerEuler::WallLubricationModel wallLub = loadWallLubrication(caseDict);
+        const eulerEuler::HeatTransferModel heat = loadHeatTransfer(caseDict);
         const scalar virtualMass = loadVirtualMass(caseDict);
         if (!caseDict.has("fields")) cfFatal("eulerEuler: case has no fields{} block");
         const Dictionary& fd = caseDict.getDict("fields");
         const scalar alphaG0 = fd.getScalar("alphaG0");
+        // 5.494: initial phase temperatures (K); required when heatTransfer
+        // is active, ignored on the standing isothermal path.
+        scalar tg0 = 0.0, tl0 = 0.0;
+        const bool hasTemps = fd.has("TG0") && fd.has("TL0");
+        if (hasTemps)
+        {
+            tg0 = fd.getScalar("TG0");
+            tl0 = fd.getScalar("TL0");
+            if (!std::isfinite(tg0) || !std::isfinite(tl0))
+                cfFatal("eulerEuler: fields TG0/TL0 must be finite (K)");
+        }
+        if (heat.model != "none")
+        {
+            if (!hasTemps)
+                cfFatal("eulerEuler: heatTransfer needs declared fields TG0 and"
+                        " TL0 (K)");
+            if (!(tg0 > 0.0) || !(tl0 > 0.0))
+                cfFatal("eulerEuler: fields TG0/TL0 must be positive (K)");
+        }
         Vector uG0 = Vector::zero(), uL0 = Vector::zero(), gravity = Vector::zero();
         if (fd.has("UG")) uG0 = vectorFromList(fd.getScalarList("UG"), "fields UG");
         if (fd.has("UL")) uL0 = vectorFromList(fd.getScalarList("UL"), "fields UL");
@@ -302,7 +342,8 @@ int main(int argc, char** argv)
         const scalar dt = rd.getScalar("dt");
         const int reportEvery = std::max(1, static_cast<int>(rd.getScalarOr("reportEvery", 10.0)));
 
-        eulerEuler::validateCase(fluid, drag, lift, wallLub, virtualMass, alphaG0, steps, dt);
+        eulerEuler::validateCase(fluid, drag, lift, wallLub, heat, virtualMass,
+                                 alphaG0, steps, dt);
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.443 (increment 1): the phase-fraction transport accepts the same
@@ -317,6 +358,13 @@ int main(int argc, char** argv)
         f.UL.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uL0);
         addLinearGradient(fd, "UGgrad", f.UG, mesh);
         addLinearGradient(fd, "ULgrad", f.UL, mesh);
+        if (heat.model != "none")
+        {
+            f.TG.internalField() =
+                Field<scalar>(static_cast<std::size_t>(mesh.nCells()), tg0);
+            f.TL.internalField() =
+                Field<scalar>(static_cast<std::size_t>(mesh.nCells()), tl0);
+        }
         const Bounds bounds = loadBounds(caseDict, mesh);
         applyBounds(bounds, mesh, f);
 
@@ -358,6 +406,14 @@ int main(int argc, char** argv)
             log::info("eulerEuler: wallLubrication ", wallLub.model, " diameter ",
                       num(wallLub.diameter), " Cw1 ", num(wallLub.Cw1),
                       " Cw2 ", num(wallLub.Cw2));
+        if (heat.model != "none")
+            log::info("eulerEuler: heatTransfer ", heat.model, " diameter ",
+                      num(heat.diameter), " cpG ", num(heat.cpG), " cpL ",
+                      num(heat.cpL), " kG ", num(heat.kG), " kL ",
+                      num(heat.kL), " phaseChange ", heat.phaseChange);
+        if (heat.phaseChange == "thermal")
+            log::info("eulerEuler: thermal phaseChange Tsat ", num(heat.Tsat),
+                      " latentHeat ", num(heat.latentHeat));
 
         const auto report = [&](scalar t, const eulerEuler::StepReport& r)
         {
@@ -397,6 +453,13 @@ int main(int argc, char** argv)
                           << " UGy " << num(r.UGprobe.y)
                           << " ULx " << num(r.ULprobe.x)
                           << " ULy " << num(r.ULprobe.y);
+            // 5.494: thermal probe temperatures (K) and, for thermal phase
+            // change, the total mass source rate sum(m_dot V) (kg/s)
+            if (heat.model != "none")
+                std::cout << " TG " << num(r.TGprobe)
+                          << " TL " << num(r.TLprobe);
+            if (heat.phaseChange == "thermal")
+                std::cout << " mdot " << num(r.massSource);
             std::cout << std::endl;
         };
 
@@ -422,6 +485,11 @@ int main(int argc, char** argv)
             r0.ULz = f.UL.internalField()[static_cast<std::size_t>(probe)];
             r0.UGprobe = r0.UGz;
             r0.ULprobe = r0.ULz;
+            if (heat.model != "none")
+            {
+                r0.TGprobe = f.TG.internalField()[static_cast<std::size_t>(probe)];
+                r0.TLprobe = f.TL.internalField()[static_cast<std::size_t>(probe)];
+            }
             r0.dpdz = gradPImposed.z;
             report(0.0, r0);
         }
@@ -440,7 +508,7 @@ int main(int argc, char** argv)
             const fvm::TimeHistory<scalar> th = alphaHist.hist();
             const bool quad = th.live() && schemes.ddtFor("alpha") == "backward";
             const eulerEuler::StepReport r = eulerEuler::advanceStep(
-                mesh, f, fluid, drag, lift, wallLub, virtualMass, gravity,
+                mesh, f, fluid, drag, lift, wallLub, heat, virtualMass, gravity,
                 gradPImposed, schemes, ctl, quad ? th.older : nullptr,
                 quad ? th.dtPrev : 0.0);
             if (quad) ++alphaBdf2;
@@ -449,7 +517,10 @@ int main(int argc, char** argv)
                 report(static_cast<scalar>(step) * dt, r);
             if (!std::isfinite(r.alphaMin) || !std::isfinite(r.alphaMax)
                 || !std::isfinite(r.massG) || !std::isfinite(r.massL)
-                || !std::isfinite(r.UGz.z) || !std::isfinite(r.ULz.z))
+                || !std::isfinite(r.UGz.z) || !std::isfinite(r.ULz.z)
+                || (heat.model != "none"
+                    && (!std::isfinite(r.TGprobe) || !std::isfinite(r.TLprobe)
+                        || !std::isfinite(r.massSource))))
             {
                 log::error("eulerEuler: non-finite field at step ", step);
                 ok = false;
@@ -486,6 +557,11 @@ int main(int argc, char** argv)
             w.addCellVector("UL", f.UL.internalField());
             w.addCellScalar("p", f.p.internalField());
             w.addCellScalar("K", eulerEuler::dragCoefficient(f, fluid, drag));
+            if (heat.model != "none")
+            {
+                w.addCellScalar("TG", f.TG.internalField());
+                w.addCellScalar("TL", f.TL.internalField());
+            }
             w.write(vtk);
         }
 

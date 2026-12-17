@@ -163,6 +163,64 @@ struct WallLubricationModel
     scalar Cw2 = 0.05;          // Antal second coefficient
 };
 
+/// 5.494 (EETHERM): optional interphase heat transfer and thermal phase
+/// change behind `heatTransfer{ model ranzMarshall; diameter; cpG; cpL;
+/// kG; kL; phaseChange none|thermal; Tsat; latentHeat; }`. `none` (absent
+/// block / model none) keeps the standing isothermal kernel byte-identical.
+///
+/// The dispersed gas is the sphere of diameter d in the continuous liquid
+/// carrier (the drag/lift convention). Both phases carry temperatures TG, TL
+/// with constant cp (J/(kg K)) and thermal conductivity k (W/(m K)). The
+/// interfacial area per volume of spheres is a_i = 6 alphaG / d and the
+/// Ranz & Marshall (1952) sphere Nusselt law is
+///   Re  = rhoL |UL - UG| d / muL        (continuous liquid)
+///   Pr_k = cp_k mu_k / k_k              (k = G, L)
+///   Nu_k = 2 + 0.6 Re^(1/2) Pr_k^(1/3)
+///   h_k  = Nu_k k_k / d,  H_k = a_i h_k = 6 alphaG Nu_k k_k / d^2
+/// (W/(m3 K)). At zero slip Nu_k = 2 exactly (pure-conduction limit; no
+/// 0/0).
+///
+/// Sensible exchange only (`phaseChange none`): one coefficient H_L on the
+/// liquid side transfers heat Q = H_L (TG - TL); implicit backward-Euler
+/// pair per cell, with C_k = alpha_k rho_k cp_k,
+///   a = H_L dt / C_G, b = H_L dt / C_L, D = 1 + a + b,
+///   TG' = ((1+b) TG + a TL)/D, TL' = (b TG + (1+a) TL)/D,
+/// so C_G TG + C_L TL is conserved exactly.
+///
+/// Thermal phase change (`phaseChange thermal`): the interface sits at Tsat
+/// with zero heat capacity and both resistances H_L (liquid side) and H_G
+/// (gas side):
+///   q_L = H_L (TL - Tsat), q_G = H_G (TG - Tsat)   (W/m3 into interface)
+///   m_dot = (q_L + q_G) / (L - cpL (TL - Tsat))    (kg/(m3 s) > 0 evaporating)
+/// where L = latentHeat (J/kg) and the denominator accounts for the liquid
+/// bulk enthalpy cpL (TL - Tsat) carried by the evaporating mass (vapor
+/// leaves the interface at saturation enthalpy L). The explicit cell update
+/// (step-start temperatures, frozen masses over the source sub-step) is the
+/// exact local two-phase enthalpy bookkeeping
+///   M_L' = M_L - dt m_dot,  E_L' = M_L cpL x - dt (q_L + m_dot cpL x)
+///   M_G' = M_G + dt m_dot,  E_G' = M_G (L + cpG y) - dt q_G + dt m_dot L
+///   x' = E_L'/(M_L' cpL),   y' = (E_G'/M_G' - L)/cpG
+/// (x = TL - Tsat, y = TG - Tsat, M_k = alpha_k rho_k) which conserves
+/// E_L + E_G exactly within the sub-step, and the mass source changes the
+/// gas fraction by alphaG' = alphaG + dt m_dot / rhoG. The mixture volume
+/// expansion S_v = m_dot (1/rhoG - 1/rhoL) enters the continuity Poisson RHS
+/// so both phase masses stay consistent with the phase-fraction transport.
+/// Explicit in dt (no implicit phase-change Jacobian); declared boundary:
+/// no enthalpy advection/diffusion and no momentum source from the mass
+/// transfer.
+struct HeatTransferModel
+{
+    std::string model = "none"; // none | ranzMarshall
+    scalar diameter = 0;        // m: dispersed gas diameter
+    scalar cpG = 0;             // J/(kg K)
+    scalar cpL = 0;             // J/(kg K)
+    scalar kG = 0;              // W/(m K)
+    scalar kL = 0;              // W/(m K)
+    std::string phaseChange = "none"; // none | thermal
+    scalar Tsat = 0;            // K: saturation temperature (thermal)
+    scalar latentHeat = 0;      // J/kg: L (thermal)
+};
+
 struct Fields
 {
     Fields(const polyMesh& mesh, scalar alphaG0);
@@ -170,6 +228,8 @@ struct Fields
     volScalarField alphaG; // gas volume fraction
     volVectorField UG;     // gas velocity
     volVectorField UL;     // liquid velocity
+    volScalarField TG;     // 5.494: gas temperature (K), read only when thermal
+    volScalarField TL;     // 5.494: liquid temperature (K), same
     volScalarField p;      // shared (cell-centred) pressure
 };
 
@@ -200,6 +260,11 @@ struct StepReport
     // report columns)
     Vector UGprobe = Vector::zero();
     Vector ULprobe = Vector::zero();
+    // 5.494: thermal probe (same probe cell) and total phase-change mass
+    // source rate sum(m_dot V) in kg/s (zero when heat transfer is off)
+    scalar TGprobe = 0;
+    scalar TLprobe = 0;
+    scalar massSource = 0;
     scalar continuityError = 0;
     bool converged = false;
 };
@@ -207,7 +272,13 @@ struct StepReport
 /// Loud validation of the declared case constants (the loader's gate).
 void validateCase(const FluidProps& fluid, const DragModel& drag,
                   const LiftModel& lift, const WallLubricationModel& wallLub,
+                  const HeatTransferModel& heat,
                   scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt);
+
+/// 5.494: Ranz & Marshall (1952) sphere Nusselt correlation
+///   Nu = 2 + 0.6 Re^(1/2) Pr^(1/3),   Re >= 0, Pr > 0
+/// (exactly 2 at zero Reynolds; negative Re or non-positive Pr refused).
+scalar ranzMarshallNusselt(scalar reynolds, scalar prandtl);
 
 /// Cell-centred drag coefficient K (kg/m3/s) from the declared closure and
 /// the CURRENT slip. `constant` returns beta everywhere; `schillerNaumann`
@@ -242,7 +313,12 @@ Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
 /// responses equal-and-opposite) and `virtualMassCoeff` Cvm >= 0 (added mass
 /// folded into the closed-form pair). 5.493: optional `wallLub` explicit
 /// equal-and-opposite source on the same momentum responses, measured from
-/// `ctl.wallPatches`. Default none/0 takes the pre-5.492 code paths verbatim.
+/// `ctl.wallPatches`. 5.494: optional `heat` interphase heat transfer /
+/// thermal phase change (Ranz-Marshall, see HeatTransferModel): runs after
+/// the phase-fraction transport, updates TG/TL (and alphaG via the mass
+/// source when phaseChange is thermal) before the momentum responses, and
+/// feeds the mixture volume source m_dot(1/rhoG - 1/rhoL) into the Poisson
+/// RHS. Default none takes the pre-5.494 code paths verbatim.
 /// 5.443 (batch-3d-gaps increment 1): the phase-fraction transport is the
 /// only time-discretised equation here (the phase momenta carry their own
 /// alpha-weighted backward-Euler mass by construction), so the optional
@@ -253,6 +329,7 @@ Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       const DragModel& drag, const LiftModel& lift,
                       const WallLubricationModel& wallLub,
+                      const HeatTransferModel& heat,
                       scalar virtualMassCoeff, const Vector& gravity,
                       const Vector& gradPImposed,
                       const Schemes& schemes, const Controls& ctl,

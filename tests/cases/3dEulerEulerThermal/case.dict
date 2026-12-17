@@ -1,0 +1,95 @@
+// 5.494 interphase heat-transfer arm: uniform zero-slip column (Re = 0, so
+// the Ranz-Marshall Nusselt numbers are exactly 2) with the dispersed gas
+// (alphaG = 0.4) initially hotter than the liquid (TG0 = 380 K,
+// TL0 = 350 K). With zero velocities every cell evolves by the same
+// closed-form implicit sensible-exchange pair, so the probe (box centre)
+// replays D^(-n) exactly over the declared steps. The checker rewrites the
+// fluid, heatTransfer, fields and run blocks to derive its other arms
+// (nonzero-slip Re arm, thermal phase-change evaporation/condensation and
+// superheated-gas arms, equal-density conservative arm, realistic-density
+// volume-source arm, defaults/absent identity and loud refusals).
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.2);
+    cells (3 2 3);
+
+    xmin  { name west;   type outlet; }
+    xmax  { name east;   type outlet; }
+    ymin  { name south;  type outlet; }
+    ymax  { name north;  type outlet; }
+    zmin  { name bottom; type outlet; }
+    zmax  { name top;    type outlet; }
+}
+
+fluid
+{
+    rhoG 0.6;
+    rhoL 998.0;
+    muG  1.2e-5;
+    muL  1.0e-3;
+}
+
+drag
+{
+    model constant;
+    beta  1200.0;
+}
+
+heatTransfer
+{
+    model ranzMarshall;
+    diameter 0.002;
+    cpG 2080.0;
+    cpL 4180.0;
+    kG  0.025;
+    kL  0.68;
+    phaseChange none;
+    Tsat 373.15;
+    latentHeat 2.26e6;
+}
+
+fields
+{
+    alphaG0 0.4;
+    UG (0 0 0);
+    UL (0 0 0);
+    gravity (0 0 0);
+    dpdz 0;
+    TG0 380.0;
+    TL0 350.0;
+}
+
+bounds
+{
+    inlet  { patches (); }
+    outlet { patches (west east south north bottom top); p 0; }
+    walls  { patches (); }
+}
+
+run
+{
+    steps 10;
+    dt 0.001;
+    reportEvery 1;
+}
+
+schemes
+{
+    ddt Euler;
+    div upwind;
+    laplacian corrected;
+    grad corrected;
+}
+
+solver
+{
+    linearTol 1e-14;
+    maxIter 8000;
+    correctors 2;
+}
+
+output
+{
+    vtk "";
+}

@@ -13,12 +13,25 @@ namespace cf::eulerEuler
 {
 
 Fields::Fields(const polyMesh& mesh, scalar alphaG0)
-    : alphaG(mesh, "alphaG", alphaG0), UG(mesh, "UG"), UL(mesh, "UL"), p(mesh, "p")
+    : alphaG(mesh, "alphaG", alphaG0), UG(mesh, "UG"), UL(mesh, "UL"),
+      TG(mesh, "TG", 0.0), TL(mesh, "TL", 0.0), p(mesh, "p")
 {
+}
+
+scalar ranzMarshallNusselt(scalar reynolds, scalar prandtl)
+{
+    if (!(reynolds >= 0.0) || !std::isfinite(reynolds))
+        cfFatal("eulerEuler: Ranz-Marshall Reynolds number must be finite and"
+                " non-negative");
+    if (!(prandtl > 0.0) || !std::isfinite(prandtl))
+        cfFatal("eulerEuler: Ranz-Marshall Prandtl number must be finite and"
+                " positive");
+    return 2.0 + 0.6 * std::sqrt(reynolds) * std::cbrt(prandtl);
 }
 
 void validateCase(const FluidProps& fluid, const DragModel& drag,
                   const LiftModel& lift, const WallLubricationModel& wallLub,
+                  const HeatTransferModel& heat,
                   scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt)
 {
     if (!(fluid.rhoG > 0) || !(fluid.rhoL > 0) || !std::isfinite(fluid.rhoG)
@@ -72,6 +85,39 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                     " positive dispersed diameter (m)");
         if (!std::isfinite(wallLub.Cw1) || !std::isfinite(wallLub.Cw2))
             cfFatal("eulerEuler: wallLubrication Cw1/Cw2 must be finite");
+    }
+    // 5.494: optional interphase heat transfer / thermal phase change.
+    if (heat.model != "none" && heat.model != "ranzMarshall")
+        cfFatal("eulerEuler: heatTransfer model '" + heat.model
+                + "' is unknown; the kernel owns 'none' and 'ranzMarshall'");
+    if (heat.phaseChange != "none" && heat.phaseChange != "thermal")
+        cfFatal("eulerEuler: heatTransfer phaseChange '" + heat.phaseChange
+                + "' is unknown; the kernel owns 'none' and 'thermal'");
+    if (heat.model == "ranzMarshall")
+    {
+        if (!(heat.diameter > 0.0) || !std::isfinite(heat.diameter))
+            cfFatal("eulerEuler: ranzMarshall heatTransfer needs a declared"
+                    " positive dispersed diameter (m)");
+        if (!(heat.cpG > 0.0) || !(heat.cpL > 0.0) || !std::isfinite(heat.cpG)
+            || !std::isfinite(heat.cpL))
+            cfFatal("eulerEuler: heatTransfer cpG/cpL must be finite and"
+                    " positive (J/(kg K))");
+        if (!(heat.kG > 0.0) || !(heat.kL > 0.0) || !std::isfinite(heat.kG)
+            || !std::isfinite(heat.kL))
+            cfFatal("eulerEuler: heatTransfer kG/kL must be finite and"
+                    " positive (W/(m K))");
+    }
+    if (heat.phaseChange == "thermal")
+    {
+        if (heat.model == "none")
+            cfFatal("eulerEuler: heatTransfer phaseChange 'thermal' needs a"
+                    " declared heat transfer model (ranzMarshall)");
+        if (!(heat.Tsat > 0.0) || !std::isfinite(heat.Tsat))
+            cfFatal("eulerEuler: heatTransfer Tsat must be finite and positive"
+                    " (K) for thermal phase change");
+        if (!(heat.latentHeat > 0.0) || !std::isfinite(heat.latentHeat))
+            cfFatal("eulerEuler: heatTransfer latentHeat must be finite and"
+                    " positive (J/kg) for thermal phase change");
     }
 }
 
@@ -411,6 +457,7 @@ void applyDragPair(Fields& f, const Field<Vector>& hbyaG, const Field<Vector>& h
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                        const DragModel& drag, const LiftModel& lift,
                        const WallLubricationModel& wallLub,
+                       const HeatTransferModel& heat,
                        scalar virtualMassCoeff, const Vector& gravity,
                        const Vector& gradPImposed,
                        const Schemes& schemes, const Controls& ctl,
@@ -439,6 +486,85 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     bool converged =
         vof::advectAlpha(f.alphaG, phiG.values(), ctl.dt, schemes, vc,
                          alphaOldOld, dtPrev).converged;
+
+    // ---- 1b. 5.494: interphase heat transfer / thermal phase change -------
+    // Uses the post-advection phase fraction with the step-start velocities
+    // and temperatures; updates TG/TL in place (and alphaG through the mass
+    // source for thermal phase change) before the momentum responses. The
+    // mixture volume source m_dot (1/rhoG - 1/rhoL) V enters the Poisson RHS.
+    Field<scalar> volumeSource; // m3/s per cell (continuity RHS)
+    const bool haveThermal = heat.model != "none";
+    const bool havePhaseChange = haveThermal && heat.phaseChange == "thermal";
+    scalar totalMassSource = 0; // sum(m_dot V), kg/s
+    if (haveThermal)
+    {
+        const Field<scalar>& vol = mesh.cellVolumes();
+        Field<scalar>& aG = f.alphaG.internalField();
+        Field<scalar>& TG = f.TG.internalField();
+        Field<scalar>& TL = f.TL.internalField();
+        if (havePhaseChange)
+            volumeSource.assign(static_cast<std::size_t>(nC), 0.0);
+        const scalar d = heat.diameter;
+        const scalar rhoG = fluid.rhoG, rhoL = fluid.rhoL;
+        const scalar prG = heat.cpG * fluid.muG / heat.kG;
+        const scalar prL = heat.cpL * fluid.muL / heat.kL;
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            if (!std::isfinite(TG[u]) || !std::isfinite(TL[u]))
+                cfFatal("eulerEuler: heatTransfer temperatures must be finite");
+            const scalar alphaGv = aG[u];
+            const scalar alphaLv = 1.0 - alphaGv;
+            if (!(alphaGv > 0.0) || !(alphaLv > 0.0)) continue;
+            const scalar slip = mag(ULstep[u] - UGstep[u]);
+            const scalar re = rhoL * slip * d / fluid.muL;
+            const scalar nuL = ranzMarshallNusselt(re, prL);
+            const scalar hL = nuL * heat.kL / d;
+            const scalar HL = 6.0 * alphaGv * hL / d; // a_i h_L, W/(m3 K)
+            if (!havePhaseChange)
+            {
+                // sensible exchange only: implicit conservative pair
+                const scalar CG = alphaGv * rhoG * heat.cpG;
+                const scalar CL = alphaLv * rhoL * heat.cpL;
+                const scalar a = HL * ctl.dt / CG;
+                const scalar b = HL * ctl.dt / CL;
+                const scalar D = 1.0 + a + b;
+                const scalar tg = TG[u], tl = TL[u];
+                TG[u] = ((1.0 + b) * tg + a * tl) / D;
+                TL[u] = (b * tg + (1.0 + a) * tl) / D;
+                continue;
+            }
+            // thermal phase change: two-resistance interface at Tsat
+            const scalar nuG = ranzMarshallNusselt(re, prG);
+            const scalar hG = nuG * heat.kG / d;
+            const scalar HG = 6.0 * alphaGv * hG / d; // a_i h_G, W/(m3 K)
+            const scalar x = TL[u] - heat.Tsat;
+            const scalar y = TG[u] - heat.Tsat;
+            const scalar denom = heat.latentHeat - heat.cpL * x;
+            if (!(denom > 0.0))
+                cfFatal("eulerEuler: heatTransfer latentHeat must exceed the"
+                        " liquid bulk enthalpy cpL (TL - Tsat)");
+            const scalar qL = HL * x;
+            const scalar qG = HG * y;
+            const scalar mDot = (qL + qG) / denom; // kg/(m3 s), >0 evaporation
+            const scalar MG = alphaGv * rhoG;
+            const scalar ML = alphaLv * rhoL;
+            const scalar MLnew = ML - ctl.dt * mDot;
+            const scalar MGnew = MG + ctl.dt * mDot;
+            if (!(MLnew > 0.0) || !(MGnew > 0.0))
+                cfFatal("eulerEuler: thermal phase change exhausted a phase in"
+                        " one step (reduce dt)");
+            const scalar EL = ML * heat.cpL * x
+                             - ctl.dt * (qL + mDot * heat.cpL * x);
+            const scalar EG = MG * (heat.latentHeat + heat.cpG * y)
+                              - ctl.dt * qG + ctl.dt * mDot * heat.latentHeat;
+            TL[u] = heat.Tsat + EL / (MLnew * heat.cpL);
+            TG[u] = heat.Tsat + (EG / MGnew - heat.latentHeat) / heat.cpG;
+            aG[u] = alphaGv + ctl.dt * mDot / rhoG;
+            volumeSource[u] = mDot * (1.0 / rhoG - 1.0 / rhoL) * vol[u];
+            totalMassSource += mDot * vol[u];
+        }
+    }
 
     const Field<scalar> aGCell = f.alphaG.internalField();
     Field<scalar> aLCell(static_cast<std::size_t>(nC));
@@ -545,6 +671,10 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         fvm::laplacianFace(pEqn, gammaFace, schemes.laplacian, -1);
         for (label c = 0; c < nC; ++c)
             pEqn.addRhs(c, 0, -divPhi[static_cast<std::size_t>(c)]);
+        // 5.494: the phase-change volume source m_dot (1/rhoG - 1/rhoL) V
+        if (havePhaseChange)
+            for (label c = 0; c < nC; ++c)
+                pEqn.addRhs(c, 0, volumeSource[static_cast<std::size_t>(c)]);
         const SolverReport pRep = pEqn.solve(
             fvMatrix::Controls{ctl.linearTol, ctl.maxIter, ctl.nonOrth});
         converged = pRep.converged && converged;
@@ -579,6 +709,12 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     rep.ULz = f.UL.internalField()[static_cast<std::size_t>(probe)];
     rep.UGprobe = rep.UGz;
     rep.ULprobe = rep.ULz;
+    if (haveThermal)
+    {
+        rep.TGprobe = f.TG.internalField()[static_cast<std::size_t>(probe)];
+        rep.TLprobe = f.TL.internalField()[static_cast<std::size_t>(probe)];
+        rep.massSource = totalMassSource;
+    }
     rep.continuityError = continuityError(mesh, phiMix);
     rep.converged = converged;
     return rep;

@@ -10,6 +10,7 @@
 #include "cf/1d/ChokeValve.h"
 #include "cf/1d/Compressor.h"
 #include "cf/1d/DeclineCurve.h"
+#include "cf/1d/DropletSettling.h"
 #include "cf/1d/EspPump.h"
 #include "cf/1d/FlowMeter.h"
 #include "cf/1d/GasLiftValve.h"
@@ -96,6 +97,7 @@ int main(int argc, char** argv)
         const Dictionary& tpSeps = *section(caseDict, "threePhaseSeparators");
         const Dictionary& temas = *section(caseDict, "temaExchangers");
         const Dictionary& declines = *section(caseDict, "declineCurves");
+        const Dictionary& dropSet = *section(caseDict, "dropletSettling");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -1164,6 +1166,55 @@ int main(int argc, char** argv)
                 log::info("declinePoint ", name, " t ", num(p.t), " q ",
                           num(p.rate), " np ", num(p.cumulative), " d ",
                           num(p.decline));
+        }
+
+        // 5.510 (DRPSET): droplet free-settling velocity and gravity separation.
+        for (const std::string& name : dropSet.keys())
+        {
+            const Dictionary& d = dropSet.getDict(name);
+            for (const std::string& key : d.keys())
+                if (key != "gasDensity" && key != "gasViscosity"
+                    && key != "liquidDensity" && key != "gravity"
+                    && key != "droplets" && key != "separation")
+                    cfFatal("pointElements: dropletSettling '" + name
+                            + "' has an unknown entry '" + key + "'");
+            DropletSettlingCase c;
+            c.gasDensity = d.getScalar("gasDensity");
+            c.gasViscosity = d.getScalar("gasViscosity");
+            c.liquidDensity = d.getScalar("liquidDensity");
+            c.gravity = d.getScalarOr("gravity", 9.80665);
+            c.diameters = d.getScalarList("droplets");
+            if (d.has("separation"))
+            {
+                const Dictionary& sd = d.getDict("separation");
+                for (const std::string& key : sd.keys())
+                    if (key != "gasRate" && key != "gasArea"
+                        && key != "effectiveLength" && key != "gasHeight"
+                        && key != "fractions")
+                        cfFatal("pointElements: dropletSettling '" + name
+                                + "' separation has an unknown entry '"
+                                + key + "'");
+                c.separationOn = true;
+                c.gasRate = sd.getScalar("gasRate");
+                c.gasArea = sd.getScalar("gasArea");
+                c.effectiveLength = sd.getScalar("effectiveLength");
+                c.gasHeight = sd.getScalar("gasHeight");
+                if (sd.has("fractions"))
+                    c.fractions = sd.getScalarList("fractions");
+            }
+            const DropletSettlingSolution s = dropletSettlingSolve(c);
+            log::info("dropletSettling ", name, " gravity ", num(c.gravity),
+                      " separation ", s.separationOn ? 1 : 0, " uGas ",
+                      num(s.gasVelocity), " tRes ", num(s.residenceTime),
+                      " uSet ", num(s.requiredVelocity), " dCut ",
+                      num(s.cutDiameter), " overall ",
+                      num(s.overallEfficiency));
+            for (const DropletSettlingPoint& p : s.points)
+                log::info("dropletSettlingPoint ", name, " d ",
+                          num(p.diameter), " u ", num(p.velocity), " re ",
+                          num(p.reynolds), " cd ", num(p.drag), " stokes ",
+                          num(p.stokes), " ratio ", num(p.ratio), " eta ",
+                          num(p.efficiency));
         }
 
         log::info("point elements solved");

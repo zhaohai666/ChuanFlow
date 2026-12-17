@@ -1,0 +1,27 @@
+# 5.510 (DRPSET): droplet free-settling velocity and gravity separation.
+# GasSep   horizontal gas-space separation arm: gas rate/area set u_g and
+#          t_res; droplets span the Schiller-Naumann branch (low/mid Re)
+#          and the Newton branch (Re > 1000); fractions weight the overall
+#          grade efficiency.
+# DragOnly no separation{} block: terminal velocities only, default gravity,
+#          efficiency left at 0.
+dropletSettling
+{
+    GasSep
+    {
+        gasDensity 25.0; gasViscosity 1.3e-5; liquidDensity 850.0;
+        gravity 9.81;
+        droplets (2.0e-5 5.0e-5 1.0e-4 3.0e-4 1.0e-3 2.0e-3);
+        separation
+        {
+            gasRate 2.0; gasArea 1.2;
+            effectiveLength 3.5; gasHeight 0.9;
+            fractions (0.10 0.20 0.25 0.25 0.12 0.08);
+        }
+    }
+    DragOnly
+    {
+        gasDensity 25.0; gasViscosity 1.3e-5; liquidDensity 850.0;
+        droplets (2.0e-5 1.0e-4 2.0e-3);
+    }
+}

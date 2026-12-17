@@ -643,20 +643,50 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         for (int k = 0; k < nc - 1; ++k)
             std::fill(compZ_[k].begin(), compZ_[k].end(),
                       cfg_.compositionZ0[k]);
+        // 5.516 (FLUIDZONE): per-zone initial liquid composition. Every
+        // section whose centre lies in a zone's [from, to] starts at that
+        // zone's mole fractions; sections no zone covers keep the declared
+        // feed compositionZ0. Claimed exactly once, every declared zone must
+        // claim at least one section: both are checked here, where the cell
+        // centres are known.
+        if (!cfg_.compositionZones.empty())
+        {
+            std::vector<int> claim(n_, -1);
+            for (std::size_t zi = 0; zi < cfg_.compositionZones.size(); ++zi)
+            {
+                const TwoFluidZone& zn = cfg_.compositionZones[zi];
+                if (static_cast<int>(zn.z.size()) != nc)
+                    cfFatal("twoFluid: composition zone '" + zn.name
+                            + "' needs " + std::to_string(nc) + " fractions");
+                int hit = 0;
+                for (int i = 0; i < n_; ++i)
+                {
+                    if (centers[i] < zn.from || centers[i] > zn.to) continue;
+                    if (claim[i] >= 0)
+                        cfFatal("twoFluid: composition zones '"
+                                + cfg_.compositionZones[claim[i]].name
+                                + "' and '" + zn.name
+                                + "' both cover section " + std::to_string(i));
+                    claim[i] = static_cast<int>(zi);
+                    for (int k = 0; k < nc - 1; ++k) compZ_[k][i] = zn.z[k];
+                    ++hit;
+                }
+                if (hit == 0)
+                    cfFatal("twoFluid: composition zone '" + zn.name
+                            + "' covers no section");
+            }
+        }
         compBeta_.assign(n_, 0.0);
         compRhoL_.assign(n_, 0.0);
         compRhoG_.assign(n_, 0.0);
         compRhoMix_.assign(n_, 0.0); // 5.431: 0 until a feedback flash sets it
         // 5.483 (REALEOS): the gas-phase mole fractions of the last flash,
-        // seeded with the declared feed so the t=0 pressure closure has a
-        // composition before compositionStep(0.0) writes the first one
+        // seeded with the transported liquid composition (the declared feed
+        // everywhere when no zones are declared, each zone's own feed inside
+        // its range) so the t=0 pressure closure has a composition before
+        // compositionStep(0.0) writes the first one
         if (cfg_.compositionRealGas)
-        {
-            compY_.assign(nc - 1, std::vector<double>(n_, 0.0));
-            for (int k = 0; k < nc - 1; ++k)
-                std::fill(compY_[k].begin(), compY_[k].end(),
-                          cfg_.compositionZ0[k]);
-        }
+            compY_ = compZ_;
         // J3 (5.451): the equilibrium vapour mass fraction rides every flash
         // the mass-transfer closure consumes
         if (cfg_.massTransferOn)
@@ -7555,9 +7585,10 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         double sum = 0;
         for (const std::string& key : cd.keys())
         {
-            // options, not components (5.431 / 5.458 / 5.483)
+            // options, not components (5.431 / 5.458 / 5.483 / 5.516)
             if (key == "flashFeedback" || key == "threePhase"
-                || key == "waterComponent" || key == "eos") continue;
+                || key == "waterComponent" || key == "eos"
+                || key == "zones") continue;
             const Dictionary::Node& node = cd.find(key);
             if (node.kind != Dictionary::Kind::scalar)
                 cfFatal("twoFluid: composition entry '" + key + "' must be"
@@ -7578,6 +7609,90 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             cfFatal("twoFluid: composition mole fractions must sum to 1"
                     " within 1e-8");
         for (double& z : c.compositionZ0) z /= sum;
+
+        // 5.516 (FLUIDZONE): optional initial fluid zones along the line.
+        // Nested block `zones { <name> { from m; to m; <comp> frac; ... } }`.
+        // Each zone names a COMPLETE mole-fraction vector over the declared
+        // components (same 2..8 set, non-negative, sum within 1e-8 of 1,
+        // auto-normalised) and a metric range [from, to] using the same
+        // cell-centre convention as initial.fills. Loud refusals here:
+        // unknown keys/components, missing components, negative or non-scalar
+        // entries, from > to and touching/overlapping ranges; the "covers no
+        // section" / double-claim check waits for the constructor where the
+        // section centres are known.
+        if (cd.has("zones"))
+        {
+            const Dictionary& zd = cd.getDict("zones");
+            if (zd.size() == 0)
+                cfFatal("twoFluid: composition zones declares no zone");
+            const std::size_t nc = c.compositionNames.size();
+            for (const std::string& zname : zd.keys())
+            {
+                const Dictionary& z = zd.getDict(zname);
+                for (const std::string& key : z.keys())
+                {
+                    bool known = key == "from" || key == "to";
+                    for (const std::string& cn : c.compositionNames)
+                        if (cn == key) { known = true; break; }
+                    if (!known)
+                        cfFatal("twoFluid: composition zone '" + zname
+                                + "' declares unknown key '" + key
+                                + "' (from, to or a declared component)");
+                }
+                if (!z.has("from") || !z.has("to"))
+                    cfFatal("twoFluid: composition zone '" + zname
+                            + "' needs from and to (metres along the pipe)");
+                if (z.find("from").kind != Dictionary::Kind::scalar
+                    || z.find("to").kind != Dictionary::Kind::scalar)
+                    cfFatal("twoFluid: composition zone '" + zname
+                            + "' from/to must be numbers (metres)");
+                TwoFluidZone zone;
+                zone.name = zname;
+                zone.from = z.getScalar("from");
+                zone.to = z.getScalar("to");
+                if (!std::isfinite(zone.from) || !std::isfinite(zone.to)
+                    || zone.from < 0 || zone.to < zone.from)
+                    cfFatal("twoFluid: composition zone '" + zname
+                            + "' needs 0 <= from <= to (metres)");
+                zone.z.assign(nc, 0.0);
+                double zsum = 0;
+                for (std::size_t k = 0; k < nc; ++k)
+                {
+                    const std::string& cn = c.compositionNames[k];
+                    if (!z.has(cn))
+                        cfFatal("twoFluid: composition zone '" + zname
+                                + "' is missing component '" + cn + "'");
+                    const Dictionary::Node& zn = z.find(cn);
+                    if (zn.kind != Dictionary::Kind::scalar)
+                        cfFatal("twoFluid: composition zone '" + zname
+                                + "' entry '" + cn
+                                + "' must be a mole fraction number");
+                    if (!std::isfinite(zn.scalar) || !(zn.scalar >= 0))
+                        cfFatal("twoFluid: composition zone '" + zname
+                                + "' entry '" + cn
+                                + "' has a negative mole fraction");
+                    zone.z[k] = zn.scalar;
+                    zsum += zn.scalar;
+                }
+                if (std::fabs(zsum - 1.0) > 1e-8)
+                    cfFatal("twoFluid: composition zone '" + zname
+                            + "' mole fractions must sum to 1 within 1e-8");
+                for (double& zz : zone.z) zz /= zsum;
+                c.compositionZones.push_back(zone);
+            }
+            for (std::size_t a = 0; a < c.compositionZones.size(); ++a)
+                for (std::size_t b = a + 1; b < c.compositionZones.size(); ++b)
+                {
+                    const TwoFluidZone& za = c.compositionZones[a];
+                    const TwoFluidZone& zb = c.compositionZones[b];
+                    // touching endpoints are allowed (a shared boundary is
+                    // harmless: the constructor still rejects any section
+                    // centre claimed by two zones)
+                    if (za.from < zb.to && zb.from < za.to)
+                        cfFatal("twoFluid: composition zones '" + za.name
+                                + "' and '" + zb.name + "' overlap");
+                }
+        }
 
         // 5.458 (C1): resolve the aqueous component and, when the case carries one,
         // load the activity model the liquid-liquid leg needs. An absent

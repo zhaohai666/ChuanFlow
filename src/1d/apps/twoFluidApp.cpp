@@ -78,7 +78,26 @@ std::string compositionDecl(const TwoFluidCase& c)
     for (std::size_t k = 0; k < c.compositionNames.size(); ++k)
         line += " " + c.compositionNames[k] + " " + num(c.compositionZ0[k]);
     if (c.compositionRealGas) line += " eos pengRobinson";
+    // 5.516 (FLUIDZONE): the suffix appears only when zones are declared
+    if (!c.compositionZones.empty())
+        line += " zones " + std::to_string(c.compositionZones.size());
     return line;
+}
+
+// 5.516 (FLUIDZONE): one declaration line per initial fluid zone, carrying
+// the metric range and the normalised fractions it starts the covered
+// sections with. Emits nothing when no zones were declared.
+void logCompositionZones(const TwoFluidCase& c)
+{
+    for (const TwoFluidZone& zn : c.compositionZones)
+    {
+        std::string line = "twoFluid composition zone " + zn.name
+                         + " from " + num(zn.from) + " to " + num(zn.to);
+        for (std::size_t k = 0; k < c.compositionNames.size()
+                                 && k < zn.z.size(); ++k)
+            line += " " + c.compositionNames[k] + " " + num(zn.z[k]);
+        log::info(line);
+    }
 }
 } // namespace
 
@@ -115,7 +134,10 @@ int main(int argc, char** argv)
                           num(nc.perPipe.fluid.flowIndex), " consistency ",
                           num(nc.perPipe.fluid.consistency));
             if (nc.perPipe.compositionOn)
+            {
                 log::info(compositionDecl(nc.perPipe)); // G1
+                logCompositionZones(nc.perPipe);        // 5.516
+            }
 
             TwoFluidNetwork net(nc);
             auto emit = [&](const TwoFluidNetwork& n)
@@ -315,7 +337,11 @@ int main(int argc, char** argv)
             log::info("twoFluid waterPhase: rhoWater ",
                       num(c.waterPhase.rhoWater), " drag ",
                       num(c.waterPhase.interfacialDrag));
-        if (c.compositionOn) log::info(compositionDecl(c)); // G1
+        if (c.compositionOn)
+        {
+            log::info(compositionDecl(c)); // G1
+            logCompositionZones(c);        // 5.516
+        }
         // 5.474 (F3): the generic freezeout primitive names its declared
         // species constants (only when declared, so standing decks keep
         // their header verbatim)

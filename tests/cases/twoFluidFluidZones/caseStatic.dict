@@ -1,0 +1,36 @@
+// 5.516 (FLUIDZONE): three initial fluid zones on a sealed, resting,
+// spatially uniform line (ideal gas p = rhoG gasR T = 20 * 500 * 300 =
+// 3 MPa in every cell, uniform holdup 0.5, no flux, no momentum). The six
+// 2 m sections carry three 4 m zones at the SAME (T, p):
+//   light  [0, 4)  m:  methane 0.98 / propane 0.02 / nHexane 0     (Wilson f(1) > 0 -> all vapour, beta = 1)
+//   middle [4, 8)  m:  methane 0.20 / propane 0.30 / nHexane 0.5   (Wilson f(0) > 0 > f(1) -> two-phase)
+//   heavy  [8, 12] m:  methane 0.00 / propane 0.10 / nHexane 0.9   (Wilson f(0) < 0 -> all liquid, beta = 0)
+// Every frame keeps the three different flashes side by side, so the zone
+// composition alone drives beta at identical pressure and temperature.
+//
+// verified by tests/check_two_fluid_fluid_zones.py (ctest
+// verify.twoFluidFluidZones).
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 12; diameter 0.2; roughness 0; angleDeg 0; sections 6; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    zones
+    {
+        light  { from 0; to 4;  methane 0.98; propane 0.02; nHexane 0.0; }
+        middle { from 4; to 8;  methane 0.2;  propane 0.3;  nHexane 0.5; }
+        heavy  { from 8; to 12; methane 0.0;  propane 0.1;  nHexane 0.9; }
+    }
+}
+
+time { dt 0.1; endTime 1.0; reportEvery 1; }

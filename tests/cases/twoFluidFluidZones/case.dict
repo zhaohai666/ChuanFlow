@@ -1,0 +1,71 @@
+// 5.516 (FLUIDZONE): initial fluid zones along a transient two-fluid line.
+// Same pressure-driven 10-section line as the 5.101 composition case
+// (fixedPressure 12 MPa inlet, 2 MPa outlet, wallis slip 0 -> uniform
+// stationary holdup). The declared feed is the LIGHT light gas-condensate
+// (methane 0.5 / propane 0.3 / nHexane 0.2); a heavy oil zone
+// (0.1 / 0.3 / 0.6) initially fills the downstream half [50, 100] m while the
+// upstream half keeps the declared feed (a zone declaring exactly z0 is a
+// no-op). The inlet carries the heavy zInlet (0.1 0.3 0.6), so the heavy
+// front is injected from the left on top of the initial seam at 50 m and the
+// two composition fronts advect with the liquid flux; every cell flashes its
+// own (T, p_i, z_i) every step.
+//
+// verified by tests/check_two_fluid_fluid_zones.py (ctest
+// verify.twoFluidFluidZones).
+fluid
+{
+    rhoL 800;
+    rhoG 13.333333333333334; // = p_out / (gasR * T): initial p = p_out
+    muL  0.005;
+    muG  1e-5;
+    gasR 500;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+}
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    zones
+    {
+        light { from 0;  to 50;  methane 0.5; propane 0.3; nHexane 0.2; }
+        heavy { from 50; to 100; methane 0.1; propane 0.3; nHexane 0.6; }
+    }
+}
+
+pipe
+{
+    length 100;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 12e6; alpha 0.5;
+             zInlet (0.1 0.3 0.6); }
+    outlet { type fixedPressure; p 2e6;  alpha 0.5; }
+}
+
+time
+{
+    dt 0.1;
+    endTime 10;
+    reportEvery 1;
+}

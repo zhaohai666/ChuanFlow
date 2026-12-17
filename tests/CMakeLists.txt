@@ -3531,6 +3531,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCalciteKinetics/case.dict)
 
+# 5.516 (FLUIDZONE): opt-in initial fluid zones along a transient two-fluid
+# line (composition{ zones { name { from; to; <comp> frac; } } }). The
+# checker replays the zoned compZ_ upwind transport and per-cell PR flash
+# independently, pins the static three-zone contrast and the REALEOS
+# composition seed, checks the degenerate twins and the loud refusals.
+add_test(
+    NAME verify.twoFluidFluidZones
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_fluid_zones.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFluidZones/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFluidZones/caseStatic.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

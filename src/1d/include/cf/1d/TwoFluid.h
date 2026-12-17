@@ -482,6 +482,24 @@ struct TwoFluidFill
     double gas = 0;
 };
 
+/// 5.516 (FLUIDZONE): one initial fluid zone of the transient line. `from` /
+/// `to` are metres along the pipe with the same cell-centre convention as
+/// `initial.fills`; every section whose centre lies in [from, to] starts
+/// filled with the zone's own mole-fraction vector z (same declared
+/// component set, normalised at load). Sections no zone covers start at the
+/// declared feed compositionZ0. The zone sets the INITIAL inventory only:
+/// the pipe's transported liquid composition (compZ_) advects it, the
+/// per-cell flash reprices it at every cell's own (T, p) from t = 0, and the
+/// inlet boundary's inflow composition is still `zInlet` (defaults to the
+/// declared feed).
+struct TwoFluidZone
+{
+    std::string name;
+    double from = 0;   // m along the pipe (cells whose centre is inside)
+    double to = 0;
+    std::vector<double> z; // normalised mole fractions, size = component count
+};
+
 /// Slug-body detection over the transported holdup field: a statistics
 /// layer, not a two-regime model. A body is a maximal run of consecutive
 /// sections with alpha >= alphaThreshold whose total length reaches
@@ -1882,6 +1900,15 @@ struct TwoFluidCase
     bool compositionOn = false;
     std::vector<std::string> compositionNames; // declared component order
     std::vector<double> compositionZ0;         // feed mole fractions z
+    // 5.516 (FLUIDZONE): optional initial fluid zones along the line. Each
+    // zone declares its own feed over a contiguous [from, to] metre range
+    // (cell-centre convention as initial.fills) and a complete mole-fraction
+    // vector over compositionNames; the loader rejects incomplete vectors,
+    // unknown keys/components, negative entries, sums far from 1 and metric
+    // overlaps, and the constructor rejects a zone that covers no section.
+    // Empty (the undeclared default) -> every cell starts at compositionZ0
+    // and the report stays byte-identical.
+    std::vector<TwoFluidZone> compositionZones;
     // 5.431 (T33): feed the per-cell flash into the equations as the no-slip
     // homogeneous mixture density, exactly the tested steady liveFlash (5.194)
     // recipe. Default off -> the flash stays diagnostic and every existing
@@ -2376,6 +2403,12 @@ public:
     const std::vector<std::string>& compositionNames() const
     {
         return cfg_.compositionNames;
+    }
+    /// 5.516 (FLUIDZONE): the declared initial fluid zones along the line;
+    /// empty unless composition{ zones { ... } } was declared.
+    const std::vector<TwoFluidZone>& compositionZones() const
+    {
+        return cfg_.compositionZones;
     }
     /// Mole fraction of component k (declared order) per section; empty
     /// unless composition{} is declared. k = N - 1 is the closed fraction

@@ -33,6 +33,7 @@ add_library(cf_pvt STATIC
     src/lcvm.cpp
     src/leeKesler.cpp
     src/bwr.cpp
+    src/bwrs.cpp
     src/gerg.cpp
     src/virial.cpp
     src/cpa.cpp

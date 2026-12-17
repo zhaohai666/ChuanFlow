@@ -9,6 +9,7 @@
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 #include "cf/pvt/Bwr.h"
+#include "cf/pvt/Bwrs.h"
 #include "cf/pvt/ComponentData.h"
 #include "cf/pvt/Costald.h"
 #include "cf/pvt/Cpa.h"
@@ -661,6 +662,167 @@ int main(int argc, char** argv)
                               s.iterations, " converged ",
                               s.converged ? 1 : 0);
                 }
+            }
+        }
+
+        // 5.506: BWRS (Starling 1973) eleven-constant EOS with the Starling
+        // mixing rules. Gated on `bwrs`; optional `coefficients { name
+        // (B0 A0 C0 D0 E0 b a c d alpha gamma); }` rows in the kernel SI
+        // unit system and optional `kij { ni { nj value; } }` symmetric
+        // binary-interaction pairs. Echoes pure rows, mixture coefficients,
+        // per-component and mixture density states (rho mol/m3, residual Pa).
+        if (caseDict.has("bwrs"))
+        {
+            const Dictionary& bd = caseDict.getDict("bwrs");
+            for (const std::string& key : bd.keys())
+                if (key != "temperature" && key != "pressures"
+                    && key != "coefficients" && key != "kij")
+                    cfFatal("pvt: bwrs has an unknown entry '" + key
+                            + "' (allowed: temperature, pressures,"
+                              " coefficients, kij)");
+            const scalar Tb = bd.getScalar("temperature");
+            if (!(Tb > 0.0)) cfFatal("pvt: bwrs temperature must be positive");
+            const std::vector<double> pb = bd.getScalarList("pressures");
+            if (pb.empty()) cfFatal("pvt: bwrs needs a pressures ( ... ) list");
+            for (const double p : pb)
+                if (!(p > 0.0)) cfFatal("pvt: bwrs pressures must be positive");
+            const std::size_t nc = c.feed.size();
+            std::map<std::string, BwrsCoeffs> bwrsDeclared;
+            if (bd.has("coefficients"))
+            {
+                const Dictionary& bcd = bd.getDict("coefficients");
+                for (const std::string& key : bcd.keys())
+                {
+                    const Dictionary::Node& node = bcd.find(key);
+                    if (node.kind != Dictionary::Kind::list
+                        || node.numbers.size() != 11)
+                        cfFatal("pvt: bwrs coefficient entry '" + key
+                                + "' must be a list of exactly 11 values"
+                                  " (B0 A0 C0 D0 E0 b a c d alpha gamma)");
+                    for (const double v : node.numbers)
+                        if (!std::isfinite(v))
+                            cfFatal("pvt: bwrs coefficient entry '" + key
+                                    + "' values must be finite");
+                    bool inFeed = false;
+                    for (const Component& comp : c.feed.components())
+                        if (comp.name == key) inFeed = true;
+                    if (!inFeed)
+                        cfFatal("pvt: bwrs coefficient entry '" + key
+                                + "' is not declared in the composition");
+                    BwrsCoeffs k;
+                    k.B0 = node.numbers[0]; k.A0 = node.numbers[1];
+                    k.C0 = node.numbers[2]; k.D0 = node.numbers[3];
+                    k.E0 = node.numbers[4]; k.b = node.numbers[5];
+                    k.a = node.numbers[6]; k.c = node.numbers[7];
+                    k.d = node.numbers[8]; k.alpha = node.numbers[9];
+                    k.gamma = node.numbers[10];
+                    k.declared = true;
+                    bwrsDeclared[key] = k;
+                }
+            }
+            std::vector<std::vector<scalar>> kij(
+                nc, std::vector<scalar>(nc, 0.0));
+            std::vector<std::vector<bool>> kijSet(
+                nc, std::vector<bool>(nc, false));
+            if (bd.has("kij"))
+            {
+                const Dictionary& kd = bd.getDict("kij");
+                for (const std::string& ni : kd.keys())
+                {
+                    const std::size_t i = c.feed.index(ni);
+                    const Dictionary::Node& nodeI = kd.find(ni);
+                    if (nodeI.kind != Dictionary::Kind::block)
+                        cfFatal("pvt: bwrs kij entry '" + ni
+                                + "' must be a block of { component value; }"
+                                  " pairs");
+                    const Dictionary& row = *nodeI.block;
+                    for (const std::string& nj : row.keys())
+                    {
+                        const std::size_t j = c.feed.index(nj);
+                        if (i == j)
+                            cfFatal("pvt: bwrs kij self-pair '" + ni + "'/'"
+                                    + nj + "' is not allowed");
+                        const Dictionary::Node& nodeJ = row.find(nj);
+                        if (nodeJ.kind != Dictionary::Kind::scalar)
+                            cfFatal("pvt: bwrs kij pair '" + ni + "'/'" + nj
+                                    + "' must be a scalar");
+                        const scalar v = nodeJ.scalar;
+                        if (!std::isfinite(v))
+                            cfFatal("pvt: bwrs kij pair '" + ni + "'/'" + nj
+                                    + "' must be finite");
+                        if (!(v > -1.0 && v < 1.0))
+                            cfFatal("pvt: bwrs kij pair '" + ni + "'/'" + nj
+                                    + "' must lie strictly between -1 and 1");
+                        if (kijSet[i][j] && kij[i][j] != v)
+                            cfFatal("pvt: bwrs kij pair '" + ni + "'/'" + nj
+                                    + "' is declared twice with different"
+                                      " values");
+                        kij[i][j] = v;
+                        kij[j][i] = v;
+                        kijSet[i][j] = true;
+                        kijSet[j][i] = true;
+                    }
+                }
+            }
+            std::vector<BwrsCoeffs> pure;
+            pure.reserve(nc);
+            for (const Component& comp : c.feed.components())
+            {
+                bool found = false;
+                BwrsCoeffs k;
+                const auto dit = bwrsDeclared.find(comp.name);
+                if (dit != bwrsDeclared.end())
+                {
+                    k = dit->second;
+                    found = true;
+                }
+                else
+                {
+                    k = bwrsCoefficients(comp, found);
+                }
+                if (!found)
+                    cfFatal("pvt: bwrs has no Starling coefficient row for"
+                            " component '" + comp.name
+                            + "' (declare it in bwrs coefficients { })");
+                pure.push_back(k);
+            }
+            const BwrsCoeffs mixk = bwrsMix(pure, c.feed.fractions(), kij);
+            for (std::size_t i = 0; i < nc; ++i)
+            {
+                const BwrsCoeffs& k = pure[i];
+                log::info("pvt bwrs pure ", c.feed.components()[i].name,
+                          " B0 ", num17(k.B0), " A0 ", num17(k.A0),
+                          " C0 ", num17(k.C0), " D0 ", num17(k.D0),
+                          " E0 ", num17(k.E0), " b ", num17(k.b),
+                          " a ", num17(k.a), " c ", num17(k.c),
+                          " d ", num17(k.d), " alpha ", num17(k.alpha),
+                          " gamma ", num17(k.gamma));
+            }
+            log::info("pvt bwrs coef B0 ", num17(mixk.B0), " A0 ",
+                      num17(mixk.A0), " C0 ", num17(mixk.C0), " D0 ",
+                      num17(mixk.D0), " E0 ", num17(mixk.E0), " b ",
+                      num17(mixk.b), " a ", num17(mixk.a), " c ",
+                      num17(mixk.c), " d ", num17(mixk.d), " alpha ",
+                      num17(mixk.alpha), " gamma ", num17(mixk.gamma));
+            for (const double p : pb)
+            {
+                for (std::size_t i = 0; i < nc; ++i)
+                {
+                    const BwrsState s = bwrsDensitySolve(pure[i], Tb, p / 1000.0);
+                    log::info("pvt bwrs comp ", c.feed.components()[i].name,
+                              " T ", num17(Tb), " p ", num17(p),
+                              " rho ", num17(s.rho * 1000.0), " Z ",
+                              num17(s.Z), " residual ",
+                              num17(s.residual * 1000.0), " iterations ",
+                              s.iterations, " converged ",
+                              s.converged ? 1 : 0);
+                }
+                const BwrsState sm = bwrsDensitySolve(mixk, Tb, p / 1000.0);
+                log::info("pvt bwrs mix T ", num17(Tb), " p ", num17(p),
+                          " rho ", num17(sm.rho * 1000.0), " Z ", num17(sm.Z),
+                          " residual ", num17(sm.residual * 1000.0),
+                          " iterations ", sm.iterations, " converged ",
+                          sm.converged ? 1 : 0);
             }
         }
 

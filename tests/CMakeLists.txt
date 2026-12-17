@@ -3578,6 +3578,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbcVc/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtLbc/case.dict)
 
+# 5.506 (BWRS): Starling (1973) eleven-constant EOS + Starling mixing rules
+# behind the opt-in `bwrs{}` block of chflow-pvt. The checker keeps the
+# Starling table in its original imperial units, re-derives the conversion,
+# the mixing rules (kij=0 and declared), and the damped-Newton density solve
+# independently, pins NIST methane/nitrogen anchors and the Wu & Chen
+# CH4/CO2 370.8 K / 17.48 MPa golden, keeps the recorded non-convergence
+# boundary arms loud, and checks the gated twin + 14 malformed declarations.
+add_test(
+    NAME verify.pvtBwrs
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_bwrs.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtBwrs/case.dict)
+
 # Classic Hagedorn-Brown Griffith bubble / mist holdup branches (2026-11-25).
 # The checker re-derives the bubble slip relation from the printed v/lambda
 # and verifies the mist no-slip floor, twin byte-identity and loud refusals.

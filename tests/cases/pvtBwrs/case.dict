@@ -1,0 +1,26 @@
+# 5.506 (EoS): BWRS (Starling 1973) eleven-constant EOS with the Starling
+# mixing rules. Feed = the six built-in Starling rows (methane/ethane/
+# propane/nButane/nitrogen/carbonDioxide). The `bwrs` block echoes each pure
+# row in the kernel SI unit system (p kPa, rho kmol/m3, T K), the mixed row,
+# then per-component and mixture density states at every pressure.
+# 300 K: the 1e2 Pa arm pins Z -> 1; 1e5 Pa the attractive second virial;
+# 5.05e6 / 1e7 Pa are the NIST methane anchors (webbook, Setzmann-Wagner)
+# and the subcritical compressed-liquid boundary witnesses for the heavier
+# rows (converged must stay loud). A second checker arm synthesizes the
+# Wu & Chen (2003) CH4(0.755)/CO2(0.245) 370.8 K / 17.48 MPa example with
+# kij = 0.05 as a mixed-rule golden anchor.
+composition {
+    methane 0.70;
+    nitrogen 0.06;
+    carbonDioxide 0.08;
+    ethane 0.07;
+    propane 0.06;
+    nButane 0.03;
+}
+
+temperature 300.0;
+pressures (1.0e5);
+bwrs {
+    temperature 300.0;
+    pressures (1.0e2 1.0e5 5.05e6 1.0e7);
+}

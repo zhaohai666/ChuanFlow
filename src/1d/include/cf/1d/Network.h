@@ -349,6 +349,16 @@ struct NetworkPipe
     double boGorOverride = -1.0;
     double boWaterCutOverride = -1.0;
 
+    // 5.507 (NETCOMP): the per-row compositional PVT fluid when the network
+    // composition tracking has decided one. Null (the default, and every case that
+    // declares no `compositionTracking{}`) means the row is priced with the network's
+    // declared `pvtFluid`, bit for bit. Non-null carries a fluid table (or live-flash
+    // state) regenerated from the mixed feed composition the row's upstream node
+    // leaves with; OneDNetwork::effectivePvtFluid() picks it. Only the composition
+    // fixed point writes this - a pipe's feed is an output of where its stream came
+    // from, not an input the parser can read before the flow is solved.
+    std::shared_ptr<PvtFluid> pvtZone;
+
     // 5.191 (G7): a positive-displacement machine (PCP / screw pump) on this
     // pipe. Its law is the machine's own, not the centrifugal curve above:
     //   q = n V - C dp    (displacement minus slip),  n rev/s, V m3/rev,
@@ -1293,6 +1303,70 @@ struct SteadyStreamTracking
     double underRelaxation = 1.0;
 };
 
+// 5.507 (NETCOMP): network-level multicomponent composition tracking with
+// per-pipe fluid zones. Off by default; with `on` false the network never
+// copies its fluid or attaches a zone, so every existing number is bit for
+// bit.
+//
+// WHAT IT MAKES MOVABLE. A compositional steady network carries ONE declared
+// feed composition for every stream in the case (`fluid pvt compositional
+// composition{}`). This block lets each node declare its own feed
+// (`composition { ... }` in the node dict, the same Dirichlet convention as
+// the temperature and stream datums), carries every stream's mole-fraction
+// vector along the solved flow field, MIXES the vectors at junctions by
+// MOLAR flow rate, and re-prices every pipe with the EOS fluid its own
+// upstream node leaves with (Peng-Robinson phase density + LBC viscosity
+// regenerated on the declared pressure grid at the mixed composition - the
+// generated-table path; a `liveFlash true` fluid is refused because a zone
+// would re-flash every march station at every Newton iteration). Composition
+// moves rho/mu, rho/mu move dp, dp moves the flows, the flows move the molar
+// weights at the next junction.
+//
+// THE LAW. Species conservation is MOLAR: a mixing node conserves each
+// component's molar flow Ndot_c = sum_k Ndot_k x_k,c, where a stream's molar
+// rate is Ndot_k = |Q_k| rho_k(p_up) / M_k, with rho_k its own fluid's
+// density at the upstream node pressure and M_k its mixture molar mass. The
+// node composition is Ndot_c / sum_c Ndot_c. A declared node composition is
+// Dirichlet and wins over the arrival book; a `sources{}` injection enters
+// at the node's declared composition, or at the base fluid composition for an
+// undeclared node (evaluated with that composition's fluid at the node
+// pressure). Exact identities are honoured without round-off: a node fed by a
+// single stream takes that stream's vector exactly, and a node whose every
+// stream is the base composition keeps the base composition exactly - which
+// is what makes the tracked solve byte-identical to the plain solve on a case
+// that declares no distinct feeds.
+//
+// Refused, loudly (`loadNetworkFromDict` and the solve): a network without a
+// compositional `fluid pvt compositional` (a constant, tabulated or black-oil
+// fluid has no composition to transport), a live-flash fluid (recorded
+// boundary above), a pass budget below 1, a non-positive tolerance or a
+// relaxation outside (0, 1], a node composition that is not a valid
+// mole-fraction vector over the base mixture's components, and nesting with
+// thermalCoupling / streamTracking / flow assurance / hxTwoPass (each is
+// another outer fixed point over the same rows, and that nesting is not in
+// this package).
+struct SteadyCompositionTracking
+{
+    bool on = false;
+    int maxPasses = 40;           // network solves; 1 = nothing fed back
+    double tolerance = 1e-12;     // max absolute mole-fraction move of a row
+    double underRelaxation = 1.0;
+};
+
+/// 5.507 (NETCOMP): how a per-pipe zone fluid is regenerated from a mixed
+/// composition. Captured from the declared `fluid pvt compositional{}` block
+/// at load time; inert unless `compositionTracking{}` is declared.
+struct CompositionZoneEngine
+{
+    bool valid = false;
+    double temperature = 0.0;      // K, flash / table temperature
+    int phase = 0;                 // 0 stable (lowest Gibbs), 1 liquid, 2 vapour
+    bool liveFlash = false;        // per-segment true flash instead of a table
+    bool sigmaFromP = false;
+    std::vector<double> criticalVolumes; // m3/mol, feed order; empty = PR-Zc
+    std::vector<double> parachors;       // SI, feed order
+};
+
 struct SteadyThermalCoupling
 {
     bool on = false;
@@ -1430,6 +1504,19 @@ public:
     SteadyThermalCoupling thermalCoupling;
     // 5.460 (K2): off by default; see SteadyStreamTracking.
     SteadyStreamTracking streamTracking;
+    // 5.507 (NETCOMP): off by default; see SteadyCompositionTracking. The
+    // node feed datums live in `nodeCompositionFixed` (empty = undeclared),
+    // sized alongside the node in addNode; the generator spec in
+    // `compositionZoneEngine` is captured by the composition parser.
+    SteadyCompositionTracking compositionTracking;
+    CompositionZoneEngine compositionZoneEngine;
+    std::vector<std::vector<double>> nodeCompositionFixed;
+    /// 5.507 (NETCOMP): the compositional fluid THIS row is priced with. Identical to
+    /// `pvtFluid` when the row carries no zone (the default on every case that has
+    /// ever run), so every `solvePipeFlowPvt(pipe, net.pvtFluid, ...)` call site
+    /// becomes a value-identical copy rather than a new code path. Only
+    /// `solveSteadyNetworkCompositions` writes `NetworkPipe::pvtZone`.
+    const PvtFluid& effectivePvtFluid(const NetworkPipe& pipe) const;
     /// 5.460 (K2): the black-oil fluid THIS row is priced with. Identical to
     /// `blackOil` on every case that has ever run (both overrides negative = unset), so
     /// the four `solvePipeFlowTwoPhase(pipe, net.blackOil, ...)` call sites become a
@@ -1973,6 +2060,30 @@ struct SteadyStreamPropertyReport
     std::vector<double> nodeWaterCut;    // [node], NaN where nothing arrives
 };
 
+/// 5.507 (NETCOMP): the multicomponent composition fixed point's report. Arrays
+/// are indexed like the network's node / pipe vectors; mole fractions follow the
+/// base mixture's component order (`componentNames`).
+struct SteadyCompositionReport
+{
+    SteadyNetworkResult hydraulic;
+    int iterations = 0;
+    double maxMove = 0;          // mole fraction, biggest row move in the last pass
+    double tolerance = 0;
+    bool converged = false;
+    bool repriced = false;       // any row priced with a composition of its own
+    std::vector<std::string> componentNames;
+    std::vector<std::vector<double>> pipeMole;      // [pipe][comp], priced with
+    std::vector<std::vector<double>> nodeMole;      // [node][comp], left with
+    std::vector<std::vector<char>> nodeIsFeed;      // [node] 1 = declared datum
+    std::vector<std::string> pipeUpstream;          // [pipe] upstream node name
+    std::vector<double> pipeMolarRate;              // [pipe] Ndot, mol/s
+    std::vector<double> pipeEntryDensity;           // [pipe] rho(p_up), kg/m3
+    std::vector<double> pipeMolarMass;              // [pipe] M, kg/mol
+    std::vector<char> pipeZoned;                    // [pipe] 1 = own fluid table
+    std::vector<std::vector<double>> pipeZoneRho;   // [pipe] zone table rho, kg/m3
+    std::vector<std::vector<double>> pipeZoneMu;    // [pipe] zone table mu, Pa s
+};
+
 /// Churchill (1977) explicit all-regime friction factor. Re must be > 0;
 /// returns the laminar limit 64/Re for Re -> 0.
 double churchillFriction(double reynolds, double relativeRoughness);
@@ -2161,6 +2272,22 @@ solveSteadyNetworkFlowAssurance(const OneDNetwork& net,
 SteadyStreamPropertyReport
 solveSteadyNetworkStreamProperties(const OneDNetwork& net,
                                    const SteadyControls& ctl);
+
+/// 5.507 (NETCOMP): the multicomponent composition fixed point over a
+/// compositional steady network. Pass 1 IS `solveSteadyNetwork(net, ctl)` on the
+/// declared base fluid, so a case that declares nothing runs the identical Newton.
+/// Every later pass books each row's MOLAR flow Ndot = |Q| rho(p_up)/M carrying its
+/// mole-fraction vector into the node it flows to, mixes the component molar flows
+/// there (a declared node composition is Dirichlet and wins; a `sources{}`
+/// injection enters at the node's declared composition or the base composition),
+/// hands every row the composition its own upstream node leaves with, regenerates
+/// the row's PVT fluid from that composition (PR phase density + LBC viscosity on
+/// the declared pressure grid, or a live-flash state), and re-solves. The returned
+/// hydraulic result is the state of the LAST pass, so the printed pipe lines, the
+/// per-row composition and the node field all belong to one and the same solve.
+SteadyCompositionReport
+solveSteadyNetworkCompositions(const OneDNetwork& net,
+                               const SteadyControls& ctl);
 
 /// The steady flow-assurance WAX profile of one pipe. Reads the pipe's
 /// declared wax{} block and the solved march's temperature profile from

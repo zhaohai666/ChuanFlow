@@ -3120,6 +3120,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/streamPropertyTracking/case.dict)
 
+# NETCOMP (5.507): network-level multicomponent composition tracking with per-pipe fluid
+# zones over a compositional steady network. The checker independently re-derives PR76
+# lowest-Gibbs density and LBC viscosity for every base and zone table, re-books each
+# row's molar rate from its printed entry density and molar mass, re-derives the junction
+# composition by molar-flow conservation (and pins the volumetric- and mass-weighted
+# readings as wrong), checks the volumetric balance, the base-composition byte-identity
+# gate against the plain twin, that the tracked case actually moves R3 dp / p_J1, the
+# maxPasses-1 honesty, the relaxation fixed point, and 16 refusals.
+add_test(
+    NAME verify.networkCompositionTracking
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_composition_tracking.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkCompositionTracking/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

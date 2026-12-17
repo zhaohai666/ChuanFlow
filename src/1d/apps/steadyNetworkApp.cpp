@@ -1340,6 +1340,7 @@ int main(int argc, char** argv)
         SteadyThermalCoupledReport coupleRep;
         SteadyFlowAssuranceReport faRep;
         SteadyStreamPropertyReport spRep; // 5.460 (K2)
+        SteadyCompositionReport compRep;  // 5.507 (NETCOMP)
         bool faOn = net.pigging.on;
         for (const NetworkPipe& p : net.pipes)
             if (p.waxDeclared || p.sandDeclared) faOn = true;
@@ -1376,6 +1377,14 @@ int main(int argc, char** argv)
                 // from - the report can never show an old flow and claim a new one moved it.
                 spRep = solveSteadyNetworkStreamProperties(net, ctl);
                 res = spRep.hydraulic;
+            }
+            else if (net.compositionTracking.on)
+            {
+                // 5.507 (NETCOMP): the multicomponent composition fixed point. `res`
+                // is the LAST pass, so every pipe line printed below belongs to the
+                // same solve the composition was derived from.
+                compRep = solveSteadyNetworkCompositions(net, ctl);
+                res = compRep.hydraulic;
             }
             else
             {
@@ -1424,6 +1433,66 @@ int main(int argc, char** argv)
         for (std::size_t i = 0; i < net.nNodes(); ++i)
         {
             log::info("node ", net.nodeNames[i], " p ", num(res.nodePressure[i]));
+        }
+        if (net.compositionTracking.on)
+        {
+            // 5.507 (NETCOMP): the fixed point's own bookkeeping, then what each row
+            // is priced with and what each node leaves with. The row's molar rate,
+            // entry density and molar mass are the numbers the node book used, so a
+            // checker can re-derive every mixing weight from the printed line; the
+            // zone tables are echoed so the regenerated rho(p)/mu(p) can be held
+            // against an independent PR + LBC rebuild at the reported composition.
+            // Absent the block, not a single byte of output changes.
+            std::ostringstream names;
+            names << std::setprecision(17);
+            for (const std::string& nm : compRep.componentNames) names << " " << nm;
+            log::info("compositionTracking passes ", compRep.iterations, " maxMove ",
+                      num17(compRep.maxMove), " tolerance ", num17(compRep.tolerance),
+                      " converged ", compRep.converged ? "yes" : "no", " repriced ",
+                      compRep.repriced ? "yes" : "no", " components ",
+                      static_cast<int>(compRep.componentNames.size()), " names",
+                      names.str());
+            for (std::size_t k = 0; k < net.pipes.size(); ++k)
+            {
+                std::ostringstream mole;
+                mole << std::setprecision(17);
+                for (double x : compRep.pipeMole[k]) mole << " " << x;
+                log::info("compositionRow ", net.pipes[k].name, " up ",
+                          compRep.pipeUpstream[k], " q ",
+                          num(compRep.hydraulic.pipeFlows[k].flowRate), " rhoIn ",
+                          num17(compRep.pipeEntryDensity[k]), " M ",
+                          num17(compRep.pipeMolarMass[k]), " nDot ",
+                          num17(compRep.pipeMolarRate[k]), " pvt ",
+                          compRep.pipeZoned[k] ? "zone" : "base", " mole",
+                          mole.str());
+            }
+            for (std::size_t i = 0; i < net.nNodes(); ++i)
+            {
+                std::ostringstream mole;
+                mole << std::setprecision(17);
+                for (double x : compRep.nodeMole[i]) mole << " " << x;
+                log::info("compositionNode ", net.nodeNames[i], " feed ",
+                          (!compRep.nodeIsFeed[i].empty() && compRep.nodeIsFeed[i][0])
+                              ? "yes" : "no",
+                          " mole", mole.str());
+            }
+            // Zone tables on the table path (a live-flash zone has no table to echo).
+            if (!net.pvtFluid.liveFlash)
+            {
+                for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                {
+                    if (!compRep.pipeZoned[k]) continue;
+                    const std::size_t ng = net.pvtFluid.pressure.size();
+                    if (compRep.pipeZoneRho[k].size() != ng
+                        || compRep.pipeZoneMu[k].size() != ng)
+                        continue;
+                    for (std::size_t j = 0; j < ng; ++j)
+                        log::info("compositionTable ", net.pipes[k].name, " p ",
+                                  num17(net.pvtFluid.pressure[j]), " rho ",
+                                  num17(compRep.pipeZoneRho[k][j]), " mu ",
+                                  num17(compRep.pipeZoneMu[k][j]));
+                }
+            }
         }
         if (net.streamTracking.on)
         {

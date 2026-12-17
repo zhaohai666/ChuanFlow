@@ -1536,6 +1536,8 @@ label OneDNetwork::addNode(const std::string& name)
     // belongs to so the two can never drift out of step.
     nodeGorFixed.push_back(std::numeric_limits<double>::quiet_NaN());
     nodeWaterCutFixed.push_back(std::numeric_limits<double>::quiet_NaN());
+    // 5.507 (NETCOMP): the node's feed mole-fraction vector, empty = undeclared.
+    nodeCompositionFixed.emplace_back();
     return static_cast<label>(nodeNames.size()) - 1;
 }
 
@@ -2295,6 +2297,15 @@ pvt::BlackOilFluid OneDNetwork::effectiveBlackOil(const NetworkPipe& pipe) const
     return f;
 }
 
+// 5.507 (NETCOMP): the compositional fluid THIS row is priced with. With no zone
+// attached - every case that has ever run and every unrepriced row of a tracked case
+// - this returns the network's own declared fluid by reference, so the pvt call
+// sites below change nothing but which reference they read.
+const PvtFluid& OneDNetwork::effectivePvtFluid(const NetworkPipe& pipe) const
+{
+    return pipe.pvtZone ? *pipe.pvtZone : pvtFluid;
+}
+
 // 5.462 (L1): single-pass hydraulic balance + conductance assembly, shared by
 // solveSteadyNetwork (its Newton inner loop) and the monolithic coupled solver
 // so both price rows from ONE law. `pv` are the free-node pressures indexed by
@@ -2429,7 +2440,9 @@ double evaluateHydraulic(const OneDNetwork& net,
             }
             else if (net.hasPvtFluid)
             {
-                solvePipeFlowPvt(pipe, net.pvtFluid,
+                // 5.507 (NETCOMP): the row's own zone fluid when composition
+                // tracking attached one, the network fluid bit for bit otherwise.
+                solvePipeFlowPvt(pipe, net.effectivePvtFluid(pipe),
                                  pAll[static_cast<std::size_t>(pipe.from)],
                                  pAll[static_cast<std::size_t>(pipe.to)], fr);
             }
@@ -3115,7 +3128,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                                       net.sigmaOfP ? &net.sigmaOfP : nullptr,
                                       qv);
             else if (net.hasPvtFluid)
-                solvePipeFlowPvt(pipe, net.pvtFluid, pF, pT, out);
+                solvePipeFlowPvt(pipe, net.effectivePvtFluid(pipe), pF, pT, out);
             else
                 solvePipeFlow(pipe, net.fluid, pF - pT, out);
             out.flowRate = qv;
@@ -3134,7 +3147,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         }
         else if (net.hasPvtFluid)
         {
-            solvePipeFlowPvt(pipe, net.pvtFluid,
+            solvePipeFlowPvt(pipe, net.effectivePvtFluid(pipe),
                              res.nodePressure[static_cast<std::size_t>(pipe.from)],
                              res.nodePressure[static_cast<std::size_t>(pipe.to)],
                              res.pipeFlows[k]);
@@ -7421,6 +7434,21 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                                 " one value per component");
                 }
 
+                // 5.507 (NETCOMP): publish the generator spec a per-pipe composition
+                // zone needs to regenerate this fluid at a mixed composition. Inert
+                // unless `compositionTracking{}` is declared.
+                {
+                    CompositionZoneEngine& ze = net.compositionZoneEngine;
+                    ze.valid = true;
+                    ze.temperature = T;
+                    ze.phase = (pref == pvt::RootPreference::Liquid) ? 1
+                             : (pref == pvt::RootPreference::Vapor) ? 2 : 0;
+                    ze.liveFlash = liveFlash;
+                    ze.sigmaFromP = sigmaFromP;
+                    ze.criticalVolumes = criticalVolumes;
+                    ze.parachors = parachors;
+                }
+
                 const std::size_t nc = net.pvtFluid.pressure.size();
                 if (nc < 2)
                     cfFatal("steadyNetwork: compositional needs a pressure grid");
@@ -7555,6 +7583,57 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                     cfFatal("steadyNetwork: node '" + name + "' waterCut is a liquid"
                             " volume fraction: it must lie in [0, 1)");
                 net.nodeWaterCutFixed[idx] = w;
+            }
+            // 5.507 (NETCOMP): the node's feed mole-fraction vector (Dirichlet, the
+            // same convention as the temperature / stream datums above). Only read
+            // under compositionTracking{} - declared-and-unread is refused there.
+            if (nd.has("composition"))
+            {
+                if (!net.pvtFluid.composition)
+                    cfFatal("steadyNetwork: node '" + name + "' declares a composition"
+                            " but the fluid has no compositional feed: a node feed is a"
+                            " mole-fraction split of the fluid's own components, so the"
+                            " case needs fluid pvt compositional");
+                const Dictionary& cd = nd.getDict("composition");
+                const pvt::Mixture& baseMix = net.pvtFluid.composition->mix;
+                std::vector<double> x(baseMix.size(), 0.0);
+                std::vector<char> seen(baseMix.size(), 0);
+                double sum = 0.0;
+                for (const std::string& key : cd.keys())
+                {
+                    const Dictionary::Node& cn = cd.find(key);
+                    if (cn.kind != Dictionary::Kind::scalar)
+                        cfFatal("steadyNetwork: node '" + name + "' composition entry '"
+                                + key + "' must be a mole fraction (a number): a custom"
+                                " component block belongs in the fluid's composition");
+                    std::size_t ci = baseMix.size();
+                    for (std::size_t c = 0; c < baseMix.size(); ++c)
+                        if (baseMix.components()[c].name == key) { ci = c; break; }
+                    if (ci == baseMix.size())
+                        cfFatal("steadyNetwork: node '" + name + "' composition names '"
+                                + key + "', which is not a component of the fluid's base"
+                                " composition");
+                    const double v = cn.scalar;
+                    if (!std::isfinite(v) || v < 0.0)
+                        cfFatal("steadyNetwork: node '" + name + "' composition mole"
+                                " fraction for '" + key + "' must be a finite"
+                                " non-negative number");
+                    x[ci] = v;
+                    seen[ci] = 1;
+                    sum += v;
+                }
+                if (!(sum > 0.0))
+                    cfFatal("steadyNetwork: node '" + name + "' composition sums to zero");
+                for (std::size_t c = 0; c < baseMix.size(); ++c)
+                {
+                    if (!seen[c])
+                        cfFatal("steadyNetwork: node '" + name + "' composition omits"
+                                " component '" + baseMix.components()[c].name
+                                + "': give one mole fraction per component of the fluid's"
+                                  " base composition (a zero is written as 0)");
+                    x[c] /= sum;
+                }
+                net.nodeCompositionFixed[idx] = std::move(x);
             }
         }
     }
@@ -10215,6 +10294,85 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         net.hxTwoPass = hx;
     }
 
+    // 5.507 (NETCOMP): the multicomponent composition block, and the refusal of a
+    // node feed datum nobody reads. Placed at the end for the same reason as
+    // streamTracking above: `nodes`, `pipes`, `thermalCoupling`, `pigging` and
+    // `hxTwoPass` are all known, so the block can refuse the nestings it does not
+    // implement instead of silently pricing only one of the two fixed points.
+    if (caseDict.has("compositionTracking"))
+    {
+        const Dictionary& ct = caseDict.getDict("compositionTracking");
+        for (const std::string& k : ct.keys())
+        {
+            if (k != "maxPasses" && k != "tolerance" && k != "underRelaxation")
+                cfFatal("steadyNetwork: compositionTracking key '" + k
+                        + "' is not one of maxPasses / tolerance / underRelaxation");
+        }
+        net.compositionTracking.on = true;
+        net.compositionTracking.maxPasses = static_cast<int>(
+            ct.getScalarOr("maxPasses", net.compositionTracking.maxPasses));
+        net.compositionTracking.tolerance =
+            ct.getScalarOr("tolerance", net.compositionTracking.tolerance);
+        net.compositionTracking.underRelaxation =
+            ct.getScalarOr("underRelaxation", net.compositionTracking.underRelaxation);
+        if (net.compositionTracking.maxPasses < 1)
+            cfFatal("steadyNetwork: compositionTracking maxPasses must be at least 1");
+        if (!(net.compositionTracking.tolerance > 0.0))
+            cfFatal("steadyNetwork: compositionTracking tolerance is a mole-fraction"
+                    " move; it must be positive");
+        if (!(net.compositionTracking.underRelaxation > 0.0)
+            || net.compositionTracking.underRelaxation > 1.0)
+            cfFatal("steadyNetwork: compositionTracking underRelaxation outside (0, 1]");
+        if (net.hasBlackOil || !net.hasPvtFluid || !net.pvtFluid.composition
+            || !net.compositionZoneEngine.valid)
+            cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"
+                    " (fluid pvt compositional): a constant, tabulated or black-oil row"
+                    " has no mole-fraction vector to transport");
+        if (net.pvtFluid.liveFlash)
+            cfFatal("steadyNetwork: compositionTracking supports the generated-table"
+                    " path only: a live-flash zone would re-flash every march station of"
+                    " every row at every Newton iteration; drop liveFlash from the fluid"
+                    " instead");
+        if (net.streamTracking.on)
+            cfFatal("steadyNetwork: compositionTracking composes with streamTracking only"
+                    " by running two composition fixed points over the same rows; that"
+                    " nesting is not in this package");
+        if (net.thermalCoupling.on)
+            cfFatal("steadyNetwork: compositionTracking composes with thermalCoupling only"
+                    " by running one inside the other: the transport reads a converged"
+                    " flow field, and a temperature sweep that moves the field moves the"
+                    " composition it was derived from. That nesting is not in this"
+                    " package");
+        for (const NetworkPipe& p : net.pipes)
+            if (p.waxDeclared || p.sandDeclared || net.pigging.on)
+                cfFatal("steadyNetwork: compositionTracking composes with the"
+                        " flow-assurance fixed point only by running one inside the other,"
+                        " and that nesting is not in this package");
+        if (net.hxTwoPass.declared)
+            cfFatal("steadyNetwork: compositionTracking composes with hxTwoPass only by"
+                    " running one inside the other, and that nesting is not in this"
+                    " package");
+        for (std::size_t i = 0; i < net.nodeCompositionFixed.size(); ++i)
+        {
+            if (net.nodeCompositionFixed[i].empty()) continue;
+            bool used = false;
+            for (const NetworkPipe& p2 : net.pipes)
+                if (p2.from == static_cast<label>(i) || p2.to == static_cast<label>(i))
+                    used = true;
+            if (!used)
+                cfFatal("steadyNetwork: node '" + net.nodeNames[i] + "' declares a"
+                        " composition that no pipe touches: it would be read by"
+                        " nothing");
+        }
+    }
+    for (std::size_t i = 0; i < net.nodeCompositionFixed.size(); ++i)
+    {
+        if (!net.nodeCompositionFixed[i].empty() && !net.compositionTracking.on)
+            cfFatal("steadyNetwork: node '" + net.nodeNames[i] + "' declares a"
+                    " composition but the case has no compositionTracking block: the"
+                    " datum would be read by nothing");
+    }
+
     return net;
 }
 
@@ -10523,6 +10681,312 @@ solveSteadyNetworkStreamProperties(const OneDNetwork& net, const SteadyControls&
         if (std::abs(work.pipes[k].boGorOverride - net.blackOil.gorStd) > 0.0
             || std::abs(work.pipes[k].boWaterCutOverride - net.blackOil.waterCut) > 0.0)
             rep.repriced = true;
+    return rep;
+}
+
+// 5.507 (NETCOMP): the multicomponent composition fixed point. See
+// SteadyCompositionTracking in Network.h for the law; the short version is that a
+// junction conserves each component's MOLAR flow, so every row books
+// Ndot_k = |Q_k| rho_k(p_up) / M_k carrying its own mole-fraction vector into the node
+// it flows to, the node composition is the component molar flows over their sum, and
+// every row is re-priced with the EOS fluid regenerated at the composition its own
+// upstream node leaves with. Pass 1 is the plain solve on the base fluid, so a case
+// that declares nothing runs the identical Newton.
+namespace
+{
+
+// 5.507 (NETCOMP): regenerate a row's compositional fluid at mole fractions z from
+// the base fluid's generator spec - the same PR phase density + LBC viscosity calls,
+// on the same pressure grid, in the same order the composition parser uses for the
+// base table, so a zone at the base composition is the base table bit for bit.
+PvtFluid buildCompositionZoneFluid(const PvtFluid& base,
+                                   const CompositionZoneEngine& eng,
+                                   const std::vector<double>& z)
+{
+    if (!base.composition)
+        cfFatal("steadyNetwork: compositionTracking zone needs the base fluid's"
+                " composition");
+    pvt::Mixture mix = base.composition->mix;
+    mix.setFractions(z);
+    const double T = eng.temperature;
+    const pvt::RootPreference pref = eng.phase == 1 ? pvt::RootPreference::Liquid
+                                   : eng.phase == 2 ? pvt::RootPreference::Vapor
+                                                    : pvt::RootPreference::LowestGibbs;
+    PvtFluid f;
+    f.pressure = base.pressure;
+    f.temperature = base.temperature;
+    f.tableToleranceStrict = base.tableToleranceStrict;
+    {
+        std::shared_ptr<LiveFlashState> feed = std::make_shared<LiveFlashState>();
+        feed->mix = mix;
+        feed->T = T;
+        f.composition = feed;
+    }
+    if (eng.liveFlash)
+        cfFatal("steadyNetwork: compositionTracking supports the generated-table path"
+                " only: a live-flash zone would re-flash every march station of every"
+                " row at every Newton iteration; drop liveFlash from the fluid instead");
+    const std::size_t nc = base.pressure.size();
+    f.rho.resize(nc);
+    f.mu.resize(nc);
+    const std::vector<double>* vcs = eng.criticalVolumes.empty()
+        ? nullptr : &eng.criticalVolumes;
+    for (std::size_t i = 0; i < nc; ++i)
+    {
+        const double p = base.pressure[i];
+        const pvt::EosState st = pvt::pengRobinsonState(mix, T, p, pref);
+        f.rho[i] = st.massDensity;
+        f.mu[i] = pvt::lbcViscosity(mix, T, p, pref, vcs);
+        if (!(f.rho[i] > 0.0) || !(f.mu[i] > 0.0))
+            cfFatal("steadyNetwork: compositionTracking zone generated non-positive"
+                    " rho/mu at pressure " + std::to_string(p));
+    }
+    return f;
+}
+
+} // namespace
+
+SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
+                                                       const SteadyControls& ctl)
+{
+    SteadyCompositionReport rep;
+    const SteadyCompositionTracking& ct = net.compositionTracking;
+    rep.hydraulic = solveSteadyNetwork(net, ctl);
+    const std::size_t nN = net.nodeNames.size();
+    const std::size_t nP = net.pipes.size();
+    rep.tolerance = ct.tolerance;
+    if (!net.pvtFluid.composition)
+    {
+        // No compositional feed: the plain solve above IS the answer, and the report
+        // carries no component vector. Only reachable if a caller invokes this on a
+        // non-compositional network (the loader refuses the block there).
+        if (ct.on)
+            cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"
+                    " (fluid pvt compositional)");
+        rep.converged = true;
+        rep.iterations = 1;
+        return rep;
+    }
+    const pvt::Mixture& baseMix = net.pvtFluid.composition->mix;
+    const std::size_t nc = baseMix.size();
+    const std::vector<double> baseZ = baseMix.fractions();
+    for (const pvt::Component& c : baseMix.components())
+        rep.componentNames.push_back(c.name);
+    rep.pipeMole.assign(nP, baseZ);
+    rep.nodeMole.assign(nN, baseZ);
+    rep.nodeIsFeed.assign(nN, std::vector<char>(1, 0));
+    rep.pipeUpstream.assign(nP, "");
+    rep.pipeMolarRate.assign(nP, 0.0);
+    rep.pipeEntryDensity.assign(nP, 0.0);
+    rep.pipeMolarMass.assign(nP, 0.0);
+    rep.pipeZoned.assign(nP, 0);
+    rep.pipeZoneRho.assign(nP, {});
+    rep.pipeZoneMu.assign(nP, {});
+    rep.iterations = 1;
+    if (!ct.on)
+    {
+        rep.converged = true;   // nothing to iterate: the base fluid IS the answer
+        return rep;
+    }
+    if (!net.compositionZoneEngine.valid)
+        cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"
+                " (fluid pvt compositional)");
+    if (net.pvtFluid.liveFlash)
+        cfFatal("steadyNetwork: compositionTracking supports the generated-table path"
+                " only; a live-flash zone is refused");
+    if (ct.maxPasses < 1)
+        cfFatal("steadyNetwork: compositionTracking maxPasses must be at least 1");
+    if (!(ct.tolerance > 0.0))
+        cfFatal("steadyNetwork: compositionTracking tolerance is a mole-fraction move;"
+                " it must be positive");
+    if (!(ct.underRelaxation > 0.0) || ct.underRelaxation > 1.0)
+        cfFatal("steadyNetwork: compositionTracking underRelaxation outside (0, 1]");
+    if (rep.hydraulic.pipeFlows.size() != nP)
+        cfFatal("steadyNetwork: compositionTracking has no rate for every pipe");
+    for (std::size_t i = 0; i < nN; ++i)
+        rep.nodeIsFeed[i][0] = net.nodeCompositionFixed[i].empty() ? 0 : 1;
+
+    OneDNetwork work = net;
+    std::vector<std::vector<double>> curX(nP, baseZ);   // what each row is priced with
+    std::vector<double> pipeNDot(nP, 0.0);
+    std::vector<double> pipeRhoIn(nP, 0.0);
+    std::vector<double> pipeM(nP, 0.0);
+    std::vector<std::size_t> pipeUp(nP, 0);
+
+    // Book the node composition field from a hydraulic state, the compositions the
+    // rows are priced with, and the source injections. Exact identities are copied
+    // rather than averaged: one arriving stream is that stream's vector, and a node
+    // whose every stream is the base composition keeps the base composition, so a
+    // case that declares no distinct feed never leaves the base fluid by a bit.
+    auto bookNodeMoles = [&](const SteadyNetworkResult& hyd,
+                             const std::vector<std::vector<double>>& rowX,
+                             std::vector<std::vector<double>>& nodeX,
+                             std::vector<double>& nDotOut,
+                             std::vector<double>& rhoInOut,
+                             std::vector<double>& mOut,
+                             std::vector<std::size_t>& upOut)
+    {
+        std::vector<std::vector<double>> num(nN, std::vector<double>(nc, 0.0));
+        std::vector<std::vector<double>> firstX(nN);
+        std::vector<double> den(nN, 0.0);
+        std::vector<int> nStreams(nN, 0);
+        std::vector<char> allBase(nN, 1);
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            const NetworkPipe& pipe = work.pipes[k];
+            const double q = hyd.pipeFlows[k].flowRate;
+            const std::size_t up = static_cast<std::size_t>(q >= 0.0 ? pipe.from : pipe.to);
+            const std::size_t sink = static_cast<std::size_t>(q >= 0.0 ? pipe.to : pipe.from);
+            upOut[k] = up;
+            const double pUp = hyd.nodePressure[up];
+            const PvtFluid& f = work.effectivePvtFluid(pipe);
+            const double rhoIn = f.density(pUp);
+            const double M = f.composition ? f.composition->mix.molarMass() : 0.0;
+            rhoInOut[k] = rhoIn;
+            mOut[k] = M;
+            const double nDot = (M > 0.0) ? std::abs(q) * rhoIn / M : 0.0;
+            nDotOut[k] = nDot;
+            if (!(nDot > 0.0)) continue;
+            if (nStreams[sink] == 0) firstX[sink] = rowX[k];
+            ++nStreams[sink];
+            if (!(rowX[k] == baseZ)) allBase[sink] = 0;
+            for (std::size_t c = 0; c < nc; ++c)
+                num[sink][c] += nDot * rowX[k][c];
+            den[sink] += nDot;
+        }
+        // A sources{} injection is a stream with no upstream row: it enters at the
+        // node's declared feed composition (Dirichlet), or at the base composition for
+        // an undeclared node, with its own fluid's density at the node pressure. A
+        // negative external rate is a WITHDRAWAL: it removes fluid of whatever
+        // composition passes through and adds no stream to the mix.
+        const PvtFluid baseFluidForInj = buildCompositionZoneFluid(
+            net.pvtFluid, net.compositionZoneEngine, baseZ);
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            const double q = work.nodeExternalRate[i];
+            if (!(q > 0.0)) continue;
+            const bool hasFeed = !net.nodeCompositionFixed[i].empty();
+            const std::vector<double>& xInj = hasFeed ? net.nodeCompositionFixed[i] : baseZ;
+            double rhoInj = 0.0;
+            double mInj = 0.0;
+            if (xInj == baseZ)
+            {
+                rhoInj = baseFluidForInj.density(hyd.nodePressure[i]);
+                mInj = baseFluidForInj.composition->mix.molarMass();
+            }
+            else
+            {
+                const PvtFluid fInj = buildCompositionZoneFluid(
+                    net.pvtFluid, net.compositionZoneEngine, xInj);
+                rhoInj = fInj.density(hyd.nodePressure[i]);
+                mInj = fInj.composition->mix.molarMass();
+            }
+            const double nDot = (mInj > 0.0) ? q * rhoInj / mInj : 0.0;
+            if (!(nDot > 0.0)) continue;
+            if (nStreams[i] == 0) firstX[i] = xInj;
+            ++nStreams[i];
+            if (!(xInj == baseZ)) allBase[i] = 0;
+            for (std::size_t c = 0; c < nc; ++c)
+                num[i][c] += nDot * xInj[c];
+            den[i] += nDot;
+        }
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            if (!net.nodeCompositionFixed[i].empty())
+            {
+                nodeX[i] = net.nodeCompositionFixed[i];   // Dirichlet feed
+            }
+            else if (nStreams[i] <= 0)
+            {
+                nodeX[i] = baseZ;                        // unfed: the declared fluid
+            }
+            else if (allBase[i])
+            {
+                nodeX[i] = baseZ;                        // weighted mean of base = base
+            }
+            else if (nStreams[i] == 1)
+            {
+                nodeX[i] = firstX[i];                    // one stream IS its own mean
+            }
+            else
+            {
+                for (std::size_t c = 0; c < nc; ++c)
+                    nodeX[i][c] = num[i][c] / den[i];
+            }
+        }
+    };
+
+    for (int pass = 1; pass < ct.maxPasses; ++pass)
+    {
+        // 1. book each row's molar flow and the node field the current state implies.
+        std::vector<std::vector<double>> nodeX(nN, baseZ);
+        bookNodeMoles(rep.hydraulic, curX, nodeX, pipeNDot, pipeRhoIn, pipeM, pipeUp);
+
+        // 2. hand every row the composition of the node its flow enters, blended by
+        // the relaxation. A relaxation of exactly 1 copies the node vector rather than
+        // computing old + 1*(target-old), whose last bit can round away from target.
+        double maxMove = 0.0;
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            const NetworkPipe& pipe = work.pipes[k];
+            const double q = rep.hydraulic.pipeFlows[k].flowRate;
+            const std::size_t up = static_cast<std::size_t>(q >= 0.0 ? pipe.from : pipe.to);
+            std::vector<double> newX(nc);
+            if (ct.underRelaxation == 1.0)
+                newX = nodeX[up];
+            else
+                for (std::size_t c = 0; c < nc; ++c)
+                    newX[c] = curX[k][c]
+                            + ct.underRelaxation * (nodeX[up][c] - curX[k][c]);
+            for (std::size_t c = 0; c < nc; ++c)
+                maxMove = std::max(maxMove, std::abs(newX[c] - curX[k][c]));
+            curX[k] = newX;
+            if (newX == baseZ)
+            {
+                // the base composition is the network's own fluid, bit for bit
+                work.pipes[k].pvtZone.reset();
+                rep.pipeZoned[k] = 0;
+            }
+            else
+            {
+                work.pipes[k].pvtZone = std::make_shared<PvtFluid>(
+                    buildCompositionZoneFluid(net.pvtFluid, net.compositionZoneEngine,
+                                              newX));
+                rep.pipeZoned[k] = 1;
+            }
+            rep.pipeMole[k] = newX;
+        }
+        rep.maxMove = maxMove;
+
+        // 3. re-solve with the repriced rows. The result IS the state the report prints.
+        rep.hydraulic = solveSteadyNetwork(work, ctl);
+        rep.iterations = pass + 1;
+        if (maxMove <= ct.tolerance) { rep.converged = true; break; }
+    }
+
+    // Final readout: the composition field consistent with the LAST solve, and the
+    // per-row numbers the node book actually used (so a checker can re-derive every
+    // molar rate from the printed rate, density and molar mass).
+    {
+        std::vector<std::vector<double>> nodeX(nN, baseZ);
+        bookNodeMoles(rep.hydraulic, curX, nodeX, pipeNDot, pipeRhoIn, pipeM, pipeUp);
+        rep.nodeMole = nodeX;
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            rep.pipeMole[k] = curX[k];
+            rep.pipeUpstream[k] = net.nodeNames[pipeUp[k]];
+            rep.pipeMolarRate[k] = pipeNDot[k];
+            rep.pipeEntryDensity[k] = pipeRhoIn[k];
+            rep.pipeMolarMass[k] = pipeM[k];
+            if (work.pipes[k].pvtZone)
+            {
+                rep.pipeZoneRho[k] = work.pipes[k].pvtZone->rho;
+                rep.pipeZoneMu[k] = work.pipes[k].pvtZone->mu;
+            }
+        }
+    }
+    for (std::size_t k = 0; k < nP; ++k)
+        if (rep.pipeZoned[k]) rep.repriced = true;
     return rep;
 }
 

@@ -1,0 +1,86 @@
+// 5.507 (NETCOMP) -- network-level multicomponent composition tracking with
+// per-pipe fluid zones.
+//
+// A compositional steady network states ONE feed composition for every stream
+// in the case. That is the statement that nothing ever mixes: two wellstreams
+// joining at a manifold leave it with the declared feed, because they never
+// had compositions of their own. This block lets each node declare its own
+// feed (`composition { ... }` in the node dict, Dirichlet, the same convention
+// as the temperature and stream datums), carries each stream's mole-fraction
+// vector along the solved flow field, MIXES the vectors at junctions by MOLAR
+// flow rate, and re-prices every pipe with the EOS fluid regenerated from the
+// composition its upstream node leaves with (Peng-Robinson phase density +
+// LBC residual viscosity on the declared pressure grid).
+//
+// The law is molar conservation. A stream's molar rate is
+//     Ndot_k = |Q_k| rho_k(p_up) / M_k
+// with rho_k its own fluid's density at the upstream node pressure and M_k
+// its mixture molar mass; a mixing node's composition is
+//     x_c = sum_k Ndot_k x_k,c / sum_k Ndot_k.
+// A volumetric-flow-weighted mean (ignoring rho/M) or a mass-flow-weighted
+// mean (ignoring M) is a different number: the checker pins both readings as
+// wrong. A `sources{}` injection enters as a stream with no upstream row, at
+// the node's declared feed composition or at the base fluid composition for an
+// undeclared node, evaluated at the node pressure.
+//
+// The topology is two junctions deep: G1 (methane rich, 0.90 / 0.07 / 0.03)
+// and G2 (wet, 0.55 / 0.30 / 0.15) meet at J1, an undeclared-node injection
+// S3 enters J1 at the base composition (0.70 / 0.20 / 0.10), and the mixture
+// leaves through R3 to the held sink E. R1 and R2 therefore carry their feed
+// fluids (Dirichlet), while R3 is priced on a composition no part of the
+// network declared. The feed compositions are richer in methane than the base
+// fluid, so the repriced R3 is lighter: its pressure drop falls and p_J1 moves
+// DOWN relative to the unrepriced case, which the checker holds as an anchor.
+//
+// The base composition is the declared fluid; a case whose feeds are all the
+// base composition keeps it exactly and is byte-identical to the plain solve
+// on every non-composition line.
+//
+// verified by tests/check_network_composition_tracking.py (ctest
+// verify.networkCompositionTracking).
+
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 2.5e6 5.0e6 8.0e6 );
+
+        compositional
+        {
+            composition { methane 0.70; ethane 0.20; propane 0.10; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}
+
+nodes
+{
+    G1 { composition { methane 0.90; ethane 0.07; propane 0.03; } }
+    G2 { composition { methane 0.55; ethane 0.30; propane 0.15; } }
+    J1 { }
+    E  { pressure 3.0e6; }
+}
+
+pipes
+{
+    R1 { from G1; to J1; length 1000; diameter 0.100; roughness 4.6e-5; }
+    R2 { from G2; to J1; length 1000; diameter 0.100; roughness 4.6e-5; }
+    R3 { from J1; to E;  length 1500; diameter 0.120; roughness 4.6e-5; }
+}
+
+sources
+{
+    S1 { node G1; rate 0.020; }
+    S2 { node G2; rate 0.010; }
+    S3 { node J1; rate 0.005; }
+}
+
+compositionTracking
+{
+    maxPasses 60;
+    tolerance 1e-12;
+    underRelaxation 1.0;
+}
+
+solve { maxIter 300; tol 1e-11; }

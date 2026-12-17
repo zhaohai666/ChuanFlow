@@ -19,6 +19,9 @@
 #include "cf/common/Log.h"
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
+#include "cf/fvm/CgnsWriter.h"
+#include "cf/fvm/EnSightWriter.h"
+#include "cf/fvm/FluentWriter.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/VtkWriter.h"
 #include "cf/multiphase/EulerEuler.h"
@@ -681,25 +684,58 @@ int main(int argc, char** argv)
             log::info("eulerEuler: alpha BDF2 steps ", alphaBdf2,
                       " of ", steps);
 
-        std::string vtk;
-        if (caseDict.has("output")) vtk = caseDict.getDict("output").getWordOr("vtk", "");
-        if (ok && !vtk.empty())
+        std::string vtk, cgns, ensight, fluent;
+        if (caseDict.has("output"))
+        {
+            const Dictionary& od = caseDict.getDict("output");
+            vtk = od.getWordOr("vtk", "");
+            cgns = od.getWordOr("cgns", "");
+            ensight = od.getWordOr("ensight", "");
+            fluent = od.getWordOr("fluent", "");
+        }
+        if (ok && (!vtk.empty() || !cgns.empty() || !ensight.empty() || !fluent.empty()))
         {
             Field<scalar> aL(static_cast<std::size_t>(mesh.nCells()));
             for (std::size_t u = 0; u < aL.size(); ++u) aL[u] = 1.0 - f.alphaG.internalField()[u];
-            VtkWriter w(mesh);
-            w.addCellScalar("alphaG", f.alphaG.internalField());
-            w.addCellScalar("alphaL", aL);
-            w.addCellVector("UG", f.UG.internalField());
-            w.addCellVector("UL", f.UL.internalField());
-            w.addCellScalar("p", f.p.internalField());
-            w.addCellScalar("K", eulerEuler::dragCoefficient(f, fluid, drag));
-            if (heat.model != "none")
+            const Field<scalar> K = eulerEuler::dragCoefficient(f, fluid, drag);
+            const bool hasHeat = heat.model != "none";
+            const auto addFields = [&](auto& w) {
+                w.addCellScalar("alphaG", f.alphaG.internalField());
+                w.addCellScalar("alphaL", aL);
+                w.addCellVector("UG", f.UG.internalField());
+                w.addCellVector("UL", f.UL.internalField());
+                w.addCellScalar("p", f.p.internalField());
+                w.addCellScalar("K", K);
+                if (hasHeat)
+                {
+                    w.addCellScalar("TG", f.TG.internalField());
+                    w.addCellScalar("TL", f.TL.internalField());
+                }
+            };
+            if (!vtk.empty())
             {
-                w.addCellScalar("TG", f.TG.internalField());
-                w.addCellScalar("TL", f.TL.internalField());
+                VtkWriter w(mesh);
+                addFields(w);
+                w.write(vtk);
             }
-            w.write(vtk);
+            if (!cgns.empty())
+            {
+                CgnsWriter w(mesh);
+                addFields(w);
+                w.write(cgns);
+            }
+            if (!ensight.empty())
+            {
+                EnSightWriter w(mesh);
+                addFields(w);
+                w.write(ensight);
+            }
+            if (!fluent.empty())
+            {
+                FluentWriter w(mesh);
+                addFields(w);
+                w.write(fluent);
+            }
         }
 
         return ok ? 0 : 1;

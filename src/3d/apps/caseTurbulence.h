@@ -58,7 +58,8 @@ inline void logWallReport(const RansModel& model)
 
 /// k, the dissipation variable and nut, so a case can be inspected in ParaView
 /// and a checker can read the near-wall profile out of the vtu.
-inline void writeTurbulence(VtkWriter& writer, const RansModel& model)
+template <class Writer>
+inline void writeTurbulence(Writer& writer, const RansModel& model)
 {
     writer.addCellScalar("nut", model.nut());
     if (model.dissipationName() == "none") return;

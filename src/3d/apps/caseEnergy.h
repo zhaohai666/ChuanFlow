@@ -77,7 +77,8 @@ struct CaseEnergy
                   " balance ", energy_detail::num(in + src - out));
     }
 
-    void write(VtkWriter& writer) const
+    template <class Writer>
+    void write(Writer& writer) const
     {
         writer.addCellScalar("T", model->temperature().internalField());
     }

@@ -16,6 +16,9 @@
 #include "cf/fvm/MrfZone.h"
 #include "cf/fvm/WedgeSource.h"
 #include "FluidProperties.h"
+#include "cf/fvm/CgnsWriter.h"
+#include "cf/fvm/EnSightWriter.h"
+#include "cf/fvm/FluentWriter.h"
 #include "cf/fvm/VtkWriter.h"
 
 #include "caseEnergy.h"
@@ -718,43 +721,70 @@ int main(int argc, char** argv)
         {
             const Dictionary& od = caseDict.getDict("output");
             const std::string vtk = od.getWordOr("vtk", "");
-            if (!vtk.empty())
+            const std::string cgns = od.getWordOr("cgns", "");
+            const std::string ensight = od.getWordOr("ensight", "");
+            const std::string fluent = od.getWordOr("fluent", "");
+            if (!vtk.empty() || !cgns.empty() || !ensight.empty() || !fluent.empty())
             {
-                VtkWriter w(mesh);
-                w.addCellVector("U", U.internalField());
-                if (pRgh)
-                {
-                    w.addCellScalar("p", pTrue);
-                    w.addCellScalar("p_rgh", p.internalField());
-                }
-                else
-                {
-                    w.addCellScalar("p", p.internalField());
-                }
                 // 5.482: the EOS density the variable-density step ran on, so a
                 // checker compares it against the pressure field it was priced
-                // from rather than against a declared constant. The writer holds
-                // a reference, so muOut has to outlive w.write below.
-                if (varDensity && props)
-                    w.addCellScalar("rho", props->rhoCell());
+                // from rather than against a declared constant.
                 Field<scalar> muOut(static_cast<std::size_t>(mesh.nCells()), 0.0);
                 if (varDensity && props)
                 {
                     for (std::size_t c = 0; c < muOut.size(); ++c)
                         muOut[c] = props->rhoCell()[c] * props->nuCell()[c];
-                    w.addCellScalar("mu", muOut);
                 }
-                // Only write turbulence fields the model actually transports:
-                // the laminar model (explicit `model laminar`) owns no k, no
-                // dissipation variable and a nut that stays identically zero,
-                // so writing it would be a zero placeholder for a field the
-                // solver never built. dissipationName() == "none" is that
-                // model's marker; every other model carries k, its dissipation
-                // variable and nut for real.
-                if (turb && turb->dissipationName() != "none")
-                    app::writeTurbulence(w, *turb);
-                if (energy.model) energy.write(w);
-                w.write(vtk);
+                const auto addFields = [&](auto& w) {
+                    w.addCellVector("U", U.internalField());
+                    if (pRgh)
+                    {
+                        w.addCellScalar("p", pTrue);
+                        w.addCellScalar("p_rgh", p.internalField());
+                    }
+                    else
+                    {
+                        w.addCellScalar("p", p.internalField());
+                    }
+                    if (varDensity && props)
+                        w.addCellScalar("rho", props->rhoCell());
+                    if (varDensity && props)
+                        w.addCellScalar("mu", muOut);
+                    // Only write turbulence fields the model actually transports:
+                    // the laminar model (explicit `model laminar`) owns no k, no
+                    // dissipation variable and a nut that stays identically zero,
+                    // so writing it would be a zero placeholder for a field the
+                    // solver never built. dissipationName() == "none" is that
+                    // model's marker; every other model carries k, its dissipation
+                    // variable and nut for real.
+                    if (turb && turb->dissipationName() != "none")
+                        app::writeTurbulence(w, *turb);
+                    if (energy.model) energy.write(w);
+                };
+                if (!vtk.empty())
+                {
+                    VtkWriter w(mesh);
+                    addFields(w);
+                    w.write(vtk);
+                }
+                if (!cgns.empty())
+                {
+                    CgnsWriter w(mesh);
+                    addFields(w);
+                    w.write(cgns);
+                }
+                if (!ensight.empty())
+                {
+                    EnSightWriter w(mesh);
+                    addFields(w);
+                    w.write(ensight);
+                }
+                if (!fluent.empty())
+                {
+                    FluentWriter w(mesh);
+                    addFields(w);
+                    w.write(fluent);
+                }
             }
         }
 

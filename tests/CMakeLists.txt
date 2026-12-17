@@ -5748,3 +5748,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientAdaptiveCfl/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/checkpoint_tmp)
 set_tests_properties(verify.checkpoint PROPERTIES TIMEOUT 300)
+
+# 5.497 (POSTFMT): CGNS (ADF binary, pure C++), EnSight Gold ASCII and Fluent
+# legacy ASCII post-processing writers wired opt-in into the scalar-transport,
+# piso-foam and Euler-Euler apps via output { cgns / ensight / fluent }. The
+# checker parses every container independently (ADF node tree, EnSight Gold
+# geometry/variable files, Fluent .cas/.dat sections), verifies coordinates,
+# volumes, orientation, topology and field values against the same run's VTU,
+# cross-checks EnSight vs Fluent polyhedra, proves the VTU is unchanged by the
+# extra keys and checks loud failures on unwritable destinations.
+add_test(
+    NAME verify.postFormats
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_postFormats.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEuler/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/postFormats_tmp)
+set_tests_properties(verify.postFormats PROPERTIES TIMEOUT 300)

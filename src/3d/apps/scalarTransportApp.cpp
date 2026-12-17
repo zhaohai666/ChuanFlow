@@ -7,6 +7,9 @@
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
+#include "cf/fvm/CgnsWriter.h"
+#include "cf/fvm/EnSightWriter.h"
+#include "cf/fvm/FluentWriter.h"
 #include "cf/fvm/Reconstruction.h"
 #include "cf/fvm/VtkWriter.h"
 #include "cf/fvm/WedgeSource.h"
@@ -145,11 +148,32 @@ int main(int argc, char** argv)
         {
             const Dictionary& od = caseDict.getDict("output");
             const std::string vtk = od.getWordOr("vtk", "");
+            const std::string cgns = od.getWordOr("cgns", "");
+            const std::string ensight = od.getWordOr("ensight", "");
+            const std::string fluent = od.getWordOr("fluent", "");
             if (!vtk.empty())
             {
                 VtkWriter w(mesh);
                 w.addCellScalar("T", T.internalField());
                 w.write(vtk);
+            }
+            if (!cgns.empty())
+            {
+                CgnsWriter w(mesh);
+                w.addCellScalar("T", T.internalField());
+                w.write(cgns);
+            }
+            if (!ensight.empty())
+            {
+                EnSightWriter w(mesh);
+                w.addCellScalar("T", T.internalField());
+                w.write(ensight);
+            }
+            if (!fluent.empty())
+            {
+                FluentWriter w(mesh);
+                w.addCellScalar("T", T.internalField());
+                w.write(fluent);
             }
         }
 

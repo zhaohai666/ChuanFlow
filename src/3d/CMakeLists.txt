@@ -24,6 +24,9 @@ add_library(cf3d STATIC
     src/discrete/reconstruction.cpp
     src/io/vtkWrite.cpp
     src/io/hdf5Write.cpp
+    src/io/cgnsWrite.cpp
+    src/io/ensightWrite.cpp
+    src/io/fluentWrite.cpp
     src/turbulence/wallFunction.cpp
     src/turbulence/turbulenceModel.cpp
     src/turbulence/kEpsilon.cpp

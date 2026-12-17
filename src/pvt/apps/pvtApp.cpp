@@ -8,6 +8,7 @@
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
+#include "cf/pvt/ApiSrk.h"
 #include "cf/pvt/Bwr.h"
 #include "cf/pvt/Bwrs.h"
 #include "cf/pvt/ComponentData.h"
@@ -338,6 +339,99 @@ int main(int argc, char** argv)
                               " L ", num17(comps[i].twuAlpha[0]),
                               " M ", num17(comps[i].twuAlpha[1]),
                               " K ", num17(comps[i].twuAlpha[2]));
+            }
+        }
+
+        // 5.508: API SRK (API Technical Data Book Procedure 8D1.1; Graboski &
+        // Daubert 1978/1979). Gated on `apiSrk {}`: echoes the per-component
+        // S1/S2/alpha/a/b/dadT actually priced (generalized S1(omega), optional
+        // declared `s1 { comp value; }` / `s2 { comp value; }` overrides, and
+        // optional `hydrogen ( name ... );` for the 1979 special alpha), then
+        // the root-selected state and ln phi at each declared pressure.
+        if (caseDict.has("apiSrk"))
+        {
+            const Dictionary& ad = caseDict.getDict("apiSrk");
+            for (const std::string& key : ad.keys())
+                if (key != "temperature" && key != "pressures" && key != "s1"
+                    && key != "s2" && key != "hydrogen")
+                    cfFatal("pvt: apiSrk has an unknown entry '" + key + "'");
+            const scalar Ta = ad.getScalar("temperature");
+            if (!(Ta > 0.0)) cfFatal("pvt: apiSrk temperature must be positive");
+            const std::vector<double> pa = ad.getScalarList("pressures");
+            if (pa.empty()) cfFatal("pvt: apiSrk needs a pressures ( ... ) list");
+            for (const double p : pa)
+                if (!(p > 0.0) || !std::isfinite(p))
+                    cfFatal("pvt: apiSrk pressures must be positive");
+
+            const auto& comps = c.feed.components();
+            const std::size_t n = comps.size();
+            std::vector<ApiSrkComponent> ov(n);
+            auto apiIndex = [&](const std::string& key) -> std::size_t
+            {
+                for (std::size_t i = 0; i < n; ++i)
+                    if (comps[i].name == key) return i;
+                cfFatal("pvt: apiSrk entry '" + key
+                        + "' is not declared in the composition");
+                return 0;
+            };
+            if (ad.has("s1"))
+            {
+                const Dictionary& d = ad.getDict("s1");
+                for (const std::string& key : d.keys())
+                {
+                    const scalar v = d.getScalar(key);
+                    if (!std::isfinite(v))
+                        cfFatal("pvt: apiSrk s1 entry '" + key
+                                + "' must be finite");
+                    const std::size_t i = apiIndex(key);
+                    ov[i].hasS1 = true;
+                    ov[i].s1 = v;
+                }
+            }
+            if (ad.has("s2"))
+            {
+                const Dictionary& d = ad.getDict("s2");
+                for (const std::string& key : d.keys())
+                {
+                    const scalar v = d.getScalar(key);
+                    if (!std::isfinite(v))
+                        cfFatal("pvt: apiSrk s2 entry '" + key
+                                + "' must be finite");
+                    const std::size_t i = apiIndex(key);
+                    ov[i].hasS2 = true;
+                    ov[i].s2 = v;
+                }
+            }
+            if (ad.has("hydrogen"))
+            {
+                for (const std::string& key : ad.getWordList("hydrogen"))
+                    ov[apiIndex(key)].hydrogen = true;
+            }
+
+            const ApiSrkParams prm =
+                mixtureParametersApiSrk(c.feed, Ta, pa.front(), ov);
+            for (std::size_t i = 0; i < n; ++i)
+                log::info("pvt apiSrk comp ", comps[i].name, " T ", num17(Ta),
+                          " omega ", num17(comps[i].acentric),
+                          " s1 ", num17(prm.s1I[i]),
+                          " s2 ", num17(prm.s2I[i]),
+                          " alpha ", num17(prm.alphaI[i]),
+                          " a ", num17(prm.aI[i]),
+                          " b ", num17(prm.bI[i]),
+                          " dadT ", num17(prm.daIdT[i]),
+                          " hydrogen ", ov[i].hydrogen ? 1 : 0);
+            for (const double p : pa)
+            {
+                const EosState st = apiSrkState(c.feed, Ta, p, ov);
+                log::info("pvt apiSrk mix T ", num17(Ta), " p ", num17(p),
+                          " Z ", num17(st.Z), " v ", num17(st.molarVolume),
+                          " rho ", num17(st.massDensity),
+                          " aMix ", num17(prm.aMix),
+                          " bMix ", num17(prm.bMix),
+                          " twoRoots ", st.hadTwoRoots ? 1 : 0);
+                for (std::size_t i = 0; i < n; ++i)
+                    log::info("pvt apiSrk phi ", comps[i].name, " T ", num17(Ta),
+                              " p ", num17(p), " lnPhi ", num17(st.lnPhi[i]));
             }
         }
 

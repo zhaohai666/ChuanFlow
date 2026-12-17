@@ -1,0 +1,28 @@
+# 5.508 (API EoS): API SRK (API Technical Data Book Procedure 8D1.1;
+# Graboski & Daubert 1978/1979) -- modified SRK with
+#   alpha = [1 + S1 (1 - sqrt(Tr)) + S2 (1 - sqrt(Tr))/sqrt(Tr)]^2,
+#   a = 0.42747 R^2 Tc^2/Pc * alpha, b = 0.08664 R Tc/Pc,
+#   S1 = 0.48508 + 1.55171 w - 0.15613 w^2 (generalized), S2 = 0 default,
+#   hydrogen special alpha = 1.202 exp(-0.30288 Tr).
+# Components: methane (generalized S1), carbonDioxide (declared s1/s2
+# overrides), C7p (declared heavy pseudo-component Tc/Pc/omega), hydrogen
+# (custom component listed in the hydrogen arm). A methane/CO2 kij pair pins
+# the (1 - kij) mixing rule in the API kernel.
+composition {
+    methane 0.55;
+    carbonDioxide 0.15;
+    C7p { fraction 0.20; Tc 640.0; Pc 2.1e6; omega 0.52; molarMass 0.215; }
+    hydrogen { fraction 0.10; Tc 33.145; Pc 1.2964e6; omega -0.219; molarMass 0.00201588; }
+}
+temperature 300.0;
+pressures (1.0e5);
+binaryInteraction {
+    methane { carbonDioxide 0.10; }
+}
+apiSrk {
+    temperature 300.0;
+    pressures (1.0e5 5.0e6 1.0e7);
+    s1 { carbonDioxide 0.80; }
+    s2 { carbonDioxide -0.02; }
+    hydrogen ( hydrogen );
+}

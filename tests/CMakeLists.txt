@@ -5929,3 +5929,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/turbulentFamily
         ${CMAKE_CURRENT_BINARY_DIR}/turbulentFamily_tmp)
 set_tests_properties(verify.turbulenceFamily PROPERTIES TIMEOUT 300)
+
+# 5.508 (API EoS): API SRK -- API Technical Data Book Procedure 8D1.1
+# (Graboski & Daubert 1978/1979) in src/pvt/src/apiSrk.cpp. The checker
+# re-derives alpha (generalized S1(omega), declared s1/s2 overrides, hydrogen
+# 1.202 exp(-0.30288 Tr)), a/b, d(a)/dT (analytic + central difference), the
+# (1-kij) one-fluid mixing rule, cubic roots, Gibbs root selection and ln phi
+# independently; pins methane alpha == 1 at Tr = 1 and the H2 special alpha at
+# Tr = 1; low-T variant witnesses the dense-root Gibbs pick; stripping the
+# apiSrk block leaves all other output byte-identical; seven loud refusals
+# (negative temperature, zero pressure, s1/s2/hydrogen names outside the
+# composition, hydrogen + s1 conflict, unknown block entry).
+add_test(
+    NAME verify.pvtApiSrk
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_api_srk.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtApiSrk/case.dict)
+set_tests_properties(verify.pvtApiSrk PROPERTIES TIMEOUT 300)

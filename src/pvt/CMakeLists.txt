@@ -4,6 +4,7 @@ add_library(cf_pvt STATIC
     src/componentData.cpp
     src/pengRobinson.cpp
     src/srk.cpp
+    src/apiSrk.cpp
     src/flash.cpp
     src/pvtTable.cpp
     src/pvtCase.cpp

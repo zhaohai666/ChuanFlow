@@ -1,0 +1,45 @@
+// 5.501 (S2): overset / chimera hole cutting and fringe interpolation -- a
+// stationary structured background box [0,1]x[0,0.8]x[0,0.1] (20x16x2) hosts
+// a rotating annular component (r = 0.15..0.35, 2x12x1, z = 0.02..0.08)
+// centred at (0.4, 0.4) turning about the z axis at omega = 1 rad/s. The
+// background cells inside the hole cylinder r < 0.26 are blanked; the outer
+// radial ring of component cells (centroid r ~ 0.2839 > 0.26) is the fringe
+// that interpolates from the background. The background carries the
+// polynomial field declared in `field` (linear terms nonzero, quadratic terms
+// zero), which the trilinear cell-centre stencil reproduces exactly, so every
+// fringe value must equal the exact field at the rotated fringe centre.
+overset
+{
+    holeRadius 0.26;
+    centre (0.4 0.4);
+    omega 1.0;
+    dt 0.01;
+    steps 10;
+    reportEvery 5;
+
+    background
+    {
+        min   (0 0 0);
+        max   (1 0.8 0.1);
+        cells (20 16 2);
+    }
+
+    component
+    {
+        r (0.15 0.35);
+        cells (2 12 1);
+        z (0.02 0.08);
+    }
+
+    field
+    {
+        a 1.0;
+        bx 2.0;
+        by -1.0;
+        bz 0.5;
+        qxx 0;
+        qyy 0;
+        qzz 0;
+        qxy 0;
+    }
+}

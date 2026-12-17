@@ -1,0 +1,63 @@
+// 5.501 (S3): two-way partitioned FSI -- steady incompressible channel flow
+// (1 m x 0.2 m x 0.05 m, 24x6x1) with an elastic clamped wall strip on the
+// top wall. The fluid pressure deflects the Euler-Bernoulli beam, the beam
+// deflection morphs the mesh, and the flow is re-solved on the morphed mesh
+// until the coupling fixed point is reached.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.05);
+    cells (24 6 1);
+    xmin  { name inlet;  type inlet;  }
+    xmax  { name outlet; type outlet; }
+    ymin  { name bottom; type wall;   }
+    ymax  { name top;    type wall;   }
+    zmin  { name back;   type symmetry; }
+    zmax  { name front;  type symmetry; }
+}
+
+nu 1e-3;
+
+patches
+{
+    inlet  { U (0.05 0 0); UType fixedValue; pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;        pType fixedValue;   }
+    bottom { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+    top    { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+}
+
+initial { U (0.05 0 0); }
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 400;
+    continuityTol 1e-7;
+    pcorrTol      1e-5;
+    momentumTol   1e-5;
+    relaxU        0.7;
+    relaxP        0.3;
+}
+
+fsi
+{
+    wall top;
+    intervals 12;
+    EI 0.002;
+    pRef 0.0;
+    relax 0.5;
+    tol 1e-9;
+    maxIterations 20;
+}
+
+output
+{
+    vtk out_fsi.vtu;
+}

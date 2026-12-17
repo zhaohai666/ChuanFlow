@@ -1,0 +1,36 @@
+// 5.501 (S1): transient sliding mesh -- an annular rotor zone (r = 0.2..0.4)
+// turns about the z axis at omega = 2.5*pi rad/s through dt = 0.01 s steps
+// against a fixed annular stator zone (r = 0.4..0.6); both zones have 8
+// angular cells, so one cell pitch is 2*pi/8 = pi/4 rad and the ten steps
+// sweep exactly one pitch. The scalar profile on each side is a first-harmonic
+// trig function of the initial cell-centre angle: the sliding interface
+// transfers it through azimuthal overlap weights only (no cell values are
+// changed), so the checker can rebuild every face value and conservation sum
+// from the case constants alone.
+slidingMesh
+{
+    axis  (0 0 1);
+    origin (0 0 0);
+    centre (0 0);
+    omega 7.853981633974483;
+    dt 0.01;
+    steps 10;
+    reportEvery 5;
+
+    rotor
+    {
+        r (0.2 0.4);
+        cells (2 8 1);
+        z (-0.05 0.05);
+    }
+
+    stator
+    {
+        r (0.4 0.6);
+        cells (2 8 1);
+        z (-0.05 0.05);
+    }
+
+    rotorField  { a 1.5; b 0.8; c -0.4; }
+    statorField { a 0.25; b -0.3; c 0.6; }
+}

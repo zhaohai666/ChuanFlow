@@ -7,6 +7,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake_src_3dmesh.cmake OPTIONAL)
 add_library(cf3d STATIC
     src/mesh/polyMesh.cpp
     src/mesh/blockMesh.cpp
+    src/mesh/meshMotion.cpp
+    src/mesh/annularMesh.cpp
+    src/mesh/slidingMesh.cpp
+    src/mesh/overset.cpp
     src/mesh/gmshMesh.cpp
     src/mesh/cellSet.cpp
     src/mesh/meshLoader.cpp
@@ -36,6 +40,7 @@ add_library(cf3d STATIC
     src/solvers/simpleSolver.cpp
     src/solvers/porousZone.cpp
     src/solvers/mrfZone.cpp
+    src/solvers/fsi.cpp
     src/solvers/properties.cpp
     src/solvers/generalizedNewtonian.cpp
     src/solvers/pisoSolver.cpp

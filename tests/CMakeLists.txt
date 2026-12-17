@@ -386,6 +386,37 @@ add_test(
         $<TARGET_FILE:chflow-3d-dpm>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmHeat/case.dict)
 
+# 5.501 (S1): transient sliding mesh -- rotating annular rotor zone moving
+# rigidly, GCL after each turn, azimuthal-overlap interface weights and
+# conservative scalar transfer, plus refusal of malformed zone declarations.
+add_test(
+    NAME verify.slidingMesh
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_sliding_mesh.py
+        $<TARGET_FILE:chflow-3d-sliding-mesh>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/slidingMesh/case.dict)
+
+# 5.501 (S2): overset hole cutting (background box hole) and fringe trilinear
+# donor interpolation of a rotating annular component; linear field exact,
+# quadratic field matches the trilinear prediction with nonzero exact error.
+add_test(
+    NAME verify.overset
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_overset.py
+        $<TARGET_FILE:chflow-3d-overset>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/overset/case.dict)
+
+# 5.501 (S3): two-way partitioned elastic-wall FSI -- steady incompressible
+# channel flow coupled to a clamped Euler-Bernoulli wall via mesh morphing;
+# the checker rebuilds the nodal load, solves the beam and verifies volume
+# change, convergence history and a stiff-wall twin.
+add_test(
+    NAME verify.fsi
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fsi.py
+        $<TARGET_FILE:chflow-3d-fsi>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fsi/case.dict)
+
 # D8 increment 4: steady P1 radiative transfer in a grey participating slab.
 # The checker rebuilds the double-exponential closed form, the black-wall
 # G=4sigmaT^4 condition, the exact discrete energy balance and the flux/source

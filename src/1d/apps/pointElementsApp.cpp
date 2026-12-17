@@ -21,6 +21,7 @@
 #include "cf/1d/Separator.h"
 #include "cf/1d/StrictChoke.h"
 #include "cf/1d/SurfaceFacilities.h"
+#include "cf/1d/TemaExchanger.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -92,6 +93,7 @@ int main(int argc, char** argv)
         const Dictionary& heaters = *section(caseDict, "heaters");
         const Dictionary& coolers = *section(caseDict, "coolers");
         const Dictionary& tpSeps = *section(caseDict, "threePhaseSeparators");
+        const Dictionary& temas = *section(caseDict, "temaExchangers");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -893,6 +895,74 @@ int main(int argc, char** argv)
                       num(s.waterVolume), " mf ", num(s.feedMassRate),
                       " ml ", num(s.liquidMassRate), " mg ",
                       num(s.gasMassRate), " closure ", num(s.closure));
+        }
+
+        // 5.503 (TEMARATE): TEMA E-shell shell-and-tube heat exchanger rating.
+        for (const std::string& name : temas.keys())
+        {
+            const Dictionary& d = temas.getDict(name);
+            TemaExchanger c;
+            c.tubeOuterDiameter = d.getScalar("tubeOuterDiameter");
+            c.tubeInnerDiameter = d.getScalar("tubeInnerDiameter");
+            c.tubeLength = d.getScalar("tubeLength");
+            c.tubeCount = d.getScalar("tubeCount");
+            c.tubePasses = d.getScalar("tubePasses");
+            c.tubePitch = d.getScalar("tubePitch");
+            c.layoutAngle = d.getScalar("layoutAngle");
+            c.shellDiameter = d.getScalar("shellDiameter");
+            c.baffleCount = d.getScalar("baffleCount");
+            c.wallConductivity = d.getScalar("wallConductivity");
+            c.foulingTube = d.getScalarOr("foulingTube", 0.0);
+            c.foulingShell = d.getScalarOr("foulingShell", 0.0);
+            c.tubeRoughness = d.getScalarOr("tubeRoughness", 0.0);
+            c.shellMassRate = d.getScalar("shellMassRate");
+            c.shellDensity = d.getScalar("shellDensity");
+            c.shellCp = d.getScalar("shellCp");
+            c.shellViscosity = d.getScalar("shellViscosity");
+            c.shellConductivity = d.getScalar("shellConductivity");
+            c.shellInletTemperature = d.getScalar("shellInletTemperature");
+            c.tubeMassRate = d.getScalar("tubeMassRate");
+            c.tubeDensity = d.getScalar("tubeDensity");
+            c.tubeCp = d.getScalar("tubeCp");
+            c.tubeViscosity = d.getScalar("tubeViscosity");
+            c.tubeConductivity = d.getScalar("tubeConductivity");
+            c.tubeInletTemperature = d.getScalar("tubeInletTemperature");
+            const std::string hotSide = d.getWordOr("hotSide", "shell");
+            if (hotSide == "shell") c.hotShell = true;
+            else if (hotSide == "tube") c.hotShell = false;
+            else
+                cfFatal("pointElements: tema '" + name
+                        + "' hotSide must be shell or tube");
+
+            const TemaExchangerSolution s = temaExchangerSolve(c);
+            log::info("tema ", name, " hot ", hotSide, " q ", num(s.duty),
+                      " th1 ", num(s.hotInletTemperature), " th2 ",
+                      num(s.hotOutletTemperature), " tc1 ",
+                      num(s.coldInletTemperature), " tc2 ",
+                      num(s.coldOutletTemperature), " sh1 ",
+                      num(s.shellInletTemperature), " sh2 ",
+                      num(s.shellOutletTemperature), " tb1 ",
+                      num(s.tubeInletTemperature), " tb2 ",
+                      num(s.tubeOutletTemperature), " Ch ",
+                      num(s.capacityShell), " Ct ", num(s.capacityTube),
+                      " Cmin ", num(s.capacityMin), " Cr ",
+                      num(s.capacityRatio), " eps ", num(s.effectiveness),
+                      " lmtd ", num(s.lmtd), " ft ", num(s.ft), " P ",
+                      num(s.pFactor), " R ", num(s.rFactor), " u ",
+                      num(s.overallU), " ua ", num(s.ua), " ao ",
+                      num(s.area), " hs ", num(s.shellH), " ht ",
+                      num(s.tubeH), " Res ", num(s.shellRe), " Ret ",
+                      num(s.tubeRe), " Prs ", num(s.shellPr), " Prt ",
+                      num(s.tubePr), " Nus ", num(s.shellNu), " Nut ",
+                      num(s.tubeNu), " us ", num(s.shellVelocity), " ut ",
+                      num(s.tubeVelocity), " gs ", num(s.shellMassFlux),
+                      " gt ", num(s.tubeMassFlux), " dps ",
+                      num(s.shellPressureDrop), " dpt ",
+                      num(s.tubePressureDrop), " de ",
+                      num(s.shellEquivalentDiameter), " as ",
+                      num(s.shellCrossArea), " b ", num(s.baffleSpacing),
+                      " fs ", num(s.shellFriction), " fric ",
+                      num(s.tubeFriction));
         }
 
         log::info("point elements solved");

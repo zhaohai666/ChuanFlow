@@ -430,6 +430,19 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/surfaceFacilities/case.dict)
 
+# 5.503 (TEMARATE): TEMA E-shell shell-and-tube heat exchanger rating --
+# tube-side Gnielinski + Colebrook, shell-side Kern (equivalent diameter by
+# layout, cross-flow area, film coefficient and pressure drop), wall and
+# fouling resistances on the outer area, TEMA 1-shell-pass F_T correction and
+# the bracketed LMTD duty root. The checker re-derives every printed value
+# from the case geometry/streams and pins every out-of-envelope refusal.
+add_test(
+    NAME verify.temaExchanger
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_tema_exchanger.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/temaExchanger/case.dict)
+
 # D8 increment 4: steady P1 radiative transfer in a grey participating slab.
 # The checker rebuilds the double-exponential closed form, the black-wall
 # G=4sigmaT^4 condition, the exact discrete energy balance and the flux/source

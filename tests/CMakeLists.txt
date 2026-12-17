@@ -374,6 +374,18 @@ add_test(
         $<TARGET_FILE:chflow-3d-dpm>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmTwoWay/case.dict)
 
+# 5.500: Ranz-Marshall particle heat transfer and heat-limited droplet
+# evaporation. The checker re-derives every printed sample from the case
+# constants (Tg gradient, Pr, Nu, h, Qdot, mDot, diameter from mass), steps the
+# mass/T recurrences, needs an exact exponential heating twin and a
+# heatTransfer-free legacy twin with no `dpm heat` logs; malformed blocks fail.
+add_test(
+    NAME verify.dpmHeat
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_heat.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmHeat/case.dict)
+
 # D8 increment 4: steady P1 radiative transfer in a grey participating slab.
 # The checker rebuilds the double-exponential closed form, the black-wall
 # G=4sigmaT^4 condition, the exact discrete energy balance and the flux/source

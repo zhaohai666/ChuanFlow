@@ -153,6 +153,17 @@ int main(int argc, char** argv)
 
         const DpmConfig cfg = readDpmConfig(caseDict);
         const scalar mu = cfg.carrierRho * nu;
+        if (cfg.heat.enabled)
+        {
+            log::info("dpm heat: model ", cfg.heat.model,
+                      " carrierT ", num(cfg.heat.carrierT),
+                      " particleT ", num(cfg.heat.particleT),
+                      " gasK ", num(cfg.heat.gasK),
+                      " gasCp ", num(cfg.heat.gasCp),
+                      " particleCp ", num(cfg.heat.particleCp),
+                      " latentHeat ", num(cfg.heat.latentHeat),
+                      " Tsat ", num(cfg.heat.Tsat));
+        }
         CarrierCheck before;
         DpmResult result;
 
@@ -228,6 +239,10 @@ int main(int argc, char** argv)
                       " x ", vec(particle.x0), " u ", vec(particle.u0),
                       " diameter ", num(particle.diameter),
                       " rho ", num(particle.rhoParticle));
+            if (cfg.heat.enabled)
+                log::info("dpm heat launch ", particle.id, ": T ",
+                          num(cfg.heat.particleT), " d ", num(particle.diameter0),
+                          " mass ", num(particle.mass0));
         }
         for (const DpmSample& sample : result.samples)
         {
@@ -236,16 +251,39 @@ int main(int argc, char** argv)
                       " uf ", vec(sample.uFluid), " Re ", num(sample.reynolds),
                       " Cd ", num(sample.cd),
                       " aDrag ", vec(sample.dragAcceleration));
+            if (cfg.heat.enabled)
+                log::info("dpm heat sample ", sample.id, " ", sample.step,
+                          ": t ", num(sample.t), " x ", vec(sample.x),
+                          " d ", num(sample.diameter), " mass ", num(sample.mass),
+                          " T ", num(sample.temperature),
+                          " Tg ", num(sample.temperatureFluid),
+                          " Re ", num(sample.reynolds),
+                          " Pr ", num(sample.prandtl),
+                          " Nu ", num(sample.nusselt),
+                          " h ", num(sample.heatTransferCoeff),
+                          " Qdot ", num(sample.heatFlux),
+                          " mDot ", num(sample.evaporationRate));
         }
         for (const DpmParticle& particle : result.particles)
         {
             log::info("dpm particle ", particle.id, " end: status ",
                       dpmStatusName(particle.status), " t ", num(particle.age),
                       " x ", vec(particle.x), " u ", vec(particle.u));
+            if (cfg.heat.enabled)
+                log::info("dpm heat end ", particle.id, ": status ",
+                          dpmStatusName(particle.status),
+                          " t ", num(particle.age), " d ", num(particle.diameter),
+                          " mass ", num(particle.mass),
+                          " T ", num(particle.temperature),
+                          " evaporated ", num(particle.evaporatedMass));
         }
         log::info("dpm summary: particles ", result.particles.size(),
                   " outlet ", result.outletCount, " wall ", result.wallCount,
                   " expired ", result.expiredCount);
+        if (cfg.heat.enabled)
+            log::info("dpm heat summary: evaporated ", result.evaporatedCount,
+                      " mass ", num(result.totalEvaporated),
+                      " particles ", result.particles.size());
 
         if (caseDict.has("output"))
         {

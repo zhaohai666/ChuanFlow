@@ -26,6 +26,45 @@ struct DpmStream
     int count = 0;
 };
 
+/// 5.500 (DPMHEAT): opt-in particle heat transfer and evaporation, declared as
+/// a nested `heatTransfer{ ... }` block inside `dpm{}`. Absent keeps the
+/// standing one-way/two-way path and its printed output byte-identical.
+///
+/// The gas-side heat transfer is the Ranz & Marshall (1952) sphere law with
+/// the carrier temperature supplied either as a constant `carrierT` or as an
+/// analytic linear field `carrierT + gradient . (x - reference)`:
+///
+///   Pr = gasCp * mu / gasK
+///   Nu = 2 + 0.6 Re^(1/2) Pr^(1/3)
+///   h  = Nu gasK / d,   A = pi d^2,   Qdot = h A (Tg - Tp)
+///
+/// `ranzMarshall` only: mass and diameter are held fixed and the particle
+/// temperature relaxes by the exact exponential of the linear relaxation
+///     Tp' = Tg + (Tp - Tg) exp(-dt h A / (m cp_p)).
+///
+/// `evaporation`: a subcooled particle (Tp < Tsat) heats by explicit Euler
+///     Tp' = min(Tp + dt Qdot / (m cp_p), Tsat),
+/// and once at Tsat it evaporates isothermally at the heat-limited rate
+///     mDot = h A (Tg - Tsat) / latentHeat   (kg/s, Tg > Tsat; 0 otherwise),
+///     m' = m - dt mDot,   d' = (6 m' / (pi rho_p))^(1/3).
+/// When the mass is exhausted the particle becomes `evaporated` and its
+/// evaporatedMass is the full initial mass. No energy/continuity source is
+/// fed back to the carrier (the heat is one-way, documented boundary).
+struct DpmHeatTransfer
+{
+    bool enabled = false;
+    std::string model = "ranzMarshall"; // ranzMarshall | evaporation
+    scalar carrierT = 0;                // K at `reference`
+    scalar particleT = 0;               // K initial particle temperature
+    scalar gasK = 0;                    // W/(m K)
+    scalar gasCp = 0;                   // J/(kg K)
+    scalar particleCp = 0;              // J/(kg K)
+    scalar latentHeat = 0;              // J/kg (evaporation)
+    scalar Tsat = 0;                    // K (evaporation)
+    Vector gradient = Vector::zero();   // K/m, carrier temperature slope
+    Vector reference = Vector::zero();  // m
+};
+
 /// The full `dpm{ ... }` declaration. `drag` currently accepts only the
 /// published Schiller-Naumann sphere law; anything else is refused rather
 /// than silently replaced.
@@ -47,6 +86,8 @@ struct DpmConfig
     int outerIterations = 5;  // carrier <-> trajectory Picard sweeps
     scalar twoWayRelax = 0.5; // relaxation of the cell force between sweeps
     scalar twoWayTol = 1e-3;  // relative change of the cell force to stop
+
+    DpmHeatTransfer heat;     // 5.500: opt-in Ranz-Marshall / evaporation
 
     void validate() const;
 };
@@ -75,6 +116,7 @@ enum class DpmStatus
     active,
     outlet,
     wall,
+    evaporated,
     expired,
 };
 
@@ -99,6 +141,13 @@ struct DpmParticle
     label cell = -1;
     scalar diameter = 0;
     scalar rhoParticle = 0;
+    // 5.500 (DPMHEAT): fixed-point for heat/evaporation; untouched at zero
+    // when the case declares no heatTransfer{} block.
+    scalar temperature = 0;
+    scalar mass = 0;
+    scalar mass0 = 0;
+    scalar diameter0 = 0;
+    scalar evaporatedMass = 0;
 };
 
 /// One frozen-flow sample of the traced particle, before its velocity update.
@@ -113,6 +162,16 @@ struct DpmSample
     scalar reynolds = 0;
     scalar cd = 0;
     Vector dragAcceleration = Vector::zero();
+    // 5.500 (DPMHEAT): heat-state sample, zero when heat is disabled.
+    scalar temperature = 0;
+    scalar temperatureFluid = 0;
+    scalar diameter = 0;
+    scalar mass = 0;
+    scalar prandtl = 0;
+    scalar nusselt = 0;
+    scalar heatTransferCoeff = 0;
+    scalar heatFlux = 0;
+    scalar evaporationRate = 0;
 };
 
 struct DpmResult
@@ -121,7 +180,9 @@ struct DpmResult
     std::vector<DpmSample> samples;
     label outletCount = 0;
     label wallCount = 0;
+    label evaporatedCount = 0;
     label expiredCount = 0;
+    scalar totalEvaporated = 0; // 5.500: total mass evaporated over all particles (kg)
 
     /// Drag reaction impulse (kg m/s) accumulated in every cell over the
     /// trajectories: sum_particles m_p integral(a_drag dt). The app converts

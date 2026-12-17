@@ -28,6 +28,11 @@ bool finiteVector(const Vector& v)
 
 constexpr scalar piScalar = 3.14159265358979323846;
 
+scalar carrierTemperature(const DpmHeatTransfer& h, const Vector& x)
+{
+    return h.carrierT + dot(h.gradient, x - h.reference);
+}
+
 } // namespace
 
 void DpmConfig::validate() const
@@ -43,6 +48,33 @@ void DpmConfig::validate() const
         cfFatal("dpm: carrierRho must be finite and positive (kg/m3)");
     if (!finiteVector(gravity))
         cfFatal("dpm: gravity must be finite");
+    if (heat.enabled)
+    {
+        if (heat.model != "ranzMarshall" && heat.model != "evaporation")
+            cfFatal("dpm: heatTransfer model '" + heat.model
+                    + "' is not implemented; use ranzMarshall or evaporation");
+        if (!(heat.carrierT > 0) || !std::isfinite(heat.carrierT))
+            cfFatal("dpm: heatTransfer carrierT must be finite and positive (K)");
+        if (!(heat.particleT > 0) || !std::isfinite(heat.particleT))
+            cfFatal("dpm: heatTransfer particleT must be finite and positive (K)");
+        if (!(heat.gasK > 0) || !std::isfinite(heat.gasK))
+            cfFatal("dpm: heatTransfer gasK must be finite and positive (W/(m K))");
+        if (!(heat.gasCp > 0) || !std::isfinite(heat.gasCp))
+            cfFatal("dpm: heatTransfer gasCp must be finite and positive (J/(kg K))");
+        if (!(heat.particleCp > 0) || !std::isfinite(heat.particleCp))
+            cfFatal("dpm: heatTransfer particleCp must be finite and positive (J/(kg K))");
+        if (!finiteVector(heat.gradient) || !finiteVector(heat.reference))
+            cfFatal("dpm: heatTransfer gradient and reference must be finite");
+        if (heat.model == "evaporation")
+        {
+            if (!(heat.latentHeat > 0) || !std::isfinite(heat.latentHeat))
+                cfFatal("dpm: heatTransfer evaporation needs a finite positive latentHeat");
+            if (!(heat.Tsat > 0) || !std::isfinite(heat.Tsat))
+                cfFatal("dpm: heatTransfer evaporation needs a finite positive Tsat");
+            if (heat.particleT > heat.Tsat)
+                cfFatal("dpm: heatTransfer evaporation needs particleT <= Tsat");
+        }
+    }
     if (drag != "schillerNaumann")
         cfFatal("dpm: drag law '" + drag + "' is not implemented; this increment"
                 " only owns the published Schiller-Naumann sphere law");
@@ -92,6 +124,39 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
     cfg.twoWayRelax = d.getScalarOr("twoWayRelax", cfg.twoWayRelax);
     cfg.twoWayTol = d.getScalarOr("twoWayTol", cfg.twoWayTol);
     if (d.has("gravity")) cfg.gravity = vectorFromList(d.getScalarList("gravity"), "gravity");
+    if (d.has("heatTransfer"))
+    {
+        const Dictionary& hd = d.getDict("heatTransfer");
+        cfg.heat.enabled = true;
+        cfg.heat.model = hd.getWordOr("model", cfg.heat.model);
+        auto req = [&](const char* key) -> scalar
+        {
+            if (!hd.has(key))
+                cfFatal(std::string("dpm: heatTransfer needs ") + key);
+            return hd.getScalar(key);
+        };
+        cfg.heat.carrierT = req("carrierT");
+        cfg.heat.particleT = req("particleT");
+        cfg.heat.gasK = req("gasK");
+        cfg.heat.gasCp = req("gasCp");
+        cfg.heat.particleCp = req("particleCp");
+        if (cfg.heat.model == "evaporation")
+        {
+            cfg.heat.latentHeat = req("latentHeat");
+            cfg.heat.Tsat = req("Tsat");
+        }
+        else
+        {
+            cfg.heat.latentHeat = hd.getScalarOr("latentHeat", 0.0);
+            cfg.heat.Tsat = hd.getScalarOr("Tsat", 0.0);
+        }
+        if (hd.has("gradient"))
+            cfg.heat.gradient = vectorFromList(hd.getScalarList("gradient"),
+                                               "heatTransfer gradient");
+        if (hd.has("reference"))
+            cfg.heat.reference = vectorFromList(hd.getScalarList("reference"),
+                                                "heatTransfer reference");
+    }
 
     for (const std::string& key : d.keys())
     {
@@ -141,6 +206,7 @@ const char* dpmStatusName(DpmStatus status)
     case DpmStatus::active: return "active";
     case DpmStatus::outlet: return "outlet";
     case DpmStatus::wall: return "wall";
+    case DpmStatus::evaporated: return "evaporated";
     case DpmStatus::expired: return "expired";
     }
     return "unknown";
@@ -206,9 +272,14 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
             p.cell = startCell;
             p.diameter = stream.diameter;
             p.rhoParticle = stream.density;
-            // A rigid sphere's mass, fixed for the whole trajectory.
+            // A rigid sphere's mass; 5.500 evaporation shrinks it, otherwise
+            // it stays fixed for the whole trajectory.
             const scalar particleMass = p.rhoParticle * piScalar
                 * p.diameter * p.diameter * p.diameter / 6.0;
+            p.mass0 = particleMass;
+            p.mass = particleMass;
+            p.diameter0 = p.diameter;
+            p.temperature = cfg.heat.enabled ? cfg.heat.particleT : 0;
 
             for (int step = 0; step <= cfg.maxSteps; ++step)
             {
@@ -216,6 +287,22 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 const Vector uFluid = uCells[static_cast<std::size_t>(p.cell)];
                 const scalar relMag = mag(uFluid - p.u);
                 const scalar re = cfg.carrierRho * relMag * p.diameter / mu;
+                scalar heatH = 0, heatArea = 0, heatQdot = 0, heatNu = 0;
+                scalar heatPr = 0, heatTg = 0, heatMDot = 0;
+                if (cfg.heat.enabled)
+                {
+                    heatTg = carrierTemperature(cfg.heat, p.x);
+                    heatPr = cfg.heat.gasCp * mu / cfg.heat.gasK;
+                    heatNu = 2.0 + 0.6 * std::sqrt(re) * std::cbrt(heatPr);
+                    heatH = heatNu * cfg.heat.gasK / p.diameter;
+                    heatArea = piScalar * p.diameter * p.diameter;
+                    heatQdot = heatH * heatArea * (heatTg - p.temperature);
+                    if (cfg.heat.model == "evaporation"
+                        && p.temperature >= cfg.heat.Tsat
+                        && heatTg > cfg.heat.Tsat)
+                        heatMDot = heatH * heatArea * (heatTg - cfg.heat.Tsat)
+                                   / cfg.heat.latentHeat;
+                }
                 if (re > 0 && (p.id == cfg.traceId)
                     && (step < cfg.traceSteps || step % cfg.reportEvery == 0))
                 {
@@ -230,6 +317,18 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     sample.cd = sphereDragCoefficient(re);
                     sample.dragAcceleration = particleDragAcceleration(
                         uFluid, p.u, cfg.carrierRho, p.rhoParticle, p.diameter, mu);
+                    if (cfg.heat.enabled)
+                    {
+                        sample.temperature = p.temperature;
+                        sample.temperatureFluid = heatTg;
+                        sample.diameter = p.diameter;
+                        sample.mass = p.mass;
+                        sample.prandtl = heatPr;
+                        sample.nusselt = heatNu;
+                        sample.heatTransferCoeff = heatH;
+                        sample.heatFlux = heatQdot;
+                        sample.evaporationRate = heatMDot;
+                    }
                     out.samples.push_back(sample);
                 }
                 if (step == cfg.maxSteps)
@@ -245,10 +344,47 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 // impulse m_p a_drag dt in the cell that supplied U_f.
                 out.cellDragImpulse[static_cast<std::size_t>(p.cell)] =
                     out.cellDragImpulse[static_cast<std::size_t>(p.cell)]
-                    + particleMass * drag * cfg.dt;
+                    + p.mass * drag * cfg.dt;
                 p.u = p.u + cfg.dt * (drag + body);
                 p.x = p.x + cfg.dt * p.u;
                 p.age = (step + 1) * cfg.dt;
+                if (cfg.heat.enabled)
+                {
+                    if (cfg.heat.model == "evaporation"
+                        && p.temperature >= cfg.heat.Tsat)
+                    {
+                        if (heatMDot > 0)
+                        {
+                            const scalar dm = heatMDot * cfg.dt;
+                            if (dm >= p.mass || p.mass - dm <= 0)
+                            {
+                                p.evaporatedMass += p.mass;
+                                p.mass = 0;
+                                p.diameter = 0;
+                                p.status = DpmStatus::evaporated;
+                                break;
+                            }
+                            p.mass -= dm;
+                            p.evaporatedMass += dm;
+                            p.diameter = std::cbrt(6.0 * p.mass
+                                / (piScalar * p.rhoParticle));
+                        }
+                    }
+                    else if (cfg.heat.model == "evaporation")
+                    {
+                        const scalar dT = cfg.dt * heatQdot
+                            / (p.mass * cfg.heat.particleCp);
+                        p.temperature = std::min(p.temperature + dT,
+                                                 cfg.heat.Tsat);
+                    }
+                    else
+                    {
+                        const scalar mcp = p.mass * cfg.heat.particleCp;
+                        const scalar decay = std::exp(
+                            -cfg.dt * heatH * heatArea / mcp);
+                        p.temperature = heatTg + (p.temperature - heatTg) * decay;
+                    }
+                }
 
                 const scalar r = 0.5 * p.diameter;
                 if (p.x.x >= hi.x - r)
@@ -265,7 +401,9 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
             }
             if (p.status == DpmStatus::outlet) ++out.outletCount;
             else if (p.status == DpmStatus::wall) ++out.wallCount;
+            else if (p.status == DpmStatus::evaporated) ++out.evaporatedCount;
             else ++out.expiredCount;
+            out.totalEvaporated += p.evaporatedMass;
             out.sourceWindow = std::max(out.sourceWindow, p.age);
             out.particles.push_back(p);
         }

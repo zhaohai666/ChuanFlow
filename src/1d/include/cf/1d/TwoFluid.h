@@ -958,9 +958,10 @@ struct TwoFluidSixEquation
     /// F = u_donor^2 / 2 and the donor chosen by the sign of the face-mean
     /// velocity (zero-gradient end ghosts), so the acceleration carries
     /// -u du/dx alongside the pressure gradient, gravity, wall friction and
-    /// interfacial drag. Explicit-arm only: the block-Newton implicitPV row
-    /// does not assemble the convective columns yet, so the combination is
-    /// refused. Undeclared (false), the momentum rows stay byte-identical.
+    /// interfacial drag. Both the explicit arm and the implicit block-Newton
+    /// rows assemble the same flux law (5.523: the implicit rows freeze the
+    /// donor branch at the old iterate and carry the exact neighbour velocity
+    /// columns). Undeclared (false), the momentum rows stay byte-identical.
     bool convection = false;
 };
 

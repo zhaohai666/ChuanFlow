@@ -3629,13 +3629,27 @@ add_test(
 # 5.522 (SIXEQCONV): phase-velocity self-advection in the explicit
 # six-equation momentum rows: frame-by-frame replay of the upwind u^2/2 flux
 # gradient in both flow directions, the byte-identical disabled twin and the
-# loud refusals of implicitPV / enable false / malformed declarations.
+# loud refusals of enable false / malformed declarations (implicitPV is
+# accepted and checked by verify.twoFluidSixEqConvImplicit, 5.523).
 add_test(
     NAME verify.twoFluidSixEqConv
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sixeq_conv.py
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConv/caseConv.dict)
+
+# 5.523 (SIXEQCONVC): the same upwind u^2/2 flux assembled into the implicitPV
+# block-Newton rows: independent four-row residual replay on the fine, reverse
+# flow, coarse CFL-free and saddle-point arms, per-frame conservation, the
+# byte-identical convection-false twin and the loud refusals.
+add_test(
+    NAME verify.twoFluidSixEqConvImplicit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sixeq_conv_implicit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConvImplicit/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConvImplicit/caseCoarse.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConvImplicit/caseSaddle.dict)
 
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,

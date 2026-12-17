@@ -2900,6 +2900,80 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         rhoX[i] = mX[i] / (agX[i] * dxs_[i]);
     }
 
+    // 5.523 (SIXEQCONVC): phase self-advection in the implicit block rows.
+    // The same upwind conservative flux gradient of u^2/2 the explicit arm
+    // uses (5.522), with the donor side FROZEN at Xc (its upwind branch is
+    // held at the old iterate exactly as the holdup/gas-mass flux branches):
+    // the flux value is 0.5 u_donor(X)^2 so the residual is smooth in X and
+    // dl/ds/dr are its exact derivatives w.r.t. u_{i-1}, u_i, u_{i+1}
+    // (zero-gradient end ghosts keep a uniform phase velocity convecting
+    // nothing). Undeclared, the arrays stay empty and every row below keeps
+    // its pre-5.523 form verbatim.
+    const bool convOn = cfg_.sixEquation.convection;
+    std::vector<double> cvG, cvGL, cvGS, cvGR, cvL, cvLL, cvLS, cvLR;
+    if (convOn)
+    {
+        std::vector<double> xg(n), xl(n), cg(n), cl(n);
+        for (int i = 0; i < n; ++i)
+        {
+            xg[i] = X[4 * i + 0];
+            xl[i] = X[4 * i + 1];
+            cg[i] = Xc[4 * i + 0];
+            cl[i] = Xc[4 * i + 1];
+        }
+        auto buildConv = [&](const std::vector<double>& xv,
+                             const std::vector<double>& xc,
+                             std::vector<double>& c,
+                             std::vector<double>& dl,
+                             std::vector<double>& ds,
+                             std::vector<double>& dr)
+        {
+            c.assign(n, 0.0);
+            dl.assign(n, 0.0);
+            ds.assign(n, 0.0);
+            dr.assign(n, 0.0);
+            for (int i = 0; i < n; ++i)
+            {
+                const double dx = dxs_[i];
+                const double xi = xv[i];
+                // left face: ghost at i = 0 (donor is the cell itself)
+                if (i == 0)
+                {
+                    c[i] -= 0.5 * xi * xi / dx;
+                    ds[i] -= xi / dx;
+                }
+                else if (0.5 * (xc[i - 1] + xc[i]) >= 0.0)
+                {
+                    c[i] -= 0.5 * xv[i - 1] * xv[i - 1] / dx;
+                    dl[i] -= xv[i - 1] / dx;
+                }
+                else
+                {
+                    c[i] -= 0.5 * xi * xi / dx;
+                    ds[i] -= xi / dx;
+                }
+                // right face: ghost at i = n-1 (donor is the cell itself)
+                if (i == n - 1)
+                {
+                    c[i] += 0.5 * xi * xi / dx;
+                    ds[i] += xi / dx;
+                }
+                else if (0.5 * (xc[i] + xc[i + 1]) >= 0.0)
+                {
+                    c[i] += 0.5 * xi * xi / dx;
+                    ds[i] += xi / dx;
+                }
+                else
+                {
+                    c[i] += 0.5 * xv[i + 1] * xv[i + 1] / dx;
+                    dr[i] += xv[i + 1] / dx;
+                }
+            }
+        };
+        buildConv(xg, cg, cvG, cvGL, cvGS, cvGR);
+        buildConv(xl, cl, cvL, cvLL, cvLS, cvLR);
+    }
+
     // ---- the pressure gradient: LAGGED (old-time) or LIVE (saddle point) ----
     // 5.433 (T35): the lagged task keeps the pressure an old-time ideal-gas
     // closure (p = mG_old gasR T / (ag_old dx)); the implicit coupling is the
@@ -3312,6 +3386,19 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                 }
             }
         }
+        // 5.523 (SIXEQCONVC): phase self-advection force in the gas row,
+        // ag rhoG convG = (mEff/dx) convG (the same inertia-per-volume as
+        // the explicit arm). Columns carry the neighbour velocity couplings
+        // and the mG dependence of the coefficient.
+        if (convOn && !noGas[i])
+        {
+            const double mc = mEff / dx;
+            R[4 * i + 0] += dt * mc * cvG[i];
+            J.D(i, 0, 0) += dt * mc * cvGS[i];
+            if (i > 0) J.L(i, 0, 0) += dt * mc * cvGL[i];
+            if (i + 1 < n) J.U(i, 0, 0) += dt * mc * cvGR[i];
+            J.D(i, 0, 3) += dt * cvG[i] / dx;
+        }
         // 5.487 (MTFULL): interphase momentum exchange. Mass crossing the
         // interface carries the donor's momentum: evaporation (Gamma > 0)
         // moves liquid momentum into the gas at uL, condensation (Gamma < 0)
@@ -3390,6 +3477,19 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                     J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
                 }
             }
+        }
+
+        // 5.523 (SIXEQCONVC): phase self-advection force in the liquid row,
+        // a rhoL convL, with neighbour velocity columns and the alpha
+        // dependence of the coefficient.
+        if (convOn && !noLiq[i])
+        {
+            const double mc = a * rhoL;
+            R[4 * i + 1] += dt * mc * cvL[i];
+            J.D(i, 1, 1) += dt * mc * cvLS[i];
+            if (i > 0) J.L(i, 1, 1) += dt * mc * cvLL[i];
+            if (i + 1 < n) J.U(i, 1, 1) += dt * mc * cvLR[i];
+            J.D(i, 1, 2) += dt * rhoL * cvL[i];
         }
 
         if (mtOn && cfg_.massTransferMomentum)
@@ -10244,11 +10344,6 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         if (!enable && c.sixEquation.convection)
             cfFatal("twoFluid: sixEquation convection needs the six-equation"
                     " rows: enable false leaves no phase momenta to convect");
-        if (c.sixEquation.convection && c.sixEquation.implicitPV)
-            cfFatal("twoFluid: sixEquation convection is an EXPLICIT-arm"
-                    " closure - it cannot be combined with implicitPV true"
-                    " (the block-Newton rows do not assemble the convective"
-                    " flux columns yet)");
         if (enable)
         {
             // the phase rows drive on the cell's own pressure gradient:

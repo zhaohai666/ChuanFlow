@@ -1,0 +1,30 @@
+// 5.523 (SIXEQCONVC): the saddle-point arm with phase self-advection. Same
+// coarse deck as caseCoarse (holdup Courant ~2, acoustic CFL ~375) with
+// saddlePoint true: the live-iterate pressure p(alpha, gasMass) and its
+// derivative columns ride next to the convective flux columns in the same
+// block-Newton system. The checker replays the saddle residual (live pS) with
+// the convection terms and checks realizability and conservation.
+fluid { rhoL 900; rhoG 39; muL 0.002; muG 1.2e-5; gasR 470; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 20; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 5.4e6; alpha 0.5; temperature 300; }
+}
+
+sixEquation
+{
+    uG0 3.0;
+    uL0 1.0;
+    implicitPV true;
+    saddlePoint true;
+    convection true;
+}
+
+time { dt 0.5; endTime 5.0; reportEvery 1; }

@@ -15,10 +15,11 @@ explicit form of the 1D two-fluid momentum balance; Patankar, Numerical Heat
 Transfer and Fluid Flow, ch. 5; Ferziger & Peric, Computational Methods for
 Fluid Dynamics, ch. 4). The same law is applied to the gas-only /
 liquid-only degenerate branches and inside the coupled 2x2 phase solve.
-The flag is explicit-arm only: implicitPV refuses the combination because
-its block-Newton rows do not assemble the convective columns. Undeclared
-(false), the phase rows stay byte-identical (`convection false` equals the
-deleted key byte for byte).
+Phase self-advection is assembled in both the explicit phase rows and the
+implicitPV block-Newton residual/Jacobian (5.523: the combined arm is checked
+by check_two_fluid_sixeq_conv_implicit.py); implicitPV true + convection true
+now runs the coupled block solve. Undeclared (false), the phase rows stay
+byte-identical (`convection false` equals the deleted key byte for byte).
 
 Part A (caseConv.dict): holdup front (head alpha 0.7 vs 0.5) with both ends
 at 3 MPa; every frame's (uG, uL) is replayed from the previous frame's
@@ -305,9 +306,10 @@ refuses(must_replace(TEXT, "convection true;", "convection maybe;", "D_word"),
 refuses(must_replace(TEXT, "sixEquation { uG0",
                      "sixEquation { enable false; uG0", "D_disabled"),
         "sixEquation convection needs the six-equation rows", "D_disabled")
-refuses(must_replace(TEXT, "convection true;",
-                     "convection true; implicitPV true;", "D_pv"),
-        "sixEquation convection is an EXPLICIT-arm closure", "D_pv")
+out2, err2, rc = run(must_replace(TEXT, "convection true;",
+                                  "convection true; implicitPV true;",
+                                  "D_pv"), "D_pv")
+check(rc == 0, "D: convection true combines with implicitPV true (5.523)")
 refuses(must_replace(TEXT, "convection true;",
                      "convection true; bogus 1;", "D_key"),
         "sixEquation declares unknown key 'bogus'", "D_key")

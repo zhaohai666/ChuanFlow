@@ -596,6 +596,22 @@ add_test(
         $<TARGET_FILE:chflow-vof>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFit/case.dict)
 
+# 5.499 (VOFPHASE/VOFANGLE/VOFFILM): opt-in VOF phase change (interfacial
+# evaporation/condensation heat transfer and wall-flux boiling), wall contact
+# angle normal condition and standalone laminar wall film. The checker
+# re-derives every arm in pure Python from the cases and the written .vtu
+# (per-cell clamped rates/updates, discrete curvature from the written normals,
+# conservative film sweep, shear twin, legacy twins and loud refusals).
+add_test(
+    NAME verify.vofPhaseChange
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_phase.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofPhaseEvap/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofPhaseBoil/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofContactAngle/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFilm/case.dict)
+
 # density-based Euler, first increment: the Sod shock tube on the polyhedral
 # kernel. The checker re-runs the HLLC recursion cell by cell (1e-9), holds the
 # mass/energy totals and the wall-impulse momentum balance exact, and compares

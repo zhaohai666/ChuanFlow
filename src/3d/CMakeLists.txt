@@ -52,6 +52,9 @@ add_library(cf3d STATIC
     src/multiphase/eulerEuler.cpp
     src/multiphase/plic.cpp
     src/multiphase/plicAdvect.cpp
+    src/multiphase/vofPhaseChange.cpp
+    src/multiphase/vofContactAngle.cpp
+    src/multiphase/vofFilm.cpp
     ${CF3D_TURB_SRCS}
     ${CF3D_PHYS_SRCS}
     ${CF3D_MESH_SRCS}

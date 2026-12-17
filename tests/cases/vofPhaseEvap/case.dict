@@ -1,0 +1,84 @@
+// 5.499 (VOFPHASE): interfacial evaporation of a smeared 2D droplet.
+//
+// alpha is carried by a zero prescribed velocity (so the transport step itself
+// changes nothing), and the opt-in phaseChange{} block removes liquid at the
+// interface at the heat-transfer rate
+//     mDot = h |grad alpha| (T - Tsat) / L
+// with T an imposed linear field above Tsat everywhere. The explicit clamp
+// keeps alpha in [0,1]; the .vtu writes mDot, T and gradAlphaPhase so
+// tests/check_vof_phase.py can re-derive the rate cell by cell and the
+// update from the initial .vtu to the final one.
+block
+{
+    min   (0 0 0);
+    max   (1 1 0.1);
+    cells (16 16 1);
+
+    xmin  { name left;   type wall; }
+    xmax  { name right;  type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+alpha
+{
+    circle { center (0.5 0.5 0); radius 0.25; smooth 2.0; }
+}
+
+velocity
+{
+    type uniform;
+    U (0 0 0);
+}
+
+phaseChange
+{
+    model      evaporation;
+    latentHeat 2.26e6;
+    Tsat       373.15;
+    heatTransfer 1.0e7;
+    rhoLiquid  958.0;
+    rhoVapour  0.6;
+
+    temperatureField
+    {
+        type      linear;
+        T0        390.0;
+        gradient  (-8 0 0);
+        reference (0 0 0);
+    }
+}
+
+patches
+{
+    left   { alphaType fixedValue; alpha 0; }
+    right  { alphaType fixedValue; alpha 0; }
+    bottom { alphaType fixedValue; alpha 0; }
+    top    { alphaType fixedValue; alpha 0; }
+}
+
+time
+{
+    dt                 0.01;
+    endTime            0.01;
+    reportEvery        1;
+    interfaceThreshold 0.1;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+solverTol 1e-12;
+
+output
+{
+    vtk        out_vof_phase_evap.vtu;
+    vtkInitial initial_vof_phase_evap.vtu;
+}

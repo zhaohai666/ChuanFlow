@@ -1,0 +1,73 @@
+// 5.499 (VOFPHASE): wall boiling of a droplet sitting on the bottom wall.
+//
+// The `boiling` closure takes a prescribed wall heat flux q'' = 5e5 W/m2 on the
+// declared bottom patch and evaporates only the liquid the wall-adjacent cells
+// hold: mDot = alpha * q'' * A_wall / (V_cell * L). All other cells get zero,
+// and the .vtu writes mDot so the checker can verify the wall-area bookkeeping
+// cell by cell and the clamped update against the initial field.
+block
+{
+    min   (0 0 0);
+    max   (1 1 0.1);
+    cells (16 16 1);
+
+    xmin  { name left;   type wall; }
+    xmax  { name right;  type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+alpha
+{
+    circle { center (0.5 0.25 0); radius 0.25; smooth 2.0; }
+}
+
+velocity
+{
+    type uniform;
+    U (0 0 0);
+}
+
+phaseChange
+{
+    model      boiling;
+    latentHeat 2.26e6;
+    rhoLiquid  958.0;
+    rhoVapour  0.6;
+    patch      bottom;
+    heatFlux   5.0e5;
+}
+
+patches
+{
+    bottom { alphaType fixedValue; alpha 0; }
+    left   { alphaType fixedValue; alpha 0; }
+    right  { alphaType fixedValue; alpha 0; }
+    top    { alphaType fixedValue; alpha 0; }
+}
+
+time
+{
+    dt                 0.01;
+    endTime            0.01;
+    reportEvery        1;
+    interfaceThreshold 0.1;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+solverTol 1e-12;
+
+output
+{
+    vtk        out_vof_phase_boil.vtu;
+    vtkInitial initial_vof_phase_boil.vtu;
+}

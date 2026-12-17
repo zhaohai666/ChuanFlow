@@ -21,6 +21,9 @@
 #include "cf/fvm/VtkWriter.h"
 #include "cf/multiphase/Plic.h"
 #include "cf/multiphase/VoF.h"
+#include "cf/multiphase/VofContactAngle.h"
+#include "cf/multiphase/VofFilm.h"
+#include "cf/multiphase/VofPhaseChange.h"
 #include "cf/pvt/ComponentData.h"
 #include "cf/pvt/Components.h"
 #include "cf/pvt/PvtCase.h"
@@ -365,6 +368,279 @@ void loadAlphaPatches(const Dictionary& caseDict, const polyMesh& mesh, volScala
     }
 }
 
+/// 5.499 (VOFPHASE): opt-in phase change block. Absent keeps the legacy path.
+struct PhaseChangeConfig
+{
+    bool enabled = false;
+    vof::PhaseChangeModel model;
+    scalar T0 = 0;
+    Vector gradient = Vector::zero();
+    Vector reference = Vector::zero();
+    bool boiling() const { return model.kind == vof::PhaseChangeKind::Boiling; }
+};
+
+PhaseChangeConfig loadPhaseChange(const Dictionary& caseDict, const polyMesh& mesh)
+{
+    PhaseChangeConfig pc;
+    if (!caseDict.has("phaseChange")) return pc;
+    const Dictionary& pd = caseDict.getDict("phaseChange");
+    pc.enabled = true;
+    if (!pd.has("model")) cfFatal("vof: phaseChange needs model");
+    const std::string m = pd.getWord("model");
+    if (m == "evaporation") pc.model.kind = vof::PhaseChangeKind::Evaporation;
+    else if (m == "condensation") pc.model.kind = vof::PhaseChangeKind::Condensation;
+    else if (m == "boiling") pc.model.kind = vof::PhaseChangeKind::Boiling;
+    else cfFatal("vof: phaseChange model must be evaporation, condensation or boiling");
+
+    if (!pd.has("latentHeat")) cfFatal("vof: phaseChange needs latentHeat");
+    pc.model.latentHeat = pd.getScalar("latentHeat");
+    if (!(pc.model.latentHeat > 0))
+        cfFatal("vof: phaseChange latentHeat must be positive");
+    pc.model.rhoLiquid = pd.getScalarOr("rhoLiquid", 1.0);
+    if (!(pc.model.rhoLiquid > 0))
+        cfFatal("vof: phaseChange rhoLiquid must be positive");
+    pc.model.rhoVapour = pd.getScalarOr("rhoVapour", 1.0);
+    if (!(pc.model.rhoVapour > 0))
+        cfFatal("vof: phaseChange rhoVapour must be positive");
+
+    if (pc.boiling())
+    {
+        if (!pd.has("patch")) cfFatal("vof: phaseChange boiling needs patch");
+        const std::string name = pd.getWord("patch");
+        pc.model.patch = mesh.patchIdByName(name);
+        if (pc.model.patch < 0)
+            cfFatal("vof: phaseChange patch '" + name + "' is not in the mesh");
+        if (!pd.has("heatFlux")) cfFatal("vof: phaseChange boiling needs heatFlux");
+        pc.model.heatFlux = pd.getScalar("heatFlux");
+        if (!(pc.model.heatFlux > 0))
+            cfFatal("vof: phaseChange boiling heatFlux must be positive");
+    }
+    else
+    {
+        if (!pd.has("Tsat")) cfFatal("vof: phaseChange needs Tsat");
+        pc.model.Tsat = pd.getScalar("Tsat");
+        if (!(pc.model.Tsat > 0)) cfFatal("vof: phaseChange Tsat must be positive");
+        if (!pd.has("heatTransfer"))
+            cfFatal("vof: phaseChange needs heatTransfer");
+        pc.model.heatTransfer = pd.getScalar("heatTransfer");
+        if (!(pc.model.heatTransfer > 0))
+            cfFatal("vof: phaseChange heatTransfer must be positive");
+        if (!pd.has("temperatureField"))
+            cfFatal("vof: phaseChange needs a temperatureField block");
+        const Dictionary& tf = pd.getDict("temperatureField");
+        if (!tf.has("type") || tf.getWord("type") != "linear")
+            cfFatal("vof: phaseChange temperatureField type must be linear");
+        if (!tf.has("T0")) cfFatal("vof: phaseChange temperatureField needs T0");
+        pc.T0 = tf.getScalar("T0");
+        if (!(pc.T0 > 0)) cfFatal("vof: phaseChange T0 must be positive");
+        if (!tf.has("gradient"))
+            cfFatal("vof: phaseChange temperatureField needs gradient");
+        const auto g = tf.getScalarList("gradient");
+        if (g.size() != 3)
+            cfFatal("vof: phaseChange temperatureField gradient needs 3 numbers");
+        pc.gradient = Vector{g[0], g[1], g[2]};
+        if (tf.has("reference"))
+        {
+            const auto r = tf.getScalarList("reference");
+            if (r.size() != 3)
+                cfFatal("vof: phaseChange temperatureField reference needs 3 numbers");
+            pc.reference = Vector{r[0], r[1], r[2]};
+        }
+    }
+    return pc;
+}
+
+/// 5.499 (VOFANGLE): opt-in wall contact angle block, keyed by patch name.
+struct ContactAngleConfig
+{
+    bool enabled = false;
+    std::vector<vof::ContactAngleWall> walls;
+};
+
+ContactAngleConfig loadContactAngle(const Dictionary& caseDict, const polyMesh& mesh)
+{
+    ContactAngleConfig ca;
+    if (!caseDict.has("contactAngle")) return ca;
+    const Dictionary& cd = caseDict.getDict("contactAngle");
+    if (!cd.has("walls")) cfFatal("vof: contactAngle needs a walls{} block");
+    const Dictionary& wd = cd.getDict("walls");
+    if (wd.keys().empty()) cfFatal("vof: contactAngle walls must not be empty");
+    ca.enabled = true;
+    for (const std::string& name : wd.keys())
+    {
+        const label patch = mesh.patchIdByName(name);
+        if (patch < 0)
+            cfFatal("vof: contactAngle wall '" + name + "' is not in the mesh");
+        const Dictionary& pd = wd.getDict(name);
+        if (!pd.has("angle"))
+            cfFatal("vof: contactAngle wall '" + name + "' needs angle");
+        const scalar theta = pd.getScalar("angle");
+        if (!(theta >= 0.0 && theta <= 180.0) || !std::isfinite(theta))
+            cfFatal("vof: contactAngle angle must lie in [0, 180] degrees");
+        ca.walls.push_back(vof::ContactAngleWall{patch, theta});
+    }
+    return ca;
+}
+
+/// 5.499 (VOFFILM): standalone wall film mode.
+struct FilmCaseConfig
+{
+    vof::FilmControls ctl;
+    scalar thickness = 0;
+    scalar bandStart = 0;
+    scalar bandEnd = 0;
+    bool hasBand = false;
+    Vector reference = Vector::zero();
+};
+
+FilmCaseConfig loadFilmCase(const Dictionary& caseDict, const polyMesh& mesh)
+{
+    if (!caseDict.has("time")) cfFatal("vof: film case has no time{} block");
+    const Dictionary& fd = caseDict.getDict("film");
+    FilmCaseConfig fc;
+    if (!fd.has("patch")) cfFatal("vof: film needs patch");
+    const std::string pname = fd.getWord("patch");
+    fc.ctl.patch = mesh.patchIdByName(pname);
+    if (fc.ctl.patch < 0)
+        cfFatal("vof: film patch '" + pname + "' is not in the mesh");
+    if (!fd.has("thickness")) cfFatal("vof: film needs thickness");
+    fc.thickness = fd.getScalar("thickness");
+    if (!(fc.thickness > 0)) cfFatal("vof: film thickness must be positive");
+    fc.ctl.rho = fd.getScalarOr("rho", 1000.0);
+    fc.ctl.mu = fd.getScalarOr("mu", 1e-3);
+    fc.ctl.gravity = fd.getScalarOr("gravity", 9.81);
+    fc.ctl.shear = fd.getScalarOr("shear", 0.0);
+    if (fd.has("direction"))
+    {
+        const auto d = fd.getScalarList("direction");
+        if (d.size() != 3) cfFatal("vof: film direction needs 3 numbers");
+        const Vector v{d[0], d[1], d[2]};
+        if (!(mag(v) > 0)) cfFatal("vof: film direction is zero");
+        fc.ctl.direction = v * (1.0 / mag(v));
+    }
+    if (fd.has("gravityDir"))
+    {
+        const auto g = fd.getScalarList("gravityDir");
+        if (g.size() != 3) cfFatal("vof: film gravityDir needs 3 numbers");
+        const Vector v{g[0], g[1], g[2]};
+        if (!(mag(v) > 0)) cfFatal("vof: film gravityDir is zero");
+        fc.ctl.gravityDir = v * (1.0 / mag(v));
+    }
+    if (fd.has("reference"))
+    {
+        const auto r = fd.getScalarList("reference");
+        if (r.size() != 3) cfFatal("vof: film reference needs 3 numbers");
+        fc.reference = Vector{r[0], r[1], r[2]};
+    }
+    if (fd.has("band"))
+    {
+        const Dictionary& bd = fd.getDict("band");
+        fc.hasBand = true;
+        if (!bd.has("start") || !bd.has("end"))
+            cfFatal("vof: film band needs start and end");
+        fc.bandStart = bd.getScalar("start");
+        fc.bandEnd = bd.getScalar("end");
+        if (fc.bandEnd < fc.bandStart)
+            cfFatal("vof: film band end must not precede start");
+    }
+    (void)mesh;
+    return fc;
+}
+
+int runFilmCase(const polyMesh& mesh, const Dictionary& caseDict)
+{
+    const FilmCaseConfig fc = loadFilmCase(caseDict, mesh);
+    const polyMesh::Patch& p = mesh.patches()[static_cast<std::size_t>(fc.ctl.patch)];
+    Field<scalar> delta(static_cast<std::size_t>(mesh.nFaces()), 0.0);
+    const Field<Vector>& fcen = mesh.faceCentres();
+    for (label f = p.start; f < p.start + p.size; ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        const scalar s = dot(fcen[u] - fc.reference, fc.ctl.direction);
+        if (!fc.hasBand || (s >= fc.bandStart && s <= fc.bandEnd))
+            delta[u] = fc.thickness;
+    }
+    scalar vol0 = 0, u0 = 0;
+    int wetFaces = 0;
+    for (label f = p.start; f < p.start + p.size; ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        vol0 += delta[u] * mesh.faceAreas()[u];
+        if (delta[u] > 0)
+        {
+            ++wetFaces;
+            u0 = std::max(u0, vof::filmVelocity(delta[u], fc.ctl));
+        }
+    }
+    log::info("vof film start: patch ",
+              mesh.patches()[static_cast<std::size_t>(fc.ctl.patch)].name,
+              " faces ", p.size, " wetFaces ", wetFaces,
+              " thickness ", num(fc.thickness), " volume ", num(vol0),
+              " uMax ", num(u0));
+
+    const Dictionary& td = caseDict.getDict("time");
+    const scalar dt = td.getScalar("dt");
+    const scalar endTime = td.getScalar("endTime");
+    const int reportEvery = std::max(1, static_cast<int>(td.getScalarOr("reportEvery", 1.0)));
+    const int nSteps = static_cast<int>(std::llround(endTime / dt));
+    bool ok = true;
+    vof::FilmStepResult last;
+    for (int step = 1; step <= nSteps; ++step)
+    {
+        last = vof::stepFilm(mesh, delta, fc.ctl, dt);
+        if (step % reportEvery != 0 && step != nSteps) continue;
+        log::info("vof film t ", num(static_cast<scalar>(step) * dt),
+                  " vol ", num(last.volume),
+                  " volErr ", num(vol0 > 0 ? last.volume / vol0 - 1.0 : 0.0),
+                  " min ", num(last.minDelta), " max ", num(last.maxDelta),
+                  " mean ", num(last.meanDelta),
+                  " uMax ", num(last.maxSpeed),
+                  " maxCourant ", num(last.maxCourant),
+                  " substeps ", last.substeps, " active ", last.activeFaces);
+        if (!std::isfinite(last.volume) || !std::isfinite(last.minDelta) ||
+            !std::isfinite(last.maxDelta) || !std::isfinite(last.maxSpeed))
+        {
+            log::error("vof: non-finite film state at step ", step);
+            ok = false;
+            break;
+        }
+        if (last.minDelta < -1e-12)
+        {
+            log::error("vof: film thickness went negative at step ", step);
+            ok = false;
+            break;
+        }
+    }
+    std::string vtk;
+    if (caseDict.has("output")) vtk = caseDict.getDict("output").getWordOr("vtk", "");
+    if (ok && !vtk.empty())
+    {
+        const label nC = mesh.nCells();
+        Field<scalar> cellDelta(static_cast<std::size_t>(nC), 0.0);
+        Field<scalar> cellArea(static_cast<std::size_t>(nC), 0.0);
+        Field<scalar> cellSpeed(static_cast<std::size_t>(nC), 0.0);
+        for (label f = p.start; f < p.start + p.size; ++f)
+        {
+            const std::size_t u = static_cast<std::size_t>(f);
+            const std::size_t o = static_cast<std::size_t>(mesh.owner()[u]);
+            const scalar A = mesh.faceAreas()[u];
+            cellDelta[o] += delta[u] * A;
+            cellArea[o] += A;
+        }
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            if (cellArea[u] > 0) cellDelta[u] /= cellArea[u];
+            cellSpeed[u] = cellDelta[u] > 0 ? vof::filmVelocity(cellDelta[u], fc.ctl) : 0.0;
+        }
+        VtkWriter w(mesh);
+        w.addCellScalar("filmDelta", cellDelta);
+        w.addCellScalar("filmSpeed", cellSpeed);
+        w.write(vtk);
+    }
+    return ok ? 0 : 1;
+}
+
 /// Where alpha crosses 0.5 along x on the row of cells holding the phase
 /// centroid. For a plane interface carried by the flow that is the position of
 /// the interface; for a closed one it is its upstream crossing, which is all a
@@ -409,9 +685,12 @@ scalar crossingX50(const polyMesh& mesh, const Field<scalar>& alpha, const Vecto
 
 /// mean kappa over the cells that carry an interface, and how many they are
 void interfaceStatistics(const volScalarField& alpha, const Schemes& schemes,
-                         scalar thresholdFraction, scalar& kappaMean, int& nInterface)
+                         scalar thresholdFraction,
+                         const std::vector<vof::ContactAngleWall>& walls,
+                         scalar& kappaMean, int& nInterface)
 {
-    const Field<Vector> n = vof::interfaceNormal(alpha, schemes.grad, thresholdFraction);
+    Field<Vector> n = vof::interfaceNormal(alpha, schemes.grad, thresholdFraction);
+    if (!walls.empty()) n = vof::applyContactAngle(alpha.mesh(), n, walls);
     kappaMean = 0;
     nInterface = 0;
     for (const Vector& v : n)
@@ -555,6 +834,17 @@ int main(int argc, char** argv)
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
         log::info("mesh: ", mesh.nCells(), " cells, ", mesh.nFaces(), " faces");
 
+        // 5.499 (VOFFILM): a film{} case is a standalone wall-film sweep; it
+        // does not read alpha, surfaceTension{} or momentum at all.
+        if (caseDict.has("film"))
+        {
+            if (caseDict.has("velocity") || caseDict.has("surfaceTension") ||
+                caseDict.has("properties"))
+                cfFatal("vof: film{} is a standalone mode; drop velocity{},"
+                        " surfaceTension{} and properties{}");
+            return runFilmCase(mesh, caseDict);
+        }
+
         VelocityField vel;
         const bool transport = loadVelocity(caseDict, vel);
         const bool hasProperties = caseDict.has("properties");
@@ -607,6 +897,75 @@ int main(int argc, char** argv)
         const int reportEvery = std::max(1, static_cast<int>(td.getScalarOr("reportEvery", 1.0)));
         const scalar threshold = td.getScalarOr("interfaceThreshold", 0.1);
         const ReconstructionControls plic = loadReconstruction(caseDict);
+        const PhaseChangeConfig pc = loadPhaseChange(caseDict, mesh);
+        const ContactAngleConfig ca = loadContactAngle(caseDict, mesh);
+        const label nCellsPc = mesh.nCells();
+        Field<scalar> pcTemperature(static_cast<std::size_t>(nCellsPc), 0.0);
+        if (pc.enabled && !pc.boiling())
+        {
+            const Field<Vector>& cc = mesh.cellCentres();
+            for (label c = 0; c < nCellsPc; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                pcTemperature[u] = pc.T0 + dot(pc.gradient, cc[u] - pc.reference);
+                if (!std::isfinite(pcTemperature[u]) || !(pcTemperature[u] > 0))
+                    cfFatal("vof: phaseChange temperatureField gives a non-positive temperature");
+            }
+        }
+        Field<scalar> pcRate(static_cast<std::size_t>(nCellsPc), 0.0);
+        Field<Vector> pcGradAlpha(static_cast<std::size_t>(nCellsPc), Vector::zero());
+        scalar pcTransferred = 0, pcExpansion = 0;
+        long pcLimitedTotal = 0;
+        if (pc.enabled)
+        {
+            log::info("vof phaseChange: model ",
+                      pc.boiling() ? "boiling"
+                      : pc.model.kind == vof::PhaseChangeKind::Evaporation
+                            ? "evaporation" : "condensation",
+                      " latentHeat ", num(pc.model.latentHeat),
+                      " rhoLiquid ", num(pc.model.rhoLiquid),
+                      " rhoVapour ", num(pc.model.rhoVapour),
+                      pc.boiling() ? " heatFlux " : " Tsat ",
+                      num(pc.boiling() ? pc.model.heatFlux : pc.model.Tsat),
+                      pc.boiling()
+                          ? " patch " + mesh.patches()[static_cast<std::size_t>(pc.model.patch)].name
+                          : " heatTransfer " + num(pc.model.heatTransfer));
+        }
+        if (ca.enabled)
+        {
+            const Field<Vector> rawN = vof::interfaceNormal(alpha, schemes.grad, threshold);
+            const Field<Vector> appliedN = vof::applyContactAngle(mesh, rawN, ca.walls);
+            const vof::ContactAngleState cs =
+                vof::contactAngleState(mesh, appliedN, ca.walls);
+            std::ostringstream os;
+            for (std::size_t i = 0; i < ca.walls.size(); ++i)
+                os << (i ? " " : "")
+                   << mesh.patches()[static_cast<std::size_t>(ca.walls[i].patch)].name
+                   << " " << num(ca.walls[i].thetaDeg);
+            log::info("vof contactAngle: walls ",
+                      static_cast<int>(ca.walls.size()), " [", os.str(), "] deg cells ",
+                      cs.cells, " meanCos ", num(cs.meanCos),
+                      " maxDev ", num(cs.maxDeviation));
+        }
+        const auto advancePhaseChange = [&](scalar t)
+        {
+            if (!pc.enabled) return;
+            const vof::PhaseChangeStep ps = vof::applyPhaseChange(
+                mesh, alpha, pc.model, dt, pcTemperature, schemes.grad,
+                pc.boiling() ? nullptr : &pcGradAlpha);
+            pcRate = ps.rate;
+            pcTransferred += dt * ps.totalRate;
+            pcExpansion += dt * ps.totalRate
+                * (1.0 / pc.model.rhoVapour - 1.0 / pc.model.rhoLiquid);
+            pcLimitedTotal += ps.limitedCells;
+            log::info("vof phaseChange t ", num(t),
+                      " totalRate ", num(ps.totalRate),
+                      " transferred ", num(pcTransferred),
+                      " expansion ", num(pcExpansion),
+                      " cells ", ps.activeCells, " limited ", ps.limitedCells,
+                      " alphaMin ", num(alpha.min()),
+                      " alphaMax ", num(alpha.max()));
+        };
         if (st.plicKappa && !plic.enabled)
             cfFatal("vof: surfaceTension kappaPlic needs a reconstruction{} block "
                     "to take its curvature from");
@@ -624,7 +983,7 @@ int main(int argc, char** argv)
         const scalar mass0 = vof::phaseVolume(mesh, alpha.internalField());
         scalar kappa0 = 0;
         int nIface0 = 0;
-        interfaceStatistics(alpha, schemes, threshold, kappa0, nIface0);
+        interfaceStatistics(alpha, schemes, threshold, ca.walls, kappa0, nIface0);
         log::info("vof start: mass ", num(mass0), " dt ", num(dt),
                   " endTime ", num(endTime), " kappa ", num(kappa0),
                   " iface ", nIface0);
@@ -657,7 +1016,8 @@ int main(int argc, char** argv)
         // operators.
         const auto writeGeometry = [&](const std::string& path)
         {
-            const Field<Vector> n = vof::interfaceNormal(alpha, schemes.grad, threshold);
+            Field<Vector> n = vof::interfaceNormal(alpha, schemes.grad, threshold);
+            if (ca.enabled) n = vof::applyContactAngle(mesh, n, ca.walls);
             const Field<scalar> k = vof::interfaceCurvature(mesh, n);
             VtkWriter w(mesh);
             w.addCellScalar("alpha", alpha.internalField());
@@ -670,6 +1030,21 @@ int main(int argc, char** argv)
                 w.addCellScalar("areaPlic", plicNow.area);
                 w.addCellVector("centrePlic", plicNow.areaCentroid);
                 w.addCellScalar("kappaPlic", kappaPlicNow);
+            }
+            if (pc.enabled)
+            {
+                w.addCellScalar("mDot", pcRate);
+                if (!pc.boiling())
+                {
+                    w.addCellScalar("T", pcTemperature);
+                    w.addCellVector("gradAlphaPhase", pcGradAlpha);
+                }
+            }
+            vof::ContactAngleState caState;
+            if (ca.enabled)
+            {
+                caState = vof::contactAngleState(mesh, n, ca.walls);
+                w.addCellScalar("cosTheta", caState.cosTheta);
             }
             w.write(path);
         };
@@ -733,12 +1108,13 @@ int main(int argc, char** argv)
                     alphaOldOld = alphaLevel;
                     dtAlpha = dt;
                 }
+                advancePhaseChange(t);
                 if (step % reportEvery != 0 && step != nSteps) continue;
                 const scalar mass = vof::phaseVolume(mesh, alpha.internalField());
                 const Vector c = vof::phaseCentroid(mesh, alpha.internalField());
                 scalar kappa = 0;
                 int nIface = 0;
-                interfaceStatistics(alpha, schemes, threshold, kappa, nIface);
+                interfaceStatistics(alpha, schemes, threshold, ca.walls, kappa, nIface);
                 refreshPlic("t " + num(t));
                 if (plic.geometricAdvect)
                 {
@@ -844,6 +1220,7 @@ int main(int argc, char** argv)
             // case says kappaPlic, whose curvature is what the Laplace jump
             // below is measured against.
             Field<Vector> normal = vof::interfaceNormal(alpha, schemes.grad, threshold);
+            if (ca.enabled) normal = vof::applyContactAngle(mesh, normal, ca.walls);
             Field<scalar> kappa = vof::interfaceCurvature(mesh, normal);
             if (st.plicKappa) kappa = kappaPlicNow;
             Field<Vector> force = st.perCellSigma
@@ -898,8 +1275,13 @@ int main(int argc, char** argv)
                     ++alphaSteps;
                     alphaOldOld = alphaLevel;
                     dtAlpha = dt;
+                }
+                if (pc.enabled) advancePhaseChange(static_cast<scalar>(step) * dt);
+                if (st.advect || pc.enabled)
+                {
                     // the next step is driven by the interface as it now is
                     normal = vof::interfaceNormal(alpha, schemes.grad, threshold);
+                    if (ca.enabled) normal = vof::applyContactAngle(mesh, normal, ca.walls);
                     kappa = vof::interfaceCurvature(mesh, normal);
                     if (st.plicKappa)
                     {
@@ -973,6 +1355,21 @@ int main(int argc, char** argv)
                     w.addCellScalar("areaPlic", plicNow.area);
                     w.addCellVector("centrePlic", plicNow.areaCentroid);
                     w.addCellScalar("kappaPlic", kappaPlicNow);
+                }
+                if (pc.enabled)
+                {
+                    w.addCellScalar("mDot", pcRate);
+                    if (!pc.boiling())
+                    {
+                        w.addCellScalar("T", pcTemperature);
+                        w.addCellVector("gradAlphaPhase", pcGradAlpha);
+                    }
+                }
+                vof::ContactAngleState caState;
+                if (ca.enabled)
+                {
+                    caState = vof::contactAngleState(mesh, normal, ca.walls);
+                    w.addCellScalar("cosTheta", caState.cosTheta);
                 }
                 w.write(vtk);
             }

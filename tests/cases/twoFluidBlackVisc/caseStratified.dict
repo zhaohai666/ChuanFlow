@@ -1,0 +1,38 @@
+// 5.520 (BLACKVISC): separated-layer closure priced by the black-oil
+// viscosity feedback. The declared stratified block keeps the layer law at
+// its defaults (Churchill layers on the hydraulic diameters, smooth
+// interface), and the phaseRates inlet pins vM = 1.0 m/s so the reported
+// pressure drop closes exactly with the layer solve priced on the cell's
+// black-oil muL/muG.
+fluid { rhoL 900; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure
+{
+    stratified { }
+    model wallis;
+    slipVelocity 0;
+}
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.8; vsg 0.2; }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; temperature 300; }
+}
+
+blackOil
+{
+    gasGravity 0.65;
+    oilDensityStd 850;
+    gorStd 120;
+    waterCut 0.2;
+    waterDensity 1000;
+    waterViscosity 1e-3;
+    surfaceTension 0.03;
+    viscosityFeedback true;
+}
+
+time { dt 0.05; endTime 0.5; reportEvery 1; }

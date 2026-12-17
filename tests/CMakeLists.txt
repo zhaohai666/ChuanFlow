@@ -3593,6 +3593,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDistFeed/caseBlackOil.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDistFeed/caseImplicit.dict)
 
+# 5.520 (BLACKVISC): opt-in feedback of the black-oil cell viscosities into
+# the wall friction / stratified layer / interfacial drag closures
+# (`blackOil { viscosityFeedback true; }`). The checker re-derives the
+# black-oil correlation state, Churchill law, separated-layer layer solve,
+# explicit six-equation phase rows and dynamic-slip relaxation from the
+# published relations, reconciles the reported pressure drop / phase
+# velocities / slip frame by frame, checks the declared-viscosity twin stays
+# byte-identical (`false` equals the deleted key) and pins the loud refusals.
+add_test(
+    NAME verify.twoFluidBlackVisc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_black_visc.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseRate.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseStratified.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseSixEq.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseDynamic.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseFlow.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

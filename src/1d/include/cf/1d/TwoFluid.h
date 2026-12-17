@@ -1995,6 +1995,13 @@ struct TwoFluidCase
     double blackOilRelaxation = 0.0; // seconds; <=0 disables the exchange
     double blackOilTol = 1e-12;
     int blackOilMaxIter = 100;
+    // 5.520 (BLACKVISC): opt-in viscosity feedback of the black-oil closure.
+    // `blackOil { ..., viscosityFeedback true; }` feeds the cell's black-oil
+    // volume-weighted live-oil/water liquid viscosity and Lee gas viscosity
+    // into the wall friction, stratified layer, interfacial drag and
+    // six-equation phase friction closures in place of the declared
+    // fluid.muL/muG. Default off -> every existing case stays byte-identical.
+    bool blackOilViscosityFeedback = false;
     // 5.458 (C1): resolve a FREE AQUEOUS PHASE inside the per-cell composition
     // flash. `threePhase true` makes compositionStep price the cell with the
     // sequential VLE-then-LLE decomposition (cf/pvt/ThreePhase.h): the PR vapour,
@@ -2539,6 +2546,12 @@ public:
         return cfg_.blackOilFluid;
     }
     double blackOilRelaxation() const { return cfg_.blackOilRelaxation; }
+    /// 5.520 (BLACKVISC): true when the black-oil viscosity feedback into
+    /// the wall friction / drag closures was declared.
+    bool blackOilViscosityFeedback() const
+    {
+        return cfg_.blackOilViscosityFeedback;
+    }
     /// 5.518: the black-oil PVT state a cell's closure prices at its own
     /// pressure and temperature (inventory gas density, pressure, flash-free
     /// correlation props and the volume-weighted liquid density/viscosity).
@@ -3067,6 +3080,18 @@ private:
     /// 5.518: the volume-weighted live-oil/water liquid density at the cell's
     /// black-oil state (declared fluid.rhoL when the block is off).
     double blackOilLiquidDensity(int i) const;
+    /// 5.520 (BLACKVISC): the cell's black-oil viscosities priced into the
+    /// wall friction, stratified layer and drag closures when
+    /// blackOil{ viscosityFeedback true; } is declared (declared fluid.muL /
+    /// muG when the feedback is off).
+    double blackOilLiquidViscosity(int i) const;
+    double blackOilGasViscosity(int i) const;
+    /// 5.520: the gas-phase viscosity every closure prices: the declared
+    /// fluid.muG bit for bit unless the black-oil feedback is on.
+    double gasViscosityAt(int i) const;
+    /// 5.520: lazily recompute the per-cell black-oil viscosity cache when
+    /// the cell's (alpha, gasMass) signature moved.
+    void updateBlackOilViscosity(int i) const;
     /// 5.518: the solution-gas point exchange step (blackOil{ relaxation }).
     void blackOilStep(double dt);
     /// 5.519 (DISTFEED): inject the declared distributed feed sources into the
@@ -3396,6 +3421,13 @@ private:
     // when no feed{} is declared, so the step is a no-op.
     std::vector<double> feedLiquid_, feedGas_, feedWater_;
     std::vector<std::vector<double>> feedZ_;
+    // 5.520 (BLACKVISC): per-cell black-oil viscosity cache used by the
+    // friction/drag closures, keyed on the cell's (alpha, gasMass) state
+    // signature so a stale value is never read; allocated only on the
+    // declared feedback path.
+    mutable std::vector<double> boMuL_, boMuGas_;
+    mutable std::vector<double> boCacheAlpha_, boCacheMass_;
+    mutable std::vector<char> boCacheValid_;
     std::vector<double> liquidFaceFlux_; // this step's face liquid volume
                                          // flux (superficial, m/s); the
                                          // enthalpy carrier of the thermal

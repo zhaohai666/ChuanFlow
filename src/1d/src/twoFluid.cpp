@@ -274,6 +274,18 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     for (int i = 0; i < n_; ++i)
         gasMass_[i] = gas0[i] * (1.0 - alpha_[i]) * dxs_[i];
 
+    // 5.520 (BLACKVISC): allocate the lazily refreshed black-oil viscosity
+    // cache only on the declared feedback path, so undeclared pipes keep the
+    // old footprint and every closure fallback is a plain declared-fluid read.
+    if (cfg_.blackOilOn && cfg_.blackOilViscosityFeedback)
+    {
+        boMuL_.assign(n_, 0.0);
+        boMuGas_.assign(n_, 0.0);
+        boCacheAlpha_.assign(n_, std::numeric_limits<double>::quiet_NaN());
+        boCacheMass_.assign(n_, std::numeric_limits<double>::quiet_NaN());
+        boCacheValid_.assign(n_, 0);
+    }
+
     // 5.519 (DISTFEED): map the distributed feed windows onto the cell layout.
     // Each source spreads its total rates uniformly per metre over the sections
     // whose centres lie in [from, to]: the per-cell source strength is the
@@ -835,6 +847,21 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                     " the same wall");
         if (!(cfg_.emulsion.muWater > 0))
             cfFatal("twoFluid: emulsion needs a positive muWater");
+    }
+
+    // 5.520 (BLACKVISC): the black-oil viscosity feedback prices the wall
+    // friction and interfacial drag on the cell's black-oil muL/muG. It
+    // shares the liquid viscosity slot with emulsion{} and needs a Newtonian
+    // liquid wall law (the power-law branch never reads a liquid viscosity).
+    if (cfg_.blackOilOn && cfg_.blackOilViscosityFeedback)
+    {
+        if (cfg_.fluid.flowIndex > 0)
+            cfFatal("twoFluid: blackOil viscosityFeedback prices a Newtonian"
+                    " liquid viscosity, but the fluid declares a power-law"
+                    " flowIndex: the two laws would fight over the same wall");
+        if (cfg_.emulsionOn)
+            cfFatal("twoFluid: blackOil viscosityFeedback conflicts with"
+                    " emulsion{}: one liquid mixing viscosity per deck");
     }
 
     if (cfg_.inhibitorOn)
@@ -1599,6 +1626,72 @@ double TwoFluidPipe::blackOilLiquidDensity(int i) const
     return rhoL > 0.0 ? rhoL : cfg_.fluid.rhoL;
 }
 
+// 5.520 (BLACKVISC): the per-cell black-oil viscosity cache. The priced
+// state is the same one cellBlackOilState reports: the pressure inverted
+// from the cell's gas inventory density and the correlation state at the
+// cell's section temperature. The cache is keyed on the cell's (alpha,
+// gasMass) signature, so it refreshes exactly when the state that prices the
+// state moves and never serves a stale viscosity inside a solver iteration.
+void TwoFluidPipe::updateBlackOilViscosity(int i) const
+{
+    if (i < 0 || i >= n_) return;
+    if (static_cast<int>(alpha_.size()) != n_
+        || static_cast<int>(gasMass_.size()) != n_
+        || static_cast<int>(boMuL_.size()) != n_)
+        return;
+    if (boCacheValid_[i]
+        && boCacheAlpha_[i] == alpha_[i]
+        && boCacheMass_[i] == gasMass_[i])
+        return;
+    const double ag = 1.0 - alpha_[i];
+    double p = 0.0;
+    if (ag > 1e-12 && gasMass_[i] > 0.0)
+    {
+        double dpdm = 0.0, dpda = 0.0;
+        p = blackOilPressureAg(i, gasMass_[i], ag, dpdm, dpda);
+    }
+    const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+    const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, p);
+    double rhoL = cfg_.fluid.rhoL, muL = cfg_.fluid.muL;
+    pvt::blackOilLiquid(fl, st, rhoL, muL);
+    boMuL_[i] = (muL > 0.0 && std::isfinite(muL)) ? muL : cfg_.fluid.muL;
+    boMuGas_[i] = (st.muGas > 0.0 && std::isfinite(st.muGas))
+                      ? st.muGas : cfg_.fluid.muG;
+    boCacheAlpha_[i] = alpha_[i];
+    boCacheMass_[i] = gasMass_[i];
+    boCacheValid_[i] = 1;
+}
+
+double TwoFluidPipe::blackOilLiquidViscosity(int i) const
+{
+    if (!cfg_.blackOilOn || !cfg_.blackOilViscosityFeedback)
+        return cfg_.fluid.muL;
+    if (i < 0 || i >= n_) return cfg_.fluid.muL;
+    updateBlackOilViscosity(i);
+    if (static_cast<int>(boMuL_.size()) != n_) return cfg_.fluid.muL;
+    return boMuL_[i] > 0.0 ? boMuL_[i] : cfg_.fluid.muL;
+}
+
+double TwoFluidPipe::blackOilGasViscosity(int i) const
+{
+    if (!cfg_.blackOilOn || !cfg_.blackOilViscosityFeedback)
+        return cfg_.fluid.muG;
+    if (i < 0 || i >= n_) return cfg_.fluid.muG;
+    updateBlackOilViscosity(i);
+    if (static_cast<int>(boMuGas_.size()) != n_) return cfg_.fluid.muG;
+    return boMuGas_[i] > 0.0 ? boMuGas_[i] : cfg_.fluid.muG;
+}
+
+// 5.520 (BLACKVISC): the gas-phase viscosity every friction/drag closure
+// reads. Exactly the declared fluid.muG unless the black-oil feedback is on,
+// so the undeclared path is bit-for-bit the old read.
+double TwoFluidPipe::gasViscosityAt(int i) const
+{
+    if (!cfg_.blackOilOn || !cfg_.blackOilViscosityFeedback)
+        return cfg_.fluid.muG;
+    return blackOilGasViscosity(i);
+}
+
 // 5.518 (BLACKOIL): the black-oil PVT state of a cell for the report and the
 // independent checker: pressure inverted from the gas inventory density and
 // the full correlation state (Bo, Rs, Bg, pb, Z, freeGas, oil/gas/water
@@ -1737,6 +1830,11 @@ double TwoFluidPipe::ghostGasDensity(const TwoFluidBoundary& b, int cell) const
 double TwoFluidPipe::liquidViscosityAt(int i) const
 {
     const TwoFluidFluid& f = cfg_.fluid;
+    // 5.520 (BLACKVISC): with the black-oil feedback the cell's live-oil /
+    // water mixing viscosity is the base the emulsion law (refused together
+    // with the feedback) would have modified.
+    if (cfg_.blackOilOn && cfg_.blackOilViscosityFeedback)
+        return blackOilLiquidViscosity(i);
     if (!cfg_.emulsionOn) return f.muL;
     const double phi = std::min(std::max(water_[i], 0.0), 1.0);
     if (cfg_.emulsion.model == 1) // brinkman: mu_oil (1 + 2.5 phi)
@@ -1832,7 +1930,7 @@ bool TwoFluidPipe::stratifiedSolve(int i, double vM,
     const double dl = 4.0 * al / sl, dg = 4.0 * ag / sg;
 
     const double rhol = liquidRhoCell(i), rhog = cellGasDensity(i);
-    const double mul = liquidViscosityAt(i), mug = cfg_.fluid.muG;
+    const double mul = liquidViscosityAt(i), mug = gasViscosityAt(i);
     const double rr = stratRelRough(i);
     const double ifac = cfg_.closure.stratInterfaceFactor;
     const double waveC = cfg_.closure.stratWaveCoupling;
@@ -1990,7 +2088,7 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
         // whole standing two-fluid suite is its bit-for-bit witness. With
         // emulsion{} the liquid share is the mixing law on the water cut
         // (exactly muL at phi = 0 and when undeclared, so this stays it).
-        const double mu = a * liquidViscosityAt(i) + (1.0 - a) * f.muG;
+        const double mu = a * liquidViscosityAt(i) + (1.0 - a) * gasViscosityAt(i);
         const double re = rho * v * d / mu;
         const double fr = churchillFriction(re, rr)
                         * (dxs_[i] / d) * 0.5 * rho * v * v;
@@ -2016,7 +2114,7 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
         const double kp = f.consistency * std::pow(
             (3.0 * f.flowIndex + 1.0) / (4.0 * f.flowIndex), f.flowIndex);
         tau = a * kp * std::pow(gamma, f.flowIndex)
-            + (1.0 - a) * f.muG * gamma;
+            + (1.0 - a) * gasViscosityAt(i) * gamma;
     }
     else
     {
@@ -2024,7 +2122,7 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
         // muL gamma share, add tau_0 below. flowIndex > 0 with tau_0 = 0
         // keeps the 5.75 expression verbatim. The muL share reads the
         // emulsion law when declared (exactly muL otherwise).
-        tau = a * liquidViscosityAt(i) * gamma + (1.0 - a) * f.muG * gamma;
+        tau = a * liquidViscosityAt(i) * gamma + (1.0 - a) * gasViscosityAt(i) * gamma;
     }
     if (f.yieldStress > 0) tau += a * f.yieldStress;
     const double muEff = tau / gamma;
@@ -2299,7 +2397,8 @@ double TwoFluidPipe::interfacialDragC(int i, double absSlip, double alphaGas) co
     const double rhoC = cl.dragRefDensity > 0.0
         ? cl.dragRefDensity : (gasDisperse ? f.rhoL : cellGasDensity(i));
     const double muC = cl.dragRefViscosity > 0.0
-        ? cl.dragRefViscosity : (gasDisperse ? liquidViscosityAt(i) : f.muG);
+        ? cl.dragRefViscosity
+        : (gasDisperse ? liquidViscosityAt(i) : gasViscosityAt(i));
     const double alphaD = gasDisperse ? alphaGas : (1.0 - alphaGas);
     const double db = cl.dropletDiameter;
     if (!(rhoC > 0.0) || !(muC > 0.0) || !(db > 0.0) || !(alphaD > 0.0))
@@ -2398,7 +2497,8 @@ double TwoFluidPipe::interfacialDragSlopes(int i, double absSlip,
     const double rhoC = refRho ? cl.dragRefDensity
                                : (gasDisperse ? f.rhoL : rhoGas);
     const double muC = cl.dragRefViscosity > 0.0
-        ? cl.dragRefViscosity : (gasDisperse ? liquidViscosityAt(i) : f.muG);
+        ? cl.dragRefViscosity
+        : (gasDisperse ? liquidViscosityAt(i) : gasViscosityAt(i));
     const double alphaD = gasDisperse ? alphaGas : (1.0 - alphaGas);
     const double db = cl.dropletDiameter;
     if (!(rhoC > 0.0) || !(muC > 0.0) || !(db > 0.0) || !(alphaD > 0.0))
@@ -2598,7 +2698,6 @@ void TwoFluidPipe::waterSlipStep(double dt)
 // field exactly).
 void TwoFluidPipe::sixEquationMomentumSolve(double dt)
 {
-    const TwoFluidFluid& f = cfg_.fluid;
     const std::vector<double> p = cellPressure();
     std::vector<double> oldG = uG_, oldL = uL_;
     for (int i = 0; i < n_; ++i)
@@ -2626,7 +2725,7 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
             const double re = rho * v * d / mu;
             return churchillFriction(re, rr) * 0.5 * rho * v * u / d;
         };
-        const double rG = phaseFriction(rhoG, f.muG, oldG[i]);
+        const double rG = phaseFriction(rhoG, gasViscosityAt(i), oldG[i]);
         const double rL = phaseFriction(rhoL, liquidViscosityAt(i), oldL[i]);
         const double grav = kGravity * sinT_[i];
         if (a <= 1e-12)
@@ -2907,7 +3006,8 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
         const double vg = std::abs(uGC[i]);
         cG[i] = vg == 0 ? 0.0
-              : churchillFriction(rg * vg * d / f.muG, rr) * 0.5 * rg * vg / d;
+              : churchillFriction(rg * vg * d / gasViscosityAt(i), rr)
+                  * 0.5 * rg * vg / d;
         const double vl = std::abs(uLC[i]);
         const double rlC = compositionLiquidDensity(i);
         cL[i] = vl == 0 ? 0.0
@@ -3062,7 +3162,7 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         {
             dRhoDa = (1.0 - a > kAgFloor) ? rhoX[i] / ag : 0.0;
             dRhoDm = 1.0 / (ag * dx);
-            phaseFrictionAndSlopes(i, rhoX[i], f.muG, uG,
+            phaseFrictionAndSlopes(i, rhoX[i], gasViscosityAt(i), uG,
                                    fgLive, dfgdu, dfgdrho);
             double dflrho = 0.0;
             phaseFrictionAndSlopes(i, rhoL, liquidViscosityAt(i), uL,
@@ -5060,7 +5160,6 @@ void TwoFluidPipe::hydratePlugStep(double dt)
 {
     if (dt <= 0) return;
     const TwoFluidPlug& pg = cfg_.blockage.plug;
-    const TwoFluidFluid& f = cfg_.fluid;
     for (int i = 0; i < n_; ++i)
     {
         // wall shear the throat feels: narrowed bore, area-corrected velocity
@@ -5070,7 +5169,7 @@ void TwoFluidPipe::hydratePlugStep(double dt)
         const double v = std::abs(vM_) / open;
         const double rho = mixtureRhoCell(i);
         const double mu = alpha_[i] * liquidViscosityAt(i)
-                        + (1.0 - alpha_[i]) * f.muG;
+                        + (1.0 - alpha_[i]) * gasViscosityAt(i);
         const double tau = v > 0.0 && rho > 0.0
             ? churchillFriction(rho * v * d / mu, relrough_[i])
               * 0.125 * rho * v * v
@@ -8149,11 +8248,12 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             if (key != "gasGravity" && key != "oilDensityStd"
                 && key != "gorStd" && key != "waterCut"
                 && key != "waterDensity" && key != "waterViscosity"
-                && key != "surfaceTension" && key != "relaxation")
+                && key != "surfaceTension" && key != "relaxation"
+                && key != "viscosityFeedback")
                 cfFatal("twoFluid: blackOil declares unknown key '" + key
                         + "' (gasGravity, oilDensityStd, gorStd, waterCut,"
                         " waterDensity, waterViscosity, surfaceTension,"
-                        " relaxation)");
+                        " relaxation, viscosityFeedback)");
         }
         c.blackOilFluid.gasGravity = bo.getScalarOr("gasGravity", 0.65);
         c.blackOilFluid.oilDensityStd = bo.getScalarOr("oilDensityStd", 850.0);
@@ -8166,6 +8266,18 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         // the struct datum is the 300 K default of the pvt layer
         c.blackOilFluid.temperature = 300.0;
         c.blackOilRelaxation = bo.getScalarOr("relaxation", 0.0);
+        // 5.520 (BLACKVISC): opt-in viscosity feedback into the wall
+        // friction / drag closures; default false keeps the declared
+        // fluid.muL/muG as the priced viscosities (5.518 behaviour verbatim).
+        if (bo.has("viscosityFeedback"))
+        {
+            const std::string w = bo.getWord("viscosityFeedback");
+            if (w == "true") c.blackOilViscosityFeedback = true;
+            else if (w == "false") c.blackOilViscosityFeedback = false;
+            else
+                cfFatal("twoFluid: blackOil viscosityFeedback must be true or"
+                        " false");
+        }
         if (!(c.blackOilFluid.gasGravity > 0.0)
             || !std::isfinite(c.blackOilFluid.gasGravity))
             cfFatal("twoFluid: blackOil gasGravity must be positive and finite");

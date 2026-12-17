@@ -130,6 +130,8 @@ void logBlackOil(const TwoFluidCase& c)
                      + num(c.blackOilFluid.surfaceTension);
     if (c.blackOilRelaxation > 0.0)
         line += " relaxation " + num(c.blackOilRelaxation);
+    if (c.blackOilViscosityFeedback)
+        line += " viscosityFeedback true";
     log::info(line);
 }
 

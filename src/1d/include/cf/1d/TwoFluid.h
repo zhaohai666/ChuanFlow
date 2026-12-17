@@ -952,6 +952,16 @@ struct TwoFluidSixEquation
     /// old time level. Needs implicitPV. Undeclared (false), every existing
     /// implicitPV / saddlePoint deck is byte-identical.
     bool liveClosures = false;
+    /// 5.522 (SIXEQCONV): phase-velocity self-advection in the explicit
+    /// six-equation momentum rows. Each phase's row gains the upwind
+    /// conservative flux gradient of u^2/2, (F_R - F_L)/dx with
+    /// F = u_donor^2 / 2 and the donor chosen by the sign of the face-mean
+    /// velocity (zero-gradient end ghosts), so the acceleration carries
+    /// -u du/dx alongside the pressure gradient, gravity, wall friction and
+    /// interfacial drag. Explicit-arm only: the block-Newton implicitPV row
+    /// does not assemble the convective columns yet, so the combination is
+    /// refused. Undeclared (false), the momentum rows stay byte-identical.
+    bool convection = false;
 };
 
 struct TwoFluidPigEvent

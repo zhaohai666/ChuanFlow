@@ -1,0 +1,33 @@
+// 5.522 (SIXEQCONV): phase self-advection in the explicit six-equation
+// momentum rows. A holdup front (head fill alpha 0.7 vs 0.5) makes the
+// phase-inertia weights differ between cells, so the coupled drag/friction
+// rows already split the phase velocities across cells; from the second step
+// the upwind convective flux gradient of u^2/2 adds -u du/dx to each phase
+// row. The pressure stays anchored at 3 MPa on both fixed-pressure ends, so
+// the pressure gradient is zero and the velocity spread is the closure's own
+// response (the twin with convection false leaves it out). The checker
+// replays every frame's explicit momentum rows from the previous frame's
+// reported (alpha, p, uG, uL) under both branches and compares the twins.
+fluid { rhoL 900; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+    fills { head { from 0; to 5; alpha 0.7; } }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+}
+
+sixEquation { uG0 2.0; uL0 1.0; convection true; }
+
+time { dt 0.005; endTime 0.1; reportEvery 1; }

@@ -2712,6 +2712,37 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
 {
     const std::vector<double> p = cellPressure();
     std::vector<double> oldG = uG_, oldL = uL_;
+    // 5.522 (SIXEQCONV): upwind conservative flux gradient of u^2/2 per
+    // phase. F = u_donor^2/2 with the donor chosen by the sign of the
+    // face-mean velocity and zero-gradient end ghosts, so a uniform phase
+    // velocity convects nothing; the cell acceleration u du/dx enters the
+    // momentum rows as -conv with the pressure gradient, gravity, friction
+    // and drag. Undeclared, the arrays stay empty and every expression below
+    // keeps its pre-5.522 form verbatim.
+    const bool convOn = cfg_.sixEquation.convection;
+    std::vector<double> convG, convL;
+    if (convOn)
+    {
+        auto flux = [](double ul, double ur) -> double
+        {
+            return 0.5 * (ul + ur) >= 0.0 ? 0.5 * ul * ul : 0.5 * ur * ur;
+        };
+        auto grad = [&](const std::vector<double>& u)
+        {
+            std::vector<double> g(n_, 0.0);
+            for (int i = 0; i < n_; ++i)
+            {
+                const double fl = i == 0 ? 0.5 * u[0] * u[0]
+                                         : flux(u[i - 1], u[i]);
+                const double fr = i == n_ - 1 ? 0.5 * u[n_ - 1] * u[n_ - 1]
+                                              : flux(u[i], u[i + 1]);
+                g[i] = (fr - fl) / dxs_[i];
+            }
+            return g;
+        };
+        convG = grad(oldG);
+        convL = grad(oldL);
+    }
     for (int i = 0; i < n_; ++i)
     {
         const double a = alpha_[i];
@@ -2740,16 +2771,24 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
         const double rG = phaseFriction(rhoG, gasViscosityAt(i), oldG[i]);
         const double rL = phaseFriction(rhoL, liquidViscosityAt(i), oldL[i]);
         const double grav = kGravity * sinT_[i];
+        const double accG = convOn ? convG[i] : 0.0;
+        const double accL = convOn ? convL[i] : 0.0;
         if (a <= 1e-12)
         {
             // gas-only cell: no interface, the gas marches its own row and
             // the absent liquid rides along (the K -> general-solve limit)
-            uG_[i] = oldG[i] + dt * (-dpdx - rhoG * grav - rG) / rhoG;
+            uG_[i] = convOn
+                ? oldG[i] + dt * (-dpdx - rhoG * grav - rG - rhoG * accG)
+                               / rhoG
+                : oldG[i] + dt * (-dpdx - rhoG * grav - rG) / rhoG;
             uL_[i] = uG_[i];
         }
         else if (ag <= 1e-12)
         {
-            uL_[i] = oldL[i] + dt * (-dpdx - rhoL * grav - rL) / rhoL;
+            uL_[i] = convOn
+                ? oldL[i] + dt * (-dpdx - rhoL * grav - rL - rhoL * accL)
+                               / rhoL
+                : oldL[i] + dt * (-dpdx - rhoL * grav - rL) / rhoL;
             uG_[i] = uL_[i];
         }
         else
@@ -2758,8 +2797,13 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
             const double mL = a * rhoL / dt;
             const double K = interfacialDragC(i, std::abs(oldG[i] - oldL[i]), ag)
                            * std::abs(oldG[i] - oldL[i]);
-            const double bG = mG * oldG[i] - ag * (dpdx + rhoG * grav + rG);
-            const double bL = mL * oldL[i] - a * (dpdx + rhoL * grav + rL);
+            double bG = mG * oldG[i] - ag * (dpdx + rhoG * grav + rG);
+            double bL = mL * oldL[i] - a * (dpdx + rhoL * grav + rL);
+            if (convOn)
+            {
+                bG -= ag * rhoG * accG;
+                bL -= a * rhoL * accL;
+            }
             const double det = mG * mL + K * (mG + mL);
             uG_[i] = ((mL + K) * bG + K * bL) / det;
             uL_[i] = (K * bG + (mG + K) * bL) / det;
@@ -10050,7 +10094,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         static const char* kSixKeys[] = {
             "enable", "writeBack", "uG0", "uL0",
             "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint",
-            "liveClosures"};
+            "liveClosures", "convection"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -10060,7 +10104,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                 cfFatal("twoFluid: sixEquation declares unknown key '" + k
                         + "' (enable, writeBack, uG0, uL0, implicitPV,"
                         + " newtonTol, newtonMaxIter, saddlePoint,"
-                        + " liveClosures)");
+                        + " liveClosures, convection)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -10184,6 +10228,27 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation writeBack needs an enabled"
                     " acoustics{} block: the write-back superposes the"
                     " acoustic face velocity");
+        // 5.522 (SIXEQCONV): phase self-advection in the explicit rows.
+        // Same word parsing as writeBack; it is refused when the six rows
+        // are off and when implicitPV owns the step (its block-Newton row
+        // does not assemble the convective columns).
+        c.sixEquation.convection = false;
+        if (sd.has("convection"))
+        {
+            const std::string w = sd.getWord("convection");
+            if (w == "true") c.sixEquation.convection = true;
+            else if (w == "false") c.sixEquation.convection = false;
+            else cfFatal("twoFluid: sixEquation convection must be true or"
+                         " false");
+        }
+        if (!enable && c.sixEquation.convection)
+            cfFatal("twoFluid: sixEquation convection needs the six-equation"
+                    " rows: enable false leaves no phase momenta to convect");
+        if (c.sixEquation.convection && c.sixEquation.implicitPV)
+            cfFatal("twoFluid: sixEquation convection is an EXPLICIT-arm"
+                    " closure - it cannot be combined with implicitPV true"
+                    " (the block-Newton rows do not assemble the convective"
+                    " flux columns yet)");
         if (enable)
         {
             // the phase rows drive on the cell's own pressure gradient:

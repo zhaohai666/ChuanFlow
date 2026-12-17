@@ -3626,6 +3626,17 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseBridge.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseFormation.dict)
 
+# 5.522 (SIXEQCONV): phase-velocity self-advection in the explicit
+# six-equation momentum rows: frame-by-frame replay of the upwind u^2/2 flux
+# gradient in both flow directions, the byte-identical disabled twin and the
+# loud refusals of implicitPV / enable false / malformed declarations.
+add_test(
+    NAME verify.twoFluidSixEqConv
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sixeq_conv.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConv/caseConv.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

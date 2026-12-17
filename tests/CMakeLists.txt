@@ -5659,3 +5659,20 @@ add_test(
         $<TARGET_FILE:chflow-simple-foam>
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/turbulenceVariants/case.dict)
+
+# 5.492 (EELIFT): the Euler-Euler non-drag interphase forces -- virtual mass
+# folded into the closed-form drag pair (A_k = m_k + K dt + M, terminal slip
+# unchanged, lambda_vm = (mu+M)/(mu+M+Kdt)) and shear lift (Saffman and
+# Saffman-Mei in both Re branches). The checker derives every arm from the two
+# declared cases: uniform pair replay per step, momentum invariant, terminal
+# buoyancy slip, byte-identical default/absent block, linear-shear lift probe
+# replay with p = 0 and conserved mixture momentum, combined lift+added-mass
+# pair, uniform/zero-shear identities, and loud refusals.
+add_test(
+    NAME verify.eulerEulerForces
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_forces.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerForces/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerLift/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerForces_tmp)

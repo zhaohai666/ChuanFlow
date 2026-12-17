@@ -1,0 +1,85 @@
+// 5.492 virtual-mass arm: uniform alphaG, initial UG != UL, no gravity, no
+// pressure gradient, constant drag plus the added-mass coefficient Cvm. The
+// coupled pair with the virtual mass folded in is the closed-form 2x2 solve
+// of EulerEuler.h:
+//   A_k = m_k + K dt + M, B = K dt + M, M = Cvm alphaG rhoL,
+//   rhs_G = m_G gR_G - M S^n, rhs_L = m_L gR_L + M S^n, S^n = UL^n - UG^n.
+// The checker rewrites the coefficient, the drag, the gravity/dpdz pair and
+// the lift block to derive the zero-mass, terminal-slip, transient-decay and
+// refusal arms from this file in its tmp directory.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.5);
+    cells (2 2 10);
+
+    xmin  { name west;   type wall;   }
+    xmax  { name east;   type wall;   }
+    ymin  { name south;  type wall;   }
+    ymax  { name north;  type wall;   }
+    zmin  { name bottom; type outlet; }
+    zmax  { name top;    type outlet; }
+}
+
+fluid
+{
+    rhoG 1.2;
+    rhoL 998.0;
+    muG  1.8e-5;
+    muL  1.0e-3;
+}
+
+drag
+{
+    model constant;
+    beta  1200.0;
+}
+
+virtualMass
+{
+    coefficient 0.5;
+}
+
+fields
+{
+    alphaG0 0.4;
+    UG (0 0 0.3);
+    // zero total momentum: -alphaG rhoG UGz / (alphaL rhoL)
+    UL (0 0 -0.000240480961923848);
+    gravity (0 0 0);
+    dpdz 0;
+}
+
+bounds
+{
+    inlet  { patches (); }
+    outlet { patches (bottom top); p 0; }
+    walls  { patches (west east south north); }
+}
+
+run
+{
+    steps 200;
+    dt 0.001;
+    reportEvery 1;
+}
+
+schemes
+{
+    ddt Euler;
+    div upwind;
+    laplacian corrected;
+    grad corrected;
+}
+
+solver
+{
+    linearTol 1e-14;
+    maxIter 8000;
+    correctors 2;
+}
+
+output
+{
+    vtk "";
+}

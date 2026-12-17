@@ -71,6 +71,53 @@ namespace cf::eulerEuler
 /// alpha in [0,1] at the boundaries the M-matrix keeps alpha in [0,1] with no
 /// clipping (VoF.h documents the property); the kernel's cases are built so
 /// the statement holds, and the checker measures it every frame.
+///
+/// 5.492 (EELIFT): optional non-drag interphase forces on the same two-fluid
+/// coupling. Both are written for the DISPERSED GAS phase in the liquid
+/// carrier and applied equal-and-opposite to the liquid, so neither creates
+/// mixture momentum (the pair's sum identity is preserved cell by cell and
+/// the pressure Poisson sees only the volume-flux change):
+///
+///   lift (LiftModel)    F_G = Cl * alphaG * rhoL * ((UL - UG) x curl UL)
+///                       F_L = -F_G. The shear-lift coefficient is the
+///                       Saffman (1968) closed form for the per-volume force
+///                       of spherical bubbles/drops of diameter d:
+///                         Cl = (3/(2*pi)) * 6.46 * sqrt(nuL/|omega|) / d
+///                       with omega = curl(UL), nuL = muL/rhoL, i.e.
+///                       F = Cl alphaG rhoL (Uslip x omega) = 3.0845 alphaG
+///                       rhoL sqrt(nuL/|omega|) (Uslip x omega)/d -- the
+///                       force per unit volume of the published single-
+///                       particle law 6.46 rhoL a^2 sqrt(nuL|omega|) Uslip x
+///                       omega/|omega| times n = 3 alphaG/(4 pi a^3). The
+///                       direction is toward the faster carrier side. `saffman`
+///                       is that low-Re law; `saffmanMei` multiplies Cl by the
+///                       Mei (1992) finite-Re correction
+///                         f = (1 - 0.3314 sqrt(Sr)) exp(-Re/10) + 0.3314 sqrt(Sr)
+///                           (Re <= 40)
+///                         f = 0.0524 sqrt(Sr Re)     (Re > 40)
+///                       with Re = rhoL |Uslip| d / muL and
+///                       Sr = |omega| d / |Uslip|. Zero slip or zero
+///                       vorticity gives zero force (no 0/0).
+///
+///   virtual mass       F_G = Cvm alphaG rhoL (DUL/Dt - DUG/Dt) = -F_L,
+///                       M = Cvm alphaG rhoL. Discretised with the backward
+///                       difference of the step's own momentum equations,
+///                       (U' - U^n)/dt (convective part neglected, stated
+///                       boundary), the added mass enters the SAME closed-form
+///                       2x2 pair solve as the drag:
+///                         A_k = m_k + K dt + M,  B = K dt + M,
+///                         rhs_G = m_G gR_G - M S^n,  rhs_L = m_L gR_L + M S^n
+///                       with S^n = UL^n - UG^n the step-start slip,
+///                       det = A_G A_L - B^2 and
+///                         UG' = (A_L rhs_G + B rhs_L)/det,
+///                         UL' = (B rhs_G + A_G rhs_L)/det.
+///                       Summing the two rows cancels M exactly, so the
+///                       mixture momentum and the classic drag decay
+///                       lambda = mu/(mu + K dt) (mu = m_G m_L/(m_G+m_L))
+///                       become lambda_vm = (mu+M)/(mu+M+Kdt): virtual mass
+///                       slows the slip transient and leaves the terminal
+///                       slip F_body/K unchanged. M = 0 or model none takes
+///                       the pre-5.492 arithmetic verbatim.
 
 struct FluidProps
 {
@@ -85,6 +132,14 @@ struct DragModel
     std::string model = "constant"; // constant | schillerNaumann
     scalar beta = 0;                // constant: kg/m3/s
     scalar diameter = 0;            // schillerNaumann: m
+};
+
+/// 5.492: optional lift closure on the dispersed gas phase. `none` (the
+/// default) leaves the kernel byte-identical to its pre-5.492 path.
+struct LiftModel
+{
+    std::string model = "none"; // none | saffman | saffmanMei
+    scalar diameter = 0;        // m: dispersed bubble/drop diameter
 };
 
 struct Fields
@@ -115,12 +170,18 @@ struct StepReport
     scalar dpdz = 0;  // volume-averaged grad(p).z
     Vector UGz = Vector::zero(); // probe cell (nearest the box centre)
     Vector ULz = Vector::zero();
+    // 5.492: the probe's full velocity vectors (the lift arm moves the
+    // transverse components; UGz/ULz stay the z components for the standing
+    // report columns)
+    Vector UGprobe = Vector::zero();
+    Vector ULprobe = Vector::zero();
     scalar continuityError = 0;
     bool converged = false;
 };
 
 /// Loud validation of the declared case constants (the loader's gate).
 void validateCase(const FluidProps& fluid, const DragModel& drag,
+                  const LiftModel& lift, scalar virtualMassCoeff,
                   scalar alphaG0, int steps, scalar dt);
 
 /// Cell-centred drag coefficient K (kg/m3/s) from the declared closure and
@@ -128,6 +189,13 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
 /// returns (3/4) Cd(Re) rhoL alphaG |UG-UL| / dp, zero where the slip is zero.
 Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
                               const DragModel& drag);
+
+/// 5.492: per-volume lift force on the dispersed gas phase at the CURRENT
+/// fields (kg/m2/s2), zero where the model is `none`, the slip or the
+/// carrier vorticity vanishes. `f` is read-only; it is passed non-const only
+/// because the face-value helper wants the field's own boundary table.
+Field<Vector> liftForce(Fields& f, const FluidProps& fluid, const LiftModel& lift,
+                        const Schemes& schemes);
 
 /// One Euler step: advect alphaG with the gas flux, build each phase's
 /// pressure-free momentum response, then `ctl.correctors` times the coupled
@@ -137,6 +205,10 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
 /// column can hold its own mixture weight: `dpdz = -rho_mix g` supports the
 /// phases so the buoyancy slip is the exact fixed point; the Poisson's p is
 /// the deviation on top of it).
+/// 5.492: optional `lift` (explicit source added to the gas/liquid momentum
+/// responses equal-and-opposite) and `virtualMassCoeff` Cvm >= 0 (added mass
+/// folded into the closed-form pair). Default none/0 takes the pre-5.492
+/// code paths verbatim.
 /// 5.443 (batch-3d-gaps increment 1): the phase-fraction transport is the
 /// only time-discretised equation here (the phase momenta carry their own
 /// alpha-weighted backward-Euler mass by construction), so the optional
@@ -145,7 +217,8 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
 /// carrying `alphaOldOld`/`dtPrev` makes the quadratic step, a null history
 /// (or `Euler`) is bit-identical to the pre-BDF2 transport.
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
-                      const DragModel& drag, const Vector& gravity,
+                      const DragModel& drag, const LiftModel& lift,
+                      scalar virtualMassCoeff, const Vector& gravity,
                       const Vector& gradPImposed,
                       const Schemes& schemes, const Controls& ctl,
                       const Field<scalar>* alphaOldOld = nullptr,

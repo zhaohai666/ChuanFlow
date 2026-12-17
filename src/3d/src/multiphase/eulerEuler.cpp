@@ -18,6 +18,7 @@ Fields::Fields(const polyMesh& mesh, scalar alphaG0)
 }
 
 void validateCase(const FluidProps& fluid, const DragModel& drag,
+                  const LiftModel& lift, scalar virtualMassCoeff,
                   scalar alphaG0, int steps, scalar dt)
 {
     if (!(fluid.rhoG > 0) || !(fluid.rhoL > 0) || !std::isfinite(fluid.rhoG)
@@ -48,6 +49,18 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
         cfFatal("eulerEuler: drag model '" + drag.model
                 + "' is unknown; the kernel owns 'constant' and 'schillerNaumann'");
     }
+    // 5.492: optional lift and virtual mass closures. Unknown words are
+    // refused loudly; the default (`none` / 0) is the standing kernel.
+    if (lift.model != "none" && lift.model != "saffman" && lift.model != "saffmanMei")
+        cfFatal("eulerEuler: lift model '" + lift.model
+                + "' is unknown; the kernel owns 'none', 'saffman' and 'saffmanMei'");
+    if (lift.model != "none"
+        && (!(lift.diameter > 0) || !std::isfinite(lift.diameter)))
+        cfFatal("eulerEuler: the " + lift.model
+                + " lift needs a declared positive dispersed diameter (m)");
+    if (!(virtualMassCoeff >= 0.0) || !std::isfinite(virtualMassCoeff))
+        cfFatal("eulerEuler: virtualMass coefficient must be finite and"
+                " non-negative");
 }
 
 Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
@@ -79,6 +92,70 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
     return K;
 }
 
+Field<Vector> liftForce(Fields& f, const FluidProps& fluid,
+                        const LiftModel& lift, const Schemes& schemes)
+{
+    const polyMesh& mesh = f.alphaG.mesh();
+    const label nC = mesh.nCells();
+    Field<Vector> force(static_cast<std::size_t>(nC), Vector::zero());
+    if (lift.model == "none") return force;
+
+    const Field<Vector>& uG = f.UG.internalField();
+    const Field<Vector>& uL = f.UL.internalField();
+    const Field<scalar>& aG = f.alphaG.internalField();
+
+    // curl(UL) from the same Gauss gradient the kernel uses for grad(p); the
+    // liquid field's own BC table gives the boundary face values.
+    const FieldView view = viewOf(f.UL);
+    Field<Vector> gradU[3];
+    for (int comp = 0; comp < 3; ++comp)
+    {
+        Field<scalar> compField(static_cast<std::size_t>(nC));
+        for (std::size_t u = 0; u < compField.size(); ++u)
+            compField[u] = uL[u][comp];
+        gradU[comp] = fvc::grad(mesh, compField,
+                                makeFaceValueFn(mesh, view, comp), schemes.grad);
+    }
+
+    constexpr scalar kPi = 3.14159265358979323846;
+    constexpr scalar kSaffman = 6.46; // Saffman (1968) low-Re lift constant
+    const scalar rhoL = fluid.rhoL;
+    const scalar nuL = fluid.muL / rhoL;
+    const scalar diameter = lift.diameter;
+    const scalar prefactor = (3.0 / (2.0 * kPi)) * kSaffman;
+    for (label c = 0; c < nC; ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        if (!(aG[u] > 0)) continue;
+        // gradU[c][s] = d U_c / d x_s; curl = (dw/dy - dv/dz, du/dz - dw/dx,
+        // dv/dx - du/dy)
+        const Vector omega{gradU[2][u][1] - gradU[1][u][2],
+                           gradU[0][u][2] - gradU[2][u][0],
+                           gradU[1][u][0] - gradU[0][u][1]};
+        const scalar magOmega = mag(omega);
+        const Vector slip = uL[u] - uG[u];
+        const scalar magSlip = mag(slip);
+        if (!(magOmega > 0) || !(magSlip > 0)) continue;
+
+        // Saffman Cl in seconds; the per-volume force is Cl alpha rhoL
+        // (slip x omega) -- see the EulerEuler.h derivation.
+        scalar Cl = prefactor * std::sqrt(nuL / magOmega) / diameter;
+        if (lift.model == "saffmanMei")
+        {
+            const scalar re = rhoL * magSlip * diameter / fluid.muL;
+            const scalar sr = magOmega * diameter / magSlip;
+            const scalar fCorr =
+                re <= 40.0
+                    ? (1.0 - 0.3314 * std::sqrt(sr)) * std::exp(-re / 10.0)
+                          + 0.3314 * std::sqrt(sr)
+                    : 0.0524 * std::sqrt(sr * re);
+            Cl *= fCorr;
+        }
+        force[u] = (aG[u] * rhoL * Cl) * cross(slip, omega);
+    }
+    return force;
+}
+
 scalar phaseMass(const polyMesh& mesh, const Field<scalar>& alpha, scalar rho)
 {
     const Field<scalar>& v = mesh.cellVolumes();
@@ -99,7 +176,8 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
                         const Field<scalar>& alphaCell, scalar rho, scalar mu,
                         const Field<scalar>& alphaFace, const Vector& gravity,
                         const Schemes& schemes, scalar dt,
-                        scalar linearTol, int maxIter, int nonOrth)
+                        scalar linearTol, int maxIter, int nonOrth,
+                        const Field<Vector>* bodyForce = nullptr)
 {
     const label nC = mesh.nCells();
     const Field<scalar>& vol = mesh.cellVolumes();
@@ -146,6 +224,20 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
             eqn.addRhs(c, comp, f[comp]);
     }
 
+    // 5.492: optional explicit per-volume body force (the opposite lift on
+    // the two phases); null keeps the pre-5.492 assembly identical.
+    if (bodyForce)
+    {
+        const Field<Vector>& bf = *bodyForce;
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            const Vector f = bf[u] * vol[u];
+            for (int comp = 0; comp < 3; ++comp)
+                eqn.addRhs(c, comp, f[comp]);
+        }
+    }
+
     const SolverReport rep =
         eqn.solve(fvMatrix::Controls{linearTol, maxIter, nonOrth});
     for (int comp = 0; comp < 3; ++comp)
@@ -166,10 +258,22 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
 /// SAME velocity pair, which is what keeps the mixture momentum free of any
 /// drag contribution. A phase absent from a cell (alpha below `alphaFloor`)
 /// gets zero response: its velocity is frozen there.
+///
+/// 5.492: with virtual mass the same 2x2 pair carries the added mass M
+/// (per-volume coefficient Cvm alphaG rhoL) as derived in EulerEuler.h:
+///   A_k = m_k + K dt + M, B = K dt + M,
+///   rhs_G = m_G gR_G - M S^n, rhs_L = m_L gR_L + M S^n,
+///   UG = (A_L rhs_G + B rhs_L)/det, UL = (B rhs_G + A_G rhs_L)/det,
+/// where S^n is the step-start slip. Cells with M = 0 (including every run
+/// with the feature off, where `vmMass` is null) take the original
+/// arithmetic verbatim, so the default path is bit-identical.
 void applyDragPair(Fields& f, const Field<Vector>& hbyaG, const Field<Vector>& hbyaL,
                    const Field<scalar>& aG, const Field<scalar>& aL,
                    const Field<scalar>& K, const FluidProps& fluid,
-                   scalar dt, const Field<Vector>& gradP)
+                   scalar dt, const Field<Vector>& gradP,
+                   const Field<scalar>* vmMass = nullptr,
+                   const Field<Vector>* uGold = nullptr,
+                   const Field<Vector>* uLold = nullptr)
 {
     constexpr scalar alphaFloor = 1e-12;
     for (std::size_t u = 0; u < static_cast<std::size_t>(f.UG.internalField().size()); ++u)
@@ -181,6 +285,28 @@ void applyDragPair(Fields& f, const Field<Vector>& hbyaG, const Field<Vector>& h
         const scalar denom = 1.0 + dragG + dragL;      // (1+a)(1+b) - ab
         const scalar pG = aG[u] > alphaFloor ? dt / fluid.rhoG : 0.0;
         const scalar pL = aL[u] > alphaFloor ? dt / fluid.rhoL : 0.0;
+        const scalar Mv = vmMass ? (*vmMass)[u] : 0.0;
+        if (Mv > 0.0 && uGold && uLold)
+        {
+            const scalar mG = aG[u] * fluid.rhoG;
+            const scalar mL = aL[u] * fluid.rhoL;
+            const scalar kdt = K[u] * dt;
+            const scalar AG = mG + kdt + Mv;
+            const scalar AL = mL + kdt + Mv;
+            const scalar B = kdt + Mv;
+            const scalar det = AG * AL - B * B;
+            for (int comp = 0; comp < 3; ++comp)
+            {
+                const scalar gR = hbyaG[u][comp] - pG * gradP[u][comp];
+                const scalar lR = hbyaL[u][comp] - pL * gradP[u][comp];
+                const scalar S = (*uLold)[u][comp] - (*uGold)[u][comp];
+                const scalar rhsG = mG * gR - Mv * S;
+                const scalar rhsL = mL * lR + Mv * S;
+                f.UG.internalField()[u][comp] = (AL * rhsG + B * rhsL) / det;
+                f.UL.internalField()[u][comp] = (B * rhsG + AG * rhsL) / det;
+            }
+            continue;
+        }
         for (int comp = 0; comp < 3; ++comp)
         {
             const scalar gR = hbyaG[u][comp] - pG * gradP[u][comp];
@@ -196,7 +322,8 @@ void applyDragPair(Fields& f, const Field<Vector>& hbyaG, const Field<Vector>& h
 } // namespace
 
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
-                       const DragModel& drag, const Vector& gravity,
+                       const DragModel& drag, const LiftModel& lift,
+                       scalar virtualMassCoeff, const Vector& gravity,
                        const Vector& gradPImposed,
                        const Schemes& schemes, const Controls& ctl,
                        const Field<scalar>* alphaOldOld, scalar dtPrev)
@@ -204,6 +331,12 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     if (!(ctl.dt > 0)) cfFatal("eulerEuler: non-positive time step");
     const label nC = mesh.nCells();
     StepReport rep;
+
+    // 5.492: the step-start velocities the explicit lift and the virtual
+    // mass backward difference read (the momentum solves overwrite the
+    // fields in place).
+    const Field<Vector> UGstep = f.UG.internalField();
+    const Field<Vector> ULstep = f.UL.internalField();
 
     // ---- 1. phase fraction: d(alphaG)/dt + div(alphaG UG) = 0 ------------
     // The gas is its own carrier: the same upwind M-matrix transport VOF
@@ -230,14 +363,46 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
 
     // ---- 2. pressure-free momentum response of each phase ----------------
     const Field<scalar> K = dragCoefficient(f, fluid, drag);
+    // 5.492: explicit lift on the dispersed gas (equal and opposite on the
+    // liquid), evaluated at the step-start velocities and the new phase
+    // fraction; it enters both momentum responses, so HbyA carries it.
+    Field<Vector> liftF;
+    Field<Vector> liftFL;
+    const Field<Vector>* liftGas = nullptr;
+    const Field<Vector>* liftLiq = nullptr;
+    if (lift.model != "none")
+    {
+        liftF = liftForce(f, fluid, lift, schemes);
+        liftFL.assign(liftF.size(), Vector::zero());
+        for (std::size_t u = 0; u < liftFL.size(); ++u) liftFL[u] = -liftF[u];
+        liftGas = &liftF;
+        liftLiq = &liftFL;
+    }
     converged = solvePhaseMomentum(mesh, f.UG, aGCell, fluid.rhoG, fluid.muG,
                                    aGFace, gravity, schemes, ctl.dt,
-                                   ctl.linearTol, ctl.maxIter, ctl.nonOrth)
+                                   ctl.linearTol, ctl.maxIter, ctl.nonOrth,
+                                   liftGas)
                 && converged;
     converged = solvePhaseMomentum(mesh, f.UL, aLCell, fluid.rhoL, fluid.muL,
                                    aLFace, gravity, schemes, ctl.dt,
-                                   ctl.linearTol, ctl.maxIter, ctl.nonOrth)
+                                   ctl.linearTol, ctl.maxIter, ctl.nonOrth,
+                                   liftLiq)
                 && converged;
+    // 5.492: added-mass coefficient per volume M = Cvm alphaG rhoL; the
+    // pointers stay null when the feature is off (bit-identical default).
+    Field<scalar> vmMass;
+    const Field<scalar>* vmPtr = nullptr;
+    const Field<Vector>* vmOldG = nullptr;
+    const Field<Vector>* vmOldL = nullptr;
+    if (virtualMassCoeff > 0.0)
+    {
+        vmMass.resize(static_cast<std::size_t>(nC));
+        for (std::size_t u = 0; u < vmMass.size(); ++u)
+            vmMass[u] = virtualMassCoeff * aGCell[u] * fluid.rhoL;
+        vmPtr = &vmMass;
+        vmOldG = &UGstep;
+        vmOldL = &ULstep;
+    }
     const Field<Vector> HbyA_G = f.UG.internalField();
     const Field<Vector> HbyA_L = f.UL.internalField();
 
@@ -257,7 +422,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     surfaceScalarField phiMix(mesh, "phiMix", 0.0);
     for (int corr = 0; corr < std::max(1, ctl.correctors); ++corr)
     {
-        applyDragPair(f, HbyA_G, HbyA_L, aGCell, aLCell, K, fluid, ctl.dt, gradP);
+        applyDragPair(f, HbyA_G, HbyA_L, aGCell, aLCell, K, fluid, ctl.dt, gradP,
+                      vmPtr, vmOldG, vmOldL);
 
         surfaceScalarField phiGc(mesh, "phiGc", 0.0);
         updatePhiInternal(mesh, f.UG, phiGc);
@@ -287,7 +453,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
 
     // the velocities the step ends on: the drag pair at the final grad(p),
     // so the reported state is the one the pressure was closed against
-    applyDragPair(f, HbyA_G, HbyA_L, aGCell, aLCell, K, fluid, ctl.dt, gradP);
+    applyDragPair(f, HbyA_G, HbyA_L, aGCell, aLCell, K, fluid, ctl.dt, gradP,
+                  vmPtr, vmOldG, vmOldL);
 
     // ---- 4. report --------------------------------------------------------
     rep.alphaMin = f.alphaG.min();
@@ -308,6 +475,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     }
     rep.UGz = f.UG.internalField()[static_cast<std::size_t>(probe)];
     rep.ULz = f.UL.internalField()[static_cast<std::size_t>(probe)];
+    rep.UGprobe = rep.UGz;
+    rep.ULprobe = rep.ULz;
     rep.continuityError = continuityError(mesh, phiMix);
     rep.converged = converged;
     return rep;

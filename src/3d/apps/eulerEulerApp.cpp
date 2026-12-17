@@ -88,6 +88,59 @@ eulerEuler::DragModel loadDrag(const Dictionary& caseDict)
     return m;
 }
 
+/// 5.492: optional lift{} block; absent is the standing kernel (`none`).
+eulerEuler::LiftModel loadLift(const Dictionary& caseDict)
+{
+    eulerEuler::LiftModel m;
+    if (!caseDict.has("lift")) return m;
+    const Dictionary& ld = caseDict.getDict("lift");
+    m.model = ld.getWordOr("model", "none");
+    m.diameter = ld.getScalarOr("diameter", 0.0);
+    return m;
+}
+
+/// 5.492: optional virtualMass{ coefficient <Cvm>; } block; absent is zero.
+/// A declared block must carry the coefficient (no silent zero).
+scalar loadVirtualMass(const Dictionary& caseDict)
+{
+    if (!caseDict.has("virtualMass")) return 0.0;
+    return caseDict.getDict("virtualMass").getScalar("coefficient");
+}
+
+/// 5.492: optional linear initial velocity seed for the lift verification:
+///   UGgrad / ULgrad { x (dU/dx dU/dy dU/dz); y (...); z (...); }
+/// adds G . (x - x_min) to the uniform seed already in the field. Every row
+/// must be three finite numbers; anything else is refused.
+void addLinearGradient(const Dictionary& fd, const std::string& key,
+                       volVectorField& U, const polyMesh& mesh)
+{
+    if (!fd.has(key)) return;
+    const Dictionary& gd = fd.getDict(key);
+    scalar row[3][3];
+    const char* names[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto vals = gd.getScalarList(names[i]);
+        if (vals.size() != 3)
+            cfFatal("eulerEuler: fields " + key + "." + names[i]
+                    + " needs three components");
+        for (int j = 0; j < 3; ++j)
+        {
+            row[i][j] = vals[static_cast<std::size_t>(j)];
+            if (!std::isfinite(row[i][j]))
+                cfFatal("eulerEuler: fields " + key + " must be finite");
+        }
+    }
+    const Vector x0 = mesh.minX();
+    for (std::size_t u = 0; u < U.internalField().size(); ++u)
+    {
+        const Vector d = mesh.cellCentres()[u] - x0;
+        for (int i = 0; i < 3; ++i)
+            U.internalField()[u][i] += row[i][0] * d.x + row[i][1] * d.y
+                                     + row[i][2] * d.z;
+    }
+}
+
 /// The bounds groups. Every mesh patch must be claimed by exactly one of
 /// inlet / outlet / walls, loudly: a silently-defaulted boundary is how a
 /// two-fluid case starts leaking one phase.
@@ -206,6 +259,8 @@ int main(int argc, char** argv)
         const eulerEuler::FluidProps fluid = loadFluid(caseDict, mp);
         if (mp.enabled) log::info(multiphasePropertiesReading(mp));
         const eulerEuler::DragModel drag = loadDrag(caseDict);
+        const eulerEuler::LiftModel lift = loadLift(caseDict);
+        const scalar virtualMass = loadVirtualMass(caseDict);
         if (!caseDict.has("fields")) cfFatal("eulerEuler: case has no fields{} block");
         const Dictionary& fd = caseDict.getDict("fields");
         const scalar alphaG0 = fd.getScalar("alphaG0");
@@ -231,7 +286,7 @@ int main(int argc, char** argv)
         const scalar dt = rd.getScalar("dt");
         const int reportEvery = std::max(1, static_cast<int>(rd.getScalarOr("reportEvery", 10.0)));
 
-        eulerEuler::validateCase(fluid, drag, alphaG0, steps, dt);
+        eulerEuler::validateCase(fluid, drag, lift, virtualMass, alphaG0, steps, dt);
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.443 (increment 1): the phase-fraction transport accepts the same
@@ -244,6 +299,8 @@ int main(int argc, char** argv)
         eulerEuler::Fields f(mesh, alphaG0);
         f.UG.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uG0);
         f.UL.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uL0);
+        addLinearGradient(fd, "UGgrad", f.UG, mesh);
+        addLinearGradient(fd, "ULgrad", f.UL, mesh);
         const Bounds bounds = loadBounds(caseDict, mesh);
         applyBounds(bounds, mesh, f);
 
@@ -265,6 +322,11 @@ int main(int argc, char** argv)
                   drag.model == "constant" ? " beta " + num(drag.beta)
                                            : " diameter " + num(drag.diameter),
                   " alphaG0 ", num(alphaG0), " dt ", num(dt), " steps ", steps);
+        if (lift.model != "none")
+            log::info("eulerEuler: lift ", lift.model, " diameter ",
+                      num(lift.diameter));
+        if (virtualMass > 0.0)
+            log::info("eulerEuler: virtualMass coefficient ", num(virtualMass));
 
         const auto report = [&](scalar t, const eulerEuler::StepReport& r)
         {
@@ -294,8 +356,16 @@ int main(int argc, char** argv)
                               cd += w;
                           }
                           return cd > 1e-30 ? cn / cd : 0.0;
-                      }()
-                      << std::endl;
+                      }();
+            // 5.492: when lift is active the probe's transverse velocity
+            // components are published too (the shear-lift arm moves UGy and
+            // ULy); with lift none the line stays byte-identical.
+            if (lift.model != "none")
+                std::cout << " UGx " << num(r.UGprobe.x)
+                          << " UGy " << num(r.UGprobe.y)
+                          << " ULx " << num(r.ULprobe.x)
+                          << " ULy " << num(r.ULprobe.y);
+            std::cout << std::endl;
         };
 
         // the initial state is a frame too: the per-step replay needs it
@@ -318,6 +388,8 @@ int main(int argc, char** argv)
             }
             r0.UGz = f.UG.internalField()[static_cast<std::size_t>(probe)];
             r0.ULz = f.UL.internalField()[static_cast<std::size_t>(probe)];
+            r0.UGprobe = r0.UGz;
+            r0.ULprobe = r0.ULz;
             r0.dpdz = gradPImposed.z;
             report(0.0, r0);
         }
@@ -336,8 +408,8 @@ int main(int argc, char** argv)
             const fvm::TimeHistory<scalar> th = alphaHist.hist();
             const bool quad = th.live() && schemes.ddtFor("alpha") == "backward";
             const eulerEuler::StepReport r = eulerEuler::advanceStep(
-                mesh, f, fluid, drag, gravity, gradPImposed, schemes, ctl,
-                quad ? th.older : nullptr, quad ? th.dtPrev : 0.0);
+                mesh, f, fluid, drag, lift, virtualMass, gravity, gradPImposed,
+                schemes, ctl, quad ? th.older : nullptr, quad ? th.dtPrev : 0.0);
             if (quad) ++alphaBdf2;
             alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)

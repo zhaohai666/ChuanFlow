@@ -1,0 +1,92 @@
+// 5.492 shear-lift arm: the equal-density limit of the two-fluid kernel. The
+// liquid carries the linear shear UL_x = gamma * y (gamma = 10 1/s seeded by
+// ULgrad relative to the mesh minimum corner) so the discrete curl(UL) is
+// (0, 0, -gamma) on the interior cells; the Saffman lift force on the gas is
+// then a closed-form y force and the drag pair replays the first step. Equal
+// densities make the lift's equal-and-opposite pair leave the mixture volume
+// flux alphaG UG + alphaL UL unchanged cell by cell, so p stays exactly zero
+// and the pressure Poisson has nothing to correct.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.09 0.1);
+    cells (2 9 2);
+
+    xmin  { name west;   type wall;   }
+    xmax  { name east;   type wall;   }
+    ymin  { name south;  type wall;   }
+    ymax  { name north;  type wall;   }
+    zmin  { name bottom; type outlet; }
+    zmax  { name top;    type outlet; }
+}
+
+fluid
+{
+    // equal-density closure arm (see header comment)
+    rhoG 1000.0;
+    rhoL 1000.0;
+    muG  1.8e-5;
+    muL  1.0e-3;
+}
+
+drag
+{
+    model constant;
+    beta  1200.0;
+}
+
+lift
+{
+    model saffman;
+    diameter 0.002;
+}
+
+fields
+{
+    alphaG0 0.4;
+    UG (0 0 0);
+    UL (0 0 0);
+    // UL_x = 10 * y: curl(UL) = (0, 0, -10) on every interior cell
+    ULgrad
+    {
+        x (0 10 0);
+        y (0 0 0);
+        z (0 0 0);
+    }
+    gravity (0 0 0);
+    dpdz 0;
+}
+
+bounds
+{
+    inlet  { patches (); }
+    outlet { patches (west east south north bottom top); p 0; }
+    walls  { patches (); }
+}
+
+run
+{
+    steps 1;
+    dt 0.001;
+    reportEvery 1;
+}
+
+schemes
+{
+    ddt Euler;
+    div upwind;
+    laplacian corrected;
+    grad corrected;
+}
+
+solver
+{
+    linearTol 1e-14;
+    maxIter 8000;
+    correctors 2;
+}
+
+output
+{
+    vtk "";
+}

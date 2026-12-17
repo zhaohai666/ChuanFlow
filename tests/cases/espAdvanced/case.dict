@@ -1,0 +1,101 @@
+// 5.504: advanced ESP point-element arms, all opt-in on top of the 5.279
+// BEP-anchored curve and GVF mixture density:
+//   EA_BASE        - no new keys (byte-identical baseline, no extra lines)
+//   EA_SEP         - rotary gas separator eps=0.8 on GVF=0.25
+//   EA_SEP0        - gasSeparatorEfficiency 0 declared (no espSep line)
+//   EA_VISC        - ANSI/HI 9.6.7 viscosity correction at nu=120 cSt
+//   EA_VISC_BEP    - same at the BEP so C_H == C_Q
+//   EA_VISC_LOW    - nu=0.5 cSt so B <= 1 and every factor is exactly 1
+//   EA_THERM       - motor-cable thermal block, within limits (OK)
+//   EA_THERM_OVER  - long lossy cable, both temperatures over limit
+//   EA_ALL         - separator + viscosity + thermal + motorPower rating
+// verified by tests/check_esp_advanced.py (ctest verify.espAdvanced).
+espPumps
+{
+    EA_BASE
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+    }
+    EA_SEP
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+        gasSeparatorEfficiency 0.8;
+    }
+    EA_SEP0
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+        gasSeparatorEfficiency 0.0;
+    }
+    EA_VISC
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+        viscosityCSt 120;
+    }
+    EA_VISC_BEP
+    {
+        ratedSpeed 3000; operatingSpeed 3000;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.004;
+        gvf 0.25; rhoL 900; rhoG 40;
+        viscosityCSt 120;
+    }
+    EA_VISC_LOW
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+        viscosityCSt 0.5;
+    }
+    EA_THERM
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+        motorEfficiency 0.9; motorVoltage 3000; powerFactor 0.85;
+        cableLength 2000; cableResistancePerKm 0.5;
+        cableThermalResistance 0.02; cableTemperatureLimit 400;
+        motorThermalResistance 0.0005; motorTemperatureLimit 400;
+        wellTemperature 350;
+    }
+    EA_THERM_OVER
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.25; rhoL 900; rhoG 40;
+        motorEfficiency 0.9; motorVoltage 3000; powerFactor 0.85;
+        cableLength 4000; cableResistancePerKm 0.5;
+        cableThermalResistance 0.05; cableTemperatureLimit 360;
+        motorThermalResistance 0.002; motorTemperatureLimit 355;
+        wellTemperature 350;
+    }
+    EA_ALL
+    {
+        ratedSpeed 3000; operatingSpeed 2400;
+        bepFlow 0.004; bepHead 1200; shutoffHead 1800;
+        bepEfficiency 0.6; operatingFlow 0.003;
+        gvf 0.2; rhoL 900; rhoG 40;
+        gasSeparatorEfficiency 0.5;
+        viscosityCSt 120;
+        motorPower 40000;
+        motorEfficiency 0.9; motorVoltage 3000; powerFactor 0.85;
+        cableLength 1000; cableResistancePerKm 0.5;
+        cableThermalResistance 0.01; cableTemperatureLimit 400;
+        motorThermalResistance 0.0005; motorTemperatureLimit 400;
+        wellTemperature 340;
+    }
+}

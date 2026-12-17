@@ -443,6 +443,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/temaExchanger/case.dict)
 
+# 5.504 (ESPADV): advanced ESP point-element arms, all opt-in on the 5.279
+# BEP-anchored curve: rotary gas separator at the intake, ANSI/HI 9.6.7
+# viscosity correction (B parameter, C_Q / C_H / C_eta, B>40 refusal, B<=1
+# identity), and the motor-cable electro-thermal check (motor input, line
+# current, temperature-dependent copper loss, steady-state conductor and
+# motor temperatures against limits, thermal-runaway refusal). The checker
+# re-derives every printed key from the case declarations alone and pins
+# the byte-identical baseline and every malformed declaration.
+add_test(
+    NAME verify.espAdvanced
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_esp_advanced.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/espAdvanced/case.dict)
+
 # D8 increment 4: steady P1 radiative transfer in a grey participating slab.
 # The checker rebuilds the double-exponential closed form, the black-wall
 # G=4sigmaT^4 condition, the exact discrete energy balance and the flux/source

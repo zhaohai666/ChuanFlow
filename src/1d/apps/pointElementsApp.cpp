@@ -347,6 +347,41 @@ int main(int argc, char** argv)
             pump.gasVolumeFraction = d.getScalarOr("gvf", 0.0);
             pump.liquidDensity = d.getScalar("rhoL");
             pump.gasDensity = d.getScalarOr("rhoG", 0.0);
+            // 5.504 advanced ESP arms (opt-in; absent keys keep the 5.279
+            // base solve byte-identical).
+            pump.gasSeparatorEfficiency =
+                d.getScalarOr("gasSeparatorEfficiency", 0.0);
+            pump.viscosityCSt = d.getScalarOr("viscosityCSt", 0.0);
+            {
+                static const char* const kThermalKeys[] = {
+                    "motorEfficiency", "motorVoltage", "powerFactor",
+                    "cableLength", "cableResistancePerKm",
+                    "cableThermalResistance", "cableTemperatureLimit",
+                    "motorThermalResistance", "motorTemperatureLimit",
+                    "wellTemperature"};
+                bool any = false;
+                for (const char* k : kThermalKeys)
+                    any = any || d.has(k);
+                pump.hasThermal = any;
+                if (any)
+                {
+                    pump.motorEfficiency = d.getScalar("motorEfficiency");
+                    pump.motorVoltage = d.getScalar("motorVoltage");
+                    pump.powerFactor = d.getScalar("powerFactor");
+                    pump.cableLength = d.getScalar("cableLength");
+                    pump.cableResistancePerKm =
+                        d.getScalar("cableResistancePerKm");
+                    pump.cableThermalResistance =
+                        d.getScalar("cableThermalResistance");
+                    pump.cableTemperatureLimit =
+                        d.getScalar("cableTemperatureLimit");
+                    pump.motorThermalResistance =
+                        d.getScalar("motorThermalResistance");
+                    pump.motorTemperatureLimit =
+                        d.getScalar("motorTemperatureLimit");
+                    pump.wellTemperature = d.getScalar("wellTemperature");
+                }
+            }
             // 5.331 (gap close-out): the design-diagnostic rating. The vendor
             // ESPDesign face is embedded COM with little published detail;
             // the published design check is the duty point against the
@@ -366,14 +401,55 @@ int main(int argc, char** argv)
                       " hb ", num(s.bepHeadAtSpeed), " pb ",
                       num(s.bepPowerAtSpeed), " pbr ",
                       num(s.ratedBepShaftPower));
+            if (pump.gasSeparatorEfficiency > 0.0)
+                log::info("espSep ", name, " eps ",
+                          num(pump.gasSeparatorEfficiency), " gvf ",
+                          num(pump.gasVolumeFraction), " gvfp ",
+                          num(s.pumpGasVolumeFraction), " rg ",
+                          num(s.removedGasFraction), " rhom ",
+                          num(s.mixtureDensity), " dp ",
+                          num(s.pressureRise));
+            if (pump.viscosityCSt > 0.0)
+                log::info("espVisc ", name, " nu ", num(pump.viscosityCSt),
+                          " b ", num(s.viscosityParameter), " cq ",
+                          num(s.flowCorrection), " ch ",
+                          num(s.headCorrection), " ce ",
+                          num(s.efficiencyCorrection), " hw ", num(s.head),
+                          " hv ", num(s.viscousHead), " qw ",
+                          num(pump.operatingFlow), " qv ",
+                          num(s.viscousFlow), " ew ",
+                          num(pump.bepEfficiency), " ev ",
+                          num(s.viscousEfficiency), " dpv ",
+                          num(s.viscousPressureRise), " phv ",
+                          num(s.viscousHydraulicPower), " psv ",
+                          num(s.viscousShaftPower));
+            if (pump.hasThermal)
+            {
+                const bool ok = s.cableTemperature <= pump.cableTemperatureLimit
+                             && s.motorTemperature <= pump.motorTemperatureLimit;
+                log::info("espThermal ", name, " pin ",
+                          num(s.motorInputPower), " il ", num(s.lineCurrent),
+                          " pcu ", num(s.cableLoss), " tc ",
+                          num(s.cableTemperature), " tcl ",
+                          num(pump.cableTemperatureLimit), " pml ",
+                          num(s.motorLoss), " tm ", num(s.motorTemperature),
+                          " tml ", num(pump.motorTemperatureLimit),
+                          ok ? " OK" : " OVER");
+            }
+            // 5.504: the viscosity correction re-prices the duty power and
+            // flow; without it (default) these are the base fields exactly.
+            const double designPower =
+                pump.viscosityCSt > 0.0 ? s.viscousShaftPower : s.shaftPower;
+            const double designFlow =
+                pump.viscosityCSt > 0.0 ? s.viscousFlow : pump.operatingFlow;
             if (motorPower > 0.0)
-                log::info("espDesign ", name, " ps ", num(s.shaftPower),
+                log::info("espDesign ", name, " ps ", num(designPower),
                           " motor ", num(motorPower), " powerRatio ",
-                          num(s.shaftPower / motorPower),
-                          s.shaftPower > motorPower ? " OVER" : " OK",
-                          " q ", num(pump.operatingFlow), " qb ",
+                          num(designPower / motorPower),
+                          designPower > motorPower ? " OVER" : " OK",
+                          " q ", num(designFlow), " qb ",
                           num(s.bepFlowAtSpeed), " flowRatio ",
-                          num(pump.operatingFlow / s.bepFlowAtSpeed));
+                          num(designFlow / s.bepFlowAtSpeed));
         }
 
         for (const std::string& name : recips.keys())

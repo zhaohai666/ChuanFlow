@@ -1,0 +1,62 @@
+// 5.524 (J6i): implicit-midpoint nonlinear acoustics on a vented line
+// (openEnd outlet: inlet is the hard wall, outlet is the pressure-release
+// face against the anchor state). The pulse is seeded near the outlet
+// (pulseCentre 0.80) and leaves the line within the 0.08 s run, so the vent
+// momentum and upwind mass rows carry real flow: the cavity mass is no longer
+// invariant (measured outflow ~2.3e-4 relative) and the checker replays the
+// full midpoint system with the vent rows.
+fluid
+{
+    rhoL 1000;
+    rhoG 11.61;
+    muL  0.01;
+    muG  1e-5;
+    gasR 287;
+}
+
+pipe
+{
+    length 80;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 80;
+}
+
+closure
+{
+    model wallis;
+}
+
+initial
+{
+    alpha 0.98;
+    water 0;
+    temperature 300;
+}
+
+boundaries
+{
+    inlet { type sealed; }
+    outlet { type sealed; }
+}
+
+acoustics
+{
+    enable true;
+    initialGauge 5e4;
+    cfl 0.5;
+    openEnd outlet;
+    nonlinear true;
+    implicit true;
+    pulseWidth 0.10;
+    pulseCentre 0.80;
+    pulseMode traveling;
+}
+
+time
+{
+    dt 0.004;
+    endTime 0.08;
+    reportEvery 1;
+}

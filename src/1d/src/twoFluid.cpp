@@ -7326,7 +7326,14 @@ void TwoFluidPipe::acousticsStep(double dt)
     // the two arms share the staggered template and the write-back tail below,
     // so undeclared (nonlinear false - every existing case) the dispatcher is
     // one branch and the linear body runs verbatim.
-    if (cfg_.acoustics.nonlinear) acousticsStepNonlinear(dt);
+    // 5.524 (J6i): nonlinear + implicit uses the implicit-midpoint block
+    // Newton on the same coupled (u, rho) barotropic system; undeclared
+    // (implicit false) keeps the explicit finite-amplitude arm verbatim.
+    if (cfg_.acoustics.nonlinear)
+    {
+        if (cfg_.acoustics.implicitTime) acousticsStepNonlinearImplicit(dt);
+        else acousticsStepNonlinear(dt);
+    }
     else acousticsStepLinear(dt);
     // 5.229 (H1b): two-way coupling. With sixEquation{} + writeBack the
     // acoustic face velocity superposes onto BOTH phase momenta - the cell
@@ -7827,6 +7834,365 @@ void TwoFluidPipe::acousticsStepNonlinear(double dt)
     const std::vector<double> pMean = cellPressure();
     for (int i = 0; i < n; ++i) pA_[i] = pTA_[i] - pMean[i];
     uA_.swap(uNew);
+}
+
+
+// 5.524 (J6i): implicit-midpoint step of the finite-amplitude barotropic
+// acoustics. The explicit arm of 5.454 is a symplectic Euler (u on old p, rho
+// on new u) and refuses any dt whose LIVE wave speed violates the CFL bound.
+// Here the same staggered semi-discrete system
+//   du/dt = -(p_j - p_{j-1})/(rho_f df) - u_j (u_{j+1}-u_{j-1})/(dx_{j-1}+dx_j)
+//   drho/dt = -(mf_{j+1} - mf_j)/dx,   mf_j = u_j rho_up,   p = P(rho)
+// is advanced by the implicit midpoint rule X_new = X_old + dt R(0.5(X_old+X_new))
+// with P and the inertia priced at the midpoint. The unknowns are interleaved
+// per block [u_j, rho_j] (last block [u_n, 0]); every face momentum row
+// couples to blocks j-1, j, j+1 and every cell mass row to blocks i-1, i, i+1,
+// so the exact Jacobian is block tridiagonal with 2x2 blocks and freezes the
+// upwind branches at the iterate (piecewise-smooth boundaries only). A damped
+// Newton solves it with an Armijo line search on the scaled residual; there is
+// no CFL cap. On a closed cavity the conservative mass rows keep the arc
+// integral of rho invariant to round-off, exactly as the explicit arm does.
+void TwoFluidPipe::acousticsStepNonlinearImplicit(double dt)
+{
+    const TwoFluidAcoustics& ac = cfg_.acoustics;
+    const int n = n_;
+    if (acBaro_.empty()) seedAcousticBaro();
+    const bool ventIn = ac.openAtInlet && !ac.sealedCavity;
+    const bool ventOut = !ac.openAtInlet && !ac.sealedCavity;
+
+    // barotropic price of a density: p and c^2 = dp/drho, without touching the
+    // report arrays (the midpoint state is a trial quantity, not a committed
+    // state). Same closed-form roots as the explicit arm's price lambda.
+    auto priceCell = [this](int i, double r, double& p, double& c2) -> bool
+    {
+        const TwoFluidAcousticBaro& b = acBaro_[i];
+        if (!(r > 0.0)) return false;
+        const double D = b.E - 1.0 / r;
+        if (b.C1 > 0.0)
+        {
+            const double disc = std::sqrt(D * D + 4.0 * b.C1 * b.C2);
+            p = D >= 0.0 ? 0.5 * (D + disc) / b.C1
+                         : 2.0 * b.C2 / (disc - D);
+        }
+        else
+        {
+            if (!(D < 0.0)) return false;
+            p = -b.C2 / D;
+        }
+        if (!(p > 0.0)) return false;
+        c2 = p * p / (r * r * (b.C1 * p * p + b.C2));
+        return c2 > 0.0 && std::isfinite(c2);
+    };
+
+    // interleaved unknowns: block j = (u face j, rho cell j); block n's second
+    // slot is a pinned dummy (the last face has no cell)
+    std::vector<double> X(2 * (n + 1), 0.0);
+    for (int j = 0; j <= n; ++j) X[2 * j + 0] = uA_[j];
+    for (int i = 0; i < n; ++i) X[2 * i + 1] = rhoA_[i];
+
+    std::vector<double> um(n + 1), rm(n), pm(n), c2m(n);
+
+    auto assemble = [&](const std::vector<double>& Xv,
+                        std::vector<double>& H,
+                        BlockTridiagonal* Jp) -> bool
+    {
+        H.assign(2 * (n + 1), 0.0);
+        if (Jp) Jp->setZero();
+        for (int j = 0; j <= n; ++j)
+            um[j] = 0.5 * (uA_[j] + Xv[2 * j + 0]);
+        for (int i = 0; i < n; ++i)
+        {
+            rm[i] = 0.5 * (rhoA_[i] + Xv[2 * i + 1]);
+            if (!priceCell(i, rm[i], pm[i], c2m[i])) return false;
+        }
+        auto add = [&](int rb, int rc, int cb, int cc, double v)
+        {
+            if (!Jp || v == 0.0) return;
+            if (cb == rb) Jp->D(rb, rc, cc) += v;
+            else if (cb == rb - 1) Jp->L(rb, rc, cc) += v;
+            else if (cb == rb + 1) Jp->U(rb, rc, cc) += v;
+            else cfFatal("twoFluid: acoustics nonlinear implicit Jacobian "
+                         "stencil out of range");
+        };
+
+        // ---- momentum rows: face j owns row (2j + 0) ----
+        for (int j = 0; j <= n; ++j)
+        {
+            const int row = 2 * j;
+            if ((j == 0 && !ventIn) || (j == n && !ventOut))
+            {
+                // hard wall: u_new = 0 (the old face velocity is 0 too)
+                H[row] = Xv[row];
+                add(j, 0, j, 0, 1.0);
+                continue;
+            }
+            if (j == 0)
+            {
+                // vent inlet: pressure release on the half control volume
+                // against the anchor ghost, upwind advection as 5.454
+                const double rg = 0.5 * (acBaro_[0].rho0 + rm[0]);
+                const double B = 1.0 / (rg * 0.5 * dxs_[0]);
+                const double pbar = acBaro_[0].pbar;
+                const double press = -(pbar - pm[0]) * B;
+                const double u0 = um[0], u1 = um[1];
+                const bool pos = u0 > 0.0;
+                const double adv = pos ? u0 * u0 / dxs_[0]
+                                       : u0 * (u0 - u1) / dxs_[0];
+                const double f = press - adv;
+                H[row] = Xv[row] - uA_[0] - dt * f;
+                add(j, 0, j, 0, 1.0);
+                const double dfdu0 = -(pos ? 2.0 * u0 / dxs_[0]
+                                           : (2.0 * u0 - u1) / dxs_[0]);
+                const double dfdu1 = pos ? 0.0 : u0 / dxs_[0];
+                const double dfdr0 = B * c2m[0]
+                                   + (pbar - pm[0]) * 0.5 * B / rg;
+                add(j, 0, j, 0, -dt * 0.5 * dfdu0);
+                add(j, 0, j + 1, 0, -dt * 0.5 * dfdu1);
+                add(j, 0, j, 1, -dt * 0.5 * dfdr0);
+                continue;
+            }
+            if (j == n)
+            {
+                // vent outlet: symmetric (ghost anchor on the right)
+                const double rg = 0.5 * (acBaro_[n - 1].rho0 + rm[n - 1]);
+                const double B = 1.0 / (rg * 0.5 * dxs_[n - 1]);
+                const double pbar = acBaro_[n - 1].pbar;
+                const double press = -(pbar - pm[n - 1]) * B;
+                const double un = um[n], up = um[n - 1];
+                const bool pos = un > 0.0;
+                const double adv = pos ? un * (un - up) / dxs_[n - 1]
+                                       : un * un / dxs_[n - 1];
+                const double f = press - adv;
+                H[row] = Xv[row] - uA_[n] - dt * f;
+                add(j, 0, j, 0, 1.0);
+                const double dfdun = -(pos ? (2.0 * un - up) / dxs_[n - 1]
+                                           : 2.0 * un / dxs_[n - 1]);
+                const double dfdup = pos ? un / dxs_[n - 1] : 0.0;
+                const double dfdr = B * c2m[n - 1]
+                                  + (pbar - pm[n - 1]) * 0.5 * B / rg;
+                add(j, 0, j, 0, -dt * 0.5 * dfdun);
+                add(j, 0, j - 1, 0, -dt * 0.5 * dfdup);
+                add(j, 0, j - 1, 1, -dt * 0.5 * dfdr);
+                continue;
+            }
+            // interior face: centred pressure gradient on the midpoint
+            // density and centred advection over the face-to-face distance
+            const double dxsum = dxs_[j - 1] + dxs_[j];
+            const double rf = 0.5 * (rm[j - 1] + rm[j]);
+            const double df = 0.5 * dxsum;
+            const double diff = pm[j] - pm[j - 1];
+            const double press = -diff / (rf * df);
+            const double adv = um[j] * (um[j + 1] - um[j - 1]) / dxsum;
+            const double f = press - adv;
+            H[row] = Xv[row] - uA_[j] - dt * f;
+            add(j, 0, j, 0, 1.0);
+            const double dfdumS = -(um[j + 1] - um[j - 1]) / dxsum;
+            const double dfdumR = -um[j] / dxsum;
+            const double dfdumL = um[j] / dxsum;
+            add(j, 0, j, 0, -dt * 0.5 * dfdumS);
+            add(j, 0, j + 1, 0, -dt * 0.5 * dfdumR);
+            add(j, 0, j - 1, 0, -dt * 0.5 * dfdumL);
+            const double dfdrmL = c2m[j - 1] / (rf * df)
+                                + diff / (rf * rf * df) * 0.5;
+            const double dfdrmR = -c2m[j] / (rf * df)
+                                + diff / (rf * rf * df) * 0.5;
+            add(j, 0, j - 1, 1, -dt * 0.5 * dfdrmL);
+            add(j, 0, j, 1, -dt * 0.5 * dfdrmR);
+        }
+
+        // ---- mass rows: cell i owns row (2i + 1) ----
+        // face mass flux and its derivatives w.r.t. um_j and the upwind rm
+        // (rcell < 0 means the density is a fixed anchor/wall -> no column)
+        auto massFlux = [&](int j, double& mf, double& dud, double& dr,
+                            int& rcell)
+        {
+            if (j == 0)
+            {
+                if (!ventIn) { mf = 0.0; dud = 0.0; dr = 0.0; rcell = -2;
+                               return; }
+                const double u = um[0];
+                if (u > 0.0)
+                {
+                    mf = u * acBaro_[0].rho0;
+                    dud = acBaro_[0].rho0;
+                    dr = 0.0;
+                    rcell = -1;
+                }
+                else
+                {
+                    mf = u * rm[0];
+                    dud = rm[0];
+                    dr = u;
+                    rcell = 0;
+                }
+            }
+            else if (j == n)
+            {
+                if (!ventOut) { mf = 0.0; dud = 0.0; dr = 0.0; rcell = -2;
+                                return; }
+                const double u = um[n];
+                if (u > 0.0)
+                {
+                    mf = u * rm[n - 1];
+                    dud = rm[n - 1];
+                    dr = u;
+                    rcell = n - 1;
+                }
+                else
+                {
+                    mf = u * acBaro_[n - 1].rho0;
+                    dud = acBaro_[n - 1].rho0;
+                    dr = 0.0;
+                    rcell = -1;
+                }
+            }
+            else
+            {
+                const double u = um[j];
+                if (u > 0.0)
+                {
+                    mf = u * rm[j - 1];
+                    dud = rm[j - 1];
+                    dr = u;
+                    rcell = j - 1;
+                }
+                else
+                {
+                    mf = u * rm[j];
+                    dud = rm[j];
+                    dr = u;
+                    rcell = j;
+                }
+            }
+        };
+        for (int i = 0; i < n; ++i)
+        {
+            double mfL, dudL, drL, mfR, dudR, drR;
+            int rcL = -2, rcR = -2;
+            massFlux(i, mfL, dudL, drL, rcL);
+            massFlux(i + 1, mfR, dudR, drR, rcR);
+            const double coeff = dt / dxs_[i];
+            const int row = 2 * i + 1;
+            H[row] = Xv[row] - rhoA_[i] + coeff * (mfR - mfL);
+            add(i, 1, i, 1, 1.0);
+            add(i, 1, i + 1, 0, coeff * 0.5 * dudR);
+            if (rcR >= 0) add(i, 1, rcR, 1, coeff * 0.5 * drR);
+            add(i, 1, i, 0, -coeff * 0.5 * dudL);
+            if (rcL >= 0) add(i, 1, rcL, 1, -coeff * 0.5 * drL);
+        }
+        // pinned dummy slot of the last block
+        H[2 * n + 1] = Xv[2 * n + 1];
+        add(n, 1, n, 1, 1.0);
+        return true;
+    };
+
+    double su = 1.0, sr = 1.0;
+    for (int j = 0; j <= n; ++j) su = std::max(su, std::abs(uA_[j]));
+    for (int i = 0; i < n; ++i) sr = std::max(sr, std::abs(rhoA_[i]));
+    auto normH = [&](const std::vector<double>& Hv) -> double
+    {
+        double v = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            v = std::max(v, std::abs(Hv[2 * i + 0]) / su);
+            v = std::max(v, std::abs(Hv[2 * i + 1]) / sr);
+        }
+        v = std::max(v, std::abs(Hv[2 * n + 0]) / su);
+        v = std::max(v, std::abs(Hv[2 * n + 1]) / sr);
+        return v;
+    };
+
+    BlockTridiagonal J(n + 1, 2);
+    std::vector<double> H, Ht, negH(2 * (n + 1)), dX;
+    const double tol = 1e-12;
+    const int maxIter = 30;
+    bool ok = false;
+    for (int it = 0; it < maxIter; ++it)
+    {
+        if (!assemble(X, H, &J))
+            cfFatal("twoFluid: acoustics nonlinear implicit midpoint lost a "
+                    "priceable state - reduce dt");
+        const double phi = normH(H);
+        if (phi <= tol) { ok = true; break; }
+        for (int k = 0; k < 2 * (n + 1); ++k) negH[k] = -H[k];
+        const SolverReport rep = solveBlockTridiagonal(J, negH, dX);
+        if (!rep.converged)
+            cfFatal("twoFluid: acoustics nonlinear implicit Newton hit a "
+                    "singular block - reduce dt");
+        double lam = 1.0;
+        bool accepted = false;
+        for (int ls = 0; ls < 12; ++ls)
+        {
+            std::vector<double> Xt(2 * (n + 1));
+            for (int k = 0; k < 2 * (n + 1); ++k)
+                Xt[k] = X[k] + lam * dX[k];
+            if (assemble(Xt, Ht, nullptr)
+                && (normH(Ht) <= (1.0 - 1e-4 * lam) * phi
+                    || normH(Ht) <= tol))
+            {
+                X.swap(Xt);
+                accepted = true;
+                break;
+            }
+            lam *= 0.5;
+        }
+        if (!accepted)
+            cfFatal("twoFluid: acoustics nonlinear implicit Newton line "
+                    "search stalled on the midpoint residual - reduce dt");
+    }
+    if (!ok)
+    {
+        if (assemble(X, H, nullptr) && normH(H) <= tol) ok = true;
+    }
+    if (!ok)
+        cfFatal("twoFluid: acoustics nonlinear implicit Newton not converged "
+                "in " + std::to_string(maxIter) + " iterations - reduce dt");
+
+    // commit the converged state; price the new densities through the same
+    // closed-form closure (same refusal messages as the explicit arm)
+    std::vector<double> uNew(n + 1, 0.0), rhoNew(n, 0.0);
+    for (int j = 0; j <= n; ++j) uNew[j] = X[2 * j + 0];
+    if (!ventIn) uNew[0] = 0.0;
+    if (!ventOut) uNew[n] = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        rhoNew[i] = X[2 * i + 1];
+        if (!(rhoNew[i] > 0.0))
+            cfFatal("twoFluid: acoustics nonlinear implicit emptied section "
+                    + std::to_string(i) + " (a non-positive acoustic density)"
+                      " - reduce the amplitude or the step");
+        const TwoFluidAcousticBaro& b = acBaro_[i];
+        const double D = b.E - 1.0 / rhoNew[i];
+        double p;
+        if (b.C1 > 0.0)
+        {
+            const double disc = std::sqrt(D * D + 4.0 * b.C1 * b.C2);
+            p = D >= 0.0 ? 0.5 * (D + disc) / b.C1
+                         : 2.0 * b.C2 / (disc - D);
+        }
+        else
+        {
+            if (!(D < 0.0))
+                cfFatal("twoFluid: acoustics nonlinear implicit compressed "
+                        "section " + std::to_string(i) + " past the gas-free"
+                        " limit (the parcel's gas volume vanished) - reduce"
+                        " the amplitude or the step");
+            p = -b.C2 / D;
+        }
+        if (!(p > 0.0))
+            cfFatal("twoFluid: acoustics nonlinear implicit rarefied section "
+                    + std::to_string(i) + " to a non-positive absolute"
+                      " pressure (vacuum) - the arm refuses instead of"
+                      " clamping; reduce initialGauge or the step");
+        pTA_[i] = p;
+        aA_[i] = std::sqrt(p * p
+                           / (rhoNew[i] * rhoNew[i]
+                              * (b.C1 * p * p + b.C2)));
+    }
+    const std::vector<double> pMean = cellPressure();
+    for (int i = 0; i < n; ++i) pA_[i] = pTA_[i] - pMean[i];
+    uA_.swap(uNew);
+    rhoA_.swap(rhoNew);
 }
 
 namespace
@@ -9491,12 +9857,6 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             // coefficients re-priced inside the solve, i.e. a Newton iteration
             // on the coupled (u, rho) block - a larger piece of engineering,
             // not a flag combination.
-            if (c.acoustics.nonlinear && c.acoustics.implicitTime)
-                cfFatal("twoFluid: acoustics nonlinear is an EXPLICIT arm - it"
-                        " cannot be combined with implicit true (the implicit"
-                        " midpoint of 5.432 prices the linear system with"
-                        " constant coefficients; a finite-amplitude implicit"
-                        " step needs a Newton solve of the coupled rows)");
             // a declared constant speed has no amplitude dependence to resolve,
             // so the nonlinear arm would silently be the linear one plus
             // advection - the wave-speed model has to come from the mixture

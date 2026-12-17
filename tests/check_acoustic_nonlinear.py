@@ -45,9 +45,11 @@ Witnesses:
     profile stays symmetric;
   * exact conservation: on the cavity the acoustic mixture mass is invariant to
     round-off, and no cell is ever priced at or below vacuum;
-  * loud refusals: nonlinear+implicit, nonlinear+soundSpeed, a pulse on a linear
-    deck, traveling without a pulse, a non-boolean flag, an unknown key, and a
-    rarefaction pulse deeper than the line's own absolute pressure.
+  * loud refusals: nonlinear+soundSpeed, a pulse on a linear deck,
+    traveling without a pulse, a non-boolean flag, an unknown key, and a
+    rarefaction pulse deeper than the line's own absolute pressure. The
+    nonlinear+implicit pair is accepted since 5.524 (implicit midpoint arm), so
+    it is checked to run instead of being refused.
 """
 
 import math
@@ -394,14 +396,16 @@ with tempfile.TemporaryDirectory(prefix="cf_nlac_") as td:
           and abs(peaks[-1] / peaks[0] - 1.0) <= 0.05)
 
     # ---- J: loud refusals ----------------------------------------------------
-    expect_fatal("nonlinear with implicit (different systems, one Newton away)",
-                 write("r_impl.dict",
-                       text.replace("nonlinear true;",
-                                    "nonlinear true;\n    implicit true;")))
+    def add_after_nonlinear(extra):
+        return re.sub(r"^(\s*nonlinear true;[^\n]*)",
+                      r"\1\n    " + extra, text, count=1, flags=re.M)
+
+    rc, _ = run(write("r_impl.dict", add_after_nonlinear("implicit true;")))
+    check("nonlinear with implicit runs the implicit midpoint arm (5.524)",
+          rc == 0)
     expect_fatal("nonlinear with a constant declared soundSpeed",
                  write("r_speed.dict",
-                       text.replace("nonlinear true;",
-                                    "nonlinear true;\n    soundSpeed 300;")))
+                       add_after_nonlinear("soundSpeed 300;")))
     expect_fatal("pulseWidth on a linear deck",
                  write("r_pulse_lin.dict", lin.replace("openEnd none;",
                                                        "openEnd none;\n"
@@ -411,11 +415,11 @@ with tempfile.TemporaryDirectory(prefix="cf_nlac_") as td:
                        re.sub(r"\s*pulseWidth 0\.04;[^\n]*\n", "\n", text)))
     expect_fatal("non-boolean nonlinear",
                  write("r_bool.dict",
-                       text.replace("nonlinear true;", "nonlinear yes;")))
+                       re.sub(r"^(\s*)nonlinear true;", r"\1nonlinear yes;",
+                              text, count=1, flags=re.M)))
     expect_fatal("unknown acoustics key",
                  write("r_unk.dict",
-                       text.replace("nonlinear true;",
-                                    "nonlinear true;\n    waveSpeed 300;")))
+                       add_after_nonlinear("waveSpeed 300;")))
     expect_fatal("a rarefaction pulse deeper than the line's own absolute "
                  "pressure (no state to price, so no clamp)",
                  write("r_vac.dict",

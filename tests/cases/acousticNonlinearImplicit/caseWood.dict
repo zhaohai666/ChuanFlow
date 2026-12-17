@@ -1,0 +1,63 @@
+// 5.524 (J6i): implicit-midpoint nonlinear acoustics with liquid compliance
+// (aModel wood; liquidSoundSpeed 1500 m/s -> C1 > 0). Same grid and pulse as
+// case.dict with a shorter 0.04 s run: the closure is the full quadratic
+// v(p) = E - C1 p + C2 / p, so the small-signal speed is the Wood mixture
+// wave speed with the declared liquid compliance, and the open form of the
+// midpoint Newton prices the quadratic density-pressure map.
+fluid
+{
+    rhoL 1000;
+    rhoG 11.61;
+    muL  0.01;
+    muG  1e-5;
+    gasR 287;
+}
+
+pipe
+{
+    length 80;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 80;
+}
+
+closure
+{
+    model wallis;
+}
+
+initial
+{
+    alpha 0.98;
+    water 0;
+    temperature 300;
+}
+
+boundaries
+{
+    inlet { type sealed; }
+    outlet { type sealed; }
+}
+
+acoustics
+{
+    enable true;
+    initialGauge 5e4;
+    cfl 0.5;
+    openEnd none;
+    nonlinear true;
+    implicit true;
+    aModel wood;
+    liquidSoundSpeed 1500;
+    pulseWidth 0.10;
+    pulseCentre 0.30;
+    pulseMode traveling;
+}
+
+time
+{
+    dt 0.004;
+    endTime 0.04;
+    reportEvery 1;
+}

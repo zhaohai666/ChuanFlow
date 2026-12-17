@@ -3381,13 +3381,35 @@ add_test(
 # it, times four amplitude levels against the simple-wave characteristic
 # distance, witnesses the compression/rarefaction asymmetry (and its SIGN), the
 # exact conservation of the cavity's acoustic mass, the linear limit at 0.1%
-# amplitude, and 7 loud refusals.
+# amplitude, and 7 loud refusals (the nonlinear+implicit pair is accepted since
+# 5.524 and checked to run).
 add_test(
     NAME verify.acousticNonlinear
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/check_acoustic_nonlinear.py
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticNonlinear/case.dict)
+
+# 5.524: nonlinear acoustics on the implicit midpoint rule. acoustics{
+# nonlinear true; implicit true; } advances the staggered (u, rho) barotropic
+# system X_new = X_old + dt R(0.5(X_old+X_new)) by a damped block-Newton on
+# 2x2 block-tridiagonal Jacobians (live pressure/inertia at the midpoint), with
+# NO acoustic CFL cap. The checker re-derives the barotropic closure and solves
+# the midpoint system with an independent pure-Python block-Newton on three
+# decks: sealed at a live CFL of 0.947 (explicit twin refused) including a 20 ms
+# coarse run at live CFL ~4.7, Wood closure with C1 > 0, and an openEnd outlet
+# vent with real outflow; it replays every reported frame to ~1e-12, checks
+# mass invariance on the sealed cavity, finite-amplitude crest speed and
+# asymmetry, the 0.1% linear limit, the O(dt) rms gap to the explicit arm,
+# byte-identical implicit=false/deleted-key output, and loud refusals.
+add_test(
+    NAME verify.acousticNonlinearImplicit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_acoustic_nonlinear_implicit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticNonlinearImplicit/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticNonlinearImplicit/caseWood.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/acousticNonlinearImplicit/caseVent.dict)
 
 # O4 (5.163): rigorous inhibitor phase equilibrium. The checker replicates
 # the activity-root recursion (aW = 1/(1 + activityK w) on the declared

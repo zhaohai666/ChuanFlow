@@ -1,0 +1,68 @@
+// 5.524 (J6i): the IMPLICIT-MIDPOINT finite-amplitude (nonlinear) acoustic
+// step on the two-fluid EOS acoustics layer (chflow-1d-twofluid).
+//
+// Same aerated line as the explicit deck (alpha 0.98, p_bar = 11.61*287*300 =
+// 999621 Pa, rho_m = 980.2322, small-signal Wood speed 225.807 m/s, closed
+// cavity openEnd none), started as a right-going Gaussian simple wave. The
+// grid is coarsened to 80 sections (dx = 1 m) and dt raised to 4 ms so the
+// LIVE acoustic CFL is 0.947 > 0.50: the explicit nonlinear arm refuses this
+// exact deck, while acoustics{ nonlinear true; implicit true; } solves the
+// coupled (u, rho) barotropic system by the implicit midpoint rule with a
+// damped block-Newton and no CFL bound. The wave runs 0.12 s (~29 m of crest
+// travel, still far from the walls) and the closed cavity keeps its acoustic
+// mass integral to round-off.
+fluid
+{
+    rhoL 1000;
+    rhoG 11.61;
+    muL  0.01;
+    muG  1e-5;
+    gasR 287;
+}
+
+pipe
+{
+    length 80;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 80;
+}
+
+closure
+{
+    model wallis;
+}
+
+initial
+{
+    alpha 0.98;
+    water 0;
+    temperature 300;
+}
+
+boundaries
+{
+    inlet { type sealed; }
+    outlet { type sealed; }
+}
+
+acoustics
+{
+    enable true;
+    initialGauge 5e4;
+    cfl 0.5;
+    openEnd none;
+    nonlinear true;
+    implicit true;
+    pulseWidth 0.10;
+    pulseCentre 0.30;
+    pulseMode traveling;
+}
+
+time
+{
+    dt 0.004;
+    endTime 0.12;
+    reportEvery 1;
+}

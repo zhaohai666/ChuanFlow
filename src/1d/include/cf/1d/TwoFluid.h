@@ -831,14 +831,16 @@ struct TwoFluidAcoustics
     // trough of the same wave travel at different speeds (steepening of the
     // compressive front, spreading of the rarefaction), and the mixture mass
     // the acoustic field carries is exactly conserved on a closed cavity.
-    // Boundary, stated: explicit only (the CFL is checked on the LIVE speeds,
-    // declaring implicit true together with nonlinear true is a refusal, not a
-    // silent downgrade), the phase composition (mass fractions, T) is frozen
-    // at the anchor - the acoustic wave does not advect composition or write
-    // back holdup / gas inventory beyond the sixEquation writeBack that the
-    // linear arm already has - and a state the law cannot price (rarefaction
-    // to zero absolute pressure, or compression past the gas-free limit) is a
-    // loud cfFatal, never a clamp.
+    // With implicit true the same nonlinear system is advanced by the
+    // implicit midpoint rule of 5.432 on the coupled (u, rho) block: a damped
+    // block-Newton on the staggered residual with the barotropic pressure and
+    // live inertia evaluated at the midpoint state (5.524). It has no CFL cap;
+    // the explicit arm keeps its live-speed CFL check. The phase composition
+    // (mass fractions, T) is frozen at the anchor - the acoustic wave does not
+    // advect composition or write back holdup / gas inventory beyond the
+    // sixEquation writeBack that the linear arm already has - and a state the
+    // law cannot price (rarefaction to zero absolute pressure, or compression
+    // past the gas-free limit) is a loud cfFatal, never a clamp.
     bool nonlinear = false;
     // 5.454 (J6): openEnd none - BOTH acoustic ends are hard walls (u' = 0), a
     // closed acoustic cavity: no venting, so the field's mixture mass is
@@ -3027,6 +3029,11 @@ private:
     /// when the LIVE speeds violate the declared cfl, when a rarefaction reaches
     /// zero absolute pressure, or when a compression passes the gas-free limit.
     void acousticsStepNonlinear(double dt);
+    /// 5.524 (J6i): the implicit-midpoint finite-amplitude acoustic step.
+    /// Coupled block-Newton on the staggered (u face, rho cell) unknowns with
+    /// the barotropic closure and live inertia at the midpoint state; no CFL
+    /// bound, closed cavities conserve the acoustic mass to round-off.
+    void acousticsStepNonlinearImplicit(double dt);
     /// 5.454 (J6): take the per-cell barotropic anchor from the mean state and
     /// seed rhoA_ from the declared initialGauge. Idempotent: it runs on the
     /// first nonlinear acoustic step only.

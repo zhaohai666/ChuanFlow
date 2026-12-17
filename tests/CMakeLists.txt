@@ -5947,3 +5947,20 @@ add_test(
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtApiSrk/case.dict)
 set_tests_properties(verify.pvtApiSrk PROPERTIES TIMEOUT 300)
+
+# 5.509 (DCLARPS): Arps (1945) decline-curve production forecast --
+# exponential / harmonic / hyperbolic rate and cumulative closed forms,
+# nominal-effective decline conversion, modified-hyperbolic terminal decline
+# switch, ultimate recovery (divergent for b >= 1 without terminal), and the
+# economic-limit time/cumulative on both the Arps and terminal arms. The
+# checker re-derives every printed value, re-integrates the cumulative by
+# Simpson quadrature, checks -q'/q against the printed nominal decline,
+# exponential log-linearity / harmonic 1/q linearity, switch continuity,
+# the remaining-reserve identity, the gated twin and twenty loud refusals.
+add_test(
+    NAME verify.declineForecast
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_decline_forecast.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/declineForecast/case.dict)
+set_tests_properties(verify.declineForecast PROPERTIES TIMEOUT 300)

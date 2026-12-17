@@ -9,6 +9,7 @@
 #include "cf/1d/BeamPump.h"
 #include "cf/1d/ChokeValve.h"
 #include "cf/1d/Compressor.h"
+#include "cf/1d/DeclineCurve.h"
 #include "cf/1d/EspPump.h"
 #include "cf/1d/FlowMeter.h"
 #include "cf/1d/GasLiftValve.h"
@@ -94,6 +95,7 @@ int main(int argc, char** argv)
         const Dictionary& coolers = *section(caseDict, "coolers");
         const Dictionary& tpSeps = *section(caseDict, "threePhaseSeparators");
         const Dictionary& temas = *section(caseDict, "temaExchangers");
+        const Dictionary& declines = *section(caseDict, "declineCurves");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -1107,6 +1109,61 @@ int main(int argc, char** argv)
                       num(s.shellCrossArea), " b ", num(s.baffleSpacing),
                       " fs ", num(s.shellFriction), " fric ",
                       num(s.tubeFriction));
+        }
+
+        // 5.509 (DCLARPS): Arps decline-curve production forecast.
+        for (const std::string& name : declines.keys())
+        {
+            const Dictionary& d = declines.getDict(name);
+            for (const std::string& key : d.keys())
+                if (key != "qi" && key != "b" && key != "di" && key != "de"
+                    && key != "period" && key != "dmin" && key != "qLimit"
+                    && key != "times")
+                    cfFatal("pointElements: decline '" + name
+                            + "' has an unknown entry '" + key + "'");
+            ArpsForecast f;
+            f.qi = d.getScalar("qi");
+            f.b = d.getScalar("b");
+            if (d.has("di"))
+            {
+                f.hasDi = true;
+                f.di = d.getScalar("di");
+            }
+            if (d.has("de"))
+            {
+                f.hasDe = true;
+                f.de = d.getScalar("de");
+            }
+            f.period = d.getScalarOr("period", 0.0);
+            if (d.has("dmin"))
+            {
+                f.hasDmin = true;
+                f.dmin = d.getScalar("dmin");
+            }
+            if (d.has("qLimit"))
+            {
+                f.hasLimit = true;
+                f.qLimit = d.getScalar("qLimit");
+            }
+            if (d.has("times")) f.times = d.getScalarList("times");
+
+            const ArpsDeclineSolution s = arpsDeclineSolve(f);
+            log::info("decline ", name, " type ", s.type, " qi ", num(s.qi),
+                      " b ", num(s.b), " di ", num(s.di), " de ", num(s.de),
+                      " period ", num(s.period), " dmin ", num(s.dmin),
+                      " qLimit ", num(s.qLimit), " eff ",
+                      num(s.initialEffective), " terminal ",
+                      s.terminalActive ? 1 : 0, " tSwitch ", num(s.tSwitch),
+                      " qSwitch ", num(s.qSwitch), " npSwitch ",
+                      num(s.npSwitch), " finite ",
+                      s.ultimateFinite ? 1 : 0, " ultimate ",
+                      num(s.ultimate), " limit ", s.limitOn ? 1 : 0,
+                      " tLimit ", num(s.tLimit), " npLimit ",
+                      num(s.npLimit));
+            for (const ArpsForecastPoint& p : s.points)
+                log::info("declinePoint ", name, " t ", num(p.t), " q ",
+                          num(p.rate), " np ", num(p.cumulative), " d ",
+                          num(p.decline));
         }
 
         log::info("point elements solved");

@@ -16,6 +16,7 @@ add_library(cf1d STATIC
     src/separator.cpp
     src/surfaceFacilities.cpp
     src/temaExchanger.cpp
+    src/declineCurve.cpp
     src/slugCatcher.cpp
     src/gasLiftPhysical.cpp
     src/compressor.cpp

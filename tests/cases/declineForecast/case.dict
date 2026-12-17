@@ -1,0 +1,53 @@
+# 5.509 (DCLARPS): Arps (1945) decline-curve production forecast.
+# Hyper   hyperbolic b=0.9 with terminal decline dmin and economic limit
+#         below qSwitch: the limit lands on the exponential tail.
+# Expo    exponential b=0 with a declared (non-binding) dmin: terminal stays off.
+# Harm    harmonic b=1 with terminal decline; the limit lands on the terminal arm.
+# HarmInf harmonic b=1 without terminal decline: ultimate recovery divergent.
+# Eff     effective-decline declaration (de over period 1): di is derived.
+# HighB   hyperbolic b=2 (unconventional arm) with terminal decline.
+# NoLimit no dmin and no qLimit: ultimate recovery on the finite b<1 arm.
+declineCurves
+{
+    Hyper
+    {
+        qi 120.0; b 0.9; di 0.85;
+        dmin 0.08; qLimit 5.0;
+        times (0.0 0.5 1.0 2.3 4.8 10.0 40.0);
+    }
+    Expo
+    {
+        qi 100.0; b 0.0; di 0.24;
+        dmin 0.05; qLimit 10.0;
+        times (0.0 1.0 2.5 5.0 12.0);
+    }
+    Harm
+    {
+        qi 80.0; b 1.0; di 0.35;
+        dmin 0.07; qLimit 4.0;
+        times (0.0 0.5 2.0 5.0);
+    }
+    HarmInf
+    {
+        qi 60.0; b 1.0; di 0.5;
+        qLimit 6.0;
+        times (0.0 1.0 3.0);
+    }
+    Eff
+    {
+        qi 90.0; b 0.6; de 0.25; period 1.0;
+        qLimit 6.0;
+        times (0.0 0.4 1.0 2.0);
+    }
+    HighB
+    {
+        qi 150.0; b 2.0; di 0.90;
+        dmin 0.10; qLimit 3.0;
+        times (0.0 0.5 1.5 3.0);
+    }
+    NoLimit
+    {
+        qi 50.0; b 0.5; di 0.30;
+        times (0.0 1.0 5.0);
+    }
+}

@@ -1,0 +1,86 @@
+// 5.493 wall-lubrication arm: uniform z slip in an equal-density column with
+// a single west wall (x = 0). The Antal wall force on the gas points away
+// from the wall (+x) with magnitude C_WL alphaG rhoL |slip_parallel|^2 / d,
+// C_WL = max(0, Cw1 + Cw2 d / y_w); equal densities leave the cell mixture
+// volume flux unchanged so p stays exactly zero and the first step replays
+// the closed form. The checker rewrites coefficients, diameter, geometry and
+// the bounds group to derive its arms from this file.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.2);
+    cells (3 2 5);
+
+    xmin  { name west;   type wall;   }
+    xmax  { name east;   type outlet; }
+    ymin  { name south;  type outlet; }
+    ymax  { name north;  type outlet; }
+    zmin  { name bottom; type outlet; }
+    zmax  { name top;    type outlet; }
+}
+
+fluid
+{
+    // equal-density closure arm (see header comment)
+    rhoG 1000.0;
+    rhoL 1000.0;
+    muG  1.8e-5;
+    muL  1.0e-3;
+}
+
+drag
+{
+    model constant;
+    beta  1200.0;
+}
+
+wallLubrication
+{
+    model antal;
+    diameter 0.02;
+    Cw1 -0.01;
+    Cw2 0.05;
+}
+
+fields
+{
+    alphaG0 0.4;
+    UG (0 0 0);
+    UL (0 0 0.3);
+    gravity (0 0 0);
+    dpdz 0;
+}
+
+bounds
+{
+    inlet  { patches (); }
+    outlet { patches (east south north bottom top); p 0; }
+    walls  { patches (west); }
+}
+
+run
+{
+    steps 1;
+    dt 0.001;
+    reportEvery 1;
+}
+
+schemes
+{
+    ddt Euler;
+    div upwind;
+    laplacian corrected;
+    grad corrected;
+}
+
+solver
+{
+    linearTol 1e-14;
+    maxIter 8000;
+    correctors 2;
+}
+
+output
+{
+    vtk "";
+}

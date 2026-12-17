@@ -18,8 +18,8 @@ Fields::Fields(const polyMesh& mesh, scalar alphaG0)
 }
 
 void validateCase(const FluidProps& fluid, const DragModel& drag,
-                  const LiftModel& lift, scalar virtualMassCoeff,
-                  scalar alphaG0, int steps, scalar dt)
+                  const LiftModel& lift, const WallLubricationModel& wallLub,
+                  scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt)
 {
     if (!(fluid.rhoG > 0) || !(fluid.rhoL > 0) || !std::isfinite(fluid.rhoG)
         || !std::isfinite(fluid.rhoL))
@@ -61,6 +61,18 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
     if (!(virtualMassCoeff >= 0.0) || !std::isfinite(virtualMassCoeff))
         cfFatal("eulerEuler: virtualMass coefficient must be finite and"
                 " non-negative");
+    // 5.493: optional wall lubrication closure (Antal et al. 1991).
+    if (wallLub.model != "none" && wallLub.model != "antal")
+        cfFatal("eulerEuler: wallLubrication model '" + wallLub.model
+                + "' is unknown; the kernel owns 'none' and 'antal'");
+    if (wallLub.model == "antal")
+    {
+        if (!(wallLub.diameter > 0) || !std::isfinite(wallLub.diameter))
+            cfFatal("eulerEuler: the antal wall lubrication needs a declared"
+                    " positive dispersed diameter (m)");
+        if (!std::isfinite(wallLub.Cw1) || !std::isfinite(wallLub.Cw2))
+            cfFatal("eulerEuler: wallLubrication Cw1/Cw2 must be finite");
+    }
 }
 
 Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
@@ -152,6 +164,81 @@ Field<Vector> liftForce(Fields& f, const FluidProps& fluid,
             Cl *= fCorr;
         }
         force[u] = (aG[u] * rhoL * Cl) * cross(slip, omega);
+    }
+    return force;
+}
+
+Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
+                                   const WallLubricationModel& wallLub,
+                                   const std::vector<label>& wallPatches)
+{
+    const polyMesh& mesh = f.alphaG.mesh();
+    const label nC = mesh.nCells();
+    Field<Vector> force(static_cast<std::size_t>(nC), Vector::zero());
+    if (wallLub.model != "antal" || wallPatches.empty()) return force;
+
+    std::vector<char> isWall(mesh.patches().size(), 0);
+    for (label pid : wallPatches)
+        if (pid >= 0 && pid < static_cast<label>(isWall.size()))
+            isWall[static_cast<std::size_t>(pid)] = 1;
+
+    // Boundary faces of the declared wall patches, with their inward normal
+    // (boundary face Sf points out of the domain).
+    struct WallFace
+    {
+        Vector centre;
+        Vector inward;
+    };
+    std::vector<WallFace> walls;
+    const Field<label>& patchOfFace = mesh.facePatchMap();
+    const Field<Vector>& faceC = mesh.faceCentres();
+    const Field<Vector>& faceS = mesh.faceSf();
+    for (label fI = mesh.nInternalFaces(); fI < mesh.nFaces(); ++fI)
+    {
+        const std::size_t u = static_cast<std::size_t>(fI);
+        const label pid = patchOfFace[u];
+        if (pid < 0 || pid >= static_cast<label>(isWall.size())
+            || !isWall[static_cast<std::size_t>(pid)])
+            continue;
+        const scalar am = mag(faceS[u]);
+        if (!(am > 0)) continue;
+        walls.push_back(WallFace{faceC[u], faceS[u] * (-1.0 / am)});
+    }
+    if (walls.empty()) return force;
+
+    const Field<Vector>& cellC = mesh.cellCentres();
+    const Field<scalar>& aG = f.alphaG.internalField();
+    const Field<Vector>& uG = f.UG.internalField();
+    const Field<Vector>& uL = f.UL.internalField();
+    const scalar rhoL = fluid.rhoL;
+    const scalar diameter = wallLub.diameter;
+    for (label c = 0; c < nC; ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        if (!(aG[u] > 0)) continue;
+        // nearest wall face PLANE: min inward plane distance over the wall
+        // faces (the wall distance of near-wall closure at a flat wall).
+        scalar best = std::numeric_limits<scalar>::max();
+        Vector n = Vector::zero();
+        for (const WallFace& w : walls)
+        {
+            const scalar d = dot(cellC[u] - w.centre, w.inward);
+            if (d > 0 && d < best)
+            {
+                best = d;
+                n = w.inward;
+            }
+        }
+        if (!(best < std::numeric_limits<scalar>::max())) continue;
+        const Vector slip = uL[u] - uG[u];
+        const Vector slipPar = slip - n * dot(slip, n);
+        const scalar par2 = mag2(slipPar);
+        if (!(par2 > 0)) continue;
+        // Antal et al. (1991): C_WL = max(0, Cw1 + Cw2 d / y_w), zero beyond
+        // y_w = 5 d for the standard Cw1=-0.01, Cw2=0.05.
+        const scalar cwl = wallLub.Cw1 + wallLub.Cw2 * diameter / best;
+        if (!(cwl > 0)) continue;
+        force[u] = n * (cwl * aG[u] * rhoL * par2 / diameter);
     }
     return force;
 }
@@ -323,6 +410,7 @@ void applyDragPair(Fields& f, const Field<Vector>& hbyaG, const Field<Vector>& h
 
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                        const DragModel& drag, const LiftModel& lift,
+                       const WallLubricationModel& wallLub,
                        scalar virtualMassCoeff, const Vector& gravity,
                        const Vector& gradPImposed,
                        const Schemes& schemes, const Controls& ctl,
@@ -363,30 +451,44 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
 
     // ---- 2. pressure-free momentum response of each phase ----------------
     const Field<scalar> K = dragCoefficient(f, fluid, drag);
-    // 5.492: explicit lift on the dispersed gas (equal and opposite on the
-    // liquid), evaluated at the step-start velocities and the new phase
-    // fraction; it enters both momentum responses, so HbyA carries it.
-    Field<Vector> liftF;
-    Field<Vector> liftFL;
-    const Field<Vector>* liftGas = nullptr;
-    const Field<Vector>* liftLiq = nullptr;
-    if (lift.model != "none")
+    // 5.492/5.493: explicit non-drag interphase forces on the dispersed gas
+    // (equal and opposite on the liquid): shear lift and Antal wall
+    // lubrication, evaluated at the step-start velocities and the new phase
+    // fraction; they enter both momentum responses, so HbyA carries them.
+    Field<Vector> gasForce;
+    Field<Vector> liqForce;
+    const Field<Vector>* interphaseGas = nullptr;
+    const Field<Vector>* interphaseLiq = nullptr;
+    const bool haveLift = lift.model != "none";
+    const bool haveWall = wallLub.model != "none";
+    if (haveLift || haveWall)
     {
-        liftF = liftForce(f, fluid, lift, schemes);
-        liftFL.assign(liftF.size(), Vector::zero());
-        for (std::size_t u = 0; u < liftFL.size(); ++u) liftFL[u] = -liftF[u];
-        liftGas = &liftF;
-        liftLiq = &liftFL;
+        gasForce.assign(static_cast<std::size_t>(nC), Vector::zero());
+        if (haveLift)
+        {
+            const Field<Vector> lf = liftForce(f, fluid, lift, schemes);
+            for (std::size_t u = 0; u < gasForce.size(); ++u) gasForce[u] += lf[u];
+        }
+        if (haveWall)
+        {
+            const Field<Vector> wf =
+                wallLubricationForce(f, fluid, wallLub, ctl.wallPatches);
+            for (std::size_t u = 0; u < gasForce.size(); ++u) gasForce[u] += wf[u];
+        }
+        liqForce.assign(static_cast<std::size_t>(nC), Vector::zero());
+        for (std::size_t u = 0; u < liqForce.size(); ++u) liqForce[u] = -gasForce[u];
+        interphaseGas = &gasForce;
+        interphaseLiq = &liqForce;
     }
     converged = solvePhaseMomentum(mesh, f.UG, aGCell, fluid.rhoG, fluid.muG,
                                    aGFace, gravity, schemes, ctl.dt,
                                    ctl.linearTol, ctl.maxIter, ctl.nonOrth,
-                                   liftGas)
+                                   interphaseGas)
                 && converged;
     converged = solvePhaseMomentum(mesh, f.UL, aLCell, fluid.rhoL, fluid.muL,
                                    aLFace, gravity, schemes, ctl.dt,
                                    ctl.linearTol, ctl.maxIter, ctl.nonOrth,
-                                   liftLiq)
+                                   interphaseLiq)
                 && converged;
     // 5.492: added-mass coefficient per volume M = Cvm alphaG rhoL; the
     // pointers stay null when the feature is off (bit-identical default).

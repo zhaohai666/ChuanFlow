@@ -107,6 +107,21 @@ scalar loadVirtualMass(const Dictionary& caseDict)
     return caseDict.getDict("virtualMass").getScalar("coefficient");
 }
 
+/// 5.493: optional wallLubrication{ model antal; diameter; Cw1; Cw2; } block;
+/// absent is the standing kernel (`none`). Cw1/Cw2 default to Antal's
+/// calibrated -0.01 / 0.05.
+eulerEuler::WallLubricationModel loadWallLubrication(const Dictionary& caseDict)
+{
+    eulerEuler::WallLubricationModel m;
+    if (!caseDict.has("wallLubrication")) return m;
+    const Dictionary& wd = caseDict.getDict("wallLubrication");
+    m.model = wd.getWordOr("model", "none");
+    m.diameter = wd.getScalarOr("diameter", 0.0);
+    m.Cw1 = wd.getScalarOr("Cw1", m.Cw1);
+    m.Cw2 = wd.getScalarOr("Cw2", m.Cw2);
+    return m;
+}
+
 /// 5.492: optional linear initial velocity seed for the lift verification:
 ///   UGgrad / ULgrad { x (dU/dx dU/dy dU/dz); y (...); z (...); }
 /// adds G . (x - x_min) to the uniform seed already in the field. Every row
@@ -260,6 +275,7 @@ int main(int argc, char** argv)
         if (mp.enabled) log::info(multiphasePropertiesReading(mp));
         const eulerEuler::DragModel drag = loadDrag(caseDict);
         const eulerEuler::LiftModel lift = loadLift(caseDict);
+        const eulerEuler::WallLubricationModel wallLub = loadWallLubrication(caseDict);
         const scalar virtualMass = loadVirtualMass(caseDict);
         if (!caseDict.has("fields")) cfFatal("eulerEuler: case has no fields{} block");
         const Dictionary& fd = caseDict.getDict("fields");
@@ -286,7 +302,7 @@ int main(int argc, char** argv)
         const scalar dt = rd.getScalar("dt");
         const int reportEvery = std::max(1, static_cast<int>(rd.getScalarOr("reportEvery", 10.0)));
 
-        eulerEuler::validateCase(fluid, drag, lift, virtualMass, alphaG0, steps, dt);
+        eulerEuler::validateCase(fluid, drag, lift, wallLub, virtualMass, alphaG0, steps, dt);
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.443 (increment 1): the phase-fraction transport accepts the same
@@ -315,6 +331,17 @@ int main(int argc, char** argv)
             ctl.nonOrth = std::max(0, static_cast<int>(sd.getScalarOr("nonOrth", 2.0)));
         }
         if (!(ctl.linearTol > 0)) cfFatal("eulerEuler: solver linearTol must be positive");
+        // 5.493: the wall-lubrication closure measures its wall distance to
+        // the declared bounds walls; a run asking for it with no wall patch
+        // cannot define a wall distance and is refused.
+        if (wallLub.model != "none")
+        {
+            if (bounds.walls.empty())
+                cfFatal("eulerEuler: wallLubrication '" + wallLub.model
+                        + "' needs at least one declared wall patch");
+            for (const std::string& name : bounds.walls)
+                ctl.wallPatches.push_back(mesh.patchIdByName(name));
+        }
 
         log::info("eulerEuler: rhoG ", num(fluid.rhoG), " rhoL ", num(fluid.rhoL),
                   " muG ", num(fluid.muG), " muL ", num(fluid.muL),
@@ -327,6 +354,10 @@ int main(int argc, char** argv)
                       num(lift.diameter));
         if (virtualMass > 0.0)
             log::info("eulerEuler: virtualMass coefficient ", num(virtualMass));
+        if (wallLub.model != "none")
+            log::info("eulerEuler: wallLubrication ", wallLub.model, " diameter ",
+                      num(wallLub.diameter), " Cw1 ", num(wallLub.Cw1),
+                      " Cw2 ", num(wallLub.Cw2));
 
         const auto report = [&](scalar t, const eulerEuler::StepReport& r)
         {
@@ -357,10 +388,11 @@ int main(int argc, char** argv)
                           }
                           return cd > 1e-30 ? cn / cd : 0.0;
                       }();
-            // 5.492: when lift is active the probe's transverse velocity
-            // components are published too (the shear-lift arm moves UGy and
-            // ULy); with lift none the line stays byte-identical.
-            if (lift.model != "none")
+            // 5.492/5.493: when lift or wall lubrication is active the probe's
+            // transverse velocity components are published too (the shear-
+            // lift and wall-lubrication arms move UGy/ULy or UGx/ULx); with
+            // both none the line stays byte-identical.
+            if (lift.model != "none" || wallLub.model != "none")
                 std::cout << " UGx " << num(r.UGprobe.x)
                           << " UGy " << num(r.UGprobe.y)
                           << " ULx " << num(r.ULprobe.x)
@@ -408,8 +440,9 @@ int main(int argc, char** argv)
             const fvm::TimeHistory<scalar> th = alphaHist.hist();
             const bool quad = th.live() && schemes.ddtFor("alpha") == "backward";
             const eulerEuler::StepReport r = eulerEuler::advanceStep(
-                mesh, f, fluid, drag, lift, virtualMass, gravity, gradPImposed,
-                schemes, ctl, quad ? th.older : nullptr, quad ? th.dtPrev : 0.0);
+                mesh, f, fluid, drag, lift, wallLub, virtualMass, gravity,
+                gradPImposed, schemes, ctl, quad ? th.older : nullptr,
+                quad ? th.dtPrev : 0.0);
             if (quad) ++alphaBdf2;
             alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)

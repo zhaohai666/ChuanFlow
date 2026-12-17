@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "cf/fvm/FvMatrix.h"
 
@@ -142,6 +143,26 @@ struct LiftModel
     scalar diameter = 0;        // m: dispersed bubble/drop diameter
 };
 
+/// 5.493 (EEWALL): optional Antal wall lubrication closure. The wall force
+/// keeps the dispersed gas off the wall:
+///   F_G = + C_WL(y_w) * alphaG * rhoL * |slip_parallel|^2 / d * n_hat
+///   F_L = -F_G,
+/// where n_hat is the inward unit normal of the nearest wall face plane
+/// (pointing from the wall into the fluid), slip_parallel = slip - (slip.n_hat)
+/// n_hat removes the normal component (only the wall-parallel slip drives the
+/// lubrication), y_w is the inward plane distance min_f dot(C_cell - C_f,
+/// n_hat_f) over the declared wall patches, and Antal et al. (1991),
+/// C_WL(y_w) = max(0, Cw1 + Cw2 * d / y_w) with Cw1 = -0.01, Cw2 = 0.05, so
+/// the force vanishes beyond y_w = 5 d. Cells with no wall (or C_WL = 0) get
+/// zero force. `none` keeps the pre-5.493 default path untouched.
+struct WallLubricationModel
+{
+    std::string model = "none"; // none | antal
+    scalar diameter = 0;        // m: dispersed bubble/drop diameter
+    scalar Cw1 = -0.01;         // Antal first coefficient
+    scalar Cw2 = 0.05;          // Antal second coefficient
+};
+
 struct Fields
 {
     Fields(const polyMesh& mesh, scalar alphaG0);
@@ -159,6 +180,10 @@ struct Controls
     scalar linearTol = 1e-10;
     int maxIter = 4000;
     int nonOrth = 2;
+    /// 5.493: mesh patch ids the wall-lubrication closure measures its wall
+    /// distance to (filled by the case loader from the bounds walls group;
+    /// empty on runs without a wall closure, the pre-5.493 default).
+    std::vector<label> wallPatches;
 };
 
 struct StepReport
@@ -181,8 +206,8 @@ struct StepReport
 
 /// Loud validation of the declared case constants (the loader's gate).
 void validateCase(const FluidProps& fluid, const DragModel& drag,
-                  const LiftModel& lift, scalar virtualMassCoeff,
-                  scalar alphaG0, int steps, scalar dt);
+                  const LiftModel& lift, const WallLubricationModel& wallLub,
+                  scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt);
 
 /// Cell-centred drag coefficient K (kg/m3/s) from the declared closure and
 /// the CURRENT slip. `constant` returns beta everywhere; `schillerNaumann`
@@ -197,6 +222,14 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
 Field<Vector> liftForce(Fields& f, const FluidProps& fluid, const LiftModel& lift,
                         const Schemes& schemes);
 
+/// 5.493: per-volume wall-lubrication force on the dispersed gas phase at the
+/// CURRENT fields (kg/m2/s2), zero where the model is `none`, the cell has
+/// no measurable wall distance, the wall-parallel slip vanishes or the Antal
+/// coefficient clamps to zero. `wallPatches` are the wall mesh patch ids.
+Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
+                                   const WallLubricationModel& wallLub,
+                                   const std::vector<label>& wallPatches);
+
 /// One Euler step: advect alphaG with the gas flux, build each phase's
 /// pressure-free momentum response, then `ctl.correctors` times the coupled
 /// drag 2x2 + mixture-continuity Poisson for p, ending with the drag pair
@@ -207,8 +240,9 @@ Field<Vector> liftForce(Fields& f, const FluidProps& fluid, const LiftModel& lif
 /// the deviation on top of it).
 /// 5.492: optional `lift` (explicit source added to the gas/liquid momentum
 /// responses equal-and-opposite) and `virtualMassCoeff` Cvm >= 0 (added mass
-/// folded into the closed-form pair). Default none/0 takes the pre-5.492
-/// code paths verbatim.
+/// folded into the closed-form pair). 5.493: optional `wallLub` explicit
+/// equal-and-opposite source on the same momentum responses, measured from
+/// `ctl.wallPatches`. Default none/0 takes the pre-5.492 code paths verbatim.
 /// 5.443 (batch-3d-gaps increment 1): the phase-fraction transport is the
 /// only time-discretised equation here (the phase momenta carry their own
 /// alpha-weighted backward-Euler mass by construction), so the optional
@@ -218,6 +252,7 @@ Field<Vector> liftForce(Fields& f, const FluidProps& fluid, const LiftModel& lif
 /// (or `Euler`) is bit-identical to the pre-BDF2 transport.
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       const DragModel& drag, const LiftModel& lift,
+                      const WallLubricationModel& wallLub,
                       scalar virtualMassCoeff, const Vector& gravity,
                       const Vector& gradPImposed,
                       const Schemes& schemes, const Controls& ctl,

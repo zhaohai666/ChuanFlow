@@ -5676,3 +5676,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerForces/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerLift/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerForces_tmp)
+
+# 5.493 (EEWALL): the Euler-Euler wall lubrication force (Antal et al. 1991):
+# F_G = +C_WL(y_w) alpha_G rho_L |slip_parallel|^2 / d * n_inward,
+# C_WL = max(0, Cw1 + Cw2 d / y_w), Cw1 = -0.01, Cw2 = 0.05 (zero at y_w = 5d),
+# y_w the nearest declared wall-plane distance. Explicit equal-and-opposite
+# source folded into the same two-phase momentum RHS as the lift. The checker
+# derives every arm from the declared case: closed-form 2x2 replay of the
+# probe cell at y_w = d, Cw1 = 0 scaling, clamp beyond 5d, single-cell plane
+# distance, default constants byte-identical to explicit ones, absent/none
+# block identical with no report suffix, and loud refusals.
+add_test(
+    NAME verify.eulerEulerWall
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_wall.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWall/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerWall_tmp)

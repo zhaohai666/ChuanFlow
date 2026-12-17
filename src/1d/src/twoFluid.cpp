@@ -121,6 +121,28 @@ double godunovQuadratic(double qa, double qb, double qc, double aL, double aR)
     return qc + a * (qb + qa * a);
 }
 
+/// 5.515 (CALCITEKIN): Plummer-Wigley-Parkhurst (1978) calcite surface rate
+/// with the Plummer & Busenberg (1982) Ksp(T). Returns the net surface flux
+/// in mmol cm^-2 s^-1 (positive = dissolution, negative = precipitation) and
+/// writes SI = log10(IAP / Ksp(T)) through `si`. The caller owns the declared
+/// brine and the temperature-range check (PWP measured 5-60 C).
+double calcitePwpNetRate(const TwoFluidScale& sc, double T, double& si)
+{
+    const double log10Ksp = -171.9065 - 0.077993 * T
+                          + 2839.319 / T + 71.595 * std::log10(T);
+    const double ksp = std::pow(10.0, log10Ksp);
+    const double iap = sc.calciumActivity * sc.carbonateActivity;
+    si = std::log10(iap / ksp);
+    const double k1 = std::pow(10.0, 0.198 - 444.0 / T);
+    const double k2 = std::pow(10.0, 2.84 - 2177.0 / T);
+    const double k3 = T <= 298.15 ? std::pow(10.0, -5.86 - 317.0 / T)
+                                  : std::pow(10.0, -1.1 - 1737.0 / T);
+    const double aH = std::pow(10.0, -sc.pH);
+    const double rf = k1 * aH + k2 * sc.co2Activity
+                    + k3 * sc.waterActivity;
+    return rf * (1.0 - std::pow(10.0, (2.0 / 3.0) * si));
+}
+
 } // namespace
 
 double exponentialIntegralE1(double x)
@@ -512,6 +534,44 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         if (sc.initial < 0 || sc.initial > 1)
             cfFatal("twoFluid: initial scale fraction outside [0,1]");
         scale_.assign(n_, sc.initial);
+        // 5.515: the kinetic model's gated report columns start at the
+        // declared initial state (t = 0 readout), the 5.275 seed idiom.
+        scaleSI_.assign(n_, 0.0);
+        scaleRate_.assign(n_, 0.0);
+        if (sc.model == 1)
+        {
+            if (!(sc.pH >= 0.0 && sc.pH <= 14.0))
+                cfFatal("twoFluid: scale pwp pH must lie in [0, 14]");
+            if (!(sc.co2Activity >= 0.0))
+                cfFatal("twoFluid: negative scale pwp co2Activity");
+            if (!(sc.waterActivity >= 0.0))
+                cfFatal("twoFluid: negative scale pwp waterActivity");
+            if (!(sc.areaFactor > 0.0))
+                cfFatal("twoFluid: scale model pwp needs a positive"
+                        " areaFactor");
+            if (!(sc.molarVolume > 0.0))
+                cfFatal("twoFluid: scale model pwp needs a positive"
+                        " molarVolume");
+            if (!(sc.calciumActivity > 0.0)
+                || !(sc.carbonateActivity > 0.0))
+                cfFatal("twoFluid: scale model pwp needs positive"
+                        " calciumActivity and carbonateActivity (they define"
+                        " SI)");
+            if (!(sc.scaleFraction > 0.0))
+                cfFatal("twoFluid: scale model pwp needs a positive"
+                        " scaleFraction");
+            for (int i = 0; i < n_; ++i)
+            {
+                const double T = sectionTemperature(i);
+                if (!(T >= 278.15 && T <= 333.15))
+                    cfFatal("twoFluid: scale model pwp temperature is outside"
+                            " the Plummer-Wigley-Parkhurst (1978) range"
+                            " [278.15, 333.15] K (5-60 C)");
+                double si = 0.0;
+                scaleRate_[i] = calcitePwpNetRate(sc, T, si);
+                scaleSI_[i] = si;
+            }
+        }
     }
 
     if (cfg_.sandOn)
@@ -4853,6 +4913,32 @@ void TwoFluidPipe::scaleStep(double dt)
 {
     if (!cfg_.scaleOn) return;
     const TwoFluidScale& sc = cfg_.scale;
+    if (sc.model == 1)
+    {
+        // 5.515 (CALCITEKIN): PWP surface rate on the full wall area of the
+        // cell (pi D dx * areaFactor) converted to deposit volume fraction
+        // with the declared molar volume:
+        //   ds/dt = -40 areaFactor Vm net / D,  net in mmol cm^-2 s^-1
+        // (40 = 1e-3 mmol->mol * 1e4 cm^-2->m^-2 * 4/pi from Vcell = pi D^2 dx/4).
+        // Explicit Euler against the [0, z_s] clamp; net > 0 dissolves.
+        const double geom = 40.0 * sc.areaFactor * sc.molarVolume / diameter_;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double T = sectionTemperature(i);
+            if (!(T >= 278.15 && T <= 333.15))
+                cfFatal("twoFluid: scale model pwp temperature is outside"
+                        " the Plummer-Wigley-Parkhurst (1978) range"
+                        " [278.15, 333.15] K (5-60 C)");
+            double si = 0.0;
+            const double net = calcitePwpNetRate(sc, T, si);
+            scaleSI_[i] = si;
+            scaleRate_[i] = net;
+            scale_[i] = std::min(
+                std::max(scale_[i] - dt * geom * net, 0.0),
+                sc.scaleFraction);
+        }
+        return;
+    }
     const double omega = sc.calciumActivity * sc.carbonateActivity
                        / sc.solubilityProduct;
     const double sEq = sc.scaleFraction * std::min(
@@ -7229,8 +7315,44 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     {
         // 5.99: brine chemistry is declared; Ksp defaults to calcite at
         // 25 C (log Ksp = -8.480, Plummer & Busenberg 1982).
+        // 5.515: optional model pwp selects the calcite kinetic rate law
+        // (default model declared keeps the 5.99 relaxation bit for bit).
         c.scaleOn = true;
         const Dictionary& sd = caseDict.getDict("scale");
+        const std::string scaleModel = sd.getWordOr("model", "declared");
+        if (scaleModel == "pwp")
+        {
+            c.scale.model = 1;
+            if (sd.has("solubilityProduct"))
+                cfFatal("twoFluid: scale model pwp computes Ksp(T) from"
+                        " Plummer & Busenberg (1982); remove"
+                        " solubilityProduct");
+            if (sd.has("growthRate") || sd.has("dissolutionRate"))
+                cfFatal("twoFluid: scale model pwp uses the Plummer-Wigley-"
+                        "Parkhurst rate law; remove growthRate/dissolutionRate");
+            static const char* kScalePwpKeys[] = {
+                "model", "calciumActivity", "carbonateActivity",
+                "scaleFraction", "initial", "pH", "co2Activity",
+                "waterActivity", "areaFactor", "molarVolume"};
+            for (const std::string& k : sd.keys())
+            {
+                bool known = false;
+                for (const char* w : kScalePwpKeys)
+                    if (k == w) { known = true; break; }
+                if (!known)
+                    cfFatal("twoFluid: scale model pwp declares unknown key '"
+                            + k + "' (model, calciumActivity,"
+                            " carbonateActivity, scaleFraction, initial, pH,"
+                            " co2Activity, waterActivity, areaFactor,"
+                            " molarVolume)");
+            }
+            if (!sd.has("pH"))
+                cfFatal("twoFluid: scale model pwp needs pH");
+            if (!sd.has("co2Activity"))
+                cfFatal("twoFluid: scale model pwp needs co2Activity");
+        }
+        else if (scaleModel != "declared")
+            cfFatal("twoFluid: scale model must be declared or pwp");
         c.scale.calciumActivity = sd.getScalarOr("calciumActivity", 0.0);
         c.scale.carbonateActivity
             = sd.getScalarOr("carbonateActivity", 0.0);
@@ -7240,6 +7362,14 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         c.scale.growthRate = sd.getScalarOr("growthRate", 0.0);
         c.scale.dissolutionRate = sd.getScalarOr("dissolutionRate", 0.0);
         c.scale.initial = sd.getScalarOr("initial", 0.0);
+        if (c.scale.model == 1)
+        {
+            c.scale.pH = sd.getScalar("pH");
+            c.scale.co2Activity = sd.getScalar("co2Activity");
+            c.scale.waterActivity = sd.getScalarOr("waterActivity", 1.0);
+            c.scale.areaFactor = sd.getScalarOr("areaFactor", 1.0);
+            c.scale.molarVolume = sd.getScalarOr("molarVolume", 3.693e-5);
+        }
     }
 
     if (caseDict.has("entrainment"))

@@ -168,6 +168,12 @@ int main(int argc, char** argv)
                     const std::vector<double> sc
                         = nc.perPipe.scaleOn ? s.cellScale()
                                              : std::vector<double>();
+                    const std::vector<double> scsi
+                        = nc.perPipe.scaleOn && nc.perPipe.scale.model == 1
+                              ? s.cellScaleSI() : std::vector<double>();
+                    const std::vector<double> scrt
+                        = nc.perPipe.scaleOn && nc.perPipe.scale.model == 1
+                              ? s.cellScaleRate() : std::vector<double>();
                     const std::vector<double> ent
                         = nc.perPipe.entrainmentOn ? s.cellEntrained()
                                                    : std::vector<double>();
@@ -197,6 +203,10 @@ int main(int argc, char** argv)
                                   de.empty() ? "" : (" dEff " + num(de[i])),
                                   az.empty() ? "" : (" asph " + num(az[i])),
                                   sc.empty() ? "" : (" scale " + num(sc[i])),
+                                  scsi.empty()
+                                      ? "" : (" scaleSI " + num(scsi[i])
+                                              + " scaleRate "
+                                              + num(scrt[i])),
                                   ent.empty() ? ""
                                               : (" entr " + num(ent[i])),
                                   inh.empty() ? ""
@@ -511,6 +521,12 @@ int main(int argc, char** argv)
                                  : std::vector<double>();
             const std::vector<double> sc
                 = c.scaleOn ? s.cellScale() : std::vector<double>();
+            const std::vector<double> scsi
+                = c.scaleOn && c.scale.model == 1 ? s.cellScaleSI()
+                                                  : std::vector<double>();
+            const std::vector<double> scrt
+                = c.scaleOn && c.scale.model == 1 ? s.cellScaleRate()
+                                                  : std::vector<double>();
             const std::vector<double> ent
                 = c.entrainmentOn ? s.cellEntrained()
                                   : std::vector<double>();
@@ -634,6 +650,9 @@ int main(int argc, char** argv)
                           ph.empty() ? "" : (" phi " + num17(ph[i])),
                           az.empty() ? "" : (" asph " + num(az[i])),
                           sc.empty() ? "" : (" scale " + num(sc[i])),
+                          scsi.empty()
+                              ? "" : (" scaleSI " + num(scsi[i])
+                                      + " scaleRate " + num(scrt[i])),
                           ent.empty() ? "" : (" entr " + num(ent[i])),
                           inh.empty() ? "" : (" inh " + num(inh[i])),
                           teq.empty() ? ""

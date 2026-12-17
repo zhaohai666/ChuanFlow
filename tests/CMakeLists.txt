@@ -3519,6 +3519,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidScaleSaturation/case.dict
         scale)
 
+# 5.515 (CALCITEKIN): calcite kinetics scale model. scale{} model pwp
+# replaces the declared-Omega relaxation with the Plummer-Wigley-Parkhurst
+# (1978) rate law and the Plummer & Busenberg (1982) Ksp(T); the same
+# checker re-derives SI, the rate, the deposit recursion and the
+# areaFactor/molarVolume scaling from the case constants alone.
+add_test(
+    NAME verify.twoFluidCalciteKinetics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_calcite_kinetics.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCalciteKinetics/case.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

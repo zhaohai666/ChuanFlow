@@ -1,0 +1,71 @@
+// 5.515 (CALCITEKIN): calcite precipitation kinetics in a sealed static line.
+// scale{} model pwp replaces the 5.99 declared-Omega relaxation with the
+// Plummer-Wigley-Parkhurst (1978) rate law and the Plummer & Busenberg
+// (1982) Ksp(T):
+//   SI = log10(a_Ca2+ a_CO3 2- / Ksp(T)) = log10(1e-4 * 4.95e-5 / 3.312609e-9)
+//      = +0.174435 at 298.15 K (supersaturated, scale precipitates)
+//   r_f = k1 a_H+ + k2 a_CO2 + k3 a_H2O     [mmol cm^-2 s^-1]
+//   net = r_f (1 - 10^(2/3 SI))             [+ dissolve, - precipitate]
+//   ds/dt = -40 areaFactor Vm net / D       [1/s]
+// With pH 4 (a_H+ = 1e-4), CO2 activity 1e-5, water activity 1 and the
+// default calcite molar volume 3.693e-5 m^3/mol, ds/dt = 4.7482255e-8 /s:
+// the 20 steps of dt 10 s raise every cell to 9.49645100557e-6.
+// The sealed isothermal line keeps every cell uniform, so the checker
+// re-derives SI, the rate and the deposit recursion from the case alone.
+fluid
+{
+    rhoL 850;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+    cL   2000;
+    cG   2150;
+}
+
+pipe
+{
+    length 10;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+}
+
+closure
+{
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 1;
+    temperature 298.15;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+scale
+{
+    model pwp;
+    calciumActivity 1e-4;
+    carbonateActivity 4.95e-5;
+    scaleFraction 0.2;
+    initial 0;
+    pH 4;
+    co2Activity 1e-5;
+    waterActivity 1;
+    areaFactor 1;
+    molarVolume 3.693e-5;
+}
+
+time
+{
+    dt 10;
+    endTime 200;
+    reportEvery 1;
+}

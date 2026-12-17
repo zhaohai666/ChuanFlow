@@ -1199,6 +1199,42 @@ struct TwoFluidScale
     double growthRate = 0;         // 1/s, precipitation rate at full drive
     double dissolutionRate = 0;    // 1/s, dissolution rate
     double initial = 0;            // initial deposited volume fraction
+
+    // 5.515 (CALCITEKIN): opt-in kinetic scale model. model 0 is the 5.99
+    // declared-Omega relaxation above (bit-for-bit, default); model 1
+    // replaces the relaxation with the Plummer-Wigley-Parkhurst (1978)
+    // calcite rate law and the Plummer & Busenberg (1982) Ksp(T):
+    //   k1 = 10^(0.198 - 444/T_K)
+    //   k2 = 10^(2.84 - 2177/T_K)
+    //   k3 = T <= 298.15 K ? 10^(-5.86 - 317/T_K)
+    //                        : 10^(-1.1 - 1737/T_K)      [mmol cm^-2 s^-1]
+    //   r_f = k1 a_H+ + k2 a_CO2 + k3 a_H2O            [mmol cm^-2 s^-1]
+    //   SI  = log10(a_Ca2+ a_CO3 2- / Ksp(T))
+    //   log10 Ksp(T) = -171.9065 - 0.077993 T + 2839.319/T
+    //                  + 71.595 log10 T                  (T in K, 0-90 C)
+    //   net = r_f * (1 - 10^((2/3) SI))  [mmol cm^-2 s^-1, + = dissolution]
+    // The net surface flux is priced on the full wall area of the cell
+    // (A = pi D dx * areaFactor, cell volume pi D^2 dx / 4) and turned into
+    // deposit volume fraction with the declared molar volume Vm:
+    //   ds/dt = -40 * areaFactor * Vm * net / D     [1/s]
+    // (the 40 folds 1e-3 mmol->mol and 1e4 cm^-2->m^-2 times the 4/(pi D^2)).
+    // Explicit Euler with the [0, z_s] clamp. The brine is HELD FIXED at its
+    // declared pH/activities (infinite reservoir: no ion depletion, no
+    // speciation, no pH buffering), the wall is uniformly reactive scaled by
+    // areaFactor, and the deposit stays wall-bound local with no transport or
+    // detachment (the 5.99 boundaries). PWP (1978) measured 5-60 C, so model 1
+    // rejects temperatures outside [278.15, 333.15] K; the k3 branch switches
+    // at exactly 25 C as in PHREEQC (0.58 % step). The default molarVolume is
+    // calcite 36.93 cm^3/mol (M 100.09 g/mol / rho 2.71 g/cm^3). In model 1
+    // solubilityProduct, growthRate and dissolutionRate are unused and a
+    // declaration of them is refused; pH, co2Activity and a positive
+    // scaleFraction are required.
+    int model = 0;                 // 0 = 5.99 relaxation, 1 = PWP kinetics
+    double pH = 7;                 // -log10(a_H+) (model 1)
+    double co2Activity = 0;        // declared a(CO2 aq) (model 1)
+    double waterActivity = 1;      // declared a(H2O) (model 1)
+    double areaFactor = 1;         // wall-area multiplier (model 1)
+    double molarVolume = 3.693e-5; // m^3/mol, calcite (model 1)
 };
 
 /// Film-droplet split of the liquid (annular flow, transport level only:
@@ -2267,6 +2303,22 @@ public:
     /// Deposited CaCO3 scale volume fraction per section (5.99); zeros unless
     /// the scale{} block is present. Wall-bound local field.
     std::vector<double> cellScale() const { return scale_; }
+    /// 5.515: calcite saturation index SI = log10(IAP / Ksp(T)) the last
+    /// scale step evaluated per section (scale{} model pwp only); empty when
+    /// the kinetic model is not selected.
+    std::vector<double> cellScaleSI() const
+    {
+        return cfg_.scaleOn && cfg_.scale.model == 1 ? scaleSI_
+                                                     : std::vector<double>();
+    }
+    /// 5.515: net PWP surface rate r_f (1 - 10^(2/3 SI)) per section in
+    /// mmol cm^-2 s^-1, positive = dissolution, negative = precipitation
+    /// (scale{} model pwp only); empty when the kinetic model is not selected.
+    std::vector<double> cellScaleRate() const
+    {
+        return cfg_.scaleOn && cfg_.scale.model == 1 ? scaleRate_
+                                                     : std::vector<double>();
+    }
     /// Droplet fraction of the liquid per section (entrainment on);
     /// zeros unless the entrainment{} block is present.
     std::vector<double> cellEntrained() const { return entrained_; }
@@ -3156,6 +3208,8 @@ private:
     std::vector<double> freezeSup_;   // last supersaturation S = z/x_sat
     std::vector<double> asph_;     // 5.99: deposited asphaltene fraction
     std::vector<double> scale_;    // 5.99: deposited CaCO3 scale fraction
+    std::vector<double> scaleSI_;   // 5.515: SI the kinetic step evaluated
+    std::vector<double> scaleRate_; // 5.515: net PWP surface rate (mmol/cm2/s)
     std::vector<double> dEff_;     // 5.98: effective wall-shear diameter;
                                    // D when feedback is off, D sqrt(1-w) when
                                    // on (area()/transport still use D)

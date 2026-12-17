@@ -5728,3 +5728,23 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/highOrderSchemes_tmp)
 set_tests_properties(verify.highOrderSchemes PROPERTIES TIMEOUT 300)
+
+# 5.496 (RSTCHK): the shared 3D/1D transient restart/checkpoint format. The
+# checker proves round-trip-exact snapshots through the Euler-Euler app (Euler,
+# backward-scheme history and thermal fields) and the 1D transient app (plain
+# blowdown, node energy, tracers and CFL-adaptive stepping), byte-identical
+# resumed frames and re-derived checkpoints, opt-in silence without a block,
+# and loud refusals of malformed/mismatched files and unsupported extensions.
+add_test(
+    NAME verify.checkpoint
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_checkpoint.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEuler/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerThermal/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientBlowdown/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientEnergy/caseHeater.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientAdaptiveCfl/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/checkpoint_tmp)
+set_tests_properties(verify.checkpoint PROPERTIES TIMEOUT 300)

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "cf/1d/Network.h"
+#include "cf/common/Checkpoint.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Labels.h"
 
@@ -1181,6 +1182,17 @@ public:
     /// own origin: they measure from t0, not from zero. Call it before the
     /// first step; t0 = 0 (the default) leaves every trace bit for bit.
     void setStartTime(double t0);
+
+    /// 5.496 (RSTCHK): write/read the COMMITTED hydraulic state into the
+    /// shared cf::Checkpoint format. The snapshot covers the plain transient
+    /// network plus the opt-in node energy and tracer states: p/q, node
+    /// pPrev/vL/vH/T, pipe qPrev/tRest/held, the adaptive rates and the
+    /// accounting ledgers. A solved-but-uncommitted step cannot be
+    /// checkpointed (writeState refuses a pending step). The app refuses the
+    /// stateful extensions this v1 does not carry; readState validates the
+    /// node/pipe counts, tracer count and energy flag before touching state.
+    void writeState(Checkpoint& cp) const;
+    void readState(const Checkpoint& cp);
     const std::vector<std::string>& nodeNames() const { return net_.nodeNames; }
     const std::vector<std::string>& pipeNames() const;
 

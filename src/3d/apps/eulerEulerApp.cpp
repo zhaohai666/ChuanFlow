@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "cf/common/Checkpoint.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/Fields.h"
@@ -463,7 +464,149 @@ int main(int argc, char** argv)
             std::cout << std::endl;
         };
 
+        bool ok = true;
+        // 5.443 (increment 1): the transport's own three-level history, the
+        // vofApp contract - only the caller knows the previous level is a
+        // TIME level, and the quadratic count is published because a case
+        // that asks for backward and never carries the history is a
+        // first-order run wearing a second-order name.
+        fvm::ScalarHistory alphaHist;
+        long alphaBdf2 = 0;
+
+        // 5.496 (RSTCHK): optional checkpoint/restart block:
+        //   checkpoint { prefix "cp"; every 10; restartFrom "cp_000005.chk"; }
+        // prefix writes <prefix>_<step:06>.chk at every `every`-th committed
+        // step and at the final step; restartFrom restores a committed field
+        // state (plus the backward-scheme history) and resumes at that step.
+        std::string cpPrefix, cpRestart;
+        long long cpEvery = 1;
+        long long cpBase = 0;
+        if (caseDict.has("checkpoint"))
+        {
+            const Dictionary& cpd = caseDict.getDict("checkpoint");
+            for (const std::string& k : cpd.keys())
+            {
+                if (k != "prefix" && k != "every" && k != "restartFrom")
+                    cfFatal("eulerEuler checkpoint: unknown key '" + k + "'");
+            }
+            cpPrefix = cpd.getWordOr("prefix", "");
+            cpRestart = cpd.getWordOr("restartFrom", "");
+            if (cpd.has("every"))
+            {
+                const scalar ev = cpd.getScalar("every");
+                if (!(ev >= 1.0) || ev != std::floor(ev))
+                    cfFatal("eulerEuler checkpoint: every must be a positive integer");
+                cpEvery = static_cast<long long>(ev);
+            }
+            if (cpd.has("every") && cpPrefix.empty())
+                cfFatal("eulerEuler checkpoint: every requires prefix");
+            if (cpPrefix.empty() && cpRestart.empty())
+                cfFatal("eulerEuler checkpoint: needs prefix or restartFrom");
+        }
+        if (!cpRestart.empty())
+        {
+            const Checkpoint cp = Checkpoint::read(cpRestart);
+            if (cp.metaString("dimension") != "3")
+                cfFatal("eulerEuler checkpoint: expected a 3D checkpoint, got '"
+                        + cp.metaString("dimension") + "'");
+            if (cp.integer("nCells") != mesh.nCells()
+                || cp.integer("nFaces") != mesh.nFaces())
+                cfFatal("eulerEuler checkpoint: mesh mismatch (file "
+                        + std::to_string(cp.integer("nCells")) + " cells / "
+                        + std::to_string(cp.integer("nFaces")) + " faces, case "
+                        + std::to_string(mesh.nCells()) + " / "
+                        + std::to_string(mesh.nFaces()) + ")");
+            if (cp.metaString("ddt") != schemes.ddt)
+                cfFatal("eulerEuler checkpoint: ddt scheme mismatch (file '"
+                        + cp.metaString("ddt") + "', case '" + schemes.ddt + "')");
+            if (cp.metaString("heat") != heat.model
+                || cp.metaString("phaseChange") != heat.phaseChange)
+                cfFatal("eulerEuler checkpoint: thermal model mismatch (file '"
+                        + cp.metaString("heat") + "'/" + cp.metaString("phaseChange")
+                        + "', case '" + heat.model + "'/" + heat.phaseChange + ")");
+            const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
+            const auto scalarFromCp = [&](const char* name) {
+                std::vector<double> v = cp.scalarArray(name);
+                if (v.size() != nC)
+                    cfFatal(std::string("eulerEuler checkpoint: array '") + name
+                            + "' has " + std::to_string(v.size())
+                            + " entries, expected " + std::to_string(nC));
+                return Field<scalar>(v.begin(), v.end());
+            };
+            const auto vectorFromCp = [&](const char* name) {
+                std::vector<Vector> v = cp.vectorArray(name);
+                if (v.size() != nC)
+                    cfFatal(std::string("eulerEuler checkpoint: array '") + name
+                            + "' has " + std::to_string(v.size())
+                            + " entries, expected " + std::to_string(nC));
+                return Field<Vector>(v.begin(), v.end());
+            };
+            f.alphaG.internalField() = scalarFromCp("alphaG");
+            f.UG.internalField() = vectorFromCp("UG");
+            f.UL.internalField() = vectorFromCp("UL");
+            f.p.internalField() = scalarFromCp("p");
+            if (heat.model != "none")
+            {
+                f.TG.internalField() = scalarFromCp("TG");
+                f.TL.internalField() = scalarFromCp("TL");
+            }
+            if (schemes.ddt == "backward")
+            {
+                if (!cp.hasArray("alphaPrevOld"))
+                    cfFatal("eulerEuler checkpoint: backward scheme needs the"
+                            " alphaPrevOld history, which the file does not carry");
+                alphaHist.prevOld = scalarFromCp("alphaPrevOld");
+                alphaHist.prevDt = cp.number("alphaPrevDt");
+                alphaHist.have = true;
+            }
+            cpBase = cp.integer("step");
+            if (cpBase < 0 || cpBase > steps)
+                cfFatal("eulerEuler checkpoint: step "
+                        + std::to_string(cpBase) + " is outside the declared run"
+                        " of " + std::to_string(steps) + " steps");
+            log::info("eulerEuler: restarted from ", cpRestart, " at step ",
+                      cpBase, " t ", num(static_cast<scalar>(cpBase) * dt));
+        }
+        const auto writeCheckpoint = [&](long long stepNo)
+        {
+            if (cpPrefix.empty()) return;
+            Checkpoint cp;
+            cp.setMeta("dimension", "3");
+            cp.setInteger("nCells", mesh.nCells());
+            cp.setInteger("nFaces", mesh.nFaces());
+            cp.setInteger("step", stepNo);
+            cp.setNumber("time", static_cast<scalar>(stepNo) * dt);
+            cp.setMeta("ddt", schemes.ddt);
+            cp.setMeta("heat", heat.model);
+            cp.setMeta("phaseChange", heat.phaseChange);
+            cp.addScalar("alphaG", f.alphaG.internalField());
+            cp.addVector("UG", f.UG.internalField());
+            cp.addVector("UL", f.UL.internalField());
+            cp.addScalar("p", f.p.internalField());
+            if (heat.model != "none")
+            {
+                cp.addScalar("TG", f.TG.internalField());
+                cp.addScalar("TL", f.TL.internalField());
+            }
+            if (schemes.ddt == "backward")
+            {
+                if (!alphaHist.have)
+                    cfFatal("eulerEuler checkpoint: backward run has no alpha"
+                            " history to save");
+                cp.addScalar("alphaPrevOld", alphaHist.prevOld);
+                cp.setNumber("alphaPrevDt", alphaHist.prevDt);
+            }
+            std::ostringstream name;
+            name << cpPrefix << '_' << std::setw(6) << std::setfill('0') << stepNo
+                 << ".chk";
+            cp.write(name.str());
+            log::info("eulerEuler: checkpoint wrote ", name.str(), " step ",
+                      stepNo, " t ", num(static_cast<scalar>(stepNo) * dt));
+        };
+
         // the initial state is a frame too: the per-step replay needs it
+        // (a restarted run starts from the checkpoint frame and skips it)
+        if (cpBase == 0)
         {
             eulerEuler::StepReport r0;
             r0.alphaMin = f.alphaG.min();
@@ -494,15 +637,7 @@ int main(int argc, char** argv)
             report(0.0, r0);
         }
 
-        bool ok = true;
-        // 5.443 (increment 1): the transport's own three-level history, the
-        // vofApp contract - only the caller knows the previous level is a
-        // TIME level, and the quadratic count is published because a case
-        // that asks for backward and never carries the history is a
-        // first-order run wearing a second-order name.
-        fvm::ScalarHistory alphaHist;
-        long alphaBdf2 = 0;
-        for (int step = 1; step <= steps; ++step)
+        for (int step = static_cast<int>(cpBase) + 1; step <= steps; ++step)
         {
             const Field<scalar> alphaLevel = f.alphaG.internalField();
             const fvm::TimeHistory<scalar> th = alphaHist.hist();
@@ -515,6 +650,8 @@ int main(int argc, char** argv)
             alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)
                 report(static_cast<scalar>(step) * dt, r);
+            if (!cpPrefix.empty() && (step % cpEvery == 0 || step == steps))
+                writeCheckpoint(step);
             if (!std::isfinite(r.alphaMin) || !std::isfinite(r.alphaMax)
                 || !std::isfinite(r.massG) || !std::isfinite(r.massL)
                 || !std::isfinite(r.UGz.z) || !std::isfinite(r.ULz.z)

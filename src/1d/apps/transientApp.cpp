@@ -160,9 +160,90 @@ int main(int argc, char** argv)
                           tc.dtMaxScheduleT.size(), " points minDt ",
                           tc.dtMinScheduleT.size(), " points");
         }
-        // 5.307: the span walked is endTime - startTime.
-        const int nSteps = static_cast<int>(
+        // 5.496 (RSTCHK): optional checkpoint/restart block:
+        //   checkpoint { prefix "cp"; every 10; restartFrom "cp_000010.chk"; }
+        // prefix writes <prefix>_<step:06>.chk at every `every`-th committed
+        // step and at the final step; restartFrom resumes a committed state.
+        // No block -> no extra parse, no extra output, unchanged trace.
+        std::string cpPrefix, cpRestart;
+        long long cpEvery = 1;
+        long long cpBase = 0;
+        if (caseDict.has("checkpoint"))
+        {
+            const Dictionary& cpd = caseDict.getDict("checkpoint");
+            for (const std::string& k : cpd.keys())
+            {
+                if (k != "prefix" && k != "every" && k != "restartFrom")
+                    cfFatal("transient checkpoint: unknown key '" + k + "'");
+            }
+            cpPrefix = cpd.getWordOr("prefix", "");
+            cpRestart = cpd.getWordOr("restartFrom", "");
+            if (cpd.has("every"))
+            {
+                const scalar ev = cpd.getScalar("every");
+                if (!(ev >= 1.0) || ev != std::floor(ev))
+                    cfFatal("transient checkpoint: every must be a positive integer");
+                cpEvery = static_cast<long long>(ev);
+            }
+            if (cpd.has("every") && cpPrefix.empty())
+                cfFatal("transient checkpoint: every requires prefix");
+            if (cpPrefix.empty() && cpRestart.empty())
+                cfFatal("transient checkpoint: needs prefix or restartFrom");
+            if (!c.reservoirs.empty() || !c.annulus.empty() || !c.bops.empty()
+                || !c.netControls.empty() || !c.sssvs.empty() || !c.chokes.empty()
+                || !c.esps.empty())
+                cfFatal("transient checkpoint: the v1 state snapshot does not"
+                        " carry reservoir/annulus/bop/netControl/wellbore-device"
+                        " state; remove that block or drop the checkpoint");
+            for (const TransientPipeConfig& pc : c.pipes)
+            {
+                if (pc.controllerType != 0)
+                    cfFatal("transient checkpoint: pipe '" + pc.name
+                            + "' carries a controller; controller memory is not"
+                            " part of the v1 snapshot");
+                if (pc.leakOn)
+                    cfFatal("transient checkpoint: pipe '" + pc.name
+                            + "' carries a leak; its discharged mass is not part"
+                            " of the v1 snapshot");
+                if (pc.piggingOn)
+                    cfFatal("transient checkpoint: pipe '" + pc.name
+                            + "' carries a pig; pig position/front is not part"
+                            " of the v1 snapshot");
+                if (pc.coupledResistance != 0)
+                    cfFatal("transient checkpoint: pipe '" + pc.name
+                            + "' is coupled to an external partner; the partner"
+                            " state is not part of the v1 snapshot");
+            }
+        }
+        if (!cpRestart.empty())
+        {
+            const Checkpoint cp = Checkpoint::read(cpRestart);
+            sim.readState(cp);
+            cpBase = cp.integerOr("stepsCommitted", 0);
+            log::info("transient checkpoint: restarted from ", cpRestart,
+                      " t ", num(sim.time()), " steps ", cpBase);
+        }
+        auto writeCheckpoint = [&](long long step)
+        {
+            if (cpPrefix.empty()) return;
+            std::ostringstream name;
+            name << cpPrefix << '_' << std::setw(6) << std::setfill('0') << step
+                 << ".chk";
+            Checkpoint cp;
+            sim.writeState(cp);
+            cp.write(name.str());
+            log::info("transient checkpoint: wrote ", name.str(), " step ", step,
+                      " t ", num(sim.time()));
+        };
+
+        // 5.307: the span walked is endTime - startTime. 5.496: the fixed-dt
+        // march counts absolute steps, so a restart walks the same step-indexed
+        // clock (and the same clamped final dt) as the uninterrupted run.
+        const double marchStart = sim.time();
+        const long long totalSteps = static_cast<long long>(
             std::ceil((tc.endTime - tc.startTime) / tc.dt - 1e-9));
+        const int nSteps = static_cast<int>(
+            std::max(0LL, totalSteps - cpBase));
 
         // 5.190: the ARRIVE journal cursor, so an event prints once (the app's
         // own bookkeeping; the kernel journals each arrival exactly once).
@@ -523,8 +604,17 @@ int main(int argc, char** argv)
             // the clamp fires. Every state is emitted at its own step boundary
             // per reportEvery, and the final state is always emitted.
             double dtCur = tc.dt;
-            double t = tc.startTime; // 5.307: the tables hold on this clock
-            long long i = 0;
+            // 5.496: an adaptive resume asks the restored committed state for
+            // the same next-step rule the uninterrupted march used at the
+            // bottom of the checkpoint step.
+            if (cpBase > 0 && (tc.cfl > 0 || tc.dpMax > 0 || tc.massFactor > 0))
+            {
+                const std::pair<double, double> cl = tc.dtClampsAt(marchStart);
+                dtCur = sim.adaptiveStep(tc.cfl, tc.dpMax, tc.preFactor,
+                                         tc.massFactor, cl.first, cl.second);
+            }
+            double t = marchStart; // 5.307: the tables hold on this clock
+            long long i = cpBase;
             long long recomputeTotal = 0;
             while (t < tc.endTime - 1e-12)
             {
@@ -566,6 +656,8 @@ int main(int argc, char** argv)
                     && sim.pipeControllerOpening(static_cast<label>(endPipe))
                            == 0.0;
                 if (i % report == 0 || done || endFired) emit(sim);
+                if (!cpPrefix.empty() && (i % cpEvery == 0 || done || endFired))
+                    writeCheckpoint(i);
                 if (endFired)
                 {
                     log::info("transient endController: ", tc.endController,
@@ -591,24 +683,29 @@ int main(int argc, char** argv)
                 log::info("transient recompute: recomputes=", recomputeTotal);
             return 0;
         }
-        int stepsDone = 0;
+        long long stepsDone = cpBase;
         for (int i = 1; i <= nSteps; ++i)
         {
+            const long long absStep = cpBase + i;
             const double tPrev =
-                tc.startTime + std::min((i - 1) * tc.dt, tc.endTime - tc.startTime);
+                tc.startTime
+                + std::min((absStep - 1) * tc.dt, tc.endTime - tc.startTime);
             const double h = std::min(tc.dt, tc.endTime - tPrev);
             const double res = sim.step(h);
             // 5.313: the termination controller, read off the committed state.
             const bool endFired = endPipe >= 0
                 && sim.pipeControllerOpening(static_cast<label>(endPipe))
                        == 0.0;
-            if (i % report == 0 || i == nSteps || endFired) emit(sim);
+            if (absStep % report == 0 || i == nSteps || endFired) emit(sim);
+            if (!cpPrefix.empty()
+                && (absStep % cpEvery == 0 || i == nSteps || endFired))
+                writeCheckpoint(absStep);
             if (!std::isfinite(res))
             {
                 log::error("transient: non-finite Newton residual at step ", i);
                 return 1;
             }
-            stepsDone = i;
+            stepsDone = absStep;
             if (endFired)
             {
                 log::info("transient endController: ", tc.endController,

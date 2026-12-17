@@ -2764,6 +2764,197 @@ void TransientNetwork::setStartTime(double t0)
     t0_ = t0;
 }
 
+// 5.496 (RSTCHK): the committed-state snapshot shared with the 3D apps.
+// Only state that the next solveStep reads back is written: the committed
+// node/pipe levels, the drift-flux inventories, the gel rest clock and hold
+// latch, the adaptive-dt rates, the ledgers and the optional energy/tracer
+// fields. Configuration (geometry, schedules, controller declarations) is
+// rebuilt from the case file; the app refuses cases whose stateful
+// extensions are not part of this v1 snapshot.
+void TransientNetwork::writeState(Checkpoint& cp) const
+{
+    if (pending_)
+        cfFatal("transient: cannot write a checkpoint while a solved step"
+                " is uncommitted");
+    const std::size_t nN = nodes_.size();
+    const std::size_t nP = pipes_.size();
+    if (p_.size() != nN || q_.size() != nP || dpRate_.size() != nN
+        || dvLRate_.size() != nN)
+        cfFatal("transient: internal state arrays are not sized to the network");
+
+    cp.setMeta("dimension", "1");
+    cp.setInteger("nNodes", static_cast<long long>(nN));
+    cp.setInteger("nPipes", static_cast<long long>(nP));
+    cp.setInteger("tracerCount", tracerCount_);
+    cp.setInteger("energyOn", energyOn_ ? 1 : 0);
+    cp.setNumber("time", t_);
+    cp.setNumber("startTime", t0_);
+    cp.setInteger("stepsCommitted", stepsCommitted_);
+    cp.setNumber("lastDt", lastDt_);
+    cp.setNumber("volErrMax", volErrMax_);
+    cp.setNumber("cumNetVol", cumNetVol_);
+    cp.setNumber("initialInventory", initialInventory_);
+
+    cp.addScalar("p", p_);
+    cp.addScalar("q", q_);
+    cp.addScalar("dpRate", dpRate_);
+    cp.addScalar("dvLRate", dvLRate_);
+
+    std::vector<double> pPrev(nN), vL(nN), vH(nN), T(nN);
+    std::vector<double> qPrev(nP), tRest(nP), held(nP);
+    for (std::size_t i = 0; i < nN; ++i)
+    {
+        pPrev[i] = nodes_[i].pPrev;
+        vL[i] = nodes_[i].vL;
+        vH[i] = nodes_[i].vH;
+        T[i] = nodes_[i].T;
+    }
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        qPrev[k] = pipes_[k].qPrev;
+        tRest[k] = pipes_[k].tRest;
+        held[k] = pipes_[k].held ? 1.0 : 0.0;
+    }
+    cp.addScalar("nodePPrev", pPrev);
+    cp.addScalar("nodeVL", vL);
+    cp.addScalar("nodeVH", vH);
+    cp.addScalar("nodeT", T);
+    cp.addScalar("pipeQPrev", qPrev);
+    cp.addScalar("pipeTRest", tRest);
+    cp.addScalar("pipeHeld", held);
+
+    if (tracerCount_ > 0)
+    {
+        const std::size_t K = static_cast<std::size_t>(tracerCount_);
+        std::vector<double> nodeC(nN * K), nodeA(nN * K), pipeC(nP * K),
+            pipeA(nP * K);
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            if (nodes_[i].tracerConc.size() != K || nodes_[i].tracerAge.size() != K)
+                cfFatal("transient: node tracer state is not sized to tracerCount");
+            for (std::size_t t = 0; t < K; ++t)
+            {
+                nodeC[i * K + t] = nodes_[i].tracerConc[t];
+                nodeA[i * K + t] = nodes_[i].tracerAge[t];
+            }
+        }
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            if (pipes_[k].tracerConc.size() != K || pipes_[k].tracerAge.size() != K)
+                cfFatal("transient: pipe tracer state is not sized to tracerCount");
+            for (std::size_t t = 0; t < K; ++t)
+            {
+                pipeC[k * K + t] = pipes_[k].tracerConc[t];
+                pipeA[k * K + t] = pipes_[k].tracerAge[t];
+            }
+        }
+        cp.addScalar("nodeTracerConc", nodeC);
+        cp.addScalar("nodeTracerAge", nodeA);
+        cp.addScalar("pipeTracerConc", pipeC);
+        cp.addScalar("pipeTracerAge", pipeA);
+    }
+}
+
+void TransientNetwork::readState(const Checkpoint& cp)
+{
+    const std::string dim = cp.metaString("dimension");
+    if (dim != "1")
+        cfFatal("checkpoint: expected a 1D transient checkpoint, got dimension '"
+                + dim + "'");
+    const std::size_t nN = nodes_.size();
+    const std::size_t nP = pipes_.size();
+    const long long fN = cp.integer("nNodes");
+    const long long fP = cp.integer("nPipes");
+    if (fN != static_cast<long long>(nN) || fP != static_cast<long long>(nP))
+        cfFatal("checkpoint: 1D network size mismatch (file has " + std::to_string(fN)
+                + " nodes x " + std::to_string(fP) + " pipes, case has "
+                + std::to_string(nN) + " x " + std::to_string(nP) + ")");
+    if (cp.integer("tracerCount") != tracerCount_)
+        cfFatal("checkpoint: tracer count mismatch (file "
+                + std::to_string(cp.integer("tracerCount")) + ", case "
+                + std::to_string(tracerCount_) + ")");
+    if (cp.integer("energyOn") != (energyOn_ ? 1 : 0))
+        cfFatal("checkpoint: energy flag mismatch (file "
+                + std::to_string(cp.integer("energyOn")) + ", case "
+                + std::to_string(energyOn_ ? 1 : 0) + ")");
+
+    const auto scalar = [&](const char* name, std::size_t expect) {
+        std::vector<double> v = cp.scalarArray(name);
+        if (v.size() != expect)
+            cfFatal(std::string("checkpoint: array '") + name + "' has "
+                    + std::to_string(v.size()) + " entries, expected "
+                    + std::to_string(expect));
+        return v;
+    };
+
+    p_ = scalar("p", nN);
+    q_ = scalar("q", nP);
+    dpRate_ = scalar("dpRate", nN);
+    dvLRate_ = scalar("dvLRate", nN);
+    const std::vector<double> pPrev = scalar("nodePPrev", nN);
+    const std::vector<double> vL = scalar("nodeVL", nN);
+    const std::vector<double> vH = scalar("nodeVH", nN);
+    const std::vector<double> T = scalar("nodeT", nN);
+    const std::vector<double> qPrev = scalar("pipeQPrev", nP);
+    const std::vector<double> tRest = scalar("pipeTRest", nP);
+    const std::vector<double> held = scalar("pipeHeld", nP);
+    for (std::size_t i = 0; i < nN; ++i)
+    {
+        nodes_[i].pPrev = pPrev[i];
+        nodes_[i].vL = vL[i];
+        nodes_[i].vH = vH[i];
+        nodes_[i].T = T[i];
+    }
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        pipes_[k].qPrev = qPrev[k];
+        pipes_[k].tRest = tRest[k];
+        if (held[k] != 0.0 && held[k] != 1.0)
+            cfFatal("checkpoint: pipeHeld entries must be 0 or 1");
+        pipes_[k].held = held[k] != 0.0;
+    }
+
+    if (tracerCount_ > 0)
+    {
+        const std::size_t K = static_cast<std::size_t>(tracerCount_);
+        const std::vector<double> nodeC = scalar("nodeTracerConc", nN * K);
+        const std::vector<double> nodeA = scalar("nodeTracerAge", nN * K);
+        const std::vector<double> pipeC = scalar("pipeTracerConc", nP * K);
+        const std::vector<double> pipeA = scalar("pipeTracerAge", nP * K);
+        for (std::size_t i = 0; i < nN; ++i)
+        {
+            nodes_[i].tracerConc.assign(K, 0.0);
+            nodes_[i].tracerAge.assign(K, 0.0);
+            for (std::size_t t = 0; t < K; ++t)
+            {
+                nodes_[i].tracerConc[t] = nodeC[i * K + t];
+                nodes_[i].tracerAge[t] = nodeA[i * K + t];
+            }
+        }
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            pipes_[k].tracerConc.assign(K, 0.0);
+            pipes_[k].tracerAge.assign(K, 0.0);
+            for (std::size_t t = 0; t < K; ++t)
+            {
+                pipes_[k].tracerConc[t] = pipeC[k * K + t];
+                pipes_[k].tracerAge[t] = pipeA[k * K + t];
+            }
+        }
+    }
+
+    t_ = cp.number("time");
+    t0_ = cp.number("startTime");
+    stepsCommitted_ = cp.integer("stepsCommitted");
+    lastDt_ = cp.number("lastDt");
+    volErrMax_ = cp.number("volErrMax");
+    cumNetVol_ = cp.number("cumNetVol");
+    initialInventory_ = cp.number("initialInventory");
+    pending_ = false;
+    pendingDt_ = 0.0;
+    xPending_.clear();
+}
+
 std::vector<PigOutReadout> TransientNetwork::pigOutReadouts() const
 {
     std::vector<PigOutReadout> out;

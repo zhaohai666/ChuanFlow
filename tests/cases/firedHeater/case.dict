@@ -1,0 +1,42 @@
+// 5.512 (FIREDHEAT): fired-heater combustion and tube wall temperature.
+// NG          natural gas (94% CH4 + 6% N2 by mass), 15% excess air, air 400 K
+// NGDefaults  NG omitting airTemperature, radiationLoss and tubeRoughness
+// FO          fuel oil with 2% sulfur, 20% excess air, air 350 K
+firedHeaters
+{
+    NG
+    {
+        carbon 0.705; hydrogen 0.235; sulfur 0; oxygen 0; nitrogen 0.06;
+        lhv 47000; excessAir 0.15; fuelRate 0.8;
+        airTemperature 400; stackTemperature 650; radiationLoss 0.02;
+        tubeOuterDiameter 0.1143; tubeInnerDiameter 0.1016;
+        tubeLength 12.0; tubeCount 240; wallConductivity 40;
+        tubeRoughness 4.5e-5;
+        processMassRate 120; processDensity 750; processCp 2400;
+        processViscosity 8.0e-4; processConductivity 0.12;
+        processBulkTemperature 600;
+    }
+    NGDefaults
+    {
+        carbon 0.705; hydrogen 0.235; sulfur 0; oxygen 0; nitrogen 0.06;
+        lhv 47000; excessAir 0.15; fuelRate 0.8;
+        stackTemperature 650;
+        tubeOuterDiameter 0.1143; tubeInnerDiameter 0.1016;
+        tubeLength 12.0; tubeCount 240; wallConductivity 40;
+        processMassRate 120; processDensity 750; processCp 2400;
+        processViscosity 8.0e-4; processConductivity 0.12;
+        processBulkTemperature 600;
+    }
+    FO
+    {
+        carbon 0.85; hydrogen 0.12; sulfur 0.02; oxygen 0.01; nitrogen 0;
+        lhv 41000; excessAir 0.20; fuelRate 0.5;
+        airTemperature 350; stackTemperature 600; radiationLoss 0.03;
+        tubeOuterDiameter 0.1143; tubeInnerDiameter 0.1016;
+        tubeLength 12.0; tubeCount 180; wallConductivity 40;
+        tubeRoughness 4.5e-5;
+        processMassRate 150; processDensity 850; processCp 2200;
+        processViscosity 1.2e-3; processConductivity 0.115;
+        processBulkTemperature 580;
+    }
+}

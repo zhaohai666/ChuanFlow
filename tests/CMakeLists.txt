@@ -5980,3 +5980,22 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dropletSettling/case.dict)
 set_tests_properties(verify.dropletSettling PROPERTIES TIMEOUT 300)
+
+# 5.512 (FIREDHEAT): fired-heater combustion and tube wall temperature --
+# ultimate-analysis stoichiometry (O2 demand, air mass, wet/dry flue gas and
+# dry mole fractions), NIST Shomate sensible enthalpy bookkeeping with the
+# combustion-air credit, absorbed duty and efficiency, adiabatic flame
+# temperature root (no dissociation), and tube-side Gnielinski / Colebrook
+# inside film plus cylindrical wall drop to the inner and outer wall
+# temperatures. The checker re-derives every printed value from embedded
+# Shomate tables (pinned against NIST Cp and JANAF increments), solves T_ad
+# independently by Newton on the analytic mixture Cp, verifies the Colebrook
+# residual directly, pins the arm contrasts (air preheat, radiation, sulfur),
+# the gated twin and twenty-nine loud refusals.
+add_test(
+    NAME verify.firedHeater
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fired_heater.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/firedHeater/case.dict)
+set_tests_properties(verify.firedHeater PROPERTIES TIMEOUT 300)

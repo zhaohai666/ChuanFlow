@@ -24,6 +24,7 @@
 #include "cf/1d/StrictChoke.h"
 #include "cf/1d/SurfaceFacilities.h"
 #include "cf/1d/TemaExchanger.h"
+#include "cf/1d/FiredHeater.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -98,6 +99,7 @@ int main(int argc, char** argv)
         const Dictionary& temas = *section(caseDict, "temaExchangers");
         const Dictionary& declines = *section(caseDict, "declineCurves");
         const Dictionary& dropSet = *section(caseDict, "dropletSettling");
+        const Dictionary& firedHeaters = *section(caseDict, "firedHeaters");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -1114,6 +1116,91 @@ int main(int argc, char** argv)
                       num(s.tubeFriction), " ns ", num(s.shellPasses),
                       " fts ", num(s.ftSingle), " Ps ",
                       num(s.perShellP), " fss ", num(s.perShellFt));
+        }
+
+        // 5.512 (FIREDHEAT): fired-heater combustion and tube wall temperature.
+        for (const std::string& name : firedHeaters.keys())
+        {
+            const Dictionary& d = firedHeaters.getDict(name);
+            for (const std::string& key : d.keys())
+                if (key != "carbon" && key != "hydrogen" && key != "sulfur"
+                    && key != "oxygen" && key != "nitrogen" && key != "lhv"
+                    && key != "excessAir" && key != "fuelRate"
+                    && key != "airTemperature" && key != "stackTemperature"
+                    && key != "radiationLoss" && key != "tubeOuterDiameter"
+                    && key != "tubeInnerDiameter" && key != "tubeLength"
+                    && key != "tubeCount" && key != "wallConductivity"
+                    && key != "tubeRoughness" && key != "processMassRate"
+                    && key != "processDensity" && key != "processCp"
+                    && key != "processViscosity"
+                    && key != "processConductivity"
+                    && key != "processBulkTemperature")
+                    cfFatal("pointElements: firedHeater '" + name
+                            + "' has an unknown entry '" + key + "'");
+            FiredHeater c;
+            c.carbon = d.getScalar("carbon");
+            c.hydrogen = d.getScalar("hydrogen");
+            c.sulfur = d.getScalar("sulfur");
+            c.oxygen = d.getScalar("oxygen");
+            c.nitrogen = d.getScalar("nitrogen");
+            c.lhv = d.getScalar("lhv");
+            c.excessAir = d.getScalar("excessAir");
+            c.fuelRate = d.getScalar("fuelRate");
+            c.airTemperature = d.getScalarOr("airTemperature", 298.15);
+            c.stackTemperature = d.getScalar("stackTemperature");
+            c.radiationLoss = d.getScalarOr("radiationLoss", 0.02);
+            c.tubeOuterDiameter = d.getScalar("tubeOuterDiameter");
+            c.tubeInnerDiameter = d.getScalar("tubeInnerDiameter");
+            c.tubeLength = d.getScalar("tubeLength");
+            c.tubeCount = d.getScalar("tubeCount");
+            c.wallConductivity = d.getScalar("wallConductivity");
+            c.tubeRoughness = d.getScalarOr("tubeRoughness", 0.0);
+            c.processMassRate = d.getScalar("processMassRate");
+            c.processDensity = d.getScalar("processDensity");
+            c.processCp = d.getScalar("processCp");
+            c.processViscosity = d.getScalar("processViscosity");
+            c.processConductivity = d.getScalar("processConductivity");
+            c.processBulkTemperature = d.getScalar("processBulkTemperature");
+
+            const FiredHeaterSolution s = firedHeaterSolve(c);
+            log::info("firedHeater ", name,
+                      " qin ", num(s.heatInput),
+                      " qabs ", num(s.heatAbsorbed),
+                      " eff ", num(s.efficiency),
+                      " stackLoss ", num(s.stackLoss),
+                      " airCredit ", num(s.airCredit),
+                      " radLoss ", num(s.radiationLossFraction),
+                      " stoichAir ", num(s.stoichiometricAir),
+                      " actualAir ", num(s.actualAir),
+                      " o2Stoich ", num(s.stoichiometricO2),
+                      " o2Excess ", num(s.excessO2),
+                      " nCO2 ", num(s.co2),
+                      " nH2O ", num(s.h2o),
+                      " nSO2 ", num(s.so2),
+                      " nO2 ", num(s.o2),
+                      " nN2 ", num(s.n2),
+                      " wet ", num(s.wetFlueGas),
+                      " dry ", num(s.dryFlueGas),
+                      " yCO2 ", num(s.yCO2Dry),
+                      " yO2 ", num(s.yO2Dry),
+                      " ySO2 ", num(s.ySO2Dry),
+                      " tad ", num(s.adiabaticFlameTemperature),
+                      " tStack ", num(s.stackTemperature),
+                      " airT ", num(s.airTemperature),
+                      " flux ", num(s.heatFlux),
+                      " ao ", num(s.area),
+                      " at ", num(s.flowArea),
+                      " g ", num(s.massFlux),
+                      " u ", num(s.velocity),
+                      " re ", num(s.reynolds),
+                      " pr ", num(s.prandtl),
+                      " fric ", num(s.friction),
+                      " nu ", num(s.nusselt),
+                      " hIn ", num(s.insideH),
+                      " filmDrop ", num(s.filmDrop),
+                      " wallDrop ", num(s.wallDrop),
+                      " twi ", num(s.wallInnerTemperature),
+                      " two ", num(s.wallOuterTemperature));
         }
 
         // 5.509 (DCLARPS): Arps decline-curve production forecast.

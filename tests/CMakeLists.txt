@@ -458,6 +458,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/espAdvanced/case.dict)
 
+# 5.505 (ESPTRANS): advanced ESP transient lifting on the 5.457 law-affinity
+# rotor -- rotary gas separator feeding the stages and the gas-lock latch,
+# ANSI/HI 9.6.7 viscosity derating solved by the bracketed bisection on the
+# system curve, and lumped conductor/motor temperatures integrated in one
+# three-state RK4 with temperature-dependent copper loss. The checker
+# re-integrates every arm in Python from the deck and compares all frames,
+# pins the separator preventing the trip, the derating direction, the
+# thermal identities/OVER flag, and refuses malformed declarations.
+add_test(
+    NAME verify.espTransient
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_esp_transient.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/espTransient/case.dict)
+
 # D8 increment 4: steady P1 radiative transfer in a grey participating slab.
 # The checker rebuilds the double-exponential closed form, the black-wall
 # G=4sigmaT^4 condition, the exact discrete energy balance and the flux/source

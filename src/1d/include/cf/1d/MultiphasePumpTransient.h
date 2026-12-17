@@ -78,6 +78,34 @@ namespace cf
 /// w converges to the speed where tauDrive = tauLoad + tauIdle, and at that speed
 /// the reported (q, dp, power) must be the map read itself: the transient arm adds
 /// dynamics, it does not add a second physics.
+///
+/// 5.505 ESP transient lifting (law affinity only, all opt-in; defaults leave the
+/// 5.457 trajectory bit-identical):
+///
+///  * gas separator: the schedule hands out the suction GVF; the stages and the
+///    gas-lock latch see the separated fraction
+///        GVF_p = (1 - eps) GVF / (1 - eps GVF).
+///  * viscosity: ANSI/HI 9.6.7-2010 on the ESP affinity curve. With
+///        B = 16.5 nu^0.5 H_bep^0.0625 / (Q_bep,m3/h^0.375 N_rpm^0.25),
+///        N_rpm = ratedSpeed 60/(2 pi),
+///    B > 40 is refused and B <= 1 is the identity. For 1 < B <= 40 the
+///    corrections C_Q, C_H(x) = 1 - (1 - C_Q) x^0.75 (x = q_w/(r Q_bep)) and
+///    C_eta are applied to the affinity head/flow/efficiency; the duty q_sys
+///    on the system curve then solves
+///        rho g r^2 H_w(q_sys / C_Q) C_H(q_sys / C_Q) = staticDp + R q_sys|q_sys|
+///    by bisection (monotone: pump curve falling, system curve rising). The
+///    reverse-flow restriction branch is not derated (the machine is not
+///    pumping).
+///  * electro-thermal dynamics: two lumped states (conductor Tc, motor Tm)
+///        P_in = P_shaft / eta_m,  I = P_in / (sqrt(3) U pf),
+///        P_cu(Tc) = 3 I^2 R20 (1 + alpha (Tc - 293.15)),
+///        C_c dTc/dt = P_cu(Tc) - (Tc - T_w)/R_th,c,
+///        C_m dTm/dt = (P_in - P_shaft) - (Tm - T_w)/R_th,m,
+///    alpha = 0.00393 1/K, R20 = r_per_km L/1000, integrated with the rotor
+///    as one three-state classical RK4. The steady limit is the 5.504 closed
+///    form (Tc reaches the temperature-dependent copper balance). The
+///    heat capacities are required positive; thermal resistances are required
+///    positive; limits live above the well temperature.
 struct MultiphasePumpTransient
 {
     // rotor / drive
@@ -124,6 +152,25 @@ struct MultiphasePumpTransient
     double lockGvf = 0;
     double unlockGvf = 0;
 
+    // 5.505 ESP advanced transient arms (law affinity only).
+    double gasSeparatorEfficiency = 0; // [0,1] free-gas fraction removed
+    double viscosityCSt = 0;           // cSt, 0 disables HI 9.6.7
+    bool hasThermal = false;           // lumped motor-cable thermal dynamics
+    double motorEfficiency = 0;        // (0,1]
+    double motorVoltage = 0;           // V line-to-line RMS
+    double powerFactor = 0;            // (0,1]
+    double cableLength = 0;            // m
+    double cableResistancePerKm = 0;   // ohm/km per conductor at 20 C
+    double cableThermalResistance = 0; // K/W, must be positive
+    double cableTemperatureLimit = 0;  // K
+    double motorThermalResistance = 0; // K/W, must be positive
+    double motorTemperatureLimit = 0;  // K
+    double wellTemperature = 0;        // K
+    double cableHeatCapacity = 0;      // J/K, positive
+    double motorHeatCapacity = 0;      // J/K, positive
+    double cableTemperature = 0;       // K state (also the initial value)
+    double motorTemperature = 0;       // K state (also the initial value)
+
     // state carried between steps
     bool gasLocked = false;
     long clampedSpeed = 0;      // steps read outside the tabulated speed range
@@ -136,7 +183,7 @@ struct MultiphasePumpTransientReading
     double time = 0;             // s at the END of the step
     double speed = 0;            // rad/s
     double flow = 0;             // m3/s at suction conditions (may be < 0)
-    double gvf = 0;              // suction gas volume fraction read this step
+    double gvf = 0;              // suction schedule gas volume fraction
     double pressureRise = 0;     // Pa, 0 while locked
     double shaftPower = 0;       // W
     double hydraulicPower = 0;   // W: dp * q
@@ -149,6 +196,19 @@ struct MultiphasePumpTransientReading
     double curveResidual = 0;    // Pa, pump dp minus system dp at the reported q
     bool gasLocked = false;
     bool driveCut = false;       // past tripTime
+
+    // 5.505 advanced arms (identity/zero when inactive).
+    double pumpGvf = 0;          // GVF after the gas separator
+    double viscosityParameter = 0;    // B
+    double flowCorrection = 1;        // C_Q
+    double headCorrection = 1;        // C_H
+    double efficiencyCorrection = 1;  // C_eta
+    double motorInputPower = 0;  // W
+    double lineCurrent = 0;      // A
+    double cableLoss = 0;        // W
+    double cableTemperature = 0; // K
+    double motorLoss = 0;        // W
+    double motorTemperature = 0; // K
 };
 
 /// Advance the machine by dt (classical RK4 on the rotor; the latch and the duty

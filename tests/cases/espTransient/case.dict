@@ -1,0 +1,95 @@
+// 5.505: advanced ESP transient lifting arms (law affinity, opt-in).
+//   ET_BASE   - 5.457 affinity control (no new keys; no tpumpESP/Thermal lines)
+//   ET_SEP    - rotary gas separator eps=0.8: the 0.9 surge enters at 0.321,
+//               below lockGvf 0.85, so the latch never trips
+//   ET_VISC   - ANSI/HI 9.6.7 nu=120 cSt derating of the affinity duty
+//   ET_THERM  - lumped conductor/motor thermal states (OK throughout)
+//   ET_ALL    - separator 0.5 + viscosity 120 + thermal from warm initial states
+// verified by tests/check_esp_transient.py (ctest verify.espTransient).
+time { dt 0.02; endTime 20; reportEvery 25; }
+
+transientPumps
+{
+    ET_BASE
+    {
+        law affinity;
+        inertia 25; speed 300; driveTorque 1200; drivePower 360000;
+        rampTime 0; tripTime 18; idleTorque 25; lockedTorque 200; speedFloor 1;
+        ratedSpeed 300; bepFlow 0.03; bepHead 900; shutoffHead 1300;
+        bepEfficiency 0.65; staticDp 6e6; resistance 4e9;
+        checkValve false; reverseResistance 2e9;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.85; unlockGvf 0.3;
+        scheduleTime ( 0 4 6 12 14 20 );
+        scheduleGvf  ( 0.05 0.05 0.9 0.9 0.05 0.05 );
+    }
+    ET_SEP
+    {
+        law affinity;
+        inertia 25; speed 300; driveTorque 1200; drivePower 360000;
+        rampTime 0; tripTime 18; idleTorque 25; lockedTorque 200; speedFloor 1;
+        ratedSpeed 300; bepFlow 0.03; bepHead 900; shutoffHead 1300;
+        bepEfficiency 0.65; staticDp 6e6; resistance 4e9;
+        checkValve false; reverseResistance 2e9;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.85; unlockGvf 0.3;
+        scheduleTime ( 0 4 6 12 14 20 );
+        scheduleGvf  ( 0.05 0.05 0.9 0.9 0.05 0.05 );
+        gasSeparatorEfficiency 0.8;
+    }
+    ET_VISC
+    {
+        law affinity;
+        inertia 25; speed 300; driveTorque 1200; drivePower 360000;
+        rampTime 0; tripTime 18; idleTorque 25; lockedTorque 200; speedFloor 1;
+        ratedSpeed 300; bepFlow 0.03; bepHead 900; shutoffHead 1300;
+        bepEfficiency 0.65; staticDp 6e6; resistance 4e9;
+        checkValve false; reverseResistance 2e9;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.85; unlockGvf 0.3;
+        scheduleTime ( 0 4 6 12 14 20 );
+        scheduleGvf  ( 0.05 0.05 0.9 0.9 0.05 0.05 );
+        viscosityCSt 120;
+    }
+    ET_THERM
+    {
+        law affinity;
+        inertia 25; speed 300; driveTorque 1200; drivePower 360000;
+        rampTime 0; tripTime 18; idleTorque 25; lockedTorque 200; speedFloor 1;
+        ratedSpeed 300; bepFlow 0.03; bepHead 900; shutoffHead 1300;
+        bepEfficiency 0.65; staticDp 6e6; resistance 4e9;
+        checkValve false; reverseResistance 2e9;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.85; unlockGvf 0.3;
+        scheduleTime ( 0 4 6 12 14 20 );
+        scheduleGvf  ( 0.05 0.05 0.9 0.9 0.05 0.05 );
+        motorEfficiency 0.9; motorVoltage 3000; powerFactor 0.85;
+        cableLength 2000; cableResistancePerKm 0.05;
+        cableThermalResistance 0.02; cableTemperatureLimit 420;
+        motorThermalResistance 0.0005; motorTemperatureLimit 420;
+        wellTemperature 350;
+        cableHeatCapacity 2000; motorHeatCapacity 5000;
+    }
+    ET_ALL
+    {
+        law affinity;
+        inertia 25; speed 300; driveTorque 1200; drivePower 360000;
+        rampTime 0; tripTime 18; idleTorque 25; lockedTorque 200; speedFloor 1;
+        ratedSpeed 300; bepFlow 0.03; bepHead 900; shutoffHead 1300;
+        bepEfficiency 0.65; staticDp 6e6; resistance 4e9;
+        checkValve false; reverseResistance 2e9;
+        liquidDensity 900; gasDensity 60;
+        lockGvf 0.85; unlockGvf 0.3;
+        scheduleTime ( 0 4 6 12 14 20 );
+        scheduleGvf  ( 0.05 0.05 0.9 0.9 0.05 0.05 );
+        gasSeparatorEfficiency 0.5;
+        viscosityCSt 120;
+        motorEfficiency 0.9; motorVoltage 3000; powerFactor 0.85;
+        cableLength 2000; cableResistancePerKm 0.05;
+        cableThermalResistance 0.02; cableTemperatureLimit 380;
+        motorThermalResistance 0.0005; motorTemperatureLimit 375;
+        wellTemperature 350;
+        cableHeatCapacity 2000; motorHeatCapacity 5000;
+        initialCableTemperature 365; initialMotorTemperature 360;
+    }
+}

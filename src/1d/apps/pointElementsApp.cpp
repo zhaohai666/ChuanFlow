@@ -668,6 +668,50 @@ int main(int argc, char** argv)
                     dev.scheduleGvf = d.getScalarList("scheduleGvf");
                 dev.lockGvf = d.getScalarOr("lockGvf", 0.0);
                 dev.unlockGvf = d.getScalarOr("unlockGvf", 0.0);
+                // 5.505 advanced ESP transient arms (opt-in).
+                dev.gasSeparatorEfficiency =
+                    d.getScalarOr("gasSeparatorEfficiency", 0.0);
+                dev.viscosityCSt = d.getScalarOr("viscosityCSt", 0.0);
+                {
+                    static const char* const kEspThermalKeys[] = {
+                        "motorEfficiency", "motorVoltage", "powerFactor",
+                        "cableLength", "cableResistancePerKm",
+                        "cableThermalResistance", "cableTemperatureLimit",
+                        "motorThermalResistance", "motorTemperatureLimit",
+                        "wellTemperature", "cableHeatCapacity",
+                        "motorHeatCapacity", "initialCableTemperature",
+                        "initialMotorTemperature"};
+                    bool any = false;
+                    for (const char* k : kEspThermalKeys)
+                        any = any || d.has(k);
+                    dev.hasThermal = any;
+                    if (any)
+                    {
+                        dev.motorEfficiency = d.getScalar("motorEfficiency");
+                        dev.motorVoltage = d.getScalar("motorVoltage");
+                        dev.powerFactor = d.getScalar("powerFactor");
+                        dev.cableLength = d.getScalar("cableLength");
+                        dev.cableResistancePerKm =
+                            d.getScalar("cableResistancePerKm");
+                        dev.cableThermalResistance =
+                            d.getScalar("cableThermalResistance");
+                        dev.cableTemperatureLimit =
+                            d.getScalar("cableTemperatureLimit");
+                        dev.motorThermalResistance =
+                            d.getScalar("motorThermalResistance");
+                        dev.motorTemperatureLimit =
+                            d.getScalar("motorTemperatureLimit");
+                        dev.wellTemperature = d.getScalar("wellTemperature");
+                        dev.cableHeatCapacity =
+                            d.getScalar("cableHeatCapacity");
+                        dev.motorHeatCapacity =
+                            d.getScalar("motorHeatCapacity");
+                        dev.cableTemperature = d.getScalarOr(
+                            "initialCableTemperature", dev.wellTemperature);
+                        dev.motorTemperature = d.getScalarOr(
+                            "initialMotorTemperature", dev.wellTemperature);
+                    }
+                }
                 if (dev.speedFloor <= 0.0)
                     dev.speedFloor = law == "map" && !dev.map.fnGrid.empty()
                         ? dev.map.fnGrid.front() : 1.0;
@@ -694,6 +738,30 @@ int main(int argc, char** argv)
                               " rho ", num(last.mixtureDensity), " resid ",
                               num(last.curveResidual), " cut ",
                               num(last.driveCut ? 1.0 : 0.0));
+                    if (dev.gasSeparatorEfficiency > 0.0 || dev.viscosityCSt > 0.0)
+                        log::info("tpumpESP ", name, " t ", num17(t), " gvf ",
+                                  num17(last.gvf), " gvfp ", num17(last.pumpGvf),
+                                  " b ", num17(last.viscosityParameter), " cq ",
+                                  num17(last.flowCorrection), " ch ",
+                                  num17(last.headCorrection), " ce ",
+                                  num17(last.efficiencyCorrection));
+                    if (dev.hasThermal)
+                    {
+                        const bool ok =
+                            last.cableTemperature <= dev.cableTemperatureLimit
+                            && last.motorTemperature <= dev.motorTemperatureLimit;
+                        log::info("tpumpThermal ", name, " t ", num17(t), " w ",
+                                  num17(last.speed), " pin ",
+                                  num17(last.motorInputPower), " il ",
+                                  num17(last.lineCurrent), " pcu ",
+                                  num17(last.cableLoss), " tc ",
+                                  num17(last.cableTemperature), " tcl ",
+                                  num17(dev.cableTemperatureLimit), " pml ",
+                                  num17(last.motorLoss), " tm ",
+                                  num17(last.motorTemperature), " tml ",
+                                  num17(dev.motorTemperatureLimit),
+                                  ok ? " OK" : " OVER");
+                    }
                 }
                 log::info("tpump ", name, " summary trips ",
                           std::to_string(dev.trips), " releases ",

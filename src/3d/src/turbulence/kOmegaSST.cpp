@@ -76,6 +76,8 @@ void KOmegaSST::initializeFields()
 
 Field<scalar> KOmegaSST::kProduction() const
 {
+    // 5.498: the baseline BSL model does not carry the SST production limiter
+    if (!sstLimited()) return prod_;
     // Menter's limiter: the eddy viscosity may not extract more than ten times
     // the equilibrium destruction rate, which caps nut in strong shear
     Field<scalar> p(static_cast<std::size_t>(mesh_.nCells()));
@@ -111,7 +113,7 @@ Field<scalar> KOmegaSST::kDiffusivity() const
     Field<scalar> s(nC);
     for (std::size_t c = 0; c < nC; ++c)
     {
-        const scalar f1c = f1(k_.internalField()[c], diss_.internalField()[c], y[c], nu_, cd[c]);
+        const scalar f1c = blendF1(k_.internalField()[c], diss_.internalField()[c], y[c], cd[c]);
         s[c] = f1c * sigmaK1 + (1.0 - f1c) * sigmaK2;
     }
     return s;
@@ -145,7 +147,7 @@ void KOmegaSST::solveDissipation(scalar dt)
     {
         const scalar wGuard = std::max(wOld[c], turb::dissFloor);
         cdKw[c] = std::max(2.0 * sigmaW2 / wGuard * dot(gradW[c], gradK[c]), 1e-10);
-        f1c[c] = f1(k_.internalField()[c], wOld[c], y[c], nu_, cdKw[c]);
+        f1c[c] = blendF1(k_.internalField()[c], wOld[c], y[c], cdKw[c]);
         f2c[c] = f2(k_.internalField()[c], wOld[c], y[c], nu_);
         sigmaW[c] = f1c[c] * sigmaW1 + (1.0 - f1c[c]) * sigmaW2;
         gammaW[c] = f1c[c] * gamma1 + (1.0 - f1c[c]) * gamma2;
@@ -183,8 +185,11 @@ void KOmegaSST::solveDissipation(scalar dt)
     for (std::size_t c = 0; c < nC; ++c)
     {
         const scalar w = std::max(wOld[c], turb::dissFloor);
-        eqn.addRhs(static_cast<label>(c), 0,
-                   vol[c] * omegaProduction(gammaW[c], strain_[c], w, f2c[c]));
+        // 5.498: BSL uses the plain gamma |S|^2 source, SST the limited form
+        const scalar pOm = sstLimited()
+            ? omegaProduction(gammaW[c], strain_[c], w, f2c[c])
+            : gammaW[c] * strain_[c] * strain_[c];
+        eqn.addRhs(static_cast<label>(c), 0, vol[c] * pOm);
         const scalar cd = (1.0 - f1c[c]) * 2.0 * sigmaW2 / w
                         * dot(gradW[c], gradK[c]);
         eqn.addRhs(static_cast<label>(c), 0, vol[c] * cd);
@@ -210,6 +215,12 @@ void KOmegaSST::updateNut()
     {
         const scalar k = std::max(k_.internalField()[c], turb::kFloor);
         const scalar w = std::max(diss_.internalField()[c], turb::dissFloor);
+        if (!sstLimited())
+        {
+            // 5.498 baseline BSL: nut = k / omega, no Bradshaw limiter
+            nut_[c] = std::max(k / w, 0.0);
+            continue;
+        }
         const scalar f2c = f2(k, w, y[c], nu_);
         const scalar denom = std::max(a1 * w, strain_[c] * f2c);
         nut_[c] = std::max(a1 * k / denom, 0.0);

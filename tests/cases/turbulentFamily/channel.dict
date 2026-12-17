@@ -1,0 +1,89 @@
+// Turbulent plane channel shared by the 5.498 turbulence-family checks.
+//
+// Same 16-cell wall-function column as cases/turbulentChannel (force 19.5,
+// H = 0.04, nu = 1.5e-5, u_tau = 0.6245, y+ ~ 52) but with a tighter
+// momentumTol so the transported turbulence fields are converged to the
+// linear-solver floor; the checker rewrites the model word for kOmega,
+// kOmegaBSL, kOmegaSST, ddes, iddes and gammaReTheta and re-derives their
+// closures from the vtu fields. The piso block serves the transient smoke run.
+block
+{
+    min   (0 0 0);
+    max   (0.02 0.04 0.02);
+    cells (1 16 1);
+
+    xmin  { name left;   type symmetry; }
+    xmax  { name right;  type symmetry; }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.5e-5;
+
+initial
+{
+    U (8 0 0);
+}
+
+patches
+{
+    left  { UType zeroGradient; p 0; pType fixedValue; }
+    right { UType zeroGradient; pType zeroGradient;    }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+}
+
+energy
+{
+    rho 1;
+    cp 1;
+    kappa 1.5e-5;
+    turbulentDissipation true;
+    initialT 300;
+    relaxation 1;
+}
+
+turbulence
+{
+    model       kOmegaSST;
+    intensity   0.05;
+    lengthScale 0.0056;
+    relaxation  0.7;
+    gammaInlet  1.0;
+    C_DES       0.61;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 500;
+    continuityTol 1e-8;
+    momentumTol   1e-8;
+    relaxU        0.9;
+    relaxP        0.8;
+    force         (19.5 0 0);
+}
+
+piso
+{
+    dt            0.004;
+    endTime       8;
+    correctors    2;
+    continuityTol 1e-8;
+    reportEvery   250;
+    force         (19.5 0 0);
+}
+
+output
+{
+    vtk out_turbulent_family.vtu;
+}

@@ -8,5 +8,9 @@ set(CF3D_TURB_SRCS
     src/turbulence/desModel.cpp
     src/turbulence/transitionModel.cpp
     src/turbulence/kEpsilonVariants.cpp
+    src/turbulence/kOmega.cpp
+    src/turbulence/spalartAllmaras.cpp
+    src/turbulence/gammaReTheta.cpp
+    src/turbulence/desHybrid.cpp
     src/solvers/cavitationModel.cpp
 )

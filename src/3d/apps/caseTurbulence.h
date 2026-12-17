@@ -63,9 +63,14 @@ inline void writeTurbulence(Writer& writer, const RansModel& model)
 {
     writer.addCellScalar("nut", model.nut());
     if (model.dissipationName() == "none") return;
-    writer.addCellScalar("k", model.k());
+    // 5.498: Spalart-Allmaras transports nuTilda alone (no k field)
+    if (model.transportsK()) writer.addCellScalar("k", model.k());
     writer.addCellScalar(model.dissipationName(), model.dissipation());
     if (model.auxField()) writer.addCellScalar(model.auxFieldName(), *model.auxField());
+    for (const auto& extra : model.extraAuxFields())
+    {
+        writer.addCellScalar(extra.first, *extra.second);
+    }
 }
 
 } // namespace app

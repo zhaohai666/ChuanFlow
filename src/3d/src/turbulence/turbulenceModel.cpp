@@ -9,9 +9,13 @@
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
 #include "cf/turbulence/DesModel.h"
+#include "cf/turbulence/DesHybrid.h"
+#include "cf/turbulence/GammaReTheta.h"
 #include "cf/turbulence/KEpsilon.h"
 #include "cf/turbulence/KEpsilonVariants.h"
+#include "cf/turbulence/KOmega.h"
 #include "cf/turbulence/KOmegaSST.h"
+#include "cf/turbulence/SpalartAllmaras.h"
 #include "cf/turbulence/TransitionModel.h"
 
 namespace cf
@@ -38,6 +42,8 @@ void TurbulenceConfig::validate() const
     {
         cfFatal("turbulence: relaxation must be in (0, 1]");
     }
+    if (!(gammaInlet >= 0 && gammaInlet <= 1))
+        cfFatal("turbulence: gammaInlet must be in [0, 1]");
 }
 
 TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
@@ -53,6 +59,7 @@ TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
     cfg.reOnset = td.getScalarOr("reOnset", cfg.reOnset);
     cfg.onsetWidth = td.getScalarOr("onsetWidth", cfg.onsetWidth);
     cfg.gammaRate = td.getScalarOr("gammaRate", cfg.gammaRate);
+    cfg.gammaInlet = td.getScalarOr("gammaInlet", cfg.gammaInlet);
     cfg.validate();
     return cfg;
 }
@@ -100,15 +107,52 @@ std::unique_ptr<RansModel> RansModel::create(const polyMesh& mesh,
         m->init();
         return m;
     }
+    if (cfg.model == "ddes")
+    {
+        auto m = std::make_unique<DesDDES>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "iddes")
+    {
+        auto m = std::make_unique<DesIDDES>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "kOmega")
+    {
+        auto m = std::make_unique<KOmega>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "kOmegaBSL")
+    {
+        auto m = std::make_unique<KOmegaBSL>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "spalartAllmaras")
+    {
+        auto m = std::make_unique<SpalartAllmaras>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
     if (cfg.model == "gammaTransition")
     {
         auto m = std::make_unique<TransitionModel>(mesh, U, phi, nu, schemes, cfg);
         m->init();
         return m;
     }
+    if (cfg.model == "gammaReTheta")
+    {
+        auto m = std::make_unique<GammaReTheta>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
     cfFatal("turbulence: unknown model '" + cfg.model
             + "' (laminar | kEpsilon | kEpsilonRealizable | kEpsilonRNG"
-              " | kOmegaSST | des | gammaTransition)");
+              " | kOmegaSST | kOmega | kOmegaBSL | des | ddes | iddes"
+              " | gammaTransition | gammaReTheta | spalartAllmaras)");
 }
 
 // ------------------------------------------------------------------
@@ -273,7 +317,9 @@ void RansModel::computeWallLayer()
         yPlus_[i] = ws.yPlus;
         // The laminar model reports the y+ its mesh produces but must leave the
         // momentum equation at the molecular viscosity, so its wall nut stays 0.
-        nutWall_[i] = hasDissipation() ? ws.nut : 0.0;
+        // 5.498: a wall-resolved transport (Spalart-Allmaras) also prescribes
+        // its own wall value, so no wall-function viscosity is injected there.
+        nutWall_[i] = (hasDissipation() && wallFunctionLayer()) ? ws.nut : 0.0;
 
         if (hasDissipation())
         {
@@ -378,9 +424,12 @@ void RansModel::correctTurbulence(scalar dt)
 {
     computeStrainRate();
     computeWallLayer();
+    preSolve(dt);
     if (hasDissipation())
     {
-        solveK(dt);
+        // 5.498: the one-equation SA model advances its single transport in
+        // solveDissipation and has no k equation
+        if (transportsK()) solveK(dt);
         solveDissipation(dt);
         imposeWallEquilibrium();
     }

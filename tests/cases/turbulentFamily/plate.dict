@@ -1,0 +1,71 @@
+// Coarse flat-plate boundary layer for the gamma-Re_theta transition checks.
+//
+// 30 x 10 cells over x = [0, 0.2], y = [0, 0.02], U = 8 m/s at the inlet, a
+// no-slip wall on y = 0 and a symmetry top. The checker rewrites intensity and
+// gammaInlet and follows the intermittency gamma and the transported critical
+// Reynolds number ReThetat; it is intentionally coarse (wall-function mesh,
+// 28-31 SIMPLE iterations) so that it stays a stable regression of the
+// transport and correlation code, not a resolved transition prediction.
+block
+{
+    min   (0 0 0);
+    max   (0.2 0.02 0.02);
+    cells (30 10 1);
+
+    xmin  { name inlet;  type inlet;  }
+    xmax  { name outlet; type outlet; }
+    ymin  { name bottom; type wall;   }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.5e-5;
+
+initial
+{
+    U (8 0 0);
+}
+
+patches
+{
+    inlet  { U (8 0 0); UType fixedValue; pType zeroGradient; }
+    outlet { UType zeroGradient; p 0; pType fixedValue; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { UType zeroGradient; pType zeroGradient; }
+    front  { UType zeroGradient; pType zeroGradient; }
+    back   { UType zeroGradient; pType zeroGradient; }
+}
+
+turbulence
+{
+    model       gammaReTheta;
+    intensity   0.03;
+    lengthScale 0.002;
+    relaxation  0.5;
+    gammaInlet  1.0;
+    C_DES       0.61;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    momentumTol   1e-5;
+    pcorrTol      1e-3;
+    relaxU        0.7;
+    relaxP        0.3;
+}
+
+output
+{
+    vtk out_plate.vtu;
+}

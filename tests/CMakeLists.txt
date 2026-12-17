@@ -5767,3 +5767,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEuler/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/postFormats_tmp)
 set_tests_properties(verify.postFormats PROPERTIES TIMEOUT 300)
+
+# 5.498 (TURBFAM): Spalart-Allmaras, Wilcox kOmega, Menter BSL kOmega,
+# Langtry-Menter gamma-Re_theta and the SST-based DDES / IDDES hybrids. The
+# checker re-derives each closure (nut relation, wall-cell equilibrium, discrete
+# k / omega / ReThetat / gamma / nuTilda transport residuals, DDES/IDDES
+# blending lengths and F_DES, gamma-Re_theta correlation and transition trends
+# on a coarse flat plate) from the vtu fields, distinguishes the model closures
+# by their bulk velocities, runs a short PISO transient of gammaReTheta and
+# checks refusal of unknown models, bad gammaInlet and non-positive C_DES.
+add_test(
+    NAME verify.turbulenceFamily
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_turbulent_family.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/turbulentFamily
+        ${CMAKE_CURRENT_BINARY_DIR}/turbulentFamily_tmp)
+set_tests_properties(verify.turbulenceFamily PROPERTIES TIMEOUT 300)

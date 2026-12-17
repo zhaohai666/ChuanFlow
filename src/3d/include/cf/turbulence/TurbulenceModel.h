@@ -34,8 +34,10 @@ inline constexpr int linearMaxIter = 2000;
 ///   turbulence
 ///   {
 ///       model        kOmegaSST;   // laminar | kEpsilon | kEpsilonRealizable
-///                                   // | kEpsilonRNG | kOmegaSST | des
-///                                   // | gammaTransition
+///                                   // | kEpsilonRNG | kOmegaSST | kOmega
+///                                   // | kOmegaBSL | des | ddes | iddes
+///                                   // | gammaTransition | gammaReTheta
+///                                   // | spalartAllmaras
 ///       intensity    0.05;        // inlet turbulence intensity, u'/U
 ///       lengthScale  0.02;        // inlet turbulence length scale
 ///       relaxation   0.7;         // under-relaxation of k and of the
@@ -47,8 +49,10 @@ inline constexpr int linearMaxIter = 2000;
 /// read only by the models that use them, so an existing case that declares
 /// none of them keeps its exact behaviour:
 ///   des:              C_DES 0.61
+///   ddes / iddes:     C_DES 0.61 (shared with `des`)
 ///   gammaTransition:  reOnset <Re threshold>; onsetWidth (optional);
 ///                     gammaRate (optional, default 4)
+///   gammaReTheta:     gammaInlet <0..1> (optional, default 1)
 struct TurbulenceConfig
 {
     std::string model = "laminar";
@@ -59,6 +63,7 @@ struct TurbulenceConfig
     scalar reOnset = 0;
     scalar onsetWidth = -1;
     scalar gammaRate = 4.0;
+    scalar gammaInlet = 1.0;
 
     /// A missing `turbulence` block means laminar.
     static TurbulenceConfig fromCase(const Dictionary& caseDict);
@@ -119,6 +124,15 @@ public:
     /// Null for the models that carry none.
     virtual const Field<scalar>* auxField() const { return nullptr; }
     virtual std::string auxFieldName() const { return ""; }
+    /// 5.498: further optional per-cell fields (gamma-Re_theta writes both
+    /// gamma as auxField and the transported Re_theta here). Empty by default.
+    virtual std::vector<std::pair<std::string, const Field<scalar>*>> extraAuxFields() const
+    {
+        return {};
+    }
+    /// 5.498: false for the one-equation Spalart-Allmaras model, which
+    /// transports nuTilda alone and has no k equation to solve or write.
+    virtual bool transportsK() const { return true; }
 
     const polyMesh& mesh() const { return mesh_; }
     const Field<scalar>& nut() const { return nut_; }
@@ -174,6 +188,14 @@ protected:
     /// refill eps_ from the current k and dissipation variable; called at the
     /// end of correctTurbulence, after the transports have run
     virtual void updateTurbDissipation() = 0;
+    /// 5.498 hook: advance model-specific transported fields that the k and
+    /// dissipation equations read in the same iteration (gamma and Re_theta of
+    /// the transition model). Runs after the wall layer and before solveK.
+    virtual void preSolve(scalar dt) { (void)dt; }
+    /// 5.498: false when the wall faces carry a Dirichlet transport value
+    /// instead of the log-law wall-function viscosity (Spalart-Allmaras, whose
+    /// nuTilda vanishes at the wall, so nut_wall = 0).
+    virtual bool wallFunctionLayer() const { return true; }
     /// multiplier of nut in the k-equation diffusion coefficient
     /// nu + nut*kDiffusivity(): 1/sigma_eps for k-epsilon, sigma_k for SST
     virtual Field<scalar> kDiffusivity() const = 0;

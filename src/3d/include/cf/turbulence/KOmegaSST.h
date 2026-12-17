@@ -61,6 +61,17 @@ public:
     Field<scalar> cdKOmega() const;
 
 protected:
+    /// 5.498: BSL keeps the F1 blend, the cross-diffusion term and the same
+    /// coefficients but drops the SST shear-stress limiter: nut = k/omega and
+    /// the omega production is the plain gamma |S|^2. True for SST itself so
+    /// its arithmetic is unchanged.
+    virtual bool sstLimited() const { return true; }
+    /// 5.498: blend function F1 of one cell. gammaReTheta overrides it to cap
+    /// the outer branch with the F3 intermittency blend.
+    virtual scalar blendF1(scalar k, scalar omega, scalar y, scalar cdKw) const
+    {
+        return f1(k, omega, y, nu_, cdKw);
+    }
     void initializeFields() override;
     void solveDissipation(scalar dt) override;
     void updateNut() override;

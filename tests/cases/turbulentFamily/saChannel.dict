@@ -1,0 +1,80 @@
+// Wall-resolved plane channel (64 cells, dy = 6.25e-4, y+ ~ 13) for the
+// Spalart-Allmaras one-equation model.
+//
+// SA resolves its own wall layer (nuTilda Dirichlet 0 at the walls, no
+// wall-function viscosity), so the mesh is refined to 64 cells and the
+// momentum/energy relaxation is lowered (relaxU 0.5) to reach the steady
+// solution. The checker verifies the cell-wise nut closure, the discrete
+// nuTilda transport residual, the purely molecular wall shear implied by the
+// momentum balance, profile symmetry and the turbulent-dissipation heat balance.
+block
+{
+    min   (0 0 0);
+    max   (0.02 0.04 0.02);
+    cells (1 64 1);
+
+    xmin  { name left;   type symmetry; }
+    xmax  { name right;  type symmetry; }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.5e-5;
+
+initial
+{
+    U (8 0 0);
+}
+
+patches
+{
+    left  { UType zeroGradient; p 0; pType fixedValue; }
+    right { UType zeroGradient; pType zeroGradient;    }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+}
+
+energy
+{
+    rho 1;
+    cp 1;
+    kappa 1.5e-5;
+    turbulentDissipation true;
+    initialT 300;
+    relaxation 0.3;
+}
+
+turbulence
+{
+    model       spalartAllmaras;
+    intensity   0.05;
+    lengthScale 0.0056;
+    relaxation  0.7;
+    gammaInlet  1.0;
+    C_DES       0.61;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 500;
+    continuityTol 1e-8;
+    momentumTol   1e-8;
+    relaxU        0.5;
+    relaxP        0.8;
+    force         (19.5 0 0);
+}
+
+output
+{
+    vtk out_turbulent_family_sa.vtu;
+}

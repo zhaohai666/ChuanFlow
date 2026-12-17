@@ -274,6 +274,55 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     for (int i = 0; i < n_; ++i)
         gasMass_[i] = gas0[i] * (1.0 - alpha_[i]) * dxs_[i];
 
+    // 5.519 (DISTFEED): map the distributed feed windows onto the cell layout.
+    // Each source spreads its total rates uniformly per metre over the sections
+    // whose centres lie in [from, to]: the per-cell source strength is the
+    // total rate divided by the nominal bore area and the covered length, so
+    // the injected volume/mass of a cell is proportional to its dx and the sum
+    // over the window recovers the declared total. Claimed exactly once, every
+    // source covers at least one section.
+    if (cfg_.distFeedOn)
+    {
+        const double area = 0.25 * M_PI * diameter_ * diameter_;
+        feedLiquid_.assign(n_, 0.0);
+        feedGas_.assign(n_, 0.0);
+        feedWater_.assign(n_, 0.0);
+        if (cfg_.compositionOn)
+            feedZ_.assign(cfg_.compositionNames.size() - 1,
+                          std::vector<double>(n_, 0.0));
+        std::vector<int> claim(n_, -1);
+        for (std::size_t fi = 0; fi < cfg_.distFeeds.size(); ++fi)
+        {
+            const TwoFluidDistFeed& fd = cfg_.distFeeds[fi];
+            double len = 0.0;
+            for (int i = 0; i < n_; ++i)
+                if (centers[i] >= fd.from && centers[i] <= fd.to)
+                    len += dxs_[i];
+            if (!(len > 0.0))
+                cfFatal("twoFluid: feed source '" + fd.name
+                        + "' covers no section");
+            const double sL = fd.liquidRate / (area * len);
+            for (int i = 0; i < n_; ++i)
+            {
+                if (centers[i] < fd.from || centers[i] > fd.to) continue;
+                if (claim[i] >= 0)
+                    cfFatal("twoFluid: feed sources '"
+                            + cfg_.distFeeds[claim[i]].name + "' and '"
+                            + fd.name + "' both cover section "
+                            + std::to_string(i));
+                claim[i] = static_cast<int>(fi);
+                feedLiquid_[i] = sL;
+                // gasMass_ is the inventory kg/m2 = rhoG ag dx of the cell, so
+                // the cell's share is proportional to its dx
+                feedGas_[i] = fd.gasRate * dxs_[i] / (area * len);
+                feedWater_[i] = fd.waterFraction;
+                if (cfg_.compositionOn)
+                    for (std::size_t k = 0; k + 1 < fd.z.size(); ++k)
+                        feedZ_[k][i] = fd.z[k];
+            }
+        }
+    }
+
     // O3 (5.162): the purge wave window must be a real window on this
     // chain's cell layout (the loader checked the values, only the arc
     // geometry is known here)
@@ -4386,6 +4435,65 @@ void TwoFluidPipe::transportStep(double dt)
     }
 }
 
+// 5.519 (DISTFEED): inject the declared distributed feed sources into the
+// post-transport cell inventories. The feed is an explicit source split after
+// the transport (and under implicitPV after the corrected implicit content
+// pass): the liquid adds dt*sL of holdup carrying its water cut, its declared
+// mole fractions (composition{}) and no other liquid-carried rider (those
+// dilute with the pre-feed liquid), while the gas adds dt*sG of inventory
+// mass. The liquid rate is per unit area (pre-divided by the nominal bore
+// area and covered length in the constructor); the gas inventory gasMass_ is
+// per unit area and per cell (rhoG ag dx), so its cell share carries dx too.
+void TwoFluidPipe::distFeedStep(double dt)
+{
+    if (!cfg_.distFeedOn) return;
+    static constexpr double kTol = 1e-9;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double sL = feedLiquid_[i];
+        const double sG = feedGas_[i];
+        if (sL > 0.0)
+        {
+            const double aOld = alpha_[i];
+            const double aNew = aOld + dt * sL;
+            if (aNew > 1.0 + kTol)
+                cfFatal("twoFluid: feed overfilled section " + std::to_string(i)
+                        + " (holdup " + std::to_string(aNew)
+                        + ") - reduce dt or liquidRate");
+            const double aCap = std::max(aNew, 0.0);
+            // water content alpha*w mixes with the injected water cut
+            const double wNew = aOld * water_[i] + dt * sL * feedWater_[i];
+            // composition content alpha*z mixes with the injected z
+            if (cfg_.compositionOn)
+                for (std::size_t k = 0; k < feedZ_.size(); ++k)
+                {
+                    const double zNew = aOld * compZ_[k][i]
+                                      + dt * sL * feedZ_[k][i];
+                    compZ_[k][i] = aCap > kTol ? zNew / aCap : 0.0;
+                }
+            // the other liquid-carried riders carry nothing in the feed:
+            // their content is kept and their fraction dilutes
+            if (cfg_.hydrateOn)
+                hydrate_[i] = aCap > kTol ? aOld * hydrate_[i] / aCap : 0.0;
+            if (cfg_.waxOn)
+                wax_[i] = aCap > kTol ? aOld * wax_[i] / aCap : 0.0;
+            if (cfg_.inhibitorOn)
+                inhibitor_[i] = aCap > kTol
+                                    ? aOld * inhibitor_[i] / aCap : 0.0;
+            if (cfg_.sandOn)
+                sandFrac_[i] = aCap > kTol
+                                   ? aOld * sandFrac_[i] / aCap : 0.0;
+            if (cfg_.entrainmentOn)
+                entrained_[i] = aCap > kTol
+                                    ? aOld * entrained_[i] / aCap : 0.0;
+            water_[i] = aCap > kTol ? wNew / aCap : 0.0;
+            alpha_[i] = std::min(aNew, 1.0);
+        }
+        if (sG > 0.0)
+            gasMass_[i] += dt * sG;
+    }
+}
+
 void TwoFluidPipe::entrainmentStep(double dt)
 {
     if (!cfg_.entrainmentOn) return;
@@ -5537,6 +5645,7 @@ void TwoFluidPipe::step(double dt)
         sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
         implicitContentTransport(dt, pvAOld, pvRiders);
     }
+    distFeedStep(dt); // 5.519 (DISTFEED): explicit source after the transport
     terrainSlugStep(dt);
     purgeWaveStep(dt); // O3 (5.162): the blowdown front rides the final field
     entrainmentStep(dt);
@@ -8295,6 +8404,127 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     " threePhase true");
     }
 
+    // 5.519 (DISTFEED): distributed feed sources along the line.
+    // `feed { <name> { from m; to m; liquidRate?; gasRate?; waterFraction?;
+    // <comp> frac ... } }`. Every section whose centre lies in [from, to]
+    // receives the source split by length. Loud refusals here: empty block,
+    // unknown keys (from/to, liquidRate, gasRate, waterFraction or a declared
+    // component), missing from/to, non-scalar or out-of-range values, negative
+    // rates, waterFraction outside [0,1], gasRate without the gas EOS, an
+    // incomplete or unnormalised component vector when composition{} is
+    // declared, component keys when it is not, and overlapping metric ranges.
+    // Coverage / double-claim waits for the constructor where the centres are
+    // known.
+    if (caseDict.has("feed"))
+    {
+        c.distFeedOn = true;
+        const Dictionary& fdDict = caseDict.getDict("feed");
+        if (fdDict.size() == 0)
+            cfFatal("twoFluid: feed declares no source");
+        const std::size_t nc = c.compositionNames.size();
+        for (const std::string& fname : fdDict.keys())
+        {
+            const Dictionary& f = fdDict.getDict(fname);
+            for (const std::string& key : f.keys())
+            {
+                bool known = key == "from" || key == "to"
+                          || key == "liquidRate" || key == "gasRate"
+                          || key == "waterFraction";
+                if (c.compositionOn)
+                    for (const std::string& cn : c.compositionNames)
+                        if (cn == key) { known = true; break; }
+                if (!known)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' declares unknown key '" + key
+                            + "' (from, to, liquidRate, gasRate,"
+                              " waterFraction or a declared component)");
+            }
+            if (!f.has("from") || !f.has("to"))
+                cfFatal("twoFluid: feed source '" + fname
+                        + "' needs from and to (metres along the pipe)");
+            if (f.find("from").kind != Dictionary::Kind::scalar
+                || f.find("to").kind != Dictionary::Kind::scalar)
+                cfFatal("twoFluid: feed source '" + fname
+                        + "' from/to must be numbers (metres)");
+            TwoFluidDistFeed src;
+            src.name = fname;
+            src.from = f.getScalar("from");
+            src.to = f.getScalar("to");
+            if (!std::isfinite(src.from) || !std::isfinite(src.to)
+                || src.from < 0 || src.to < src.from)
+                cfFatal("twoFluid: feed source '" + fname
+                        + "' needs 0 <= from <= to (metres)");
+            if (!f.has("liquidRate") && !f.has("gasRate"))
+                cfFatal("twoFluid: feed source '" + fname
+                        + "' needs liquidRate and/or gasRate");
+            auto rateOf = [&](const char* key, double& out) {
+                if (!f.has(key)) return;
+                const Dictionary::Node& n = f.find(key);
+                if (n.kind != Dictionary::Kind::scalar)
+                    cfFatal("twoFluid: feed source '" + fname + "' " + key
+                            + " must be a number");
+                if (!std::isfinite(n.scalar) || n.scalar < 0)
+                    cfFatal("twoFluid: feed source '" + fname + "' " + key
+                            + " must be non-negative and finite");
+                out = n.scalar;
+            };
+            rateOf("liquidRate", src.liquidRate);
+            rateOf("gasRate", src.gasRate);
+            if (f.has("waterFraction"))
+            {
+                const Dictionary::Node& n = f.find("waterFraction");
+                if (n.kind != Dictionary::Kind::scalar)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' waterFraction must be a number");
+                if (!std::isfinite(n.scalar) || n.scalar < 0 || n.scalar > 1)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' waterFraction must lie in [0, 1]");
+                src.waterFraction = n.scalar;
+            }
+            if (src.gasRate > 0 && !(c.fluid.gasR > 0))
+                cfFatal("twoFluid: feed source '" + fname + "' gasRate needs"
+                        " the gas EOS (fluid gasR > 0): the closure prices a"
+                        " gas inventory");
+            if (c.compositionOn)
+            {
+                src.z.assign(nc, 0.0);
+                double zsum = 0;
+                for (std::size_t k = 0; k < nc; ++k)
+                {
+                    const std::string& cn = c.compositionNames[k];
+                    if (!f.has(cn))
+                        cfFatal("twoFluid: feed source '" + fname
+                                + "' is missing component '" + cn + "'");
+                    const Dictionary::Node& zn = f.find(cn);
+                    if (zn.kind != Dictionary::Kind::scalar)
+                        cfFatal("twoFluid: feed source '" + fname
+                                + "' entry '" + cn
+                                + "' must be a mole fraction number");
+                    if (!std::isfinite(zn.scalar) || !(zn.scalar >= 0))
+                        cfFatal("twoFluid: feed source '" + fname
+                                + "' entry '" + cn
+                                + "' has a negative mole fraction");
+                    src.z[k] = zn.scalar;
+                    zsum += zn.scalar;
+                }
+                if (std::fabs(zsum - 1.0) > 1e-8)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' mole fractions must sum to 1 within 1e-8");
+                for (double& zz : src.z) zz /= zsum;
+            }
+            c.distFeeds.push_back(src);
+        }
+        for (std::size_t a = 0; a < c.distFeeds.size(); ++a)
+            for (std::size_t b = a + 1; b < c.distFeeds.size(); ++b)
+            {
+                const TwoFluidDistFeed& za = c.distFeeds[a];
+                const TwoFluidDistFeed& zb = c.distFeeds[b];
+                if (za.from < zb.to && zb.from < za.to)
+                    cfFatal("twoFluid: feed sources '" + za.name + "' and '"
+                            + zb.name + "' overlap");
+            }
+    }
+
     // J3 (5.451): the flash -> holdup closure. Every key read loudly; it
     // consumes the per-cell PR flash, so a composition{} feed is required.
     if (caseDict.has("massTransfer"))
@@ -9842,6 +10072,12 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
     if (caseDict.has("ambientSchedule"))
         cfFatal("twoFluid: ambientSchedule is a serial-row feature; the"
                 " branch network row carries no wallT report columns yet");
+    // 5.519 (DISTFEED): the distributed feed sources are a serial-row feature
+    // - the network frame carries no feed report columns and the branch
+    // coupling owns the pipe inventories.
+    if (caseDict.has("feed"))
+        cfFatal("twoFluid: feed is a serial-row feature; the branch network"
+                " row carries no distributed-feed report columns yet");
     // 5.229 (H1b): same rule for the six-equation block - the network frame
     // carries no uG/uL columns and the junction Newton owns the branch
     // velocity, so a declaration there would run unreported physics.

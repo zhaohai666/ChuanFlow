@@ -1,0 +1,44 @@
+// 5.519 (DISTFEED): the distributed feed inside the six-equation implicitPV
+// path. A fixed-pressure line at acoustic CFL > 1 (a0 ~ 290 m/s, dt 0.2,
+// dx 16.67 m -> CFL ~ 3.5) with the feed window [20, 80] m covering sections
+// 1..4 of the 6-section chain: the block-Newton closes the coupled state at
+// the post-feed inventory, the implicit content pass transports the riders on
+// the committed face fluxes, then the explicit feed source adds its share once
+// per step. Every reported cell still sits on one coupled EOS point.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 6; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    eos pengRobinson; coupledFlash true;
+}
+
+feed
+{
+    midFeed
+    {
+        from 20; to 80;
+        liquidRate 0.002; gasRate 0.02;
+        waterFraction 0.1;
+        methane 0.7; propane 0.2; nHexane 0.1;
+    }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 2.2e6; alpha 0.5; }
+    outlet { type fixedPressure; p 2.0e6; alpha 0.5; }
+}
+
+sixEquation { uG0 1.0; uL0 0.5; implicitPV true; saddlePoint true;
+              newtonTol 1e-9; newtonMaxIter 20; }
+
+time { dt 0.2; endTime 0.4; reportEvery 1; }

@@ -1,0 +1,39 @@
+// 5.519 (DISTFEED): sealed line with the black-oil closure, its solution-gas
+// exchange (blackOil{ relaxation 1.0; }) and one distributed feed spanning the
+// whole chain. The feed adds holdup at water cut 0.35 and free gas mass before
+// the exchange step prices the post-feed inventory; each reported frame is the
+// inverted black-oil state at the post-exchange gas density with the mixed
+// passive water cut.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries { inlet { type sealed; } outlet { type sealed; } }
+
+blackOil
+{
+    gasGravity 0.65;
+    oilDensityStd 850;
+    gorStd 120;
+    waterCut 0.2;
+    waterDensity 1000;
+    waterViscosity 1e-3;
+    surfaceTension 0.03;
+    relaxation 1.0;
+}
+
+feed
+{
+    lineFeed
+    {
+        from 0; to 10;
+        liquidRate 0.02; gasRate 0.02;
+        waterFraction 0.35;
+    }
+}
+
+time { dt 0.1; endTime 1.0; reportEvery 1; }

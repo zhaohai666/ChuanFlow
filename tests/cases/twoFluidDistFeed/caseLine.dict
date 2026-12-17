@@ -1,0 +1,42 @@
+// 5.519 (DISTFEED): fixed-pressure flowing line with a distributed feed over
+// the middle window [30, 60] m (sections 3, 4, 5 of the 10-section chain),
+// injecting liquid of composition (methane 0.7, propane 0.2, nHexane 0.1) at
+// water cut 0.1 and gas mass into those sections on top of the coupled flash
+// closure. Transport still moves the inventories with the face fluxes; the
+// source adds its exact per-area share after the transport pass, so the
+// reported face fluxes and frames close both the liquid and gas mass balances
+// with the injected term.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 10; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    eos pengRobinson; coupledFlash true;
+}
+
+feed
+{
+    midFeed
+    {
+        from 30; to 60;
+        liquidRate 0.002; gasRate 0.02;
+        waterFraction 0.1;
+        methane 0.7; propane 0.2; nHexane 0.1;
+    }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 4e6; alpha 0.5; }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; }
+}
+
+time { dt 0.02; endTime 0.3; reportEvery 1; }

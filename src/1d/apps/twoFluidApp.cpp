@@ -132,6 +132,26 @@ void logBlackOil(const TwoFluidCase& c)
         line += " relaxation " + num(c.blackOilRelaxation);
     log::info(line);
 }
+
+// 5.519 (DISTFEED): one declaration line per distributed feed source, naming
+// its metric window, both total rates, the injected water cut and (when
+// composition{} is declared) the injected mole fractions. Emits nothing when
+// no source was declared, so standing headers stay byte-identical.
+void logDistFeed(const TwoFluidCase& c)
+{
+    for (const TwoFluidDistFeed& fd : c.distFeeds)
+    {
+        std::string line = "twoFluid feed " + fd.name
+                         + " from " + num(fd.from) + " to " + num(fd.to)
+                         + " liquidRate " + num(fd.liquidRate)
+                         + " gasRate " + num(fd.gasRate)
+                         + " waterFraction " + num(fd.waterFraction);
+        for (std::size_t k = 0; k < c.compositionNames.size()
+                                 && k < fd.z.size(); ++k)
+            line += " " + c.compositionNames[k] + " " + num(fd.z[k]);
+        log::info(line);
+    }
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -378,6 +398,7 @@ int main(int argc, char** argv)
             logCompositionZones(c);        // 5.516
         }
         logBlackOil(c); // 5.518
+        logDistFeed(c); // 5.519 (DISTFEED)
         // 5.474 (F3): the generic freezeout primitive names its declared
         // species constants (only when declared, so standing decks keep
         // their header verbatim)

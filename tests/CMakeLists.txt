@@ -3575,6 +3575,24 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackOil/caseLine.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackOil/caseImplicit.dict)
 
+# 5.519 (DISTFEED): opt-in distributed feed sources along the two-fluid line
+# (top-level feed{} block: metric windows split by section length and nominal
+# bore area, injecting liquid holdup with water cut and composition/z, gas
+# inventory mass, after the transport / implicit-content pass). The checker
+# replays the source mixing, closes the flowing-line liquid and gas balances
+# with the reported face fluxes, replays the black-oil feed + exchange and the
+# implicitPV path independently, plus the zero-rate/twin identities and loud
+# refusals.
+add_test(
+    NAME verify.twoFluidDistFeed
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_dist_feed.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDistFeed/caseSealed.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDistFeed/caseLine.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDistFeed/caseBlackOil.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidDistFeed/caseImplicit.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

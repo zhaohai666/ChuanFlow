@@ -501,6 +501,32 @@ struct TwoFluidZone
     std::vector<double> z; // normalised mole fractions, size = component count
 };
 
+/// 5.519 (DISTFEED): one distributed feed source along the transient line.
+/// `from` / `to` are metres along the pipe with the same cell-centre
+/// convention as initial.fills and composition.zones; every section whose
+/// centre lies in [from, to] receives the source, split between the covered
+/// sections in proportion to their lengths (so the injection per metre is
+/// uniform across the window). `liquidRate` (in-situ m3/s) adds liquid volume
+/// carrying `waterFraction` water and, when composition{} is declared, the
+/// normalised mole fractions `z`; `gasRate` (kg/s) adds gas mass to the cell
+/// gas inventory. Both rates are totals across the whole window and may be
+/// zero (a declared no-op). The source enters after the transport / implicit
+/// content pass of each step (explicit operator split): it adds inventories
+/// only (no momentum or energy source), uses the nominal bore area, and in
+/// composition{} cases the injected gas carries no separate tracer - the
+/// liquid-carried composition vector is moved by the liquid feed's z.
+/// Default (empty) -> no source and byte-identical output.
+struct TwoFluidDistFeed
+{
+    std::string name;
+    double from = 0;          // m along the pipe (cells whose centre is inside)
+    double to = 0;
+    double liquidRate = 0;    // m3/s in-situ, total across the covered sections
+    double gasRate = 0;       // kg/s, total across the covered sections
+    double waterFraction = 0; // water cut of the injected liquid [0, 1]
+    std::vector<double> z;    // normalised mole fractions, size = component count
+};
+
 /// Slug-body detection over the transported holdup field: a statistics
 /// layer, not a two-regime model. A body is a maximal run of consecutive
 /// sections with alpha >= alphaThreshold whose total length reaches
@@ -1984,6 +2010,15 @@ struct TwoFluidCase
     int compositionWaterIndex = -1;        // its position in compositionNames
     pvt::ActivityModels compositionActivity;
     bool compositionActivityOn = false;
+    // 5.519 (DISTFEED): optional distributed feed sources along the line.
+    // `feed { <name> { from; to; liquidRate?; gasRate?; waterFraction?;
+    // <comp> frac ... } }`: every section whose centre lies in [from, to]
+    // receives the source split by length; the loader validates the rates,
+    // overlap and (when composition{} is declared) the complete mole-fraction
+    // vector, and the constructor rejects a source covering no section.
+    // Empty -> byte-identical.
+    bool distFeedOn = false;
+    std::vector<TwoFluidDistFeed> distFeeds;
     // J3 (5.451): massTransfer{ relaxation tau; } - the flash -> holdup
     // closure. Each cell's gas inventory relaxes toward the PR flash's
     // equilibrium vapour MASS fraction of its own (T, p, z) state; the
@@ -3034,6 +3069,10 @@ private:
     double blackOilLiquidDensity(int i) const;
     /// 5.518: the solution-gas point exchange step (blackOil{ relaxation }).
     void blackOilStep(double dt);
+    /// 5.519 (DISTFEED): inject the declared distributed feed sources into the
+    /// post-transport cell inventories (holdup, water cut, liquid-carried
+    /// composition and riders, gas inventory).
+    void distFeedStep(double dt);
     /// Liquid density the cell's holdup inertia and interphase exchange are
     /// priced at: the last flash's liquid density when it found a liquid
     /// (beta < 1), the declared fluid.rhoL where the flash is vapour-only or
@@ -3351,6 +3390,12 @@ private:
     std::vector<double> gasMass_; // gas inventory per unit area kg/m2 =
                                   // rhoG (1 - alpha) dx; the transported
                                   // state when the EOS is on
+    // 5.519 (DISTFEED): per-cell source strengths injected by distFeedStep
+    // (superficial liquid velocity m/s, gas mass flux kg/(m2 s), water cut of
+    // the liquid feed and injected liquid-carried mole fractions); all zero
+    // when no feed{} is declared, so the step is a no-op.
+    std::vector<double> feedLiquid_, feedGas_, feedWater_;
+    std::vector<std::vector<double>> feedZ_;
     std::vector<double> liquidFaceFlux_; // this step's face liquid volume
                                          // flux (superficial, m/s); the
                                          // enthalpy carrier of the thermal

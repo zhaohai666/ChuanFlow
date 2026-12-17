@@ -407,6 +407,18 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         const TwoFluidThermal& th = cfg_.thermal;
         if (!(f.cL > 0) || !(f.cG > 0))
             cfFatal("twoFluid: thermal on needs positive fluid cL/cG");
+        // 5.521 (HTC): the flow-regime film needs both phase conductivities
+        if (th.htcOn)
+        {
+            if (!(th.liquidConductivity > 0)
+                || !(th.gasConductivity > 0))
+                cfFatal("twoFluid: thermal htc needs positive"
+                        " liquidConductivity and gasConductivity");
+            if (!std::isfinite(th.liquidConductivity)
+                || !std::isfinite(th.gasConductivity))
+                cfFatal("twoFluid: thermal htc conductivities must be finite");
+            htc_.assign(n_, 0.0);
+        }
         if (th.wallModel != 0 && th.wallModel != 1)
             cfFatal("twoFluid: thermal wallModel is constant or geothermal");
         if (th.wallModel == 1)
@@ -5822,12 +5834,97 @@ double TwoFluidPipe::ambientAtTime(double t) const
     return tv[k] + f * (tv[k + 1] - tv[k]);
 }
 
+// 5.521 (HTC): single-phase Nusselt number. Below Re = 2300 the fully
+// developed laminar constant-wall-temperature value Nu = 3.66 (Incropera &
+// DeWitt, Fundamentals of Heat and Mass Transfer, ch. 8; Cengel, Heat
+// Transfer, ch. 8); above Re = 3000 the Gnielinski correlation (Gnielinski,
+// Int. Chem. Eng. 16 (1976) 359; Incropera & DeWitt; Cengel)
+//   Nu = (f/8)(Re - 1000) Pr / (1 + 12.7 sqrt(f/8)(Pr^(2/3) - 1)),
+//   f = (0.79 ln Re - 1.64)^-2;
+// the band between is bridged linearly from 3.66 to Gnielinski at Re = 3000.
+// Re <= 0 or Pr <= 0 has no convective reading: the laminar limit 3.66.
+double TwoFluidPipe::htcNusselt(double re, double pr)
+{
+    if (!(re > 0.0) || !(pr > 0.0)) return 3.66;
+    auto gnielinski = [&](double r) -> double
+    {
+        const double lr = 0.79 * std::log(r) - 1.64;
+        const double f = 1.0 / (lr * lr);
+        return (f / 8.0) * (r - 1000.0) * pr
+             / (1.0 + 12.7 * std::sqrt(f / 8.0)
+                        * (std::pow(pr, 2.0 / 3.0) - 1.0));
+    };
+    if (re <= 2300.0) return 3.66;
+    if (re >= 3000.0) return gnielinski(re);
+    const double w = (re - 2300.0) / 700.0;
+    return 3.66 + w * (gnielinski(3000.0) - 3.66);
+}
+
+double TwoFluidPipe::cellFilmCoefficient(int i) const
+{
+    const TwoFluidFluid& f = cfg_.fluid;
+    const TwoFluidThermal& th = cfg_.thermal;
+    const double a = std::min(std::max(alpha_[i], 0.0), 1.0);
+    // phase centre velocities: the six-equation rows own uG/uL directly;
+    // otherwise the closure's slip laws (the same functions the transport and
+    // the report use) give the phase speeds behind the superficial fluxes.
+    double uG, uL;
+    if (cfg_.sixEquationOn)
+    {
+        uG = uG_[i];
+        uL = uL_[i];
+    }
+    else
+    {
+        const double s = slip_[i];
+        uG = gasVelocity(a, s, i);
+        uL = a > 1e-12 ? liquidFlux(a, s, i) / a : 0.0;
+    }
+    const double muL = liquidViscosityAt(i);
+    const double muG = gasViscosityAt(i);
+    const double rhoL = compositionLiquidDensity(i);
+    const double rhoG = cellGasDensity(i);
+    auto hOf = [&](double rho, double mu, double cp, double k,
+                   double u) -> double
+    {
+        if (!(k > 0.0) || !(mu > 0.0) || !(cp > 0.0) || !(rho > 0.0))
+            return 0.0;
+        const double re = rho * std::abs(u) * diameter_ / mu;
+        const double pr = mu * cp / k;
+        return htcNusselt(re, pr) * k / diameter_;
+    };
+    const double hL = hOf(rhoL, muL, f.cL, th.liquidConductivity, uL);
+    const double hG = hOf(rhoG, muG, f.cG, th.gasConductivity, uG);
+    return a * hL + (1.0 - a) * hG;
+}
+
+double TwoFluidPipe::wallConductancePerLength(int i) const
+{
+    const TwoFluidThermal& th = cfg_.thermal;
+    if (!th.htcOn) return th.wallHeatTransfer;
+    const double gFilm = htc_[i] * M_PI * diameter_;
+    if (!(gFilm > 0.0)) return 0.0;
+    if (!(th.wallHeatTransfer > 0.0)) return gFilm;
+    return 1.0 / (1.0 / gFilm + 1.0 / th.wallHeatTransfer);
+}
+
 void TwoFluidPipe::thermalStep(double dt)
 {
     if (!cfg_.thermalOn) return;
     const TwoFluidFluid& f = cfg_.fluid;
     const TwoFluidThermal& th = cfg_.thermal;
     const double area = M_PI * diameter_ * diameter_ / 4.0;
+
+    // 5.521 (HTC): the opt-in flow-regime film coefficient. Computed once
+    // per step from the step's own holdup/phase state (the transport result
+    // this thermal solve sees), then held for the source and the reported
+    // wall exchange below. Undeclared, htc_ stays empty and every wall
+    // conductance is wallHeatTransfer verbatim.
+    if (th.htcOn)
+    {
+        if (static_cast<int>(htc_.size()) != n_) htc_.assign(n_, 0.0);
+        for (int i = 0; i < n_; ++i) htc_[i] = cellFilmCoefficient(i);
+    }
 
     // implicit Euler on the section temperatures. The phase enthalpies ride
     // the phase volume fluxes of this step's transport - with slip the
@@ -5844,7 +5941,7 @@ void TwoFluidPipe::thermalStep(double dt)
         const double cap = area * dxs_[i]
                          * (alpha_[i] * compositionLiquidDensity(i) * f.cL
                             + (1.0 - alpha_[i]) * cellGasDensity(i) * f.cG);
-        const double kw = th.wallHeatTransfer * dxs_[i];
+        const double kw = wallConductancePerLength(i) * dxs_[i];
         // 5.230: the implicit source is evaluated at the step's END time;
         // without a schedule the expression ignores t (bit-identical)
         const double tw = cfg_.formationOn ? formT_[i][0]
@@ -5994,14 +6091,14 @@ void TwoFluidPipe::thermalStep(double dt)
     {
         const double tw = cfg_.formationOn ? formT_[i][0]
                                            : wallTemperatureAt(i, t_ + dt);
-        wallHeatRate_ += th.wallHeatTransfer * dxs_[i] * (tw - T_[i]);
+        wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
+                       * (tw - T_[i]);
     }
 }
 
 void TwoFluidPipe::formationStep(double dt)
 {
     const TwoFluidFormation& fm = cfg_.formation;
-    const TwoFluidThermal& th = cfg_.thermal;
     const int M = fm.shells;
     formHeatRate_ = 0;
     formIntakeRate_ = 0;
@@ -6017,7 +6114,7 @@ void TwoFluidPipe::formationStep(double dt)
         : 0.0;
     for (int i = 0; i < n_; ++i)
     {
-        const double kw = th.wallHeatTransfer * dxs_[i];
+        const double kw = wallConductancePerLength(i) * dxs_[i];
         const double te = semi
             ? wallTemperatureAt(i, t_ + dt) + formFarRise_
             : wallTemperatureAt(i, t_ + dt);
@@ -7939,6 +8036,30 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         c.thermal.inletDepth = th.getScalarOr("inletDepth", 0.0);
         if (c.thermal.wallHeatTransfer < 0)
             cfFatal("twoFluid: negative wallHeatTransfer");
+        // 5.521 (HTC): opt-in flow-regime wall film coefficient. The block
+        // is enabled by default when declared; `enabled no` keeps the
+        // pre-5.521 wall exchange byte for byte.
+        if (th.has("htc"))
+        {
+            const Dictionary& hd = th.getDict("htc");
+            for (const std::string& k : hd.keys())
+                if (k != "enabled" && k != "liquidConductivity"
+                    && k != "gasConductivity")
+                    cfFatal("twoFluid: thermal htc declares unknown key '"
+                            + k + "': the block is enabled,"
+                              " liquidConductivity, gasConductivity");
+            const std::string en = hd.getWordOr("enabled", "yes");
+            if (en == "yes") c.thermal.htcOn = true;
+            else if (en == "no") c.thermal.htcOn = false;
+            else cfFatal("twoFluid: thermal htc enabled must be yes or no");
+            if (c.thermal.htcOn)
+            {
+                c.thermal.liquidConductivity
+                    = hd.getScalar("liquidConductivity");
+                c.thermal.gasConductivity
+                    = hd.getScalar("gasConductivity");
+            }
+        }
     }
 
     if (caseDict.has("formation"))

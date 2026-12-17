@@ -1,0 +1,32 @@
+// 5.521 (HTC): flow-regime wall film coefficient in the laminar branch.
+// Uniform two-phase line (alpha 0.5, phaseRates vsl 0.005 vsg 0.005, slip 0):
+// vM = 0.01 m/s gives ReL = rhoL vM D / muL = 1000 and ReG = 2000, both
+// below 2300, so each phase's Nusselt number is the fully developed laminar
+// constant-wall-temperature 3.66 and h_mix = 3.66 (0.5 kL + 0.5 kG) / D =
+// 11.529 W/(m2 K). The series conductance with wallHeatTransfer 50 makes the
+// line cool slowly; the checker replays the implicit Euler temperatures, the
+// reported htc and qWall, and also verifies that setting wallHeatTransfer 0
+// leaves the film alone as the conductance (U' = h_mix pi D).
+fluid { rhoL 1000; rhoG 20; muL 0.001; muG 1e-5; cL 4180; cG 2100; }
+
+pipe { length 2; diameter 0.1; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.005; vsg 0.005; temperature 300; }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; temperature 300; }
+}
+
+thermal
+{
+    wallHeatTransfer 50;
+    wallModel constant;
+    wallTemperature 280;
+    htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03; }
+}
+
+time { dt 5; endTime 50; reportEvery 1; }

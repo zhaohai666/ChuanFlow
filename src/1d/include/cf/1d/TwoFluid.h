@@ -429,6 +429,25 @@ struct TwoFluidThermal
     double surfaceTemperature = 0; // K (geothermal at depth 0)
     double geothermalGradient = 0; // K/m
     double inletDepth = 0;         // m below surface at s = 0
+    // 5.521 (HTC): opt-in flow-regime wall film coefficient. When htcOn,
+    // each section's internal film coefficient h_mix [W/(m2 K)] is computed
+    // from the local two-phase state:
+    //   h_mix = alpha hL + (1-alpha) hG,   h_p = Nu(Re_p, Pr_p) k_p / D,
+    //   Re_p = rho_p |u_p| D / mu_p,      Pr_p = mu_p c_p / k_p,
+    // with each phase's own centre velocity u_p (superficial/phase share),
+    // density, viscosity (through the active viscosity closures) and declared
+    // conductivity. The Nusselt number is the standard laminar fully
+    // developed constant-wall-temperature 3.66 below Re = 2300, Gnielinski
+    // above Re = 3000, and a linear bridge between; Pr uses fluid cL/cG.
+    // The exchange per unit length is then the series combination of the
+    // internal film g_film = h_mix pi D and the declared wallHeatTransfer
+    // (outer conductance, W/(m K)): U' = 1/(1/g_film + 1/wallHeatTransfer);
+    // with wallHeatTransfer = 0 the film alone is the conductance (there is
+    // no declared outer resistance). Off (the default), the wall exchange
+    // stays wallHeatTransfer * dx verbatim.
+    bool htcOn = false;
+    double liquidConductivity = 0; // W/(m K), kL
+    double gasConductivity = 0;    // W/(m K), kG
 };
 
 /// Radial formation conduction grid (D3). Without it the wall is an infinite
@@ -2195,6 +2214,14 @@ public:
     /// pressure, not the hydraulic loss profile (see nodePressure()).
     std::vector<double> cellPressure() const;
     std::vector<double> cellTemperature() const { return T_; }
+    /// 5.521 (HTC): the per-section internal wall film coefficient h_mix
+    /// (W/(m2 K)) of the last thermal step, one entry per section; empty
+    /// unless thermal{} declares the opt-in htc{} block.
+    std::vector<double> cellHtc() const
+    {
+        return (cfg_.thermalOn && cfg_.thermal.htcOn) ? htc_
+                                                      : std::vector<double>();
+    }
     /// This step's face liquid volume flux F and face gas volume flux G
     /// (the transport step's own face values, n_+1 entries each; the
     /// model's identity F + G = vM closes exactly on every face). Empty
@@ -3183,6 +3210,16 @@ private:
     }
     void thermalStep(double dt);
     void formationStep(double dt);
+    /// 5.521 (HTC): flow-regime internal film coefficient h_mix (W/(m2 K))
+    /// of section i from the current holdup/phase velocities/conductivities.
+    double cellFilmCoefficient(int i) const;
+    /// 5.521 (HTC): effective wall conductance per unit pipe length
+    /// (W/(m K)): wallHeatTransfer verbatim when htc is off, otherwise the
+    /// series combination of htc_[i] * pi * D and wallHeatTransfer (> 0).
+    double wallConductancePerLength(int i) const;
+    /// 5.521 (HTC): single-phase Nusselt number (laminar 3.66 / Gnielinski
+    /// turbulent with a linear bridge over 2300 < Re < 3000).
+    static double htcNusselt(double re, double pr);
     /// Evaluate the inlet rate schedule at the step midpoint (robust to
     /// t_ accumulation drift) into the boundary's scalar rates (no-op
     /// without a schedule).
@@ -3560,6 +3597,9 @@ private:
                            // unavailable (0 = none declared)
     double wallHeatRate_ = 0;
     double inletHeatRate_ = 0;
+    // 5.521 (HTC): per-section internal film coefficient of the last thermal
+    // step, W/(m2 K); sized only when thermal{} declares the htc{} block.
+    std::vector<double> htc_;
     // radial formation grid (formationOn): node radii shared across sections,
     // per-section face conductances / node capacities / node temperatures
     std::vector<double> formR_;              // M+1 node radii, m

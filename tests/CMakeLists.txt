@@ -3612,6 +3612,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseDynamic.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidBlackVisc/caseFlow.dict)
 
+# 5.521 (HTC): opt-in thermal htc{} flow-regime wall film coefficient:
+# replays the implicit energy step (laminar 3.66, Gnielinski turbulent and the
+# 2300-3000 bridge) in series with wallHeatTransfer, checks the formation
+# intake balance, the byte-identical disabled/bare twins and the refusals.
+add_test(
+    NAME verify.twoFluidHtc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_htc.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseTurb.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseLaminar.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseBridge.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseFormation.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

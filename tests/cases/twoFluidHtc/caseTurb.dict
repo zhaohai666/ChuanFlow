@@ -1,0 +1,41 @@
+// 5.521 (HTC): flow-regime wall film coefficient in the turbulent branch.
+// Fixed-rate two-phase line (phaseRates vsl 0.6 vsg 0.4, vM = 1 m/s) with a
+// holdup front (head fill alpha 0.7, rest 0.4) and Wallis slip 0.2 so the
+// phase velocities, Reynolds numbers and film coefficients vary along the
+// line and between frames. Both phases sit well above Re = 3000: the liquid
+// film is Nu_Gnielinski(ReL, PrL) kL/D and the gas film Nu_Gnielinski(ReG,
+// PrG) kG/D, weighted h_mix = alpha hL + (1-alpha) hG.
+// The declared wallHeatTransfer 1500 is the outer conductance per length in
+// series with the computed internal film: U' = 1/(1/(h_mix pi D) + 1/1500).
+// Deleting the htc block (or `enabled no`) keeps the pre-5.521 wall exchange
+// wallHeatTransfer * dx verbatim; the checker replays the implicit energy
+// step from the reported state and face fluxes and weighs the twin.
+fluid { rhoL 1000; rhoG 20; muL 0.001; muG 1e-5; cL 4180; cG 2100; }
+
+pipe { length 2; diameter 0.1; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure { stratified off; model wallis; slipVelocity 0.2; }
+
+initial
+{
+    alpha 0.4;
+    water 0;
+    temperature 300;
+    fills { head { from 0; to 1; alpha 0.7; } }
+}
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.6; vsg 0.4; temperature 300; }
+    outlet { type fixedPressure; p 2e6; alpha 0.4; temperature 300; }
+}
+
+thermal
+{
+    wallHeatTransfer 1500;
+    wallModel constant;
+    wallTemperature 280;
+    htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03; }
+}
+
+time { dt 0.05; endTime 0.25; reportEvery 1; }

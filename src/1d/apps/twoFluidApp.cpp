@@ -221,6 +221,9 @@ int main(int argc, char** argv)
                     const std::vector<double> vsl = s.cellVsl();
                     const std::vector<double> vsg = s.cellVsg();
                     const std::vector<double> T = s.cellTemperature();
+                    const std::vector<double> hc
+                        = (nc.perPipe.thermalOn && nc.perPipe.thermal.htcOn)
+                              ? s.cellHtc() : std::vector<double>();
                     const std::vector<double> ep
                         = nc.perPipe.fluid.gasR > 0 ? s.cellPressure()
                                                     : std::vector<double>();
@@ -273,6 +276,7 @@ int main(int argc, char** argv)
                                   num(a[i]), " water ", num(w[i]), " vsl ",
                                   num(vsl[i]), " vsg ", num(vsg[i]),
                                   T.empty() ? "" : (" T " + num(T[i])),
+                                  hc.empty() ? "" : (" htc " + num(hc[i])),
                                   ep.empty() ? "" : (" p " + num(ep[i])),
                                   hy.empty() ? "" : (" h " + num(hy[i])),
                                   wx.empty() ? "" : (" wax " + num(wx[i])),
@@ -516,6 +520,12 @@ int main(int argc, char** argv)
                       ? s.cellSlip()
                       : std::vector<double>();
             const std::vector<double> T = s.cellTemperature();
+            // 5.521 (HTC): the computed flow-regime internal film
+            // coefficient rides the cell rows as `htc`, absent unless the
+            // thermal htc block is declared and enabled.
+            const std::vector<double> hc
+                = (c.thermalOn && c.thermal.htcOn) ? s.cellHtc()
+                                                   : std::vector<double>();
             const std::vector<double> ep
                 = c.fluid.gasR > 0 ? s.cellPressure() : std::vector<double>();
             const std::vector<double> hy
@@ -697,11 +707,12 @@ int main(int argc, char** argv)
             if (!uAc.empty())
                 for (std::size_t j = 0; j < uAc.size(); ++j)
                     log::info("aunode ", j, " u ", num(uAc[j]));
-            // face flux columns (EOS-gated): this step's face liquid
-            // volume flux F and gas volume flux G, one line per face - an
-            // independent checker asserts the model identity F + G = vM
-            // from the report alone
-            if (c.fluid.gasR > 0)
+            // face flux columns (EOS-gated, and 5.521 for the thermal htc
+            // report so a checker can replay the implicit energy step): this
+            // step's face liquid volume flux F and gas volume flux G, one
+            // line per face - an independent checker asserts the model
+            // identity F + G = vM from the report alone
+            if (c.fluid.gasR > 0 || (c.thermalOn && c.thermal.htcOn))
             {
                 const std::vector<double> fl = s.faceLiquidFlux();
                 const std::vector<double> fg = s.faceGasVolumeFlux();
@@ -715,6 +726,7 @@ int main(int argc, char** argv)
                           num(w[i]), " vsl ", num(vsl[i]), " vsg ",
                           num(vsg[i]),
                           T.empty() ? "" : (" T " + num(T[i])),
+                          hc.empty() ? "" : (" htc " + num(hc[i])),
                           sl.empty() ? "" : (" s " + num(sl[i])),
                           zoned.empty()
                               ? "" : (" zone " + std::to_string(zoned[i])),

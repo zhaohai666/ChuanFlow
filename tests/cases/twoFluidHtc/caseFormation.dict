@@ -1,0 +1,39 @@
+// 5.521 (HTC): the flow-regime film coupled to the radial formation grid.
+// Same laminar line as caseLaminar (h_mix = 11.529 W/(m2 K)) with a 5-shell
+// formation rock at outerRadius 0.2 m. The same series conductance U' drives
+// both the fluid temperature source and the film exchange with the bore-wall
+// node 0 of the radial step, so the reported wall heat qWall and formation
+// intake qIntake balance exactly (qIntake = -qWall) and the rock ledger closes
+// (qIntake = qStore + qFar). Disabling htc lifts the film resistance to the
+// declared wallHeatTransfer 50 and raises the intake by more than 3x.
+fluid { rhoL 1000; rhoG 20; muL 0.001; muG 1e-5; cL 4180; cG 2100; }
+
+pipe { length 2; diameter 0.1; roughness 1e-4; angleDeg 0; sections 4; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.005; vsg 0.005; temperature 300; }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; temperature 300; }
+}
+
+thermal
+{
+    wallHeatTransfer 50;
+    wallModel constant;
+    wallTemperature 280;
+    htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03; }
+}
+
+formation
+{
+    conductivity 2;
+    outerRadius 0.2;
+    rhoC 10000;
+    shells 5;
+}
+
+time { dt 5; endTime 50; reportEvery 1; }

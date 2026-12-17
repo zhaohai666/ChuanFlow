@@ -3544,6 +3544,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFluidZones/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFluidZones/caseStatic.dict)
 
+# 5.517 (EOSCPL): opt-in coupled flash-pressure fixed point on the transient
+# two-fluid composition path (composition{ eos pengRobinson; coupledFlash
+# true; }). The checker solves p = PR(rhoG, T, y), flash(z, T, p) -> y
+# independently and compares every reported column on the sealed, line,
+# vapour-only and implicit-saddle decks, plus the twins and loud refusals.
+add_test(
+    NAME verify.twoFluidCoupledFlash
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_coupled_flash.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCoupledFlash/caseSealed.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCoupledFlash/caseLine.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCoupledFlash/caseSingle.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidCoupledFlash/caseImplicit.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

@@ -964,7 +964,17 @@ double TwoFluidPipe::acousticGasSpeed2(int i) const
     const double rhoG = cellGasDensity(i);
     if (!(rhoG > 0.0)) return cfg_.fluid.gasR * T;
     double p = 0.0, dpdrho = 0.0;
-    realGasState(realGasCellY(i), T, rhoG, p, dpdrho);
+    if (cfg_.compositionCoupledFlash)
+    {
+        // 5.517 (EOSCPL): the coupled map's total density derivative
+        double dpdm = 0.0, dpda = 0.0;
+        coupledRealGasPressureAg(i, gasMass_[i], ag, dpdm, dpda);
+        dpdrho = dpdm * ag * dxs_[i];
+    }
+    else
+    {
+        realGasState(realGasCellY(i), T, rhoG, p, dpdrho);
+    }
     if (!(dpdrho > 0.0))
         cfFatal("twoFluid: acoustic real-gas wave speed is not positive in"
                 " cell " + std::to_string(i) + " (dp/drho = "
@@ -1091,11 +1101,18 @@ std::vector<double> TwoFluidPipe::cellPressure() const
     {
         // 5.483 (REALEOS): p = p_PR(rhoG, T, y) from the transcript's gas
         // inventory and holdup - not the ideal-gas p = rhoG gasR T
+        // 5.517 (EOSCPL): with coupledFlash the pressure is the coupled
+        // fixed point p_PR(rhoG, T, y*(rhoG)) so it belongs to the same EOS
+        // state the compositionStep report carries
         for (int i = 0; i < n_; ++i)
         {
             double dpdm = 0.0, dpda = 0.0;
-            p[i] = realGasPressureAg(i, gasMass_[i], 1.0 - alpha_[i],
-                                     dpdm, dpda);
+            if (cfg_.compositionCoupledFlash)
+                p[i] = coupledRealGasPressureAg(i, gasMass_[i], 1.0 - alpha_[i],
+                                                dpdm, dpda);
+            else
+                p[i] = realGasPressureAg(i, gasMass_[i], 1.0 - alpha_[i],
+                                         dpdm, dpda);
         }
         return p;
     }
@@ -1209,6 +1226,190 @@ double TwoFluidPipe::realGasPressureAg(int i, double mass, double ag,
                 " in cell " + std::to_string(i) + " (rhoG "
                 + std::to_string(rho) + " kg/m3) - reduce dt");
     return p;
+}
+
+// 5.517 (EOSCPL): the cell's current feed composition vector z - the
+// transported composition the per-cell flash is evaluated on (the closed last
+// component takes 1 - sum), the declared compositionZ0 until the arrays are
+// sized.
+std::vector<double> TwoFluidPipe::realGasFeedZ(int i) const
+{
+    const int nc = static_cast<int>(cfg_.compositionZ0.size());
+    std::vector<double> z(nc, 0.0);
+    if (static_cast<int>(compZ_.size()) == nc - 1 && i >= 0 && i < n_)
+    {
+        double s = 0.0;
+        for (int k = 0; k < nc - 1; ++k)
+        {
+            z[k] = compZ_[k][i];
+            s += z[k];
+        }
+        z[nc - 1] = std::max(0.0, 1.0 - s);
+        return z;
+    }
+    return cfg_.compositionZ0;
+}
+
+// 5.517 (EOSCPL): the per-cell coupled flash fixed point at a stated gas
+// mass density rho:
+//   p_k = p_PR(rho, T, y_k)
+//   (beta, x, y_{k+1}, rhoL, rhoG, ML, MV) = flash(z, T, p_k)
+// iterated until max |y_{k+1} - y_k| <= compositionCoupledTol. The accepted
+// state re-prices p = p_PR(rho, T, y) at the accepted y and refreshes the
+// flash at that pressure, so the reported pressure sits exactly on the PR
+// isotherm at the reported gas composition; the fixed-point residual of the
+// refreshed flash is checked against the tolerance. Not converged within
+// compositionCoupledMaxIter flashes is loud (no silent stale composition).
+TwoFluidPipe::CoupledFlashState TwoFluidPipe::coupledFlashAtRho(
+    int i, const std::vector<double>& z, double T, double rho,
+    std::vector<double> yInit) const
+{
+    CoupledFlashState st;
+    const int nc = static_cast<int>(cfg_.compositionNames.size());
+    if (!(rho > 0.0) || !std::isfinite(rho))
+        cfFatal("twoFluid: composition coupledFlash: gas density must be"
+                " positive and finite in cell " + std::to_string(i));
+    if (static_cast<int>(yInit.size()) != nc) yInit = z;
+    double sy = 0.0;
+    for (double v : yInit) sy += v;
+    if (!(sy > 0.0))
+    {
+        yInit = z;
+    }
+    else
+    {
+        for (double& v : yInit) v /= sy;
+    }
+    pvt::Mixture feed;
+    for (int k = 0; k < nc; ++k)
+        feed.add(pvt::requireComponent(cfg_.compositionNames[k]), z[k]);
+
+    std::vector<double> y = yInit;
+    double p = 0.0;
+    pvt::FlashResult fr;
+    double res = 1.0;
+    int iter = 0;
+    bool converged = false;
+    while (iter < cfg_.compositionCoupledMaxIter)
+    {
+        double dpdrho = 0.0;
+        realGasState(y, T, rho, p, dpdrho);
+        if (!(p > 0.0))
+            cfFatal("twoFluid: composition coupledFlash: PR pressure is not"
+                    " positive in cell " + std::to_string(i) + " (rhoG "
+                    + std::to_string(rho) + " kg/m3) - reduce dt");
+        fr = pvt::tpFlash(feed, T, p);
+        ++iter;
+        if (!(fr.liquidMassDensity > 0.0) || !(fr.vapourMassDensity > 0.0))
+            cfFatal("twoFluid: composition coupledFlash: non-positive phase"
+                    " density in cell " + std::to_string(i));
+        res = 0.0;
+        for (int k = 0; k < nc; ++k)
+            res = std::max(res, std::fabs(fr.vapourComposition[k] - y[k]));
+        y = fr.vapourComposition;
+        if (res <= cfg_.compositionCoupledTol)
+        {
+            converged = true;
+            break;
+        }
+    }
+    if (!converged)
+        cfFatal("twoFluid: composition coupledFlash did not converge in cell "
+                + std::to_string(i) + " within "
+                + std::to_string(cfg_.compositionCoupledMaxIter)
+                + " flashes (last max |dy| = " + std::to_string(res) + ")");
+
+    // re-price p = p_PR(rho, T, y) at the accepted y and refresh the flash
+    // at that pressure so the reported state belongs to one EOS point
+    {
+        double dpdrho = 0.0;
+        realGasState(y, T, rho, p, dpdrho);
+        if (!(p > 0.0))
+            cfFatal("twoFluid: composition coupledFlash: PR pressure is not"
+                    " positive in cell " + std::to_string(i) + " (rhoG "
+                    + std::to_string(rho) + " kg/m3) - reduce dt");
+        fr = pvt::tpFlash(feed, T, p);
+        if (!(fr.liquidMassDensity > 0.0) || !(fr.vapourMassDensity > 0.0))
+            cfFatal("twoFluid: composition coupledFlash: non-positive phase"
+                    " density in cell " + std::to_string(i));
+        double res2 = 0.0;
+        for (int k = 0; k < nc; ++k)
+            res2 = std::max(res2, std::fabs(fr.vapourComposition[k] - y[k]));
+        if (res2 > 10.0 * std::max(cfg_.compositionCoupledTol, 1.0e-12))
+            cfFatal("twoFluid: composition coupledFlash: fixed-point residual "
+                    + std::to_string(res2) + " in cell " + std::to_string(i)
+                    + " exceeds the tolerance after re-pricing");
+    }
+
+    st.p = p;
+    st.beta = fr.vaporFraction;
+    st.rhoL = fr.liquidMassDensity;
+    st.rhoG = fr.vapourMassDensity;
+    st.liquidMolarMass = fr.liquidMolarMass;
+    st.vapourMolarMass = fr.vapourMolarMass;
+    st.iterations = iter;
+    st.y = y;
+    return st;
+}
+
+TwoFluidPipe::CoupledFlashState TwoFluidPipe::coupledFlashAt(
+    int i, const std::vector<double>& z, double T, double mass,
+    double ag) const
+{
+    CoupledFlashState st;
+    if (!(ag > 1e-12) || !(mass > 0.0)) return st; // gas-free: no state
+    const double rho = mass / (ag * dxs_[i]);
+    return coupledFlashAtRho(i, z, T, rho, realGasCellY(i));
+}
+
+// 5.517 (EOSCPL): the coupled real-gas pressure p(mass, ag) = p_PR(rho, T,
+// y*(rho)) with rho = mass/(ag dx) and y*(rho) the flash fixed point, plus
+// its total derivatives w.r.t. the per-area gas mass and the gas share. The
+// density derivative is a central difference of the coupled map (the flash
+// fixed point resolved at each probe with a warm start from the converged y),
+// so it carries the composition response dy/drho the frozen-y slope omits;
+// dpdm = dpdrho/(ag dx), dpda = dpdrho rho/ag as in realGasPressureAg.
+double TwoFluidPipe::coupledRealGasPressureAg(int i, double mass, double ag,
+                                              double& dpdm, double& dpda) const
+{
+    dpdm = 0.0;
+    dpda = 0.0;
+    const double T = sectionTemperature(i);
+    if (!(ag > 1e-12)) return 0.0;
+    const std::vector<double> z = realGasFeedZ(i);
+    if (!(mass > 0.0))
+    {
+        // empty gas share: p -> 0 with the dilute limit dp/drho = RT/M(y)
+        const std::vector<double> y = realGasCellY(i);
+        const int nc = static_cast<int>(cfg_.compositionNames.size());
+        pvt::Mixture mix;
+        for (int k = 0; k < nc; ++k)
+            mix.add(pvt::requireComponent(cfg_.compositionNames[k]), 1.0);
+        mix.setFractions(y);
+        dpdm = (pvt::kGasConstant * T / mix.molarMass()) / (ag * dxs_[i]);
+        return 0.0;
+    }
+    const double rho = mass / (ag * dxs_[i]);
+    const CoupledFlashState st = coupledFlashAtRho(i, z, T, rho, realGasCellY(i));
+    if (!(st.p > 0.0))
+        cfFatal("twoFluid: composition coupledFlash: PR pressure is not"
+                " positive in cell " + std::to_string(i) + " (rhoG "
+                + std::to_string(rho) + " kg/m3) - reduce dt");
+    const double h = 1.0e-6;
+    const double rhoP = rho * (1.0 + h);
+    const double rhoM = rho * (1.0 - h);
+    const CoupledFlashState sp = coupledFlashAtRho(i, z, T, rhoP, st.y);
+    const CoupledFlashState sm = coupledFlashAtRho(i, z, T, rhoM, st.y);
+    if (!(sp.p > 0.0) || !(sm.p > 0.0))
+        cfFatal("twoFluid: composition coupledFlash: non-positive PR pressure"
+                " on a derivative probe in cell " + std::to_string(i));
+    const double dpdrho = (sp.p - sm.p) / (rhoP - rhoM);
+    if (!std::isfinite(dpdrho))
+        cfFatal("twoFluid: composition coupledFlash: non-finite coupled"
+                " derivative in cell " + std::to_string(i));
+    dpdm = dpdrho / (ag * dxs_[i]);
+    dpda = dpdrho * rho / ag;
+    return st.p;
 }
 
 double TwoFluidPipe::cellGasDensity(int i) const
@@ -2296,7 +2497,14 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                 // law at the frozen flash gas composition y_i; the columns
                 // carry its exact isothermal derivative dp/drho in place of
                 // gasR T (dpdm = dpdrho/(ag dx), dpda = dpdrho rho/ag)
-                pS[i] = realGasPressureAg(i, mX[i], agX[i], dpdm[i], dpda[i]);
+                // 5.517 (EOSCPL): with coupledFlash the pressure and its
+                // columns are the total derivatives of the coupled map
+                // p_PR(rho, T, y*(rho))
+                if (cfg_.compositionCoupledFlash)
+                    pS[i] = coupledRealGasPressureAg(i, mX[i], agX[i],
+                                                     dpdm[i], dpda[i]);
+                else
+                    pS[i] = realGasPressureAg(i, mX[i], agX[i], dpdm[i], dpda[i]);
                 // d p / d alpha vanishes where the gas share sits on the floor
                 // (the same regularisation convention as the ideal columns)
                 if (!(1.0 - aX[i] > kAgFloor)) dpda[i] = 0.0;
@@ -2320,7 +2528,11 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             if (cfg_.compositionRealGas)
             {
                 double dm0 = 0.0, da0 = 0.0;
-                pS[i] = realGasPressureAg(i, Xold[4 * i + 3], ag0, dm0, da0);
+                if (cfg_.compositionCoupledFlash)
+                    pS[i] = coupledRealGasPressureAg(i, Xold[4 * i + 3], ag0,
+                                                     dm0, da0);
+                else
+                    pS[i] = realGasPressureAg(i, Xold[4 * i + 3], ag0, dm0, da0);
                 continue;
             }
             pS[i] = Xold[4 * i + 3] * f.gasR * sectionTemperature(i)
@@ -4067,8 +4279,10 @@ void TwoFluidPipe::compositionStep(double)
     // Pure diagnostic: the result lands in compBeta_/compRhoL_/compRhoG_
     // for the report and the cellVaporFraction() accessor; the momentum,
     // holdup and density fields never read it.
-    const std::vector<double> p = eosOn() ? cellPressure()
-                                          : std::vector<double>();
+    const bool coupled = cfg_.compositionCoupledFlash;
+    const std::vector<double> p = (eosOn() && !coupled)
+                                      ? cellPressure()
+                                      : std::vector<double>();
     const int nc = static_cast<int>(cfg_.compositionZ0.size());
     std::vector<double> z(nc, 0.0);
     for (int i = 0; i < n_; ++i)
@@ -4083,7 +4297,31 @@ void TwoFluidPipe::compositionStep(double)
         // flash pressure: the cell's EOS pressure where available, else
         // the declared fixedPressure reference (5.143)
         double pi = flashPRef_;
-        if (eosOn() && p[i] > 0) pi = p[i];
+        CoupledFlashState cst;
+        bool haveCoupled = false;
+        if (coupled)
+        {
+            // 5.517 (EOSCPL): solve the per-cell flash-pressure loop to its
+            // fixed point at the cell's gas inventory density, so the
+            // reported pressure, flash phase split and gas composition all
+            // belong to one EOS state (instead of lagging y one step)
+            const double ag = 1.0 - alpha_[i];
+            if (ag > 1e-12 && gasMass_[i] > 0.0)
+            {
+                cst = coupledFlashAt(i, z, sectionTemperature(i),
+                                     gasMass_[i], ag);
+                if (!(cst.p > 0.0)
+                    || static_cast<int>(cst.y.size()) != nc)
+                    cfFatal("twoFluid: composition coupledFlash: no coupled"
+                            " state in cell " + std::to_string(i));
+                pi = cst.p;
+                haveCoupled = true;
+            }
+        }
+        else if (eosOn() && p[i] > 0)
+        {
+            pi = p[i];
+        }
         if (!(pi > 0))
             cfFatal("twoFluid: composition flash: no pressure in cell "
                     + std::to_string(i) + " (liquid-full cell with no"
@@ -4168,8 +4406,22 @@ void TwoFluidPipe::compositionStep(double)
             }
             continue;
         }
-        const pvt::FlashResult fr
-            = pvt::tpFlash(feed, sectionTemperature(i), pi);
+        pvt::FlashResult fr;
+        if (haveCoupled)
+        {
+            // 5.517 (EOSCPL): the flash state already solved at the coupled
+            // pressure (coupledFlashAt refreshed it at the accepted y)
+            fr.vaporFraction = cst.beta;
+            fr.liquidMassDensity = cst.rhoL;
+            fr.vapourMassDensity = cst.rhoG;
+            fr.liquidMolarMass = cst.liquidMolarMass;
+            fr.vapourMolarMass = cst.vapourMolarMass;
+            fr.vapourComposition = cst.y;
+        }
+        else
+        {
+            fr = pvt::tpFlash(feed, sectionTemperature(i), pi);
+        }
         // the steady liveFlash precedent (5.121) prices the returned
         // state without rejecting an unconverged RR iterate; the result
         // here is diagnostic-only, so do the same
@@ -5066,6 +5318,14 @@ void TwoFluidPipe::step(double dt)
                             // pressure profile (report only)
     compositionStep(dt); // G1: per-cell PR flash diagnostics (reads only)
     massTransferStep(dt); // J3 (5.451): rides the step's final flash
+    // 5.517 (EOSCPL): the point exchange moved the cell's gas inventory after
+    // the coupled flash priced it; refresh the coupled state so the reported
+    // frame (p, beta, rhoL, y, rG) is one EOS point at the post-transfer
+    // inventory. The next step re-flashes at its own start anyway, so this
+    // touches only the reported state, not the trajectory.
+    if (cfg_.compositionCoupledFlash && cfg_.massTransferOn
+        && !cfg_.massTransferImplicit)
+        compositionStep(dt);
     thermalStep(dt);
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
     piggingStep(dt); // E6 (5.176): reduced pig rides the final holdup field
@@ -7582,13 +7842,25 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 cfFatal("twoFluid: composition eos '" + w + "' is not"
                         " recognised (ideal or pengRobinson)");
         }
+        // 5.517 (EOSCPL): close the per-cell flash-pressure loop to its fixed
+        // point instead of lagging the flash gas composition one step
+        if (cd.has("coupledFlash"))
+        {
+            const Dictionary::Node& cf = cd.find("coupledFlash");
+            if (cf.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: composition coupledFlash wants true or false");
+            const std::string w = cf.word;
+            if (w == "true" || w == "on" || w == "yes") c.compositionCoupledFlash = true;
+            else if (w == "false" || w == "off" || w == "no") c.compositionCoupledFlash = false;
+            else cfFatal("twoFluid: composition coupledFlash wants true or false, got '" + w + "'");
+        }
         double sum = 0;
         for (const std::string& key : cd.keys())
         {
-            // options, not components (5.431 / 5.458 / 5.483 / 5.516)
+            // options, not components (5.431 / 5.458 / 5.483 / 5.516 / 5.517)
             if (key == "flashFeedback" || key == "threePhase"
                 || key == "waterComponent" || key == "eos"
-                || key == "zones") continue;
+                || key == "coupledFlash" || key == "zones") continue;
             const Dictionary::Node& node = cd.find(key);
             if (node.kind != Dictionary::Kind::scalar)
                 cfFatal("twoFluid: composition entry '" + key + "' must be"
@@ -9191,6 +9463,13 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         cfFatal("twoFluid: massTransfer implicit needs sixEquation"
                 " implicitPV true: the transfer source enters the"
                 " block-Newton rows implicitPV builds");
+
+    // 5.517 (EOSCPL): coupledFlash closes the PR pressure against the flash
+    // fixed point, so it has no meaning without the PR gas EOS.
+    if (c.compositionCoupledFlash && !c.compositionRealGas)
+        cfFatal("twoFluid: composition coupledFlash true needs eos"
+                " pengRobinson: the fixed point closes the PR pressure"
+                " against the per-cell flash");
 
     // 5.483 (REALEOS): the cross-block gates of composition{ eos pengRobinson; }.
     // The closure prices a gas inventory with the PR kernel and the last flash's

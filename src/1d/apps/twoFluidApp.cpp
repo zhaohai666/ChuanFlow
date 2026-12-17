@@ -78,6 +78,8 @@ std::string compositionDecl(const TwoFluidCase& c)
     for (std::size_t k = 0; k < c.compositionNames.size(); ++k)
         line += " " + c.compositionNames[k] + " " + num(c.compositionZ0[k]);
     if (c.compositionRealGas) line += " eos pengRobinson";
+    // 5.517 (EOSCPL): the suffix appears only when the coupled loop is declared
+    if (c.compositionCoupledFlash) line += " coupledFlash";
     // 5.516 (FLUIDZONE): the suffix appears only when zones are declared
     if (!c.compositionZones.empty())
         line += " zones " + std::to_string(c.compositionZones.size());

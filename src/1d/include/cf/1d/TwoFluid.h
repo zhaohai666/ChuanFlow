@@ -1927,6 +1927,21 @@ struct TwoFluidCase
     // the PR isothermal derivative dp/drho in place of gasR T. Default off ->
     // every existing case is bit-identical.
     bool compositionRealGas = false;
+    // 5.517 (EOSCPL): `composition{ coupledFlash true; }` closes the
+    // flash-pressure loop at every compositionStep instead of lagging the
+    // flash gas composition y one step behind the PR pressure. Per cell the
+    // pair (p, y) is iterated to the fixed point
+    //   p = p_PR(rhoG_inv, T, y),  (beta, x, y, rhoL, rhoG) = flash(z, T, p)
+    // so the reported pressure, the flash vapour fraction, the flash phase
+    // densities (liquid holdup density, flashFeedback mixture density, mass
+    // transfer wV) and the gas composition y all belong to ONE EOS state at
+    // the cell's gas inventory density. The six-equation implicit pressure
+    // columns price the same coupled pressure at the Newton iterate (and its
+    // total density derivative). Requires eos pengRobinson. Default off ->
+    // the 5.483 lagged closure and every existing case stay byte-identical.
+    bool compositionCoupledFlash = false;
+    double compositionCoupledTol = 1e-10; // max |y_new - y_old|
+    int compositionCoupledMaxIter = 50;
     // 5.458 (C1): resolve a FREE AQUEOUS PHASE inside the per-cell composition
     // flash. `threePhase true` makes compositionStep price the cell with the
     // sequential VLE-then-LLE decomposition (cf/pvt/ThreePhase.h): the PR vapour,
@@ -2446,6 +2461,14 @@ public:
     {
         return cfg_.compositionOn && cfg_.compositionRealGas;
     }
+    /// 5.517 (EOSCPL): true when composition{ eos pengRobinson; coupledFlash
+    /// true; } was declared (the per-cell flash-pressure loop is solved to its
+    /// fixed point instead of lagging y one step).
+    bool compositionCoupledFlash() const
+    {
+        return cfg_.compositionOn && cfg_.compositionRealGas
+            && cfg_.compositionCoupledFlash;
+    }
     /// 5.483: the transient real-gas cell state the closure prices: the actual
     /// gas mass density rhoG = gasMass/((1 - alpha) dx) and the liquid density
     /// the holdup inertia and the interphase exchange read (the last flash's
@@ -2889,6 +2912,10 @@ private:
     /// Full cell gas-phase mole fraction vector y of the last flash; the
     /// declared feed until a flash has written one. Empty unless realGasOn().
     std::vector<double> realGasCellY(int i) const;
+    /// 5.517 (EOSCPL): the cell's current feed mole fraction vector z (the
+    /// transported composition the per-cell flash is evaluated on); the
+    /// declared feed compositionZ0 until the composition arrays are sized.
+    std::vector<double> realGasFeedZ(int i) const;
     /// PR state of a gas of composition y at (T [K], rho [kg/m3]): the
     /// density-driven closure p = RT/(v - b) - a / (v(v+b) + b(v-b)) with
     /// v = M(y)/rho, and its exact isothermal derivative dp/drho. a(T), b come
@@ -2904,6 +2931,36 @@ private:
     /// pressure columns the implicit saddle point hands the Newton system).
     double realGasPressureAg(int i, double mass, double ag,
                              double& dpdm, double& dpda) const;
+    /// 5.517 (EOSCPL): the per-cell coupled flash state at the cell's gas
+    /// inventory density: p_PR(rhoG, T, y*) where y* is the fixed point of
+    /// y = flash(z_i, T, p_PR(rhoG, T, y)).y, plus the flash state at that
+    /// converged pressure. `iterations` is the number of flash evaluations.
+    struct CoupledFlashState
+    {
+        double p = 0.0;    // PR pressure at the converged y (0 if no gas)
+        double beta = 0.0; // vapour mole fraction
+        double rhoL = 0.0; // flash liquid mass density
+        double rhoG = 0.0; // flash vapour mass density
+        double liquidMolarMass = 0.0;
+        double vapourMolarMass = 0.0;
+        int iterations = 0;
+        std::vector<double> y; // full component vector, size = component count
+    };
+    CoupledFlashState coupledFlashAt(int i, const std::vector<double>& z,
+                                     double T, double mass, double ag) const;
+    /// 5.517: same fixed point at a stated gas mass density rho (the probe
+    /// entry the coupled pressure derivative evaluates its finite differences
+    /// at), warm-started from yInit.
+    CoupledFlashState coupledFlashAtRho(int i, const std::vector<double>& z,
+                                        double T, double rho,
+                                        std::vector<double> yInit) const;
+    /// 5.517: the coupled real-gas pressure and its exact derivatives w.r.t.
+    /// the per-area gas mass and the gas share: p(mass, ag) = p_PR(rho, T,
+    /// y*(rho)) with rho = mass/(ag dx); the density derivative is the total
+    /// derivative of that coupled map (finite-difference in rho with the
+    /// flash fixed point resolved at each probe), not the frozen-y PR slope.
+    double coupledRealGasPressureAg(int i, double mass, double ag,
+                                    double& dpdm, double& dpda) const;
     /// Liquid density the cell's holdup inertia and interphase exchange are
     /// priced at: the last flash's liquid density when it found a liquid
     /// (beta < 1), the declared fluid.rhoL where the flash is vapour-only or

@@ -6213,7 +6213,68 @@ double TwoFluidPipe::cellFilmCoefficient(int i) const
     };
     const double hL = hOf(rhoL, muL, f.cL, th.liquidConductivity, uL);
     const double hG = hOf(rhoG, muG, f.cG, th.gasConductivity, uG);
-    return a * hL + (1.0 - a) * hG;
+    if (th.htcPattern == 0)
+        return a * hL + (1.0 - a) * hG;
+    // 5.528 (HTFILM): flow-pattern film models (stratified layer / annular
+    // film). The geometry is exact for the circular bore and the phase
+    // properties are the same ones the mixed law reads.
+    const double R = 0.5 * diameter_;
+    const double kL = th.liquidConductivity;
+    const double kG = th.gasConductivity;
+    const bool okL = kL > 0.0 && muL > 0.0 && rhoL > 0.0;
+    const bool okG = kG > 0.0 && muG > 0.0 && f.cG > 0.0 && rhoG > 0.0;
+    if (th.htcPattern == 1)
+    {
+        // smooth stratified layers: liquid in the bottom circular segment
+        if (!(a > 0.0)) return hG;
+        if (a >= 1.0) return okL ? hL : 0.0;
+        double lo = 0.0;
+        double hi = M_PI;
+        for (int it = 0; it < 100; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            const double frac
+                = (mid - std::sin(mid) * std::cos(mid)) / M_PI;
+            if (frac < a) lo = mid;
+            else hi = mid;
+        }
+        const double ang = 0.5 * (lo + hi);
+        const double depth = R * (1.0 - std::cos(ang));
+        const double pL = 2.0 * R * ang;
+        const double pG = 2.0 * R * (M_PI - ang);
+        const double width = 2.0 * R * std::sin(ang);
+        double gL = 0.0;
+        if (okL && depth > 0.0) gL = kL * pL / depth;
+        double gG = 0.0;
+        const double areaG = M_PI * R * R * (1.0 - a);
+        const double perG = pG + width;
+        if (okG && areaG > 0.0 && perG > 0.0)
+        {
+            const double dh = 4.0 * areaG / perG;
+            const double re = rhoG * std::abs(uG) * dh / muG;
+            const double pr = muG * f.cG / kG;
+            gG = htcNusselt(re, pr) * kG / dh * pG;
+        }
+        return (gL + gG) / (M_PI * diameter_);
+    }
+    // annular: uniform liquid film around the wall, gas core inside
+    if (!(a > 0.0)) return hG;
+    if (a >= 1.0) return okL ? hL : 0.0;
+    const double ri = R * std::sqrt(1.0 - a);
+    const double dc = 2.0 * ri;
+    double gFilm = 0.0;
+    if (okL && ri > 0.0 && ri < R)
+        gFilm = 2.0 * M_PI * kL / std::log(R / ri);
+    double gCore = 0.0;
+    if (okG && dc > 0.0)
+    {
+        const double re = rhoG * std::abs(uG) * dc / muG;
+        const double pr = muG * f.cG / kG;
+        gCore = htcNusselt(re, pr) * kG / dc * 2.0 * M_PI * ri;
+    }
+    const double gTot = gFilm > 0.0 && gCore > 0.0
+        ? 1.0 / (1.0 / gFilm + 1.0 / gCore) : gFilm + gCore;
+    return gTot / (M_PI * diameter_);
 }
 
 double TwoFluidPipe::wallConductancePerLength(int i) const
@@ -8728,14 +8789,26 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             const Dictionary& hd = th.getDict("htc");
             for (const std::string& k : hd.keys())
                 if (k != "enabled" && k != "liquidConductivity"
-                    && k != "gasConductivity")
+                    && k != "gasConductivity" && k != "pattern")
                     cfFatal("twoFluid: thermal htc declares unknown key '"
                             + k + "': the block is enabled,"
-                              " liquidConductivity, gasConductivity");
+                              " liquidConductivity, gasConductivity,"
+                              " pattern");
             const std::string en = hd.getWordOr("enabled", "yes");
             if (en == "yes") c.thermal.htcOn = true;
             else if (en == "no") c.thermal.htcOn = false;
             else cfFatal("twoFluid: thermal htc enabled must be yes or no");
+            // 5.528 (HTFILM): opt-in flow-pattern film model; `mixed` is
+            // the 5.521 phase-weighted law and the default.
+            if (hd.has("pattern"))
+            {
+                const std::string pat = hd.getWord("pattern");
+                if (pat == "mixed") c.thermal.htcPattern = 0;
+                else if (pat == "stratified") c.thermal.htcPattern = 1;
+                else if (pat == "annular") c.thermal.htcPattern = 2;
+                else cfFatal("twoFluid: thermal htc pattern must be mixed,"
+                             " stratified or annular (got '" + pat + "')");
+            }
             if (c.thermal.htcOn)
             {
                 c.thermal.liquidConductivity

@@ -448,6 +448,26 @@ struct TwoFluidThermal
     bool htcOn = false;
     double liquidConductivity = 0; // W/(m K), kL
     double gasConductivity = 0;    // W/(m K), kG
+    // 5.528 (HTFILM): opt-in flow-pattern film model inside htc{}.
+    //   0 = mixed: the 5.521 phase-weighted h_mix = alpha hL + (1-alpha) hG;
+    //   1 = stratified: smooth separated layers, liquid in the circular
+    //       segment of area fraction alpha (half-angle theta solves
+    //       (theta - sin theta cos theta)/pi = alpha), layer depth
+    //       h_L = R(1 - cos theta), wetted perimeters P_L = 2 R theta on the
+    //       wall and P_G = 2 R (pi - theta) dry, interface chord
+    //       w_i = 2 R sin theta. Liquid-side conductance g_L = k_L P_L / h_L
+    //       (conduction across the layer, Incropera & DeWitt ch. 3; the
+    //       separated-flow film reading of Shoham 2006), gas-side
+    //       g_G = Nu_Gn(Re_G, Pr_G) k_G / D_hG P_G with
+    //       D_hG = 4 A_G / (P_G + w_i); h_mix = (g_L + g_G)/(pi D).
+    //   2 = annular: uniform liquid film around the wall with interface
+    //       radius r_i = R sqrt(1 - alpha); radial conduction across the
+    //       film g_film = 2 pi k_L / ln(R/r_i) in series with the gas core
+    //       g_G = Nu_Gn(Re_G, Pr_G) k_G / d_c * 2 pi r_i (d_c = 2 r_i);
+    //       h_mix = (1/(1/g_film + 1/g_G))/(pi D). With alpha = 0 the film
+    //       vanishes (h_mix = hG) and with alpha = 1 the single-phase liquid
+    //       film hL is returned.
+    int htcPattern = 0;
 };
 
 /// Radial formation conduction grid (D3). Without it the wall is an infinite

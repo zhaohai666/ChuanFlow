@@ -3693,6 +3693,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseBridge.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseFormation.dict)
 
+# 5.528 (HTFILM): opt-in flow-pattern wall film models inside thermal htc{}:
+# `pattern stratified` (liquid in the circular bottom segment, conduction
+# across the layer plus gas convection on the dry wall) and `pattern annular`
+# (uniform liquid film with radial conduction in series with the gas core).
+# The checker re-derives both films from the holdup/velocities and replays the
+# implicit energy step and qWall, pins `pattern mixed` and the disabled twin
+# byte-identical, the alpha=0/1 limits and the loud rejections.
+add_test(
+    NAME verify.twoFluidHtcFilm
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_htc_film.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcFilm/caseStrat.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcFilm/caseAnn.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseTurb.dict)
+
 # 5.522 (SIXEQCONV): phase-velocity self-advection in the explicit
 # six-equation momentum rows: frame-by-frame replay of the upwind u^2/2 flux
 # gradient in both flow directions, the byte-identical disabled twin and the

@@ -640,7 +640,23 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                 HbyA.setPatchTotalPressure(patch, tp0, tdir, p);
                 continue;
             }
-            const bool fixed = U.patchBcType(patch) == "fixedValue";
+            const std::string utype = U.patchBcType(patch);
+            // 5.540: the response carries the mass-flow law (simpleSolver.cpp).
+            if (utype == "massFlowInlet")
+            {
+                scalar q = 0, a = 0;
+                if (!U.massFlowBc(patch, q, a))
+                    cfFatal("PISO: massFlowInlet patch lost its rate");
+                HbyA.setPatchMassFlow(patch, q, a);
+                continue;
+            }
+            // 5.540: a slip wall keeps its law on the response (simpleSolver).
+            if (utype == "slip")
+            {
+                HbyA.setPatchValue(patch, "slip", Vector::zero());
+                continue;
+            }
+            const bool fixed = utype == "fixedValue";
             // 5.445: the response couples across a cyclic cut like the velocity
             // itself (see simpleSolver.cpp).
             if (U.patchBcType(patch) == "cyclic")

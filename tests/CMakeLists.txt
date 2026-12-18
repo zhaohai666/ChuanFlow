@@ -6447,3 +6447,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientLoopDrive/case.dict)
 set_tests_properties(verify.transientLoopDrive PROPERTIES TIMEOUT 300)
+
+# 5.540 (BCFAM): opt-in 3D boundary families in the `patches{}` block --
+# `UType slip` (inviscid slip wall: zero tangential shear, zero normal velocity
+# carried on the boundary flux so the momentum diagonal stays isotropic),
+# `UType movingWall; wallVelocity (vx vy vz)` (tangential wall Dirichlet,
+# normal component refused) and `UType massFlowInlet; massFlow [kg/s]; [rho]`
+# (uniform inward flux normal to each face, total rate = massFlow/rho).
+# Checker: massFlowInlet (rho 850) reproduces the Poiseuille parabola/flux and
+# its VTU is byte-identical to the fixedValue U=(0.1 0 0) twin; slip gives the
+# exact shear-free plug against the parabolic base; movingWall gives the exact
+# Couette line; pisoFoam carries massFlowInlet + slip through four transient
+# steps to ~1e-17 continuity; 17 simple + 3 piso refusals.
+add_test(
+    NAME verify.simpleBoundaries
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_simple_boundaries.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/simpleBoundaries/case.dict)
+set_tests_properties(verify.simpleBoundaries PROPERTIES TIMEOUT 300)

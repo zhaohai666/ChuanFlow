@@ -211,7 +211,15 @@ scalar RansModel::uReference() const
     {
         if (!isInletPatch(p)) continue;
         const label patch = mesh_.patchIdByName(p.name);
-        if (U_.patchBcType(patch) != "fixedValue") continue;
+        const std::string ut = U_.patchBcType(patch);
+        // 5.540: a mass-flow inlet has no single patchValue vector; its face
+        // speed is the rate/area spread, read from the first face.
+        if (ut == "massFlowInlet")
+        {
+            if (p.size > 0) u = std::max(u, mag(U_.faceValue(p.start)));
+            continue;
+        }
+        if (ut != "fixedValue") continue;
         u = std::max(u, mag(U_.patchValue(patch)));
     }
     if (u > 0) return u;

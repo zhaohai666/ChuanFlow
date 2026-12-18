@@ -24,6 +24,7 @@
 #include "caseEnergy.h"
 #include "caseInit.h"
 #include "caseTurbulence.h"
+#include "caseBoundaries.h"
 
 using namespace cf;
 
@@ -174,6 +175,22 @@ int main(int argc, char** argv)
                 const bool isOutlet
                     = mesh.patches()[static_cast<std::size_t>(patch)].type
                       == "pressureOutlet";
+                // 5.540: the boundary families of caseBoundaries.h; a
+                // pressureOutlet already prescribes its velocity law, and the
+                // variable-density momentum closes on mass flux (a volumetric
+                // massFlowInlet would be a different rate at every density).
+                const std::string uTypeWord = pd.getWordOr("UType", "");
+                if (isOutlet
+                    && (uTypeWord == "slip" || uTypeWord == "movingWall"
+                        || uTypeWord == "massFlowInlet"))
+                    cfFatal("piso-foam: pressureOutlet patch '" + name + "'"
+                            " cannot also declare UType " + uTypeWord);
+                if (varDensity && uTypeWord == "massFlowInlet")
+                    cfFatal("piso-foam: variableDensity does not carry the"
+                            " massFlowInlet patch '" + name + "': its rate is"
+                            " volumetric while this momentum closes on mass"
+                            " flux; use a fixedValue inlet with the mass rate"
+                            " already divided by the density");
                 if (isOutlet)
                 {
                     if (varDensity)
@@ -228,24 +245,27 @@ int main(int argc, char** argv)
                                  " an outlet feeds back into the domain");
                     std::exit(2);
                 }
-                if (pd.has("U"))
+                if (!app::applyVelocityBoundaryFamily(mesh, patch, name, pd, U))
                 {
-                    const auto ul = pd.getScalarList("U");
-                    const std::string type = pd.getWordOr("UType", "fixedValue");
-                    U.setPatchValue(patch, type, Vector{ul[0], ul[1], ul[2]});
-                }
-                else
-                {
-                    // a wall patch is a no-slip wall unless the case says
-                    // otherwise: the old zeroGradient default silently turned
-                    // it into a free-slip wall.
-                    const bool isWall
-                        = mesh.patches()[static_cast<std::size_t>(patch)].type
-                          == "wall";
-                    U.setPatchValue(patch,
-                                    isWall ? "fixedValue"
-                                           : pd.getWordOr("UType", "zeroGradient"),
-                                    Vector::zero());
+                    if (pd.has("U"))
+                    {
+                        const auto ul = pd.getScalarList("U");
+                        const std::string type = pd.getWordOr("UType", "fixedValue");
+                        U.setPatchValue(patch, type, Vector{ul[0], ul[1], ul[2]});
+                    }
+                    else
+                    {
+                        // a wall patch is a no-slip wall unless the case says
+                        // otherwise: the old zeroGradient default silently turned
+                        // it into a free-slip wall.
+                        const bool isWall
+                            = mesh.patches()[static_cast<std::size_t>(patch)].type
+                              == "wall";
+                        U.setPatchValue(patch,
+                                        isWall ? "fixedValue"
+                                               : pd.getWordOr("UType", "zeroGradient"),
+                                        Vector::zero());
+                    }
                 }
                 if (pd.has("p"))
                 {

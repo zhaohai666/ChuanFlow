@@ -267,7 +267,27 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
                 HbyA.setPatchTotalPressure(patch, tp0, tdir, p);
                 continue;
             }
-            const bool fixed = U.patchBcType(patch) == "fixedValue";
+            const std::string utype = U.patchBcType(patch);
+            // 5.540: the response field carries the same mass-flow law: its
+            // predictor flux has to be the prescribed inward rate, not the
+            // cell's own velocity (which would leave the inlet column out of
+            // the pressure balance).
+            if (utype == "massFlowInlet")
+            {
+                scalar q = 0, a = 0;
+                if (!U.massFlowBc(patch, q, a))
+                    cfFatal("SIMPLE: massFlowInlet patch lost its rate");
+                HbyA.setPatchMassFlow(patch, q, a);
+                continue;
+            }
+            // 5.540: a slip wall keeps its law on the response too, so the
+            // predictor flux through the wall is the same zero it is on U.
+            if (utype == "slip")
+            {
+                HbyA.setPatchValue(patch, "slip", Vector::zero());
+                continue;
+            }
+            const bool fixed = utype == "fixedValue";
             // 5.445: a cyclic cut couples the response across the pairing too
             // -- zeroGradient there would read the cell's own velocity instead
             // of the partner's, breaking the flux cancellation the closed
@@ -336,7 +356,8 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
                 scalar netSum = 0, freeSum = 0;
                 for (label patch = 0; patch < mesh.nPatches(); ++patch)
                 {
-                    const bool fixedU = U.patchBcType(patch) == "fixedValue";
+                    const std::string ut = U.patchBcType(patch);
+                    const bool fixedU = ut == "fixedValue" || ut == "massFlowInlet";
                     scalar s = 0;
                     for (label f = patches[patch].start;
                          f < patches[patch].start + patches[patch].size; ++f)
@@ -351,7 +372,8 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
                     const scalar scale = (freeSum - netSum) / freeSum;
                     for (label patch = 0; patch < mesh.nPatches(); ++patch)
                     {
-                        if (U.patchBcType(patch) == "fixedValue") continue;
+                        const std::string ut = U.patchBcType(patch);
+                        if (ut == "fixedValue" || ut == "massFlowInlet") continue;
                         for (label f = patches[patch].start;
                              f < patches[patch].start + patches[patch].size; ++f)
                         {

@@ -1,0 +1,54 @@
+// 5.540 (BCFAM): mass-flow inlet on the planar channel -- the base deck of
+// tests/check_simple_boundaries.py. The inlet carries massFlow 1.7 kg/s of a
+// rho = 850 kg/m3 fluid through the 0.2 x 0.1 m section (area 0.02 m2), so the
+// volumetric rate is 0.002 m3/s and the uniform normal speed 0.1 m/s: the
+// steady developable flow is the same Poiseuille field a fixedValue inlet
+// U = (0.1 0 0) produces (the checker proves the VTU files are identical).
+// The checker derives the slip, movingWall and refusal decks in a temp dir.
+block
+{
+    min   (0 0 0);
+    max   (3 0.2 0.1);
+    cells (60 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    inlet  { UType massFlowInlet; massFlow 1.7; rho 850; pType zeroGradient; }
+    outlet { UType zeroGradient; p 0; pType fixedValue; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+output
+{
+    vtk out.vtu;
+}

@@ -18,6 +18,7 @@
 #include "caseEnergy.h"
 #include "caseInit.h"
 #include "caseTurbulence.h"
+#include "caseBoundaries.h"
 
 namespace
 {
@@ -120,24 +121,30 @@ int main(int argc, char** argv)
                 }
                 const Dictionary& pd = ps.getDict(name);
                 const label patch = mesh.patchIdByName(name);
-                if (pd.has("U"))
+                // 5.540: slip wall / moving wall / mass-flow inlet are parsed
+                // here and leave the fixedValue/zeroGradient rules below for
+                // every other case (byte for byte the old path).
+                if (!app::applyVelocityBoundaryFamily(mesh, patch, name, pd, U))
                 {
-                    const auto ul = pd.getScalarList("U");
-                    const std::string type = pd.getWordOr("UType", "fixedValue");
-                    U.setPatchValue(patch, type, Vector{ul[0], ul[1], ul[2]});
-                }
-                else
-                {
-                    // a wall patch is a no-slip wall unless the case says
-                    // otherwise: the old zeroGradient default silently turned
-                    // it into a free-slip wall.
-                    const bool isWall
-                        = mesh.patches()[static_cast<std::size_t>(patch)].type
-                          == "wall";
-                    U.setPatchValue(patch,
-                                    isWall ? "fixedValue"
-                                           : pd.getWordOr("UType", "zeroGradient"),
-                                    Vector::zero());
+                    if (pd.has("U"))
+                    {
+                        const auto ul = pd.getScalarList("U");
+                        const std::string type = pd.getWordOr("UType", "fixedValue");
+                        U.setPatchValue(patch, type, Vector{ul[0], ul[1], ul[2]});
+                    }
+                    else
+                    {
+                        // a wall patch is a no-slip wall unless the case says
+                        // otherwise: the old zeroGradient default silently turned
+                        // it into a free-slip wall.
+                        const bool isWall
+                            = mesh.patches()[static_cast<std::size_t>(patch)].type
+                              == "wall";
+                        U.setPatchValue(patch,
+                                        isWall ? "fixedValue"
+                                               : pd.getWordOr("UType", "zeroGradient"),
+                                        Vector::zero());
+                    }
                 }
                 if (pd.has("p"))
                 {

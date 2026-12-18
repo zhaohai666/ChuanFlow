@@ -19,6 +19,12 @@ namespace cf
 ///                    Tf = Tp + grad * normalDistance
 ///   symmetry       - scalar: zeroGradient; vector: zero normal velocity,
 ///                    zeroGradient tangential (axis-aligned normals)
+///   slip           - 5.540: inviscid slip wall. Scalar: zeroGradient. Vector:
+///                    zero tangential shear (face value is the owner's, i.e.
+///                    zeroGradient for all three components, so the momentum
+///                    diagonal stays isotropic) and zero normal velocity
+///                    carried on the boundary FLUX (correctBoundaryFlux forces
+///                    phi = 0 on a slip face). A wall-type patch only.
 ///   cyclic         - 5.445: the face interpolates across a rotational mesh
 ///                    pairing (polyMesh::setPatchCyclicRotation) between this
 ///                    patch and its partner: value = w * owner + (1 - w) *
@@ -111,6 +117,18 @@ public:
     label patchIdOfFace(label face) const;
 
     void setPatchValue(label patchId, const std::string& bcType, const Vector& value);
+    /// 5.540: a mass-flow inlet. `volumetricFlow` is what massFlow/rho equals
+    /// [m3/s] entering the domain; the face speed is spread uniformly normal to
+    /// the face and normalised by the patch area the mesh gives (so it works on
+    /// a non-planar patch face by face), total inward flux = volumetricFlow.
+    void setPatchMassFlow(label patchId, scalar volumetricFlow);
+    /// 5.540: solver-side mirror for a response field (HbyA) -- keep the same
+    /// rate and the same area the velocity field normalised with, so the
+    /// predictor flux is the prescribed mass flux.
+    void setPatchMassFlow(label patchId, scalar volumetricFlow, scalar patchArea);
+    bool massFlowBc(label patchId, scalar& volumetricFlow, scalar& patchArea) const;
+    /// 5.540: total area of a patch (sum of face areas).
+    scalar patchArea(label patchId) const;
     /// 5.445: a total-pressure inlet on the velocity field -- the face carries
     /// the Bernoulli speed sqrt(2 (p0 - p)) along `direction` (kinematic
     /// pressure, rho = 1), rebuilt from the partner pressure field on every
@@ -158,6 +176,10 @@ private:
         scalar p0 = 0;
         Vector dir = Vector::zero();
         const volScalarField* press = nullptr;
+        // massFlowInlet only: volumetric rate and the patch area it is spread
+        // over (zero elsewhere)
+        scalar volumetricFlow = 0;
+        scalar inletArea = 0;
     };
 
     const polyMesh& mesh_;

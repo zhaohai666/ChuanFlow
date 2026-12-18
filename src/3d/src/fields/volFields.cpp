@@ -182,7 +182,8 @@ void volScalarField::linearise(label face, scalar& coeff, scalar& konst) const
         coeff = 1;
         konst = value * normalDistance(mesh_, face);
     }
-    else if (bc.type == "zeroGradient" || bc.type == "symmetry" || bc.type == "outlet")
+    else if (bc.type == "zeroGradient" || bc.type == "symmetry" || bc.type == "slip"
+             || bc.type == "outlet")
     {
         coeff = 1;
         konst = 0;
@@ -251,6 +252,58 @@ void volVectorField::setPatchValue(label patchId, const std::string& bcType, con
     auto& bc = bc_[static_cast<std::size_t>(patchId)];
     bc.type = bcType;
     bc.value = value;
+}
+
+scalar volVectorField::patchArea(label patchId) const
+{
+    const auto& mp = mesh_.patches()[static_cast<std::size_t>(patchId)];
+    scalar a = 0;
+    for (label f = mp.start; f < mp.start + mp.size; ++f)
+        a += mag(mesh_.faceSf()[static_cast<std::size_t>(f)]);
+    return a;
+}
+
+void volVectorField::setPatchMassFlow(label patchId, scalar volumetricFlow)
+{
+    if (!(volumetricFlow > 0) || !std::isfinite(volumetricFlow))
+        cfFatal("volVectorField::setPatchMassFlow: volumetricFlow must be finite"
+                " and positive (the rate entering the domain)");
+    const auto& mp = mesh_.patches()[static_cast<std::size_t>(patchId)];
+    if (mp.type == "wall" || mp.type == "symmetry" || mp.type == "empty")
+        cfFatal("volVectorField::setPatchMassFlow: patch '" + mp.name + "' is a "
+                + mp.type + " face; a mass-flow inlet needs an open patch");
+    if (mp.type == "cyclic")
+        cfFatal("volVectorField::setPatchMassFlow: patch '" + mp.name + "' is"
+                " cyclic; the cut carries the partner's flux, not a mass-flow"
+                " inlet");
+    const scalar area = patchArea(patchId);
+    if (!(area > 0))
+        cfFatal("volVectorField::setPatchMassFlow: patch '" + mp.name + "' has"
+                " zero area");
+    setPatchMassFlow(patchId, volumetricFlow, area);
+}
+
+void volVectorField::setPatchMassFlow(label patchId, scalar volumetricFlow,
+                                      scalar patchFaceArea)
+{
+    if (patchFaceArea != patchArea(patchId))
+        cfFatal("volVectorField::setPatchMassFlow: the supplied patch area does"
+                " not match the mesh");
+    auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    bc.type = "massFlowInlet";
+    bc.value = Vector::zero();
+    bc.volumetricFlow = volumetricFlow;
+    bc.inletArea = patchFaceArea;
+}
+
+bool volVectorField::massFlowBc(label patchId, scalar& volumetricFlow,
+                                scalar& patchFaceArea) const
+{
+    const auto& bc = bc_[static_cast<std::size_t>(patchId)];
+    if (bc.type != "massFlowInlet") return false;
+    volumetricFlow = bc.volumetricFlow;
+    patchFaceArea = bc.inletArea;
+    return true;
 }
 
 void volVectorField::setPatchTotalPressure(label patchId, scalar p0, const Vector& direction,
@@ -392,10 +445,32 @@ void volVectorField::linearise(label face, int comp, scalar& coeff, scalar& kons
         coeff = w;
         konst = (1.0 - w) * pv[comp];
     }
-    else if (bc.type == "zeroGradient" || bc.type == "outlet")
+    else if (bc.type == "zeroGradient" || bc.type == "outlet" || bc.type == "slip")
     {
+        // 5.540: slip is zeroGradient for BOTH components here -- its zero
+        // normal velocity is carried by the boundary FLUX (correctBoundaryFlux
+        // forces phi = 0), not by a Dirichlet face value: a per-component
+        // Dirichlet would add diffusion only to the normal component's
+        // diagonal and SIMPLE/PISO require the three momentum diagonals to
+        // agree (V/aDiag is the single pressure response). The tangential face
+        // keeps the owner's value, which is the shear-free condition.
         coeff = 1;
         konst = 0;
+    }
+    else if (bc.type == "massFlowInlet")
+    {
+        // 5.540: uniform inward mass flux over the whole patch: the face speed
+        // is the volumetric rate / patch area along -n (into the owner cell).
+        // Per face so a patch whose faces do not share one normal still has
+        // total inward flux = volumetricFlow.
+        if (!(bc.inletArea > 0))
+            cfFatal("volVectorField: patch '" + name_ + "' is massFlowInlet but"
+                    " carries no positive patch area");
+        const Vector& sf = mesh_.faceSf()[u];
+        const scalar a = mag(sf);
+        if (!(a > 0)) cfFatal("volVectorField: massFlowInlet on a zero-area face");
+        coeff = 0;
+        konst = -(bc.volumetricFlow / bc.inletArea) * (sf[comp] / a);
     }
     else if (bc.type == "symmetry" || bc.type == "wall")
     {
@@ -434,10 +509,13 @@ void surfaceScalarField::correctBoundaryFlux(const volVectorField& U,
             values_[u] = 0;
             continue;
         }
-        if (faceMeshVel && (type == "wall" || type == "symmetry"))
+        if (type == "wall" || type == "symmetry" || type == "slip")
         {
-            // 5.446: an impermeable face carries no RELATIVE flux even when the
-            // mesh moves through it -- no penetration is the face's own law.
+            // 5.446/5.540: impermeable faces carry no (relative) flux even
+            // when the mesh moves through them -- no penetration is the face's
+            // own law. A slip wall's zero normal velocity is enforced here, on
+            // the flux: its vector face value keeps the owner's components
+            // (linearise), which is what keeps the momentum diagonals equal.
             values_[u] = 0;
             continue;
         }

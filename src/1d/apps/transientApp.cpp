@@ -70,6 +70,9 @@ int runLoopDyn(const TransientCase& c, const TransientTimeControls& tc,
     }
     DistributedLoop sim(c);
     sim.setStartTime(tc.startTime);
+    if (sim.steadyInitRan())
+        log::info("loopSteady residual ", num17(sim.steadyResidual()),
+                  " iterations ", sim.steadyIterations());
     log::info("loopDyn: ", sim.nodeNames().size(), " nodes, ",
               sim.pipeNames().size(), " pipes, ", sim.faceCount(),
               " faces, ", sim.cellCount(), " cells, dt=", num(tc.dt),

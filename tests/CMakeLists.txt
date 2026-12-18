@@ -6427,3 +6427,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientLoopDyn/case.dict)
 set_tests_properties(verify.transientLoopDyn PROPERTIES TIMEOUT 300)
+
+# 5.539 (LOOPDRV): distributed-loop steady hydraulic pre-heat plus scheduled
+# boundary pressure on fixed nodes and signed injection on free nodes.
+# `loopDyn { steadyInit true; pressureSchedule {...} injectionSchedule {...} }`
+# is opt-in: steadyInit solves the inertia/storage-free steady rows on the
+# same grid (dense Newton; needs a fixed-pressure datum), pressure tables set
+# fixed-node boundaries at the implicit new time and injection tables enter
+# the free-node continuity balance (signed m3/s, duplicate times = a step).
+# The checker replays every row with the event tables, checks boundaries and
+# steady residuals from the printed rows, compares t=0 against an independent
+# reduced steady solver, proves the explicit-off twin byte-identical and runs
+# the arms: steady-only fixed point, plain 5.538 twin, pressure-only,
+# injection-only, constant injection at t=0, duplicate-time step and refusals.
+add_test(
+    NAME verify.transientLoopDrive
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_loop_drive.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientLoopDrive/case.dict)
+set_tests_properties(verify.transientLoopDrive PROPERTIES TIMEOUT 300)

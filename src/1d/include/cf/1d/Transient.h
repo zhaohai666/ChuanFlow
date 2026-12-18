@@ -1043,11 +1043,29 @@ struct BopReadout
 // carries storage. One step is a fully implicit Euler Newton solve over all
 // face flows, cell pressures and free node pressures; the printed 17-digit
 // `loopNode` / `loopPipe` rows let a checker replay every discrete row.
+// 5.539 (LOOPDRV): one piecewise-linear event table (times ascending, equal
+// adjacent times = a step) attached to one node of the distributed loop: a
+// boundary pressure for a fixed-pressure node or a signed volumetric rate
+// (m3/s, positive injection) for a free node.
+struct TransientLoopSchedule
+{
+    std::string nodeName;
+    std::vector<double> eventT;
+    std::vector<double> eventValue;
+};
+
 struct TransientLoopDynConfig
 {
     bool on = false;
     double bulkModulus = 0; // Pa, default pipe-cell bulk modulus (> 0)
     int sections = 1;       // default sections per pipe (>= 1)
+    // 5.539 (LOOPDRV): opt-in steady hydraulic pre-heat on the same discrete
+    // grid (replaces the linear cell-pressure interpolation at t = 0).
+    bool steadyInit = false;
+    // 5.539 (LOOPDRV): opt-in time-varying boundary pressure on fixed nodes
+    // and signed node injection on free nodes.
+    std::vector<TransientLoopSchedule> pressureSchedules;
+    std::vector<TransientLoopSchedule> injectionSchedules;
 };
 
 /// One node of the distributed loop at the last committed step.
@@ -1909,6 +1927,12 @@ public:
     /// 5.307 (STARTTIME): put the march clock at t0 before the first step.
     void setStartTime(double t0);
 
+    /// 5.539 (LOOPDRV): whether the steady pre-heat ran in the constructor,
+    /// its scaled Newton residual and the iterations it used.
+    bool steadyInitRan() const { return steadyInitRan_; }
+    double steadyResidual() const { return steadyResidual_; }
+    int steadyIterations() const { return steadyIterations_; }
+
 private:
     struct LoopNode
     {
@@ -1918,6 +1942,14 @@ private:
         bool fixed = false;
         int unk = -1; // equation/pressure unknown index (free nodes only)
     };
+    // 5.539 (LOOPDRV): per-node event table; empty t = no schedule.
+    struct LoopSchedule
+    {
+        std::vector<double> t;
+        std::vector<double> v;
+        bool on = false;
+    };
+    void solveSteady();
     struct LoopPipe
     {
         std::string name;
@@ -1939,6 +1971,12 @@ private:
     std::vector<double> p_; // committed node pressures
     std::size_t nFaces_ = 0, nCells_ = 0, nFree_ = 0;
     double t_ = 0;
+    // 5.539 (LOOPDRV): per-node boundary pressure / injection schedules and
+    // the steady pre-heat diagnostics.
+    std::vector<LoopSchedule> pressSched_, injSched_;
+    bool steadyInitRan_ = false;
+    double steadyResidual_ = 0;
+    int steadyIterations_ = 0;
 };
 
 /// 5.538 (LOOPDYN): one distributed-pipe readout row accessor is the same

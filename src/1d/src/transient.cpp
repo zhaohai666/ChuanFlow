@@ -4608,6 +4608,38 @@ DistributedLoop::DistributedLoop(const TransientCase& c)
         nodes_.push_back(nd);
         initP.push_back(n.pressure);
     }
+    // 5.539 (LOOPDRV): attach the per-node boundary pressure / injection
+    // schedules and fold the boundary pressure at t = 0 into the initial
+    // node pressures the pipe cells interpolate from.
+    pressSched_.assign(nodes_.size(), LoopSchedule{});
+    injSched_.assign(nodes_.size(), LoopSchedule{});
+    auto attach = [&](const std::vector<TransientLoopSchedule>& src,
+                      std::vector<LoopSchedule>& dst, bool pressure)
+    {
+        for (const TransientLoopSchedule& s : src)
+        {
+            std::size_t idx = nodes_.size();
+            for (std::size_t i = 0; i < nodes_.size(); ++i)
+                if (nodes_[i].name == s.nodeName) { idx = i; break; }
+            if (idx == nodes_.size())
+                cfFatal("loopDyn: schedule names unknown node '" + s.nodeName
+                        + "'");
+            if (pressure && !nodes_[idx].fixed)
+                cfFatal("loopDyn: pressureSchedule node '" + s.nodeName
+                        + "' is not a fixed-pressure node");
+            if (!pressure && nodes_[idx].fixed)
+                cfFatal("loopDyn: injectionSchedule node '" + s.nodeName
+                        + "' is a fixed-pressure node");
+            dst[idx].t = s.eventT;
+            dst[idx].v = s.eventValue;
+            dst[idx].on = true;
+        }
+    };
+    attach(c.loopDyn.pressureSchedules, pressSched_, true);
+    attach(c.loopDyn.injectionSchedules, injSched_, false);
+    for (std::size_t i = 0; i < nodes_.size(); ++i)
+        if (nodes_[i].fixed && pressSched_[i].on)
+            initP[i] = eventTableAt(pressSched_[i].t, pressSched_[i].v, 0.0);
     for (const TransientPipeConfig& pc : c.pipes)
     {
         LoopPipe p;
@@ -4667,6 +4699,223 @@ DistributedLoop::DistributedLoop(const TransientCase& c)
     }
     p_ = initP;
     t_ = 0.0;
+    if (c.loopDyn.steadyInit)
+        solveSteady();
+}
+
+// 5.539 (LOOPDRV): steady hydraulic pre-heat on the same discrete grid --
+// the transient rows with the inertia and storage terms dropped:
+//   faces:  -(pUp - pDown) + grav + fr(l, Q_k) = 0
+//   cells:  -(Q_j - Q_{j+1}) = 0
+//   free:   -netIn = 0
+// One dense Newton solve from the declared state; the result replaces the
+// declared pipe flows, cell pressures and free node pressures at t = 0, so
+// the first implicit step starts from a state that is already a fixed point
+// of the transient rows (and the fixed-pressure datum anchors the pressure
+// level). Without a fixed-pressure node the steady system has no pressure
+// datum, so the constructor refuses it.
+void DistributedLoop::solveSteady()
+{
+    bool anyFixed = false;
+    for (const LoopNode& nd : nodes_) anyFixed = anyFixed || nd.fixed;
+    if (!anyFixed)
+        cfFatal("loopDyn: steadyInit needs at least one fixed-pressure node"
+                " (the steady system has no pressure datum otherwise)");
+    const std::size_t nFace = nFaces_;
+    const std::size_t nCell = nCells_;
+    const std::size_t nNode = nodes_.size();
+    const std::size_t nEq = nFace + nCell + nFree_;
+    const std::size_t nodeBase = nFace + nCell;
+
+    std::vector<double> x(nEq, 0.0);
+    for (const LoopPipe& p : pipes_)
+    {
+        for (int k = 0; k <= p.sections; ++k)
+            x[p.faceOff + static_cast<std::size_t>(k)] =
+                p.q[static_cast<std::size_t>(k)];
+        for (int j = 0; j < p.sections; ++j)
+            x[nFace + p.cellOff + static_cast<std::size_t>(j)] =
+                p.pc[static_cast<std::size_t>(j)];
+    }
+    for (std::size_t i = 0; i < nNode; ++i)
+        if (!nodes_[i].fixed)
+            x[nodeBase + static_cast<std::size_t>(nodes_[i].unk)] = p_[i];
+
+    auto nodeCol = [&](std::size_t i) -> long long
+    {
+        const LoopNode& nd = nodes_[i];
+        return nd.fixed ? -1
+                        : static_cast<long long>(
+                              nodeBase + static_cast<std::size_t>(nd.unk));
+    };
+    auto nodeVal = [&](std::size_t i) -> double
+    {
+        const LoopNode& nd = nodes_[i];
+        return nd.fixed
+                   ? p_[i]
+                   : x[nodeBase + static_cast<std::size_t>(nd.unk)];
+    };
+
+    std::vector<double> r(nEq);
+    std::vector<std::vector<double>> J(nEq, std::vector<double>(nEq, 0.0));
+    double maxRel = 1.0;
+    int iter = 0;
+    bool converged = false;
+    for (iter = 0; iter < gates::transientNewtonMaxIter; ++iter)
+    {
+        std::fill(r.begin(), r.end(), 0.0);
+        for (std::size_t i = 0; i < nEq; ++i)
+            std::fill(J[i].begin(), J[i].end(), 0.0);
+        maxRel = 0.0;
+
+        // ---- face momentum rows (no inertia) ----
+        for (std::size_t e = 0; e < pipes_.size(); ++e)
+        {
+            const LoopPipe& p = pipes_[e];
+            const int N = p.sections;
+            for (int k = 0; k <= N; ++k)
+            {
+                const std::size_t row =
+                    p.faceOff + static_cast<std::size_t>(k);
+                const bool boundary = (k == 0 || k == N);
+                const double l = boundary ? 0.5 * p.dx : p.dx;
+                const double q = x[row];
+                double pUp = 0.0, pDown = 0.0;
+                long long colUp = -1, colDown = -1;
+                if (k == 0)
+                {
+                    pUp = nodeVal(p.from);
+                    colUp = nodeCol(p.from);
+                    colDown = static_cast<long long>(nFace + p.cellOff);
+                    pDown = x[static_cast<std::size_t>(colDown)];
+                }
+                else if (k == N)
+                {
+                    colUp = static_cast<long long>(
+                        nFace + p.cellOff + static_cast<std::size_t>(N - 1));
+                    pUp = x[static_cast<std::size_t>(colUp)];
+                    pDown = nodeVal(p.to);
+                    colDown = nodeCol(p.to);
+                }
+                else
+                {
+                    colUp = static_cast<long long>(
+                        nFace + p.cellOff + static_cast<std::size_t>(k - 1));
+                    colDown = static_cast<long long>(
+                        nFace + p.cellOff + static_cast<std::size_t>(k));
+                    pUp = x[static_cast<std::size_t>(colUp)];
+                    pDown = x[static_cast<std::size_t>(colDown)];
+                }
+                const double grav =
+                    fluid_.rho * kGravity * p.elevation * (l / p.length);
+                const double fr = loopFrictionPa(fluid_, p.area, l,
+                                                 p.diameter, p.roughness, q);
+                const double slope = loopFrictionSlope(
+                    fluid_, p.area, l, p.diameter, p.roughness, q);
+                r[row] = -(pUp - pDown) + grav + fr;
+                J[row][row] = slope;
+                if (colUp >= 0)
+                    J[row][static_cast<std::size_t>(colUp)] -= 1.0;
+                if (colDown >= 0)
+                    J[row][static_cast<std::size_t>(colDown)] += 1.0;
+                const double scale =
+                    std::abs(pUp - pDown) + std::abs(grav) + std::abs(fr)
+                    + 1.0;
+                maxRel = std::max(maxRel, std::abs(r[row]) / scale);
+            }
+        }
+
+        // ---- cell continuity rows (no storage) ----
+        for (std::size_t e = 0; e < pipes_.size(); ++e)
+        {
+            const LoopPipe& p = pipes_[e];
+            const int N = p.sections;
+            for (int j = 0; j < N; ++j)
+            {
+                const std::size_t row =
+                    nFace + p.cellOff + static_cast<std::size_t>(j);
+                const double qj =
+                    x[p.faceOff + static_cast<std::size_t>(j)];
+                const double qj1 =
+                    x[p.faceOff + static_cast<std::size_t>(j) + 1];
+                r[row] = -(qj - qj1);
+                J[row][p.faceOff + static_cast<std::size_t>(j)] = -1.0;
+                J[row][p.faceOff + static_cast<std::size_t>(j) + 1] = 1.0;
+                const double scale = std::abs(qj) + std::abs(qj1) + 1.0;
+                maxRel = std::max(maxRel, std::abs(r[row]) / scale);
+            }
+        }
+
+        // ---- free node continuity rows (no storage, no injection) ----
+        for (std::size_t i = 0; i < nNode; ++i)
+        {
+            const LoopNode& nd = nodes_[i];
+            if (nd.fixed) continue;
+            const std::size_t row =
+                nodeBase + static_cast<std::size_t>(nd.unk);
+            double netIn = 0.0;
+            for (std::size_t e = 0; e < pipes_.size(); ++e)
+            {
+                const LoopPipe& p = pipes_[e];
+                if (p.to == i)
+                {
+                    const std::size_t col =
+                        p.faceOff + static_cast<std::size_t>(p.sections);
+                    netIn += x[col];
+                    J[row][col] -= 1.0;
+                }
+                if (p.from == i)
+                {
+                    const std::size_t col = p.faceOff;
+                    netIn -= x[col];
+                    J[row][col] += 1.0;
+                }
+            }
+            const double inj =
+                injSched_[i].on
+                    ? eventTableAt(injSched_[i].t, injSched_[i].v, 0.0)
+                    : 0.0;
+            r[row] = -netIn - inj;
+            const double scale = std::abs(netIn) + std::abs(inj) + 1.0;
+            maxRel = std::max(maxRel, std::abs(r[row]) / scale);
+        }
+
+        if (maxRel < gates::transientNewtonGate)
+        {
+            converged = true;
+            break;
+        }
+        std::vector<double> negR(nEq);
+        for (std::size_t i = 0; i < nEq; ++i) negR[i] = -r[i];
+        detail::solveDenseLinear(J, negR);
+        for (std::size_t i = 0; i < nEq; ++i)
+        {
+            x[i] += negR[i];
+            if (!std::isfinite(x[i]))
+                cfFatal("loopDyn: non-finite steady Newton iterate");
+        }
+    }
+    if (!converged)
+        cfFatal("loopDyn: steadyInit did not converge in "
+                + std::to_string(gates::transientNewtonMaxIter)
+                + " Newton iterations (scaled residual "
+                + std::to_string(maxRel) + ")");
+    for (std::size_t e = 0; e < pipes_.size(); ++e)
+    {
+        LoopPipe& p = pipes_[e];
+        for (int k = 0; k <= p.sections; ++k)
+            p.q[static_cast<std::size_t>(k)] =
+                x[p.faceOff + static_cast<std::size_t>(k)];
+        for (int j = 0; j < p.sections; ++j)
+            p.pc[static_cast<std::size_t>(j)] =
+                x[nFace + p.cellOff + static_cast<std::size_t>(j)];
+    }
+    for (std::size_t i = 0; i < nNode; ++i)
+        if (!nodes_[i].fixed)
+            p_[i] = x[nodeBase + static_cast<std::size_t>(nodes_[i].unk)];
+    steadyInitRan_ = true;
+    steadyResidual_ = maxRel;
+    steadyIterations_ = iter;
 }
 
 void DistributedLoop::setStartTime(double t0) { t_ = t0; }
@@ -4682,6 +4931,15 @@ double DistributedLoop::step(double dt)
     const std::size_t nodeBase = nFace + nCell;
 
     const std::vector<double> prevP = p_;
+    // 5.539 (LOOPDRV): fixed-pressure nodes with a declared boundary schedule
+    // take its value at the implicit new time; the rest keep the declared
+    // pressure (prevP).
+    const double tNew = t_ + dt;
+    std::vector<double> fixedP(prevP);
+    for (std::size_t i = 0; i < nodes_.size(); ++i)
+        if (nodes_[i].fixed && pressSched_[i].on)
+            fixedP[i] = eventTableAt(pressSched_[i].t, pressSched_[i].v,
+                                     tNew);
     std::vector<std::vector<double>> prevQ(pipes_.size());
     std::vector<std::vector<double>> prevPC(pipes_.size());
     for (std::size_t e = 0; e < pipes_.size(); ++e)
@@ -4715,7 +4973,7 @@ double DistributedLoop::step(double dt)
     {
         const LoopNode& nd = nodes_[i];
         return nd.fixed
-                   ? prevP[i]
+                   ? fixedP[i]
                    : x[nodeBase + static_cast<std::size_t>(nd.unk)];
     };
 
@@ -4846,10 +5104,14 @@ double DistributedLoop::step(double dt)
                     J[row][col] += 1.0;
                 }
             }
-            r[row] = storage - netIn;
+            const double inj =
+                injSched_[i].on
+                    ? eventTableAt(injSched_[i].t, injSched_[i].v, tNew)
+                    : 0.0;
+            r[row] = storage - netIn - inj;
             J[row][row] = nd.volume / (nd.bulk * dt);
             const double scale =
-                std::abs(storage) + std::abs(netIn) + 1.0;
+                std::abs(storage) + std::abs(netIn) + std::abs(inj) + 1.0;
             maxRel = std::max(maxRel, std::abs(r[row]) / scale);
         }
 
@@ -4877,8 +5139,12 @@ double DistributedLoop::step(double dt)
                 x[nFace + p.cellOff + static_cast<std::size_t>(j)];
     }
     for (std::size_t i = 0; i < nNode; ++i)
-        if (!nodes_[i].fixed)
+    {
+        if (nodes_[i].fixed)
+            p_[i] = fixedP[i];
+        else
             p_[i] = x[nodeBase + static_cast<std::size_t>(nodes_[i].unk)];
+    }
     t_ += dt;
     return maxRel;
 }
@@ -6685,9 +6951,11 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
     {
         const Dictionary& ld = caseDict.getDict("loopDyn");
         for (const std::string& k : ld.keys())
-            if (k != "bulkModulus" && k != "sections")
+            if (k != "bulkModulus" && k != "sections" && k != "steadyInit"
+                && k != "pressureSchedule" && k != "injectionSchedule")
                 cfFatal("transient: loopDyn declares unknown key '" + k
-                        + "': loopDyn takes bulkModulus and sections");
+                        + "': loopDyn takes bulkModulus, sections, steadyInit,"
+                          " pressureSchedule and injectionSchedule");
         if (!ld.has("bulkModulus"))
             cfFatal("transient: loopDyn needs bulkModulus (Pa, the pipe-cell"
                     " fluid bulk modulus)");
@@ -6703,6 +6971,102 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                 cfFatal("transient: loopDyn sections must be a positive"
                         " integer");
             c.loopDyn.sections = static_cast<int>(sv);
+        }
+        // 5.539 (LOOPDRV): opt-in steady pre-heat and the per-node event
+        // tables (boundary pressure on fixed nodes, signed injection rate on
+        // free nodes). Every mistake is loud and the default keys stay off.
+        if (ld.has("steadyInit"))
+            c.loopDyn.steadyInit = ld.getBool("steadyInit");
+        auto loadLoopSched = [&](const char* blockKey, bool pressure)
+        {
+            if (!ld.has(blockKey)) return;
+            const Dictionary& outer = ld.getDict(blockKey);
+            if (outer.size() == 0)
+                cfFatal(std::string("transient: loopDyn ") + blockKey
+                        + " declares no nodes");
+            for (const std::string& nodeName : outer.keys())
+            {
+                const Dictionary& nb = outer.getDict(nodeName);
+                const TransientNodeConfig* node = nullptr;
+                for (const TransientNodeConfig& n : c.nodes)
+                    if (n.name == nodeName) { node = &n; break; }
+                if (!node)
+                    cfFatal(std::string("transient: loopDyn ") + blockKey
+                            + " names unknown node '" + nodeName + "'");
+                if (pressure && !node->pressureFixed)
+                    cfFatal("transient: loopDyn pressureSchedule node '"
+                            + nodeName
+                            + "' must be a fixed-pressure node (a free node"
+                              " has no prescribed boundary pressure)");
+                if (!pressure && node->pressureFixed)
+                    cfFatal("transient: loopDyn injectionSchedule node '"
+                            + nodeName
+                            + "' must be a free node (a fixed-pressure node"
+                              " has no mass balance equation)");
+                for (const std::string& k : nb.keys())
+                    if (k != "events")
+                        cfFatal(std::string("transient: loopDyn ") + blockKey
+                                + " node '" + nodeName
+                                + "' declares unknown key '" + k
+                                + "': only events is allowed");
+                if (!nb.has("events"))
+                    cfFatal(std::string("transient: loopDyn ") + blockKey
+                            + " node '" + nodeName + "' needs an events"
+                              " table");
+                const Dictionary& ev = nb.getDict("events");
+                if (ev.size() == 0)
+                    cfFatal(std::string("transient: loopDyn ") + blockKey
+                            + " node '" + nodeName
+                            + "' declares an empty events table");
+                TransientLoopSchedule s;
+                s.nodeName = nodeName;
+                const char* valKey = pressure ? "p" : "rate";
+                for (const std::string& ek : ev.keys())
+                {
+                    const Dictionary& pt = ev.getDict(ek);
+                    for (const std::string& k : pt.keys())
+                        if (k != "t" && k != valKey)
+                            cfFatal(std::string("transient: loopDyn ")
+                                    + blockKey + " event '" + ek
+                                    + "' declares unknown key '" + k
+                                    + "': only t and " + valKey
+                                    + " are allowed");
+                    if (!pt.has("t") || !pt.has(valKey))
+                        cfFatal(std::string("transient: loopDyn ") + blockKey
+                                + " event '" + ek + "' needs a `t` and a `"
+                                + valKey + "`");
+                    const double t = pt.getScalar("t");
+                    const double v = pt.getScalar(valKey);
+                    if (!std::isfinite(t) || !std::isfinite(v))
+                        cfFatal(std::string("transient: loopDyn ") + blockKey
+                                + " event values must be finite numbers");
+                    if (t < 0)
+                        cfFatal(std::string("transient: loopDyn ") + blockKey
+                                + " event time must be >= 0");
+                    if (!s.eventT.empty() && t < s.eventT.back())
+                        cfFatal(std::string("transient: loopDyn ") + blockKey
+                                + " events must be in ascending time order"
+                                  " (equal times are a step)");
+                    s.eventT.push_back(t);
+                    s.eventValue.push_back(v);
+                }
+                if (pressure)
+                    c.loopDyn.pressureSchedules.push_back(s);
+                else
+                    c.loopDyn.injectionSchedules.push_back(s);
+            }
+        };
+        loadLoopSched("pressureSchedule", true);
+        loadLoopSched("injectionSchedule", false);
+        if (c.loopDyn.steadyInit)
+        {
+            bool anyFixed = false;
+            for (const TransientNodeConfig& n : c.nodes)
+                anyFixed = anyFixed || n.pressureFixed;
+            if (!anyFixed)
+                cfFatal("transient: loopDyn steadyInit needs at least one"
+                        " fixed-pressure node (the steady system has no"
+                        " pressure datum otherwise)");
         }
         // The distributed loop solver marches single-phase hydraulics on the
         // plain node/pipe graph; every stateful or scheduled extension is a

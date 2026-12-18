@@ -1,0 +1,78 @@
+// 5.539 (LOOPDRV): distributed loop with steady hydraulic pre-heat and
+// scheduled boundary pressure / node injection.
+// Same five-pipe loop as 5.538 (two fixed anchors A 5.0e5 Pa, C 1.2e5 Pa;
+// free compressible junctions B 0.8 m3 / 2.0e8 Pa, D 0.5 m3 / 1.5e8 Pa):
+//   A -> B  P1 (4 sections)      B -> C  P2 (3 sections)
+//   B -> D  P3 (5 sections)      D -> C  P4 (default 3 sections)
+//   C -> A  P5 (3 sections, reverse flow)
+// loopDyn adds:
+//   steadyInit true                steady hydraulic pre-heat on the grid
+//   pressureSchedule A             boundary pressure ramps 5.0e5 -> 4.4e5 Pa
+//                                  over 0.2 s then holds
+//   injectionSchedule B            signed volumetric rate (m3/s): 0 -> 0.001
+//                                  by 0.1 s, hold to 0.2 s, ramp to -0.0005
+//                                  by 0.3 s, hold to 0.5 s
+fluid { rho 850; mu 0.02; }
+
+nodes
+{
+    A { fixedPressure 5.0e5; }
+    B { volume 0.8; bulkModulus 2.0e8; pressure 3.5e5; }
+    C { fixedPressure 1.2e5; }
+    D { volume 0.5; bulkModulus 1.5e8; pressure 2.0e5; }
+}
+
+pipes
+{
+    P1 { from A; to B; length 80; diameter 0.10; roughness 1.0e-4;
+         elevation 4.0; sections 4; initialFlow 0.020; }
+    P2 { from B; to C; length 60; diameter 0.08; roughness 1.0e-4;
+         elevation 2.0; sections 3; initialFlow 0.010;
+         bulkModulus 2.0e8; }
+    P3 { from B; to D; length 100; diameter 0.06; roughness 5.0e-5;
+         elevation -3.0; sections 5; initialFlow 0.006; }
+    P4 { from D; to C; length 40; diameter 0.08; roughness 1.0e-4;
+         elevation 1.0; initialFlow 0.004; }
+    P5 { from C; to A; length 70; diameter 0.09; roughness 1.0e-4;
+         elevation -2.0; sections 3; initialFlow -0.005; }
+}
+
+loopDyn
+{
+    bulkModulus 2.0e8;
+    sections 3;
+    steadyInit true;
+    pressureSchedule
+    {
+        A
+        {
+            events
+            {
+                e0 { t 0; p 5.0e5; }
+                e1 { t 0.2; p 4.4e5; }
+                e2 { t 0.5; p 4.4e5; }
+            }
+        }
+    }
+    injectionSchedule
+    {
+        B
+        {
+            events
+            {
+                e0 { t 0; rate 0; }
+                e1 { t 0.1; rate 0.001; }
+                e2 { t 0.2; rate 0.001; }
+                e3 { t 0.3; rate -0.0005; }
+                e4 { t 0.5; rate -0.0005; }
+            }
+        }
+    }
+}
+
+time
+{
+    dt 0.01;
+    endTime 0.5;
+    reportEvery 1;
+}

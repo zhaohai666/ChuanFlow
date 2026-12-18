@@ -1987,6 +1987,14 @@ struct TwoFluidWaterPhase
     bool on = false;
     double rhoWater = 0.0;        // kg/m3; the declared oil density is fluid.rhoL
     double interfacialDrag = 0.0; // kg/m4, the oil/water drag coefficient C_W
+    // 5.530 (THCONS): opt-in three-phase independent volume conservation. With
+    // this true the transport step replaces the closure liquid flux + water
+    // drift split by three phase-volume fluxes built from each phase's own
+    // face velocity (gas, oil, water) and upwinded on its own holdup, plus a
+    // per-face volume-constraint correction that restores sum_k F_k = vM.
+    // Each phase holdup then obeys its own conservative divergence; false /
+    // absent leaves the 5.402 path byte-identical.
+    bool threePhaseConservation = false;
 };
 
 struct TwoFluidCase
@@ -2314,6 +2322,27 @@ public:
     {
         return cfg_.waterPhaseOn ? waterSlip_ : std::vector<double>();
     }
+    /// 5.530 (THCONS): the independent oil and gas phase holdups of the
+    /// three-phase conservation mode (water is cellWaterHoldup). Both empty
+    /// unless waterPhase{ threePhaseConservation true; } is declared.
+    std::vector<double> cellOilHoldup() const
+    {
+        if (!(cfg_.waterPhaseOn && cfg_.waterPhase.threePhaseConservation))
+            return std::vector<double>();
+        std::vector<double> v(static_cast<std::size_t>(n_), 0.0);
+        for (int i = 0; i < n_; ++i)
+            v[static_cast<std::size_t>(i)] = alpha_[i] * (1.0 - water_[i]);
+        return v;
+    }
+    std::vector<double> cellGasHoldup() const
+    {
+        if (!(cfg_.waterPhaseOn && cfg_.waterPhase.threePhaseConservation))
+            return std::vector<double>();
+        std::vector<double> v(static_cast<std::size_t>(n_), 0.0);
+        for (int i = 0; i < n_; ++i)
+            v[static_cast<std::size_t>(i)] = 1.0 - alpha_[i];
+        return v;
+    }
     /// Thermodynamic section pressure from the gas EOS (p = rhoG gasR T),
     /// Pa; zeros unless the EOS is on. This is the transported density's
     /// pressure, not the hydraulic loss profile (see nodePressure()).
@@ -2334,6 +2363,12 @@ public:
     /// independent checker can assert the identity from the report alone.
     std::vector<double> faceLiquidFlux() const { return liquidFaceFlux_; }
     std::vector<double> faceGasVolumeFlux() const { return gasFaceFlux_; }
+    /// 5.530 (THCONS): the independent phase face volume fluxes of the last
+    /// transport step (oil, water, gas; n_+1 entries each), populated only
+    /// in the opt-in three-phase conservation mode and empty otherwise.
+    std::vector<double> faceOilFlux() const { return faceOilFlux_; }
+    std::vector<double> faceWaterFlux() const { return faceWaterFlux_; }
+    std::vector<double> faceGasPhaseFlux() const { return faceGasPhaseFlux_; }
     /// 5.433 (T35 increment A): assembly of the fully-implicit main
     /// pressure-velocity(-holdup-mass) system - the block-tridiagonal shape
     /// solveBlockTridiagonal consumes. Unknowns per cell i are the block
@@ -3596,6 +3631,9 @@ private:
                                          // enthalpy carrier of the thermal
                                          // step
     std::vector<double> gasFaceFlux_;    // this step's face gas volume flux
+    // 5.530 (THCONS): per-face phase volume fluxes of the independent
+    // three-phase conservation mode; allocated only when that mode is on
+    std::vector<double> faceOilFlux_, faceWaterFlux_, faceGasPhaseFlux_;
     std::vector<double> hydrate_; // hydrate volume fraction of the slurry
     std::vector<double> hydrateDelta_; // this step's hydrate volume change
                                        // per bulk m3 (the latent-heat source

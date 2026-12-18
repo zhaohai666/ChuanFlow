@@ -1,0 +1,59 @@
+// 5.530 (THCONS): oil-water-gas independent phase-volume conservation in a
+// horizontal flowing line. 12 m x 0.1 m, 12 sections of dx = 1 m, dynamic
+// closure (interfacialDrag 1000), liquid fed at vsl 0.06 and gas at vsg 0.24
+// with a 0.6 water cut (vM = 0.30 m/s), outlet fixedPressure 1 MPa. The
+// column starts drier than the feed (initial water 0.2), so a water front
+// travels in from the inlet over the 2 s run.
+// waterPhase{} declares the oil/water split (rhoWater 1000, drag 40) and
+// threePhaseConservation true selects the three independent phase fluxes:
+// each phase is upwinded on its own face velocity (gas vG = vM + alpha d,
+// oil vO = vL - fw sW, water vW = vL + (1-fw) sW) and the raw sum is projected
+// onto the mixture volume flux vM by a common per-face correction distributed
+// over the face phase fractions. Every step reports aO/aW/aG per cell and the
+// per-face phase fluxes Fo/Fw/Fg, so the checker replays the three phase
+// budgets and the flux rule from the report alone.
+fluid
+{
+    rhoL 850;
+    rhoG 12;
+    muL  0.005;
+    muG  1e-5;
+}
+
+pipes
+{
+    line { length 12; diameter 0.1; roughness 0; angleDeg 0; sections 12; }
+}
+
+closure
+{
+    model dynamic;
+    interfacialDrag 1000;
+}
+
+initial
+{
+    alpha 0.6;
+    water 0.2;
+}
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.06; vsg 0.24; waterFraction 0.6; }
+    outlet { type fixedPressure; p 1e6; alpha 0.6; }
+}
+
+waterPhase
+{
+    enable true;
+    rhoWater 1000;
+    interfacialDrag 40;
+    threePhaseConservation true;
+}
+
+time
+{
+    dt 0.01;
+    endTime 2.0;
+    reportEvery 1;
+}

@@ -4533,6 +4533,104 @@ void TwoFluidPipe::transportStep(double dt)
         }
     }
 
+    // 5.530 (THCONS): opt-in independent three-phase volume conservation.
+    // The default 5.402 split transports one liquid flux F and lets the water
+    // cut ride it plus a drift correction, so the oil is the residual of F and
+    // the gas holdup is the complement of the liquid holdup. With
+    // threePhaseConservation true the three phase-volume fluxes are built from
+    // each phase's OWN face velocity and upwinded on its own holdup:
+    //   alpha_f = (aL+aR)/2, fw_f = (fwL+fwR)/2,
+    //   d_f = (dL+dR)/2 (slip closure) or the declared algebraic drift,
+    //   sW_f = (sWL+sWR)/2,
+    //   vL_f = vM - (1-alpha_f) d_f,  vG_f = vM + alpha_f d_f,
+    //   vW_f = vL_f + (1-fw_f) sW_f,  vO_f = vL_f - fw_f sW_f,
+    //   F_k^raw = alpha_k^{upwind on sign(v_k_f)} v_k_f,
+    // the sum of the three raw fluxes is projected onto the mixture volume
+    // flux by a common correction distributed over the face phase fractions,
+    //   delta = vM - sum_k F_k^raw,  F_k = F_k^raw + alpha_k_face delta,
+    // so sum_k F_k = vM on every interior face. The boundary faces keep the
+    // already-built boundary phase supplies (their sum is vM there too:
+    // imposed vsl+vsg, the sealed zero, or the closure identity F+G=vM), hence
+    // sum_k alpha_k stays exactly one and every phase obeys its own
+    // conservative divergence. The liquid total F_o+F_w feeds the existing
+    // holdup row and F_w the existing water row, so the state updates below are
+    // the three independent phase updates; the gas mass flux (when EOS) is
+    // re-upwinded on the new gas volume flux.
+    if (cfg_.waterPhaseOn && cfg_.waterPhase.threePhaseConservation)
+    {
+        faceOilFlux_.assign(static_cast<std::size_t>(n_ + 1), 0.0);
+        faceWaterFlux_.assign(static_cast<std::size_t>(n_ + 1), 0.0);
+        faceGasPhaseFlux_.assign(static_cast<std::size_t>(n_ + 1), 0.0);
+        for (int j : {0, n_})
+        {
+            faceWaterFlux_[j] = wflux[j];
+            faceGasPhaseFlux_[j] = gvol[j];
+            faceOilFlux_[j] = flux[j] - wflux[j];
+        }
+        auto cellDrift = [&](int i) -> double
+        {
+            if (slipClosure()) return slip_[i];
+            return cfg_.closure.model == 0 ? cfg_.closure.slipVelocity
+                                           : cfg_.closure.driftVelocity;
+        };
+        for (int j = 1; j < n_; ++j)
+        {
+            const double aL = alpha_[j - 1], aR = alpha_[j];
+            const double fwL = std::min(std::max(water_[j - 1], 0.0), 1.0);
+            const double fwR = std::min(std::max(water_[j], 0.0), 1.0);
+            const double af = 0.5 * (aL + aR);
+            const double fwf = 0.5 * (fwL + fwR);
+            const double df = 0.5 * (cellDrift(j - 1) + cellDrift(j));
+            const double sWf = 0.5 * (waterSlip_[j - 1] + waterSlip_[j]);
+            const double vLf = vM_ - (1.0 - af) * df;
+            const double vGf = vM_ + af * df;
+            const double vWf = vLf + (1.0 - fwf) * sWf;
+            const double vOf = vLf - fwf * sWf;
+            const double wL = aL * fwL, wR = aR * fwR;
+            const double oL = aL * (1.0 - fwL), oR = aR * (1.0 - fwR);
+            const double gL = 1.0 - aL, gR = 1.0 - aR;
+            const double rawG = (vGf >= 0.0 ? gL : gR) * vGf;
+            const double rawW = (vWf >= 0.0 ? wL : wR) * vWf;
+            const double rawO = (vOf >= 0.0 ? oL : oR) * vOf;
+            const double delta = vM_ - (rawG + rawW + rawO);
+            faceGasPhaseFlux_[j] = rawG + 0.5 * (gL + gR) * delta;
+            faceWaterFlux_[j] = rawW + 0.5 * (wL + wR) * delta;
+            faceOilFlux_[j] = rawO + 0.5 * (oL + oR) * delta;
+        }
+        for (int j = 0; j <= n_; ++j)
+        {
+            wflux[j] = faceWaterFlux_[j];
+            gvol[j] = faceGasPhaseFlux_[j];
+            flux[j] = faceOilFlux_[j] + faceWaterFlux_[j];
+        }
+        if (eosOn())
+        {
+            const double rhoIn0 = cfg_.inlet.rhoGInjected > 0
+                                      ? cfg_.inlet.rhoGInjected
+                                      : cfg_.fluid.rhoG;
+            const double rhoInN = cfg_.outlet.rhoGInjected > 0
+                                      ? cfg_.outlet.rhoGInjected
+                                      : cfg_.fluid.rhoG;
+            for (int j = 0; j <= n_; ++j)
+            {
+                const double rhoUp =
+                    gvol[j] >= 0
+                        ? (j == 0
+                               ? (in.type == TwoFluidBoundary::Type::phaseRates
+                                      ? rhoIn0
+                                      : ghostGasDensity(in, 0))
+                               : j == n_ ? cellGasDensity(n_ - 1)
+                                         : cellGasDensity(j - 1))
+                        : (j == n_
+                               ? (out.type == TwoFluidBoundary::Type::phaseRates
+                                      ? rhoInN
+                                      : ghostGasDensity(out, n_ - 1))
+                               : cellGasDensity(j));
+                gmflux[j] = rhoUp * gvol[j];
+            }
+        }
+    }
+
     // entrained droplets ride the gas at its velocity: the droplet content
     // flux qd vG (qd = alpha d) upwinds on the GAS direction (droplets go
     // where the gas goes), the film flux F - qd vG completes the liquid
@@ -4589,7 +4687,9 @@ void TwoFluidPipe::transportStep(double dt)
     // the explicit monotonicity condition on the mobility alpha fw (1 - fw).
     // Without the cap a drift faster than the grid Courant number empties a cell
     // or overshoots the holdup and the transport bound check below fires.
-    if (cfg_.waterPhaseOn)
+    // 5.530 (THCONS): the independent phase fluxes above already carry their own
+    // volume-constraint projection; the 5.402 drift limiter does not apply.
+    if (cfg_.waterPhaseOn && !cfg_.waterPhase.threePhaseConservation)
     {
         double scale = 1.0;
         for (int i = 0; i < n_; ++i)
@@ -9023,6 +9123,42 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         if (!(c.waterPhase.interfacialDrag > 0.0))
             cfFatal("twoFluid: waterPhase interfacialDrag must be positive: it is"
                     " the only thing that bounds the oil/water slip");
+        // 5.530 (THCONS): opt-in independent oil/water/gas conservation. The
+        // default false is the 5.402 reduced split untouched; true selects the
+        // three phase-volume fluxes built in the transport step below.
+        if (wd.has("threePhaseConservation"))
+        {
+            const Dictionary::Node& n = wd.find("threePhaseConservation");
+            if (n.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: waterPhase threePhaseConservation must be"
+                        " true or false");
+            const std::string w = n.word;
+            if (w == "true") c.waterPhase.threePhaseConservation = true;
+            else if (w == "false")
+                c.waterPhase.threePhaseConservation = false;
+            else
+                cfFatal("twoFluid: waterPhase threePhaseConservation must be"
+                        " true or false");
+            if (c.waterPhase.threePhaseConservation)
+            {
+                if (c.closure.model == 1)
+                    cfFatal("twoFluid: waterPhase threePhaseConservation"
+                            " supports wallis and dynamic/full closures"
+                            " (zuber is not supported)");
+                if (c.closure.gravitySlip || c.closure.stratified)
+                    cfFatal("twoFluid: waterPhase threePhaseConservation needs"
+                            " the plain closure drift (gravitySlip and"
+                            " stratified are not supported)");
+                for (const char* block : {"composition", "hydrate", "wax",
+                                          "inhibitor", "sand", "entrainment"})
+                    if (caseDict.has(block))
+                        cfFatal(std::string("twoFluid: waterPhase"
+                                            " threePhaseConservation cannot be"
+                                            " combined with ") + block
+                                + "{} (its content flux rides the closure"
+                                  " liquid flux, not the three phase fluxes)");
+            }
+        }
         if (caseDict.has("sixEquation"))
             cfFatal("twoFluid: waterPhase cannot be combined with sixEquation: the"
                     " distributed liquid row already owns the phase velocities"
@@ -11256,6 +11392,13 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
     TwoFluidNetworkCase nc;
     nc.perPipe.networkMode = true;
     loadTwoFluidCommon(caseDict, nc.perPipe);
+    // 5.530 (THCONS): the three-phase conservation report columns (aO/aW/aG
+    // and the per-face phase fluxes) exist only on the serial row.
+    if (nc.perPipe.waterPhaseOn
+        && nc.perPipe.waterPhase.threePhaseConservation)
+        cfFatal("twoFluid: waterPhase threePhaseConservation is a serial-row"
+                " feature; the branch network row carries no phase-flux"
+                " report columns yet");
 
     if (!caseDict.has("network"))
         cfFatal("twoFluid: network case has no network{} block");

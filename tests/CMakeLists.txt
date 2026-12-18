@@ -5597,6 +5597,26 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterPhaseLag/case.dict)
 set_tests_properties(verify.waterPhase PROPERTIES TIMEOUT 240)
 
+# 5.530 (THCONS): the opt-in oil/water/gas independent phase-volume conservation
+# (`waterPhase{ threePhaseConservation true; }`). Two runs grade it: a
+# horizontal flowing line whose drier initial column is flooded by a wetter
+# phaseRates feed (water front, fixed-pressure outlet), and a sealed inclined
+# wallis column (constant slip, stratified off) where the three inventories must
+# stay invariant while gas/oil/water centroids segregate monotonically. Both
+# runs publish 17-digit aO/aW/aG cell columns and Fo/Fw/Fg/vm face3 rows, so the
+# checker replays every per-phase update, the boundary budget and the flux rule
+# itself from the report alone; `false` must equal deleting the key byte for
+# byte, the block-free twin prints none of the new tokens, and the new mode must
+# differ from the default 5.402 split twin.
+add_test(
+    NAME verify.twoFluidThreePhase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_three_phase.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidThreePhase/caseLine.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidThreePhase/caseSealed.dict)
+set_tests_properties(verify.twoFluidThreePhase PROPERTIES TIMEOUT 240)
+
 # 5.404 (P3-external): the first comparison against measurements nobody here
 # took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
 # horizontal, 10 bar(g) air-water), five runs transcribed line by line from the

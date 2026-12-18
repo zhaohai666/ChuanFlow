@@ -1,0 +1,55 @@
+// 5.530 (THCONS): oil-water-gas independent phase-volume conservation in a
+// sealed inclined column. 40 m x 0.05 m inclined -10 degrees, 12 sections of
+// dx ~ 3.33 m, wallis closure (constant slipVelocity 0.2) and sealed ends
+// (vM = 0): the only motion is internal segregation driven by gravity and the
+// oil/water slip. waterPhase{} + threePhaseConservation true builds the three
+// independent phase fluxes from the wallis phase velocities and the water
+// slip state (closure stratified off keeps the plain algebraic drift); the
+// per-phase inventories must stay invariant over every frame while oil, water
+// and gas redistribute along the dip.
+fluid
+{
+    rhoL 850;
+    rhoG 20;
+    muL  0.005;
+    muG  1e-5;
+}
+
+pipes
+{
+    dip { length 40; diameter 0.05; roughness 0; angleDeg -10; sections 12; }
+}
+
+closure
+{
+    model wallis;
+    slipVelocity 0.2;
+    stratified off;
+}
+
+initial
+{
+    alpha 0.6;
+    water 0.5;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+waterPhase
+{
+    enable true;
+    rhoWater 1000;
+    interfacialDrag 60;
+    threePhaseConservation true;
+}
+
+time
+{
+    dt 0.01;
+    endTime 0.6;
+    reportEvery 1;
+}

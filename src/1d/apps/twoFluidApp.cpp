@@ -425,9 +425,14 @@ int main(int argc, char** argv)
         }
         // 5.402: the opt-in separated water phase names its own closure
         if (c.waterPhaseOn)
-            log::info("twoFluid waterPhase: rhoWater ",
-                      num(c.waterPhase.rhoWater), " drag ",
-                      num(c.waterPhase.interfacialDrag));
+        {
+            std::string line = "twoFluid waterPhase: rhoWater "
+                             + num(c.waterPhase.rhoWater) + " drag "
+                             + num(c.waterPhase.interfacialDrag);
+            if (c.waterPhase.threePhaseConservation)
+                line += " threePhaseConservation true";
+            log::info(line);
+        }
         if (c.compositionOn)
         {
             log::info(compositionDecl(c)); // G1
@@ -764,6 +769,16 @@ int main(int argc, char** argv)
             const std::vector<double> wsl
                 = c.waterPhaseOn ? s.cellWaterSlip()
                                  : std::vector<double>();
+            // 5.530 (THCONS): the independent oil/gas phase holdups ride the
+            // cell rows as `aO`/`aG` keys (with the existing `wA` as `aW` in
+            // the `aO aW aG` triple) - absent unless the three-phase
+            // conservation mode is declared.
+            const std::vector<double> aO3
+                = (c.waterPhaseOn && c.waterPhase.threePhaseConservation)
+                      ? s.cellOilHoldup() : std::vector<double>();
+            const std::vector<double> aG3
+                = (c.waterPhaseOn && c.waterPhase.threePhaseConservation)
+                      ? s.cellGasHoldup() : std::vector<double>();
             // one face acoustic velocity line per face (same idiom as the
             // node pressure lines), gated on the acoustics{} block
             if (!uAc.empty())
@@ -781,6 +796,21 @@ int main(int argc, char** argv)
                 for (std::size_t j = 0; j < fl.size(); ++j)
                     log::info("face ", j, " F ", num(fl[j]), " G ",
                               num(fg[j]));
+            }
+            // 5.530 (THCONS): the three independent phase face volume fluxes of
+            // the last transport step, one line per face at 17 digits so an
+            // independent checker replays the per-phase conservation budget and
+            // the face-flux projection from the report alone. Emitted only in
+            // the opt-in three-phase conservation mode.
+            if (c.waterPhaseOn && c.waterPhase.threePhaseConservation)
+            {
+                const std::vector<double> fo = s.faceOilFlux();
+                const std::vector<double> fw = s.faceWaterFlux();
+                const std::vector<double> fg = s.faceGasPhaseFlux();
+                for (std::size_t j = 0; j < fo.size(); ++j)
+                    log::info("face3 ", j, " Fo ", num17(fo[j]), " Fw ",
+                              num17(fw[j]), " Fg ", num17(fg[j]),
+                              " vm ", num17(s.mixtureVelocity()));
             }
             for (int i = 0; i < s.sections(); ++i)
             {
@@ -838,6 +868,10 @@ int main(int argc, char** argv)
                                         + " vW " + num17(vw[i])
                                         + " vO " + num17(vo[i])
                                         + " wS " + num17(wsl[i])),
+                          aO3.empty()
+                              ? "" : (" aO " + num17(aO3[i])
+                                      + " aW " + num17(wa[i])
+                                      + " aG " + num17(aG3[i])),
                           su.empty() ? "" : (" susp " + num17(su[i])
                                              + " sandbed " + num17(sb[i])),
                           compositionReport(s, i),

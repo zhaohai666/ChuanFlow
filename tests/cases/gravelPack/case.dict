@@ -1,0 +1,64 @@
+// 5.529 (GPACK): gravel-pack completion hydraulics (Ergun packed bed).
+//
+// RadBase  radial gravel-filled annulus, screen/casing inner radius 0.05 m,
+//          open-hole outer radius 0.10 m, packed height 5 m, 0.6 mm gravel,
+//          voidage 0.38, water-like fluid 1 mPa s / 1000 kg/m3, 0.01 m3/s.
+// RadHiQ   same annulus at 0.05 m3/s (inertial term grows as Q^2).
+// RadWide  wider open hole 0.15 m at the same rate (lower velocity).
+// LinBase  linear packed section, length 1 m, area 0.01 m2, same bed.
+// LinZero  linear element at zero rate: dp = 0, k/beta still reported.
+// Coarse   1.2 mm gravel in the linear section (coarser bed, lower dp).
+// Dense    voidage 0.30 in the linear section (tighter packing, higher dp).
+// Every entry is priced independently by tests/check_gravel_pack.py.
+gravelPacks
+{
+    RadBase
+    {
+        geometry radial;
+        particleDiameter 0.0006; voidage 0.38;
+        viscosity 0.001; density 1000.0; rate 0.01;
+        innerRadius 0.05; outerRadius 0.10; height 5.0;
+    }
+    RadHiQ
+    {
+        geometry radial;
+        particleDiameter 0.0006; voidage 0.38;
+        viscosity 0.001; density 1000.0; rate 0.05;
+        innerRadius 0.05; outerRadius 0.10; height 5.0;
+    }
+    RadWide
+    {
+        geometry radial;
+        particleDiameter 0.0006; voidage 0.38;
+        viscosity 0.001; density 1000.0; rate 0.01;
+        innerRadius 0.05; outerRadius 0.15; height 5.0;
+    }
+    LinBase
+    {
+        geometry linear;
+        particleDiameter 0.0006; voidage 0.38;
+        viscosity 0.001; density 1000.0; rate 0.01;
+        length 1.0; area 0.01;
+    }
+    LinZero
+    {
+        geometry linear;
+        particleDiameter 0.0006; voidage 0.38;
+        viscosity 0.001; density 1000.0; rate 0.0;
+        length 1.0; area 0.01;
+    }
+    Coarse
+    {
+        geometry linear;
+        particleDiameter 0.0012; voidage 0.38;
+        viscosity 0.001; density 1000.0; rate 0.01;
+        length 1.0; area 0.01;
+    }
+    Dense
+    {
+        geometry linear;
+        particleDiameter 0.0006; voidage 0.30;
+        viscosity 0.001; density 1000.0; rate 0.01;
+        length 1.0; area 0.01;
+    }
+}

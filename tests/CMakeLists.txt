@@ -6180,6 +6180,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/declineForecast/case.dict)
 set_tests_properties(verify.declineForecast PROPERTIES TIMEOUT 300)
 
+# 5.529 (GPACK): gravel-pack completion hydraulics -- Ergun (1952) packed-bed
+# pressure drop and Kozeny-Carman permeability over a linear packed section
+# or a radial gravel-filled annulus. The checker re-derives every entry from
+# the published relations, pins the bed identities and monotonicities, the
+# block-absent twin byte-for-byte and the loud refusals.
+add_test(
+    NAME verify.gravelPack
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_gravel_pack.py
+        $<TARGET_FILE:chflow-1d-point-elements>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/gravelPack/case.dict)
+set_tests_properties(verify.gravelPack PROPERTIES TIMEOUT 300)
+
 # 5.510 (DRPSET): droplet free-settling velocity and gravity separation --
 # Schiller-Naumann / Newton drag pair solved by bracketed bisection, Stokes
 # reference and ratio, horizontal gas-space separation (u_g, t_res, u_set,

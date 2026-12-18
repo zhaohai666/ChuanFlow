@@ -17,6 +17,7 @@ add_library(cf1d STATIC
     src/surfaceFacilities.cpp
     src/temaExchanger.cpp
     src/declineCurve.cpp
+    src/gravelPack.cpp
     src/dropletSettling.cpp
     src/firedHeater.cpp
     src/demister.cpp

@@ -14,6 +14,7 @@
 #include "cf/1d/EspPump.h"
 #include "cf/1d/FlowMeter.h"
 #include "cf/1d/GasLiftValve.h"
+#include "cf/1d/GravelPack.h"
 #include "cf/1d/IcdPerforation.h"
 #include "cf/1d/JetPump.h"
 #include "cf/1d/MultiphasePumpMap.h"
@@ -102,6 +103,7 @@ int main(int argc, char** argv)
         const Dictionary& dropSet = *section(caseDict, "dropletSettling");
         const Dictionary& firedHeaters = *section(caseDict, "firedHeaters");
         const Dictionary& demisters = *section(caseDict, "demisters");
+        const Dictionary& gravelPacks = *section(caseDict, "gravelPacks");
 
         log::info("point elements: ", jps.keys().size(), " jet pumps, ",
                   pcps.keys().size(), " pcp pumps, ", pgls.keys().size(),
@@ -1359,6 +1361,39 @@ int main(int argc, char** argv)
                 log::info("demisterPoint ", name, " d ", num(pt.diameter),
                           " psi ", num(pt.stokes), " etaI ", num(pt.target),
                           " eta ", num(pt.efficiency));
+        }
+
+        // 5.529 (GPACK): gravel-pack completion hydraulics (Ergun packed bed
+        // over a linear section or a radial gravel-filled annulus).
+        for (const std::string& name : gravelPacks.keys())
+        {
+            const Dictionary& d = gravelPacks.getDict(name);
+            for (const std::string& key : d.keys())
+                if (key != "geometry" && key != "particleDiameter"
+                    && key != "voidage" && key != "viscosity"
+                    && key != "density" && key != "rate"
+                    && key != "innerRadius" && key != "outerRadius"
+                    && key != "height" && key != "length" && key != "area")
+                    cfFatal("pointElements: gravelPack '" + name
+                            + "' has an unknown entry '" + key + "'");
+            GravelPack c;
+            c.geometry = d.getWordOr("geometry", "radial");
+            c.particleDiameter = d.getScalar("particleDiameter");
+            c.voidage = d.getScalar("voidage");
+            c.viscosity = d.getScalar("viscosity");
+            c.density = d.getScalar("density");
+            c.rate = d.getScalar("rate");
+            c.innerRadius = d.getScalarOr("innerRadius", 0.0);
+            c.outerRadius = d.getScalarOr("outerRadius", 0.0);
+            c.height = d.getScalarOr("height", 0.0);
+            c.length = d.getScalarOr("length", 0.0);
+            c.area = d.getScalarOr("area", 0.0);
+            const GravelPackSolution s = gravelPackSolve(c);
+            log::info("gravelPack ", name, " geom ", s.geometry,
+                      " kKC ", num(s.kKozeny), " kErgun ", num(s.kErgun),
+                      " beta ", num(s.beta), " v ", num(s.velocity),
+                      " re ", num(s.reynolds), " dpVisc ", num(s.dpVisc),
+                      " dpInert ", num(s.dpInert), " dp ", num(s.dp));
         }
 
         log::info("point elements solved");

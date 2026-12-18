@@ -2982,6 +2982,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsion/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidInhibitor/case.dict)
 
+# EMULINV (5.526): emulsion phase inversion (dispersed-phase type switch at
+# the declared water cut) and the Krieger-Dougherty law with declared
+# packingLimit/intrinsicViscosity. The checker pins the reported muEff
+# against an independent evaluation of the formula, the exact >= threshold
+# switch, the richardson symmetry, the inversion-off byte identity with the
+# pre-5.526 report and the loud rejections.
+add_test(
+    NAME verify.twoFluidEmulsionInversion
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_emulsion_inversion.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsionInversion/case.dict)
+
 # G10 sand / cuttings transport: the suspended fraction riding the liquid
 # upwind, the settling/erosion bed exchange, the thin-layer feedback bore
 # and the loud rejections.

@@ -859,6 +859,16 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                     " the same wall");
         if (!(cfg_.emulsion.muWater > 0))
             cfFatal("twoFluid: emulsion needs a positive muWater");
+        if (cfg_.emulsion.inversion
+            && !(cfg_.emulsion.inversionWaterCut > 0.0
+                 && cfg_.emulsion.inversionWaterCut < 1.0))
+            cfFatal("twoFluid: emulsion inversionWaterCut must lie in (0, 1)");
+        if (cfg_.emulsion.model == 3
+            && (!(cfg_.emulsion.packingLimit > 0.0
+                  && cfg_.emulsion.packingLimit <= 1.0)
+                || !(cfg_.emulsion.intrinsicViscosity > 0.0)))
+            cfFatal("twoFluid: emulsion kriegerDougherty needs packingLimit in"
+                    " (0, 1] and a positive intrinsicViscosity");
     }
 
     // 5.520 (BLACKVISC): the black-oil viscosity feedback prices the wall
@@ -1849,11 +1859,36 @@ double TwoFluidPipe::liquidViscosityAt(int i) const
         return blackOilLiquidViscosity(i);
     if (!cfg_.emulsionOn) return f.muL;
     const double phi = std::min(std::max(water_[i], 0.0), 1.0);
-    if (cfg_.emulsion.model == 1) // brinkman: mu_oil (1 + 2.5 phi)
-        return f.muL * (1.0 + 2.5 * phi);
-    // richardson: mu_oil^(1-phi) mu_water^phi (log-linear product rule)
-    return std::pow(f.muL, 1.0 - phi)
-         * std::pow(cfg_.emulsion.muWater, phi);
+    // 5.526 (EMULINV): continuous/dispersed phase assignment. Without
+    // inversion (or below its declared water cut) oil is continuous and water
+    // is the dispersed phase; at/above the cut the types swap. With no
+    // inversion declared this is exactly mu_c = muL, mu_d = muWater,
+    // phi_d = phi - the pre-5.526 path bit for bit.
+    const TwoFluidEmulsion& em = cfg_.emulsion;
+    double muC = f.muL, muD = em.muWater, phiD = phi;
+    bool inverted = false;
+    if (em.inversion && phi >= em.inversionWaterCut)
+    {
+        muC = em.muWater;
+        muD = f.muL;
+        phiD = 1.0 - phi;
+        inverted = true;
+    }
+    (void)inverted;
+    if (em.model == 1) // brinkman/Einstein: continuous (1 + 2.5 phi_dispersed)
+        return muC * (1.0 + 2.5 * phiD);
+    if (em.model == 2)
+        // richardson: log-linear product mu_c^(1-phi_d) mu_d^phi_d; symmetric
+        // in the two liquids, so inversion leaves the number invariant
+        return std::pow(muC, 1.0 - phiD) * std::pow(muD, phiD);
+    // 5.526: kriegerDougherty concentrated suspension law
+    if (!(phiD < em.packingLimit))
+        cfFatal("twoFluid: emulsion kriegerDougherty reached a dispersed"
+                " volume fraction " + std::to_string(phiD) + " at or above"
+                " packingLimit " + std::to_string(em.packingLimit)
+                + " (section " + std::to_string(i) + ")");
+    return muC * std::pow(1.0 - phiD / em.packingLimit,
+                          -em.intrinsicViscosity * em.packingLimit);
 }
 
 // 5.410 (T3): separated-layer (stratified) closure for near-horizontal
@@ -8805,11 +8840,74 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     {
         c.emulsionOn = true;
         const Dictionary& ed = caseDict.getDict("emulsion");
+        for (const std::string& key : ed.keys())
+            if (key != "model" && key != "muWater" && key != "inversion"
+                && key != "inversionWaterCut" && key != "packingLimit"
+                && key != "intrinsicViscosity")
+                cfFatal("twoFluid: emulsion declares unknown key '" + key
+                        + "' (model, muWater, inversion, inversionWaterCut,"
+                          " packingLimit, intrinsicViscosity)");
         const std::string m = ed.getWord("model");
         if (m == "brinkman") c.emulsion.model = 1;
         else if (m == "richardson") c.emulsion.model = 2;
+        else if (m == "kriegerDougherty") c.emulsion.model = 3;
         else cfFatal("twoFluid: unknown emulsion model '" + m + "'");
         c.emulsion.muWater = ed.getScalar("muWater");
+        if (ed.has("inversion"))
+        {
+            const Dictionary::Node& n = ed.find("inversion");
+            if (n.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: emulsion inversion must be true or false");
+            const std::string w = n.word;
+            if (w == "true") c.emulsion.inversion = true;
+            else if (w == "false") c.emulsion.inversion = false;
+            else cfFatal("twoFluid: emulsion inversion must be true or false");
+        }
+        if (ed.has("inversionWaterCut"))
+        {
+            const Dictionary::Node& n = ed.find("inversionWaterCut");
+            if (n.kind != Dictionary::Kind::scalar)
+                cfFatal("twoFluid: emulsion inversionWaterCut must be a number");
+            c.emulsion.inversionWaterCut = n.scalar;
+            if (!c.emulsion.inversion)
+                cfFatal("twoFluid: emulsion inversionWaterCut is only read with"
+                        " inversion true");
+            if (!(c.emulsion.inversionWaterCut > 0.0
+                  && c.emulsion.inversionWaterCut < 1.0))
+                cfFatal("twoFluid: emulsion inversionWaterCut must lie in (0, 1)");
+        }
+        if (c.emulsion.inversion && !ed.has("inversionWaterCut"))
+            cfFatal("twoFluid: emulsion inversion true needs inversionWaterCut"
+                    " (the threshold is a declared system property)");
+        auto newKey = [&](const char* key, double& out, const char* modelName)
+        {
+            if (!ed.has(key)) return;
+            const Dictionary::Node& n = ed.find(key);
+            if (n.kind != Dictionary::Kind::scalar)
+                cfFatal(std::string("twoFluid: emulsion ") + key
+                        + " must be a number");
+            out = n.scalar;
+            if (c.emulsion.model != 3)
+                cfFatal(std::string("twoFluid: emulsion ") + key
+                        + " is only read with model " + modelName);
+        };
+        newKey("packingLimit", c.emulsion.packingLimit, "kriegerDougherty");
+        newKey("intrinsicViscosity", c.emulsion.intrinsicViscosity,
+               "kriegerDougherty");
+        if (c.emulsion.model == 3)
+        {
+            if (!ed.has("packingLimit"))
+                cfFatal("twoFluid: emulsion kriegerDougherty needs packingLimit"
+                        " (phi_max in (0, 1])");
+            if (!ed.has("intrinsicViscosity"))
+                cfFatal("twoFluid: emulsion kriegerDougherty needs"
+                        " intrinsicViscosity ([eta] > 0)");
+            if (!(c.emulsion.packingLimit > 0.0
+                  && c.emulsion.packingLimit <= 1.0))
+                cfFatal("twoFluid: emulsion packingLimit must lie in (0, 1]");
+            if (!(c.emulsion.intrinsicViscosity > 0.0))
+                cfFatal("twoFluid: emulsion intrinsicViscosity must be positive");
+        }
     }
 
     if (caseDict.has("inhibitor"))

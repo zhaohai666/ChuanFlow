@@ -331,10 +331,22 @@ int main(int argc, char** argv)
         // emulsion/inhibitor declarations name themselves, so the report
         // says which mixing law and which depression line the run used
         if (c.emulsionOn)
-            log::info("twoFluid emulsion: model ",
-                      c.emulsion.model == 1 ? "brinkman" : "richardson",
+        {
+            const char* emModel = c.emulsion.model == 1 ? "brinkman"
+                                : c.emulsion.model == 2 ? "richardson"
+                                                        : "kriegerDougherty";
+            log::info("twoFluid emulsion: model ", emModel,
                       " muWater ", num(c.emulsion.muWater), " muOil ",
                       num(c.fluid.muL));
+            if (c.emulsion.model == 3)
+                log::info("twoFluid emulsion kriegerDougherty: packingLimit ",
+                          num(c.emulsion.packingLimit),
+                          " intrinsicViscosity ",
+                          num(c.emulsion.intrinsicViscosity));
+            if (c.emulsion.inversion)
+                log::info("twoFluid emulsion inversion: waterCut ",
+                          num(c.emulsion.inversionWaterCut));
+        }
         if (c.inhibitorOn)
             log::info("twoFluid inhibitor: kDepression ",
                       num(c.inhibitor.kDepression), " initial ",

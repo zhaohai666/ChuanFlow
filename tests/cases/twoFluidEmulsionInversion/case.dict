@@ -1,0 +1,65 @@
+// 5.526 (EMULINV): emulsion phase inversion + Krieger-Dougherty viscosity.
+//
+// A rate-driven horizontal line carrying a 60% water cut (above the declared
+// 0.50 inversion threshold): the continuous phase is WATER and the dispersed
+// phase is oil (phi_d = 0.40). kriegerDougherty prices the liquid share of the
+// mixture viscosity as mu_c (1 - phi_d/phi_max)^(-[eta] phi_max) with the
+// declared packingLimit 0.74 and intrinsicViscosity 2.5. The holdup transport
+// is viscosity-blind, so the same line with a brinkman / no-inversion law
+// moves the same alpha field and differs only in the muEff column and the
+// pressure drop it drives.
+// verified by tests/check_two_fluid_emulsion_inversion.py
+// (ctest verify.twoFluidEmulsionInversion).
+
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+}
+
+emulsion
+{
+    model kriegerDougherty;
+    muWater 0.001;
+    inversion true;
+    inversionWaterCut 0.5;
+    packingLimit 0.74;
+    intrinsicViscosity 2.5;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0.3;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0.6;
+}
+
+pipe
+{
+    length 20;
+    diameter 0.02;
+    roughness 0;
+    angleDeg 0;
+    sections 20;
+}
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.15; vsg 0.25; waterFraction 0.6; }
+    outlet { type fixedPressure; p 0; alpha 0.5; waterFraction 0.6; }
+}
+
+time
+{
+    dt 0.1;
+    endTime 20;
+    reportEvery 100;
+}

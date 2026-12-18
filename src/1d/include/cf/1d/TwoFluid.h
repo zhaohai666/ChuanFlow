@@ -1337,8 +1337,32 @@ struct TwoFluidEntrainment
 /// required so the declaration says what the emulsion is made of).
 struct TwoFluidEmulsion
 {
-    int model = 0;        // 0 = off, 1 = brinkman, 2 = richardson
+    int model = 0;        // 0 = off, 1 = brinkman, 2 = richardson,
+                          // 3 = kriegerDougherty (5.526)
     double muWater = 0;   // Pa s, dispersed-phase viscosity (> 0 when on)
+    // 5.526 (EMULINV): opt-in phase inversion / dispersed-phase type switch
+    // and the concentrated Krieger-Dougherty law. Without either key the two
+    // original laws are bit for bit unchanged.
+    //
+    // `inversion true` selects the continuous liquid from the transported cell
+    // water cut phi: below inversionWaterCut the emulsion is water-in-oil (oil
+    // continuous, water droplets, phi_d = phi, mu_c = muOil); at or above it
+    // the continuous/dispersed types swap to oil-in-water (water continuous,
+    // oil droplets, phi_d = 1 - phi, mu_c = muWater). The threshold is a
+    // DECLARED property of the crude/emulsifier system, never a built-in
+    // "typical" number; no hysteresis/kinetics is claimed.
+    //
+    // `model kriegerDougherty` prices mu_e = mu_c (1 - phi_d / phi_max)^(-[eta] phi_max)
+    // with BOTH phi_max (`packingLimit`, (0,1]) and [eta] (`intrinsicViscosity`,
+    // > 0) declared keys (the formula is Krieger & Dougherty, Trans. Soc. Rheol.
+    // 3 (1959) 137-152; also Macosko, Rheology: Principles, Measurements and
+    // Applications (1994); Mewis & Wagner, Colloidal Suspension Rheology (2012)).
+    // A cell whose dispersed fraction reaches packingLimit is a loud cfFatal,
+    // never a clamp or a complex number.
+    bool inversion = false;
+    double inversionWaterCut = 0.5; // (0, 1), required when inversion is true
+    double packingLimit = 0.0;      // phi_max, required by kriegerDougherty
+    double intrinsicViscosity = 0.0; // [eta], required by kriegerDougherty
 };
 
 /// G10: 1D sand / cuttings transport, a DECLARED reduced model in the

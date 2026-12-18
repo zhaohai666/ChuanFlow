@@ -744,6 +744,16 @@ struct TransientReservoirConfig
     double depth = 0;          // m, node TVD (> 0); prices the kill-mud report
     double temperature = -1;   // J4 (5.452): influx temperature (K) under
                                // energy{}; -1 = the node's own (neutral)
+    // 5.536 (WELLCOUP): dynamic material-balance depletion. When both keys
+    // are declared the reservoir pressure is a state, not a constant:
+    //   p_res(t+dt) = p_res(t) - dt * q / storage,  storage = volume * ct
+    // with q the step's committed PI influx (m3/s) and storage the pore
+    // compressibility-volume product (m3/Pa). The PI law, every readout and
+    // the kill-mud numbers read the updated pressure from the next step on.
+    // Absent, the reservoir keeps its declared constant pressure bit for bit.
+    bool depleting = false;
+    double reservoirVolume = 0;   // m3, pore volume
+    double compressibility = 0;   // 1/Pa, total compressibility
 };
 
 // ---- 5.535 (STATIONVES): opt-in transient station vessels -----------------
@@ -824,7 +834,8 @@ struct ReservoirReadout
 {
     std::string name;
     std::string nodeName;
-    double pressure = 0;        // Pa, declared pore pressure
+    double pressure = 0;        // Pa, pore pressure (declared, or the 5.536
+                                // depleted state when depleting is true)
     double nodePressure = 0;    // Pa, the node's committed pressure
     double influx = 0;          // m3/s, J max(p_res - p_node, 0)
     double gasInflux = 0;       // m3/s, influx * gasFraction
@@ -834,6 +845,12 @@ struct ReservoirReadout
     bool underbalanced = false; // p_node < p_res
     double killMudWeight = 0;   // kg/m3, p_res / (g depth)
     double sidpp = 0;           // Pa, p_res - rho_mud g depth (static)
+    // 5.536 (WELLCOUP): dynamic material-balance arms. depleting is false on
+    // every reservoir that declares no volume/compressibility pair, so the
+    // 12-digit `reservoir` line of every existing case is untouched; the
+    // depleting case also prints its own 17-digit `reservoirDep` line.
+    bool depleting = false;
+    double storage = 0;         // m3/Pa, volume * compressibility
 };
 
 // ---- 5.226 (W-class): opt-in distributed well control ---------------------
@@ -1543,6 +1560,10 @@ private:
                                  // energy{}; -1 = the node's own (neutral)
         bool active = false;
         double volume = 0, gasVolume = 0; // cumulative m3 injected
+        // 5.536 (WELLCOUP): dynamic depletion arm. depleting false leaves
+        // pressure constant (every existing reservoir bit for bit).
+        bool depleting = false;
+        double storage = 0;      // m3/Pa, volume * compressibility
     };
 
     // 5.535 (STATIONVES): one station vessel's running state. The latches

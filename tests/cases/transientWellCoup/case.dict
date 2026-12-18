@@ -1,0 +1,72 @@
+// 5.536 (WELLCOUP): reservoir-wellbore-surface coupling on the transient
+// network. One coupled chain: a depleting reservoir feeds the bottomhole node
+// BH (material-balance pressure p_res -= dt*q/(V*c)), the wellbore pipe Well
+// lifts through an ESP (speed schedule 1.6 -> 1.2 with a 0.15 s lag, 200 m
+// elevation) into the wellhead node WH, which is a station separator vessel
+// (level-controlled liquid dump 0.4 m setpoint, gain 0.02, max 0.004 m3/s,
+// and a back-pressure gas outlet at 6.5e5 Pa with 5e-9 m3/(s Pa)) and passes
+// its liquid/gas on through the outlet pipe Out to the fixed sales pressure
+// node B (1e5 Pa).
+fluid { rho 850; mu 2.0; }
+
+nodes
+{
+    BH { volume 10.0; bulkModulus 1.0e8; pressure 1.2e6; liquidFraction 0.3; }
+    WH { volume 1.0;  bulkModulus 2.0e8; pressure 1.5e6; liquidFraction 0.5; }
+    B  { fixedPressure 1.0e5; }
+}
+
+reservoir
+{
+    RES
+    {
+        node BH;
+        pressure 2.0e7;
+        productivityIndex 1.0e-9;
+        gasFraction 0.2;
+        depth 2000;
+        reservoirVolume 1.0e4;
+        compressibility 1.0e-12;
+    }
+}
+
+pipes
+{
+    Well { from BH; to WH; length 1; diameter 0.03; elevation 200; }
+    Out  { from WH; to B;  length 1; diameter 0.03; }
+}
+
+esp
+{
+    W
+    {
+        pipe Well;
+        stages 1;
+        shutoffHead 150;
+        headAtRate 60;
+        rate 0.02;
+        speed0 1.6;
+        speedCmd 1.2;
+        speedCmdTime 0.4;
+        speedTau 0.15;
+    }
+}
+
+station
+{
+    SEP
+    {
+        node WH;
+        area 1.0;
+        liquidOutlet { model level; setpoint 0.4; gain 0.02; max 0.004; }
+        gasOutlet { pressure 6.5e5; conductance 5.0e-9; }
+        highLevel 0.9;
+    }
+}
+
+time
+{
+    dt 0.002;
+    endTime 1.0;
+    reportEvery 1;
+}

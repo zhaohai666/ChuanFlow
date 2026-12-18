@@ -6368,3 +6368,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientStation/case.dict)
 set_tests_properties(verify.transientStations PROPERTIES TIMEOUT 300)
+
+# 5.536 (WELLCOUP): reservoir-wellbore-surface coupling on the transient
+# network -- opt-in dynamic material-balance depletion on a reservoir{}
+# entry (`reservoirVolume` + `compressibility`: p_res -= dt*q/(V*ct), with a
+# 17-digit reservoirDep line), exercised in one coupled chain: depleting
+# reservoir -> bottomhole node -> ESP wellbore pipe -> wellhead station
+# separator vessel (level dump + back-pressure gas outlet) -> outlet pipe ->
+# fixed sales pressure. The checker replays the reservoir pressure ODE and
+# produced volume, the ESP speed lag and affinity head, the pipe momentum
+# rows from branchOut, both free-node pressure rows, and the separator
+# holdup/off-take/vent/cumulative identities; arms: larger pore volume,
+# instant ESP step, the no-depletion twin (constant pressure, no
+# reservoirDep line), the no-station twin and the loud refusals.
+add_test(
+    NAME verify.transientWellCoupling
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_well_coupling.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientWellCoup/case.dict)
+set_tests_properties(verify.transientWellCoupling PROPERTIES TIMEOUT 300)

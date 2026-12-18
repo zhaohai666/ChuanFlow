@@ -531,6 +531,14 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         e.gasFraction = rc.gasFraction;
         e.depth = rc.depth;
         e.temperature = rc.temperature; // J4 (5.452)
+        // 5.536 (WELLCOUP): the dynamic material balance. Both keys are
+        // required together in the loader; the storage product must be
+        // positive for the pressure ODE to have a step.
+        e.depleting = rc.depleting;
+        e.storage = rc.reservoirVolume * rc.compressibility;
+        if (e.depleting && !(e.storage > 0))
+            cfFatal("transient: reservoir '" + rc.name + "' depleting needs"
+                    " positive reservoirVolume and compressibility");
         e.active = nd.pPrev < rc.pressure;
         nd.resIdx = static_cast<int>(reservoirs_.size());
         reservoirs_.push_back(e);
@@ -1319,6 +1327,8 @@ std::vector<ReservoirReadout> TransientNetwork::reservoirReadouts() const
         o.underbalanced = p_[r.nodeIndex] < r.pressure;
         o.killMudWeight = r.pressure / (kGravity * r.depth);
         o.sidpp = r.pressure - fluid_.rho * kGravity * r.depth;
+        o.depleting = r.depleting;
+        o.storage = r.storage;
         out.push_back(o);
     }
     return out;
@@ -2563,6 +2573,10 @@ void TransientNetwork::commitStep()
                 boundaryInVol += dt * qIn * (1.0 - r.gasFraction);
                 r.volume += dt * qIn;
                 r.gasVolume += dt * qIn * r.gasFraction;
+                // 5.536 (WELLCOUP): the material-balance pressure drop,
+                // d p_res / dt = -qIn / storage, integrated with the committed
+                // step's own influx (the same qIn the PI row was solved on).
+                if (r.depleting) r.pressure -= dt * qIn / r.storage;
             }
         }
         // 5.535 (STATIONVES): the vessel's liquid off-take removes the
@@ -5500,6 +5514,27 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             r.depth = rd.getScalar("depth");
             // J4 (5.452): the influx temperature, read only under energy{}
             r.temperature = rd.getScalarOr("temperature", -1.0);
+            // 5.536 (WELLCOUP): the dynamic material-balance pair. Both or
+            // neither: a pore volume alone or a compressibility alone names
+            // no pressure ODE, and either must be positive.
+            const bool hasVol = rd.has("reservoirVolume");
+            const bool hasCt = rd.has("compressibility");
+            if (hasVol != hasCt)
+                cfFatal("transient: reservoir '" + name + "' declares"
+                        " reservoirVolume and compressibility only one of the"
+                        " two: the material balance needs both");
+            if (hasVol)
+            {
+                r.depleting = true;
+                r.reservoirVolume = rd.getScalar("reservoirVolume");
+                r.compressibility = rd.getScalar("compressibility");
+                if (!(r.reservoirVolume > 0))
+                    cfFatal("transient: reservoir '" + name
+                            + "' reservoirVolume must be positive");
+                if (!(r.compressibility > 0))
+                    cfFatal("transient: reservoir '" + name
+                            + "' compressibility must be positive");
+            }
             if (!(r.pressure > 0))
                 cfFatal("transient: reservoir '" + name + "' pressure must be"
                         " positive");

@@ -280,6 +280,17 @@ int main(int argc, char** argv)
                           " killmud ", num(r.killMudWeight),
                           " sidpp ", num(r.sidpp));
             }
+            // 5.536 (WELLCOUP): the depleting reservoir's 17-digit state line
+            // (only a reservoir that declares the material-balance keys
+            // prints it, so every existing `reservoir` line and trace stays
+            // byte-identical).
+            for (const ReservoirReadout& r : s.reservoirReadouts())
+            {
+                if (!r.depleting) continue;
+                log::info("reservoirDep ", r.name, " pressure ",
+                          num17(r.pressure), " storage ", num17(r.storage),
+                          " produced ", num17(r.volume));
+            }
             // 5.535 (STATIONVES): the station-vessel readout, one line per
             // declared station{} vessel (absent when the case declares none,
             // so untouched traces print exactly what they printed before). All

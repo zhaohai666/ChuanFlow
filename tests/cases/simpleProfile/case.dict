@@ -1,0 +1,53 @@
+// 5.541 (PROFBC): general profile inlet on the planar channel -- the base
+// deck of tests/check_simple_profile.py. The inlet face velocity is the fully
+// developed Poiseuille parabola u_x(y) = 3 y - 15 y^2 m/s (Umax 0.15, mean 0.1)
+// sampled on 21 equally spaced stations along y, so the field should match the
+// parabola from the first cell column onwards (no entrance length), against a
+// uniform fixedValue inlet that misses the first column by ~0.03 m/s.
+block
+{
+    min   (0 0 0);
+    max   (3 0.2 0.1);
+    cells (60 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    inlet  { UType profile; profile { coord y; positions (0 0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09 0.1 0.11 0.12 0.13 0.14 0.15 0.16 0.17 0.18 0.19 0.2); u (0 0.0285 0.054 0.0765 0.096 0.1125 0.126 0.1365 0.144 0.1485 0.15 0.1485 0.144 0.1365 0.126 0.1125 0.096 0.0765 0.054 0.0285 0); } pType zeroGradient; }
+    outlet { UType zeroGradient; p 0; pType fixedValue; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+output
+{
+    vtk out.vtu;
+}

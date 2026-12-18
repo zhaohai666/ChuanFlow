@@ -6467,3 +6467,21 @@ add_test(
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/simpleBoundaries/case.dict)
 set_tests_properties(verify.simpleBoundaries PROPERTIES TIMEOUT 300)
+
+# 5.541 (PROFBC): general profile inlet in the `patches{}` block --
+# `UType profile; profile { coord x|y|z; positions (...); u (...); [v]; [w]; }`
+# writes a piecewise-linear velocity vector of the face-centre coordinate as
+# the fixedValue boundary plus per-face values (adopted onto HbyA by the
+# existing solver path). The checker holds the inlet to the analytic developed
+# Poiseuille parabola from the first cell column (5.3x closer than a uniform
+# inlet), verifies the constant-profile twin is byte-identical to the
+# fixedValue VTU, checks piso on a seeded plug channel, and refuses 14 simple
+# + 2 piso malformed declarations.
+add_test(
+    NAME verify.simpleProfile
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_simple_profile.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/simpleProfile/case.dict)
+set_tests_properties(verify.simpleProfile PROPERTIES TIMEOUT 300)

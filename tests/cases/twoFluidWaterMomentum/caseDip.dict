@@ -1,0 +1,62 @@
+// 5.532 (WATMOMP): independent water-phase momentum - sealed dipping column.
+//
+// 60 m x 0.05 m inclined -10 degrees (the +x direction runs downhill), 30
+// sections of dx = 2 m, sealed at both ends: the mixture velocity is pinned
+// at zero, so the water's own momentum row sees only the mixture pressure
+// gradient (the mixture gravity head R = rho_m g sinT), the water's own
+// gravity -rhoW g sinT, its Churchill wall friction on muWater and the
+// oil/water drag against the volume-constrained oil. With rhoWater 1000 vs
+// oil 850 the water is the denser liquid and sinks down-dip, the toe floods
+// (cut -> 1) and the crest dries out while the sealed water inventory stays
+// exact. The reduced 5.402 ODE cannot carry the water's own inertia or wall
+// resistance: on the same deck it lands on a different profile (checked
+// against the waterMomentum false twin).
+// verified by tests/check_two_fluid_water_momentum.py
+// (ctest verify.twoFluidWaterMomentum).
+
+fluid
+{
+    rhoL 850;
+    rhoG 20;
+    muL  0.005;
+    muG  1e-5;
+}
+
+pipes
+{
+    dip { length 60; diameter 0.05; roughness 0; angleDeg -10; sections 30; }
+}
+
+closure
+{
+    model dynamic;
+    interfacialDrag 1000;
+}
+
+initial
+{
+    alpha 0.6;
+    water 0.5;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+waterPhase
+{
+    enable true;
+    rhoWater 1000;
+    interfacialDrag 60;
+    waterMomentum true;
+    muWater 0.001;
+}
+
+time
+{
+    dt 0.01;
+    endTime 120;
+    reportEvery 3000;
+}

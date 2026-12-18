@@ -2047,6 +2047,17 @@ struct TwoFluidWaterPhase
     // Each phase holdup then obeys its own conservative divergence; false /
     // absent leaves the 5.402 path byte-identical.
     bool threePhaseConservation = false;
+    // 5.532 (WATMOMP): opt-in independent water-phase momentum. With this true
+    // the water phase carries its own per-section velocity state (waterVel_)
+    // and marches its own implicit-Euler momentum row - pressure gradient from
+    // the mixture balance, its own gravity, its own Churchill wall friction
+    // priced on muWater, and the oil/water drag against the volume-constrained
+    // oil velocity - in place of the reduced oil/water slip ODE of 5.402.
+    // muWater (Pa s, > 0) is the water wall-friction viscosity and is required
+    // when waterMomentum is true. false / absent leaves the 5.402 path
+    // byte-identical.
+    bool waterMomentum = false;
+    double muWater = 0.0;
 };
 
 struct TwoFluidCase
@@ -2374,6 +2385,38 @@ public:
     {
         return cfg_.waterPhaseOn ? waterSlip_ : std::vector<double>();
     }
+    /// 5.532 (WATMOMP): the independent water-momentum state and the step's
+    /// per-section diagnostics - the water velocity state, the driving
+    /// pressure gradient -dp/dx, the signed water wall-friction gradient, the
+    /// closure liquid velocity the split is constrained to, and the mixture
+    /// velocity level the step started from / landed on. All empty / zero
+    /// unless waterPhase{ waterMomentum true; } is declared.
+    std::vector<double> cellWaterMomentumVelocity() const
+    {
+        if (!(cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum))
+            return std::vector<double>();
+        return waterVel_;
+    }
+    std::vector<double> cellWaterMomentumPressureGradient() const
+    {
+        if (!(cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum))
+            return std::vector<double>();
+        return waterMomP_;
+    }
+    std::vector<double> cellWaterMomentumFriction() const
+    {
+        if (!(cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum))
+            return std::vector<double>();
+        return waterMomF_;
+    }
+    std::vector<double> cellWaterMomentumLiquidVelocity() const
+    {
+        if (!(cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum))
+            return std::vector<double>();
+        return waterMomL_;
+    }
+    double waterMomentumVmOld() const { return waterMomVmOld_; }
+    double waterMomentumVmNew() const { return waterMomVmNew_; }
     /// 5.530 (THCONS): the independent oil and gas phase holdups of the
     /// three-phase conservation mode (water is cellWaterHoldup). Both empty
     /// unless waterPhase{ threePhaseConservation true; } is declared.
@@ -3157,6 +3200,11 @@ private:
     /// TwoFluidWaterPhase). Runs after the gas/liquid slip so it sees the same
     /// step's vM and holdup.
     void waterSlipStep(double dt);
+    /// 5.532 (WATMOMP): one implicit-Euler step of the independent water-phase
+    /// momentum row (see TwoFluidWaterPhase). Replaces waterSlipStep when
+    /// waterPhase{ waterMomentum true; } is declared; runs after the gas/liquid
+    /// slip so it sees the same step's vM, slip and holdup.
+    void waterMomentumStep(double dt);
     double liquidRhoCell(int i) const; // 5.402: composition-weighted liquid
                                        // density; fluid.rhoL when off
     /// 5.229 (H1b): the distributed per-cell two-phase momentum rows that
@@ -3706,6 +3754,15 @@ private:
     int stratLiveCells_ = 0;
     double stratMaxSlip_ = 0, stratMeanGrad_ = 0;
     std::vector<double> waterSlip_; // 5.402: vW - vO per section (waterPhase)
+    // 5.532 (WATMOMP): independent water-momentum state and the last step's
+    // per-section diagnostics; allocated only when waterMomentum is on, so an
+    // undeclared pipe keeps the old footprint and every old report verbatim.
+    std::vector<double> waterVel_;   // water phase velocity vW (m/s)
+    std::vector<double> waterMomP_;  // driving pressure gradient -dp/dx (Pa/m)
+    std::vector<double> waterMomF_;  // signed water wall-friction gradient (Pa/m)
+    std::vector<double> waterMomL_;  // closure liquid velocity used (m/s)
+    double waterMomVmOld_ = 0.0;     // mixture velocity at the step start
+    double waterMomVmNew_ = 0.0;     // mixture velocity after momentumSolve
     std::vector<double> sDotOld_; // last step's ds/dt, the lagged slip
                                   // inertia the mixture momentum feels
     std::vector<double> gasMass_; // gas inventory per unit area kg/m2 =

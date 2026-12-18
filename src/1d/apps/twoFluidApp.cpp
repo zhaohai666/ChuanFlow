@@ -452,6 +452,9 @@ int main(int argc, char** argv)
                              + num(c.waterPhase.interfacialDrag);
             if (c.waterPhase.threePhaseConservation)
                 line += " threePhaseConservation true";
+            if (c.waterPhase.waterMomentum)
+                line += " waterMomentum true muWater "
+                      + num(c.waterPhase.muWater);
             log::info(line);
         }
         if (c.compositionOn)
@@ -500,6 +503,13 @@ int main(int argc, char** argv)
         {
             log::info("t ", num(s.time()), " vm ", num(s.mixtureVelocity()),
                       " dp ", num(s.pressureDrop()));
+            // 5.532 (WATMOMP): the mixture velocity levels the independent
+            // water momentum step saw (before / after momentumSolve) at 17
+            // digits, so an independent checker can recompute the local drive
+            // and replay the water row from the report alone. Gated.
+            if (c.waterPhaseOn && c.waterPhase.waterMomentum)
+                log::info("waterMom vmOld ", num17(s.waterMomentumVmOld()),
+                          " vmNew ", num17(s.waterMomentumVmNew()));
             // 5.527 (GLTRANS): the gas-lift state of this frame - injection
             // cell, its tubing pressure, the casing pressure, the valve's
             // force-balance thresholds at that pressure, the port rate, the
@@ -807,6 +817,23 @@ int main(int argc, char** argv)
             const std::vector<double> wsl
                 = c.waterPhaseOn ? s.cellWaterSlip()
                                  : std::vector<double>();
+            // 5.532 (WATMOMP): the independent water-momentum state and the
+            // step's diagnostics ride the cell rows as 17-digit `vwm`/`wdp`/
+            // `wfw`/`wvl` columns - absent unless waterMomentum is declared.
+            const std::vector<double> wmv
+                = (c.waterPhaseOn && c.waterPhase.waterMomentum)
+                      ? s.cellWaterMomentumVelocity() : std::vector<double>();
+            const std::vector<double> wmp
+                = (c.waterPhaseOn && c.waterPhase.waterMomentum)
+                      ? s.cellWaterMomentumPressureGradient()
+                      : std::vector<double>();
+            const std::vector<double> wmf
+                = (c.waterPhaseOn && c.waterPhase.waterMomentum)
+                      ? s.cellWaterMomentumFriction() : std::vector<double>();
+            const std::vector<double> wml
+                = (c.waterPhaseOn && c.waterPhase.waterMomentum)
+                      ? s.cellWaterMomentumLiquidVelocity()
+                      : std::vector<double>();
             // 5.530 (THCONS): the independent oil/gas phase holdups ride the
             // cell rows as `aO`/`aG` keys (with the existing `wA` as `aW` in
             // the `aO aW aG` triple) - absent unless the three-phase
@@ -909,6 +936,11 @@ int main(int argc, char** argv)
                                         + " vW " + num17(vw[i])
                                         + " vO " + num17(vo[i])
                                         + " wS " + num17(wsl[i])),
+                          wmv.empty() ? ""
+                                      : (" vwm " + num17(wmv[i])
+                                         + " wdp " + num17(wmp[i])
+                                         + " wfw " + num17(wmf[i])
+                                         + " wvl " + num17(wml[i])),
                           aO3.empty()
                               ? "" : (" aO " + num17(aO3[i])
                                       + " aW " + num17(wa[i])

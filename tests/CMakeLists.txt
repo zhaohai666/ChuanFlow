@@ -5636,6 +5636,24 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsionRheology/caseSolids.dict)
 set_tests_properties(verify.twoFluidEmulsionRheology PROPERTIES TIMEOUT 240)
 
+# 5.532 (WATMOMP): the opt-in independent water-phase momentum
+# (`waterPhase{ waterMomentum true; muWater ...; }`). Two runs grade it:
+# a pressure-driven horizontal line where the water's own velocity state and
+# wall friction (Churchill on muWater) are replayed cell by cell from the
+# 17-digit vwm/wdp/wfw/wvl columns and the waterMom frame line, and a sealed
+# dipping column that conserves its water inventory while the centroid sinks
+# down-dip. The checker also grades the muWater variant, the 2x coarser step,
+# the threePhaseConservation combination, the byte-identical false/key-removed
+# twin, the differing 5.402 reduced-slip twin and six loud refusals.
+add_test(
+    NAME verify.twoFluidWaterMomentum
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_water_momentum.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterMomentum/caseFlow.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterMomentum/caseDip.dict)
+set_tests_properties(verify.twoFluidWaterMomentum PROPERTIES TIMEOUT 240)
+
 # 5.404 (P3-external): the first comparison against measurements nobody here
 # took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
 # horizontal, 10 bar(g) air-water), five runs transcribed line by line from the

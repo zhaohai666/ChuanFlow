@@ -991,6 +991,30 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                     " activityK (the activity constant in"
                     " aW = 1/(1 + activityK w))");
     }
+
+    // 5.532 (WATMOMP): the water phase's own velocity state starts on the
+    // closure's initial liquid velocity (zero slip), so the first momentum
+    // step starts from the split the readout reports at t = 0. Allocated only
+    // on the declared path: an undeclared pipe keeps the old footprint.
+    if (cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum)
+    {
+        waterVel_.assign(n_, 0.0);
+        waterMomP_.assign(n_, 0.0);
+        waterMomF_.assign(n_, 0.0);
+        waterMomL_.assign(n_, 0.0);
+        for (int i = 0; i < n_; ++i)
+        {
+            const double a = alpha_[i];
+            const double vL = a > 1e-12
+                            ? liquidFlux(a, slipClosure() ? slip_[i] : 0.0, i)
+                                  / a
+                            : vM_;
+            waterVel_[i] = vL;
+            waterMomL_[i] = vL;
+        }
+        waterMomVmOld_ = vM_;
+        waterMomVmNew_ = vM_;
+    }
 }
 
 void TwoFluidPipe::fluxCoeffs(double& qa, double& qb, double& qc) const
@@ -2856,6 +2880,84 @@ void TwoFluidPipe::waterSlipStep(double dt)
         const double rate = cfg_.waterPhase.interfacialDrag * std::abs(old[i])
                           * d / kw;
         waterSlip_[i] = (old[i] / dt + drive / kw) / (1.0 / dt + rate);
+    }
+}
+
+// 5.532 (WATMOMP): independent water-phase momentum. Opt-in replacement for
+// the reduced oil/water slip ODE above: the water phase carries its own
+// velocity state vW (waterVel_) and marches its own implicit-Euler momentum
+// row per section,
+//   rhoW dvW/dt = -dp/dx - rhoW g sinT - rW(vW) + (C_W |sW| / aw)(vO - vW)
+// with the oil velocity fixed by the mixture volume constraint
+//   a vL = aw vW + ao vO  =>  vO - vW = (a/ao)(vL - vW),
+// the local driving pressure gradient -dp/dx taken from the same mixture
+// momentum balance the reduced split used (R = mixtureRhoCell * aM +
+// (fr + grav dx)/dx, whose arc sum is dpDrive at convergence), the water wall
+// resistance rW the signed Churchill gradient priced on the water's own old
+// velocity, the declared muWater and the same bore/roughness ownership
+// cellFriction uses, and the oil/water drag linearised through the origin
+// secant C_W |sW_old| so it is unconditionally stable (the same secant the
+// closure slip row has always used). Substituting vO - vW through the volume
+// constraint leaves the scalar implicit row
+//   (rhoW/dt + K) vW_new = (rhoW/dt) vW_old + R - rhoW g sinT - rW + K vL,
+//   K = C_W |sW_old| (a/ao) / aw.
+// The oil keeps the closure liquid velocity vL minus the water share, so the
+// split re-weights to the closure flux exactly, and waterSlip_ is set to the
+// update's vW - vO for the transport split / face-flux machinery. A cell with
+// only one of the two liquids has no oil/water interface: its water rides the
+// liquid velocity and its slip is zero.
+void TwoFluidPipe::waterMomentumStep(double dt)
+{
+    if (!(cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum)) return;
+    const double rhoW = cfg_.waterPhase.rhoWater;
+    const double muW = cfg_.waterPhase.muWater;
+    const double C = cfg_.waterPhase.interfacialDrag;
+    const double aM = (vM_ - vMOld_) / dt;
+    const bool depositFb = depositFeedbackOn();
+    const bool fb = layerFeedbackOn();
+    waterMomVmOld_ = vMOld_;
+    waterMomVmNew_ = vM_;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double a = alpha_[i];
+        const double fw = std::min(std::max(water_[i], 0.0), 1.0);
+        const double aw = a * fw;
+        const double ao = a - aw;
+        const double vL = a > 1e-12
+                        ? liquidFlux(a, slipClosure() ? slip_[i] : 0.0, i) / a
+                        : vM_;
+        waterMomL_[i] = vL;
+        if (aw <= 1e-12 || ao <= 1e-12)
+        {
+            waterVel_[i] = vL;
+            waterSlip_[i] = 0.0;
+            waterMomP_[i] = 0.0;
+            waterMomF_[i] = 0.0;
+            continue;
+        }
+        const double loss = (vM_ >= 0 ? cellFriction(i, vM_)
+                                      : -cellFriction(i, vM_))
+                          + mixtureRhoCell(i) * kGravity * sinT_[i] * dxs_[i];
+        const double R = mixtureRhoCell(i) * aM + loss / dxs_[i];
+        const double d = fb ? dEff_[i] : diameter_;
+        const double rr = depositFb ? depositRoughnessM() / d : relrough_[i];
+        const double vwOld = waterVel_[i];
+        const double vabs = std::abs(vwOld);
+        double rW = 0.0;
+        if (vabs > 0.0)
+            rW = churchillFriction(rhoW * vabs * d / muW, rr)
+               * 0.5 * rhoW * vabs * vwOld / d;
+        const double sOld = waterSlip_[i];
+        const double K = C * std::abs(sOld) * (a / ao) / aw;
+        const double m = rhoW / dt;
+        const double rhs = m * vwOld + R - rhoW * kGravity * sinT_[i] - rW
+                         + K * vL;
+        const double vwNew = rhs / (m + K);
+        waterVel_[i] = vwNew;
+        const double vO = (a * vL - aw * vwNew) / ao;
+        waterSlip_[i] = vwNew - vO;
+        waterMomP_[i] = R;
+        waterMomF_[i] = rW;
     }
 }
 
@@ -6275,7 +6377,10 @@ void TwoFluidPipe::step(double dt)
         if (externalMomentum_) externalMomentum_ = false;
         else momentumSolve(dt);
         slipStep(dt);
-        waterSlipStep(dt); // 5.402: rides the same step's vM and holdup
+        if (cfg_.waterPhaseOn && cfg_.waterPhase.waterMomentum)
+            waterMomentumStep(dt); // 5.532: independent water momentum
+        else
+            waterSlipStep(dt); // 5.402: rides the same step's vM and holdup
     }
     transportStep(dt);
     if (pv)
@@ -9320,6 +9425,32 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                                   " liquid flux, not the three phase fluxes)");
             }
         }
+        // 5.532 (WATMOMP): opt-in independent water-phase momentum. Default
+        // false is the 5.402 reduced oil/water slip ODE untouched; true needs
+        // muWater for the water's own Churchill wall friction.
+        if (wd.has("waterMomentum"))
+        {
+            const Dictionary::Node& n = wd.find("waterMomentum");
+            if (n.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: waterPhase waterMomentum must be true or"
+                        " false");
+            const std::string w = n.word;
+            if (w == "true") c.waterPhase.waterMomentum = true;
+            else if (w == "false") c.waterPhase.waterMomentum = false;
+            else
+                cfFatal("twoFluid: waterPhase waterMomentum must be true or"
+                        " false");
+        }
+        if (wd.has("muWater"))
+        {
+            c.waterPhase.muWater = wd.getScalar("muWater");
+            if (!(c.waterPhase.muWater > 0.0))
+                cfFatal("twoFluid: waterPhase muWater must be a positive"
+                        " viscosity");
+        }
+        if (c.waterPhase.waterMomentum && !wd.has("muWater"))
+            cfFatal("twoFluid: waterPhase waterMomentum needs a positive"
+                    " muWater (the water wall-friction viscosity)");
         if (caseDict.has("sixEquation"))
             cfFatal("twoFluid: waterPhase cannot be combined with sixEquation: the"
                     " distributed liquid row already owns the phase velocities"
@@ -11711,6 +11842,12 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
     if (nc.perPipe.emulsionOn && nc.perPipe.emulsion.rheology.on)
         cfFatal("twoFluid: emulsion rheology is a serial-row feature; the"
                 " branch network row carries no rheology report columns yet");
+    // 5.532 (WATMOMP): the independent water-momentum report columns exist
+    // only on the serial row.
+    if (nc.perPipe.waterPhaseOn && nc.perPipe.waterPhase.waterMomentum)
+        cfFatal("twoFluid: waterPhase waterMomentum is a serial-row feature;"
+                " the branch network row carries no water-momentum report"
+                " columns yet");
 
     if (!caseDict.has("network"))
         cfFatal("twoFluid: network case has no network{} block");

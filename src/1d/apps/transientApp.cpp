@@ -27,6 +27,94 @@ std::string num17(double v)
     os << std::setprecision(17) << v;
     return os.str();
 }
+
+// 5.538 (LOOPDYN): the general-loop fully-distributed transient march. Runs
+// only when the case declares a top-level loopDyn{} block; every other case
+// never enters here, so the lumped march stays byte for byte.
+int runLoopDyn(const TransientCase& c, const TransientTimeControls& tc,
+               const Dictionary& caseDict)
+{
+    if (!(tc.dt > 0) || !(tc.endTime > 0))
+    {
+        log::error("loopDyn: dt and endTime must both be positive");
+        return 1;
+    }
+    if (tc.cfl > 0 || tc.dpMax > 0 || tc.massFactor > 0 || tc.stepAgain
+        || tc.dtMaxScheduleOn || tc.dtMinScheduleOn)
+    {
+        log::error("loopDyn: adaptive time controls (cfl/dpMax/massFactor/"
+                   "stepAgain/dt schedules) are not supported by the"
+                   " distributed loop solver: fixed dt only");
+        return 1;
+    }
+    if (!tc.endController.empty())
+    {
+        log::error("loopDyn: endController is not supported by the"
+                   " distributed loop solver (no pipe controllers)");
+        return 1;
+    }
+    if (caseDict.has("checkpoint"))
+    {
+        log::error("loopDyn: checkpoint/restart is not supported by the"
+                   " distributed loop solver");
+        return 1;
+    }
+    if (tc.startTime > 0)
+    {
+        if (!(tc.startTime < tc.endTime))
+        {
+            log::error("loopDyn: startTime must be below endTime");
+            return 1;
+        }
+        log::info("loopDyn startTime: ", num(tc.startTime));
+    }
+    DistributedLoop sim(c);
+    sim.setStartTime(tc.startTime);
+    log::info("loopDyn: ", sim.nodeNames().size(), " nodes, ",
+              sim.pipeNames().size(), " pipes, ", sim.faceCount(),
+              " faces, ", sim.cellCount(), " cells, dt=", num(tc.dt),
+              " endTime=", num(tc.endTime));
+
+    auto emit = [&](const DistributedLoop& s)
+    {
+        log::info("t ", num(s.time()));
+        for (const LoopNodeReadout& r : s.nodeReadouts())
+            log::info("loopNode ", r.name, " p ", num17(r.pressure));
+        for (const LoopPipeReadout& r : s.pipeReadouts())
+        {
+            std::ostringstream os;
+            os << std::setprecision(17);
+            os << "loopPipe " << r.name << " sections " << r.sections
+               << " q";
+            for (double v : r.faceFlow) os << ' ' << v;
+            os << " p";
+            for (double v : r.cellPressure) os << ' ' << v;
+            log::info(os.str());
+        }
+    };
+
+    const int report = tc.reportEvery > 0 ? tc.reportEvery : 1;
+    const long long totalSteps = static_cast<long long>(
+        std::ceil((tc.endTime - tc.startTime) / tc.dt - 1e-9));
+    const long long nSteps = std::max(0LL, totalSteps);
+    emit(sim);
+    for (long long i = 1; i <= nSteps; ++i)
+    {
+        const double tPrev =
+            tc.startTime
+            + std::min((i - 1) * tc.dt, tc.endTime - tc.startTime);
+        const double h = std::min(tc.dt, tc.endTime - tPrev);
+        const double res = sim.step(h);
+        if (i % report == 0 || i == nSteps) emit(sim);
+        if (!std::isfinite(res))
+        {
+            log::error("loopDyn: non-finite Newton residual at step ", i);
+            return 1;
+        }
+    }
+    log::info("loopDyn solved: steps=", nSteps);
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -42,6 +130,11 @@ int main(int argc, char** argv)
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
         const TransientCase c = loadTransientFromDict(caseDict);
         const TransientTimeControls tc = loadTransientControls(caseDict);
+
+        // 5.538 (LOOPDYN): opt-in general-loop fully-distributed transient
+        // solver; absent, the lumped march below is untouched.
+        if (c.loopDyn.on)
+            return runLoopDyn(c, tc, caseDict);
 
         log::info("transient: ", c.nodes.size(), " nodes, ", c.pipes.size(),
                   " pipes, dt=", num(tc.dt), " endTime=", num(tc.endTime));

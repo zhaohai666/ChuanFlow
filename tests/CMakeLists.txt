@@ -6408,3 +6408,22 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientStationMach/case.dict)
 set_tests_properties(verify.transientStationMach PROPERTIES TIMEOUT 300)
+
+# 5.538 (LOOPDYN): opt-in general-loop fully-distributed transient solver on
+# the case's nodes/pipes graph -- every pipe split into `sections` control
+# volumes (per-pipe `sections`/`bulkModulus` or the loopDyn defaults), N+1
+# face momentum rows and N cell continuity rows plus free-node lumped storage,
+# one fully implicit Euler Newton step over all face flows, cell pressures and
+# free node pressures. The checker replays every discrete row and the declared
+# initial state from the 17-digit loopNode / loopPipe rows; arms: the
+# multibranch loop mesh (parallel B->C paths plus the reverse-flow C->A ring),
+# sections=1, the loopDyn-default inheritance arm, a completely closed loop
+# (no fixed-pressure node: global storage invariant), the undeclared twin on
+# the old lumped march and every loud refusal.
+add_test(
+    NAME verify.transientLoopDyn
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_loop_dyn.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientLoopDyn/case.dict)
+set_tests_properties(verify.transientLoopDyn PROPERTIES TIMEOUT 300)

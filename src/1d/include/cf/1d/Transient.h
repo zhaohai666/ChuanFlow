@@ -56,6 +56,11 @@ struct TransientPipeConfig
     double roughness = 0;
     double elevation = 0; // z(to) - z(from)
     double initialFlow = 0;
+    // 5.538 (LOOPDYN): opt-in distributed-loop pipe declarations, read only
+    // when the case declares a top-level loopDyn{} block. 0 = inherit the
+    // loopDyn default sections; bulkModulus < 0 = inherit its default.
+    int sections = 0;
+    double bulkModulus = -1;
     double valveK = 0;           // open-valve loss coefficient dp = K rho v^2/2
     // linear schedule: K ramps valveK -> valveKClosed over
     // [valveCloseStart, valveCloseEnd], holds closed, then ramps back over
@@ -1026,6 +1031,43 @@ struct BopReadout
     double pTop = 0;     // Pa, annulus top cell pressure
 };
 
+// ---- 5.538 (LOOPDYN): opt-in general-loop fully-distributed transient ----
+//
+// A top-level `loopDyn { bulkModulus <Pa>; [sections <n>;] }` block turns the
+// case's nodes{} / pipes{} graph into a fully-distributed 1D transient
+// network: every pipe is split into `sections` equal control volumes (per-pipe
+// `sections` / `bulkModulus` override the block defaults), every face carries
+// its own momentum row and every cell / free node its own compressibility
+// (V/K). The graph may contain arbitrary loops, parallel branches and reverse
+// flow; each connected component needs no fixed-pressure datum when it
+// carries storage. One step is a fully implicit Euler Newton solve over all
+// face flows, cell pressures and free node pressures; the printed 17-digit
+// `loopNode` / `loopPipe` rows let a checker replay every discrete row.
+struct TransientLoopDynConfig
+{
+    bool on = false;
+    double bulkModulus = 0; // Pa, default pipe-cell bulk modulus (> 0)
+    int sections = 1;       // default sections per pipe (>= 1)
+};
+
+/// One node of the distributed loop at the last committed step.
+struct LoopNodeReadout
+{
+    std::string name;
+    double pressure = 0; // Pa
+};
+
+/// One pipe of the distributed loop at the last committed step: N+1 face
+/// flows (face 0 enters from the `from` node, face N leaves into the `to`
+/// node) and N cell-centre pressures.
+struct LoopPipeReadout
+{
+    std::string name;
+    int sections = 0;
+    std::vector<double> faceFlow;
+    std::vector<double> cellPressure;
+};
+
 struct TransientCase
 {
     FluidProperties fluid;
@@ -1079,6 +1121,8 @@ struct TransientCase
     // Increment 7: case-level tracer set. tracerCount 0 = no tracers declared.
     int tracerCount = 0;
     std::vector<std::string> tracerNames;
+    // 5.538 (LOOPDYN): opt-in general-loop fully-distributed transient solver.
+    TransientLoopDynConfig loopDyn;
 };
 
 struct TransientSample
@@ -1820,6 +1864,85 @@ private:
     double lastDt_ = 0;
     double volErrMax_ = 0;
 };
+
+/// 5.538 (LOOPDYN): the opt-in general-loop fully-distributed transient
+/// solver. Every declared pipe is split into `sections` equal finite volumes:
+///   * N+1 face flows Q_k per pipe (face 0 from the `from` node into cell 0,
+///     face k between cell k-1 and cell k, face N from cell N-1 into the `to`
+///     node),
+///   * N cell-centre pressures per pipe, each with its own storage
+///     A*dx/K (K = the pipe bulkModulus),
+///   * one pressure per free node with its lumped storage V/B (a fixed node
+///     keeps its declared pressure).
+/// One implicit Euler step solves the coupled nonlinear system
+///   face:   rho*l/A (Q - Qprev)/dt = pUp - pDown - rho g dz*l/L
+///                                    - friction(l, Q)
+///   cell:   A*dx/K (p - pprev)/dt = Q_j - Q_{j+1}
+///   node:   V/B (p - pprev)/dt = sum_in Q_N - sum_out Q_0
+/// (l = dx between cells, dx/2 on the boundary faces; friction uses the same
+/// Churchill wall law as the lumped row on the control volume's own length)
+/// by a dense Newton iteration to gates::transientNewtonGate. The graph may
+/// be any multibranch loop network; no fixed-pressure node is required while
+/// every connected component carries compressible storage. Construction
+/// validates the graph and refuses anything the solver does not price.
+class DistributedLoop
+{
+public:
+    explicit DistributedLoop(const TransientCase& c);
+
+    /// One implicit-Euler step of size dt: solve and commit. Returns the last
+    /// scaled Newton residual.
+    double step(double dt);
+
+    const std::vector<std::string>& nodeNames() const { return nodeNames_; }
+    const std::vector<std::string>& pipeNames() const { return pipeNames_; }
+    double time() const { return t_; }
+    std::size_t faceCount() const { return nFaces_; }
+    std::size_t cellCount() const { return nCells_; }
+    const std::vector<double>& nodePressures() const { return p_; }
+
+    /// The committed state of every node and pipe (17-digit printed by the
+    /// app) so a checker replays the discrete rows from the printed output.
+    std::vector<LoopNodeReadout> nodeReadouts() const;
+    std::vector<LoopPipeReadout> pipeReadouts() const;
+
+    /// 5.307 (STARTTIME): put the march clock at t0 before the first step.
+    void setStartTime(double t0);
+
+private:
+    struct LoopNode
+    {
+        std::string name;
+        double volume = 0;
+        double bulk = 0;
+        bool fixed = false;
+        int unk = -1; // equation/pressure unknown index (free nodes only)
+    };
+    struct LoopPipe
+    {
+        std::string name;
+        std::size_t from = 0, to = 0;
+        double length = 0, diameter = 0, roughness = 0, elevation = 0;
+        double area = 0, dx = 0;
+        int sections = 1;
+        double bulk = 0;
+        double initialFlow = 0;
+        std::size_t faceOff = 0, cellOff = 0;
+        std::vector<double> q;  // N+1 committed face flows
+        std::vector<double> pc; // N committed cell pressures
+    };
+
+    FluidProperties fluid_;
+    std::vector<LoopNode> nodes_;
+    std::vector<LoopPipe> pipes_;
+    std::vector<std::string> nodeNames_, pipeNames_;
+    std::vector<double> p_; // committed node pressures
+    std::size_t nFaces_ = 0, nCells_ = 0, nFree_ = 0;
+    double t_ = 0;
+};
+
+/// 5.538 (LOOPDYN): one distributed-pipe readout row accessor is the same
+/// vector the app iterates; declared here so the app only needs the header.
 
 /// Advance the case from startTime (5.307 / STARTTIME, default 0) to endTime
 /// in ceil((endTime-startTime)/dt) steps of at most dt -- the last step is

@@ -4538,6 +4538,381 @@ TransientSeries runTransient(const TransientCase& c,
     return out;
 }
 
+// ---- 5.538 (LOOPDYN): general-loop fully-distributed transient solver -----
+namespace
+{
+
+/// Signed friction drop (Pa) over one distributed control volume of length l
+/// on a circular Newtonian pipe: the same Churchill wall law as
+/// pipeFrictionPa, priced on the control volume's own length, made odd in Q.
+double loopFrictionPa(const FluidProperties& fl, double area, double l,
+                      double diameter, double roughness, double q)
+{
+    if (q == 0.0) return 0.0;
+    const double v = q / area;
+    const double re = fl.rho * std::abs(v) * diameter / fl.mu;
+    const double f = churchillFriction(re, roughness / diameter);
+    const double dp = (f * l / diameter) * fl.rho * v * v / 2.0;
+    return q > 0.0 ? dp : -dp;
+}
+
+/// d(dpFriction)/dQ by central differencing on the monotone odd law; falls
+/// back to the laminar slope 128 mu l/(pi d^4) near Q = 0 (the same floor
+/// frictionSlope uses, on this control volume's length).
+double loopFrictionSlope(const FluidProperties& fl, double area, double l,
+                         double diameter, double roughness, double q)
+{
+    const double h = std::max(1e-5 * std::abs(q), 1e-12);
+    const double d = (loopFrictionPa(fl, area, l, diameter, roughness, q + h)
+                    - loopFrictionPa(fl, area, l, diameter, roughness, q - h))
+                   / (2.0 * h);
+    const double lam = 128.0 * fl.mu * l
+                     / (M_PI * std::pow(diameter, 4));
+    return (std::isfinite(d) && d > 0.0) ? std::max(d, 0.2 * lam) : lam;
+}
+
+} // namespace
+
+DistributedLoop::DistributedLoop(const TransientCase& c)
+{
+    if (!c.loopDyn.on)
+        cfFatal("loopDyn: DistributedLoop needs the loopDyn{} block");
+    fluid_ = c.fluid;
+    if (!(fluid_.rho > 0.0) || !(fluid_.mu > 0.0))
+        cfFatal("loopDyn: fluid rho and mu must be positive");
+    if (c.nodes.empty())
+        cfFatal("loopDyn: the case declares no nodes");
+    if (c.pipes.empty())
+        cfFatal("loopDyn: the case declares no pipes");
+    std::vector<double> initP;
+    for (const TransientNodeConfig& n : c.nodes)
+    {
+        LoopNode nd;
+        nd.name = n.name;
+        nd.volume = n.volume;
+        nd.bulk = n.bulkModulus;
+        nd.fixed = n.pressureFixed;
+        if (!std::isfinite(n.pressure))
+            cfFatal("loopDyn: node '" + n.name + "' pressure is not finite");
+        if (!nd.fixed)
+        {
+            if (!(nd.volume > 0.0) || !std::isfinite(nd.volume))
+                cfFatal("loopDyn: free node '" + n.name + "' needs a positive"
+                        " volume");
+            if (!(nd.bulk > 0.0) || !std::isfinite(nd.bulk))
+                cfFatal("loopDyn: free node '" + n.name + "' needs a positive"
+                        " bulkModulus");
+        }
+        if (!nd.fixed) nd.unk = static_cast<int>(nFree_++);
+        nodeNames_.push_back(n.name);
+        nodes_.push_back(nd);
+        initP.push_back(n.pressure);
+    }
+    for (const TransientPipeConfig& pc : c.pipes)
+    {
+        LoopPipe p;
+        p.name = pc.name;
+        p.from = p.to = std::string::npos;
+        for (std::size_t i = 0; i < nodes_.size(); ++i)
+        {
+            if (nodes_[i].name == pc.fromName) p.from = i;
+            if (nodes_[i].name == pc.toName) p.to = i;
+        }
+        if (p.from == std::string::npos)
+            cfFatal("loopDyn: pipe '" + pc.name + "' from unknown node '"
+                    + pc.fromName + "'");
+        if (p.to == std::string::npos)
+            cfFatal("loopDyn: pipe '" + pc.name + "' to unknown node '"
+                    + pc.toName + "'");
+        p.length = pc.length;
+        p.diameter = pc.diameter;
+        p.roughness = pc.roughness;
+        p.elevation = pc.elevation;
+        p.initialFlow = pc.initialFlow;
+        if (!(p.length > 0.0) || !std::isfinite(p.length))
+            cfFatal("loopDyn: pipe '" + pc.name + "' length must be positive");
+        if (!(p.diameter > 0.0) || !std::isfinite(p.diameter))
+            cfFatal("loopDyn: pipe '" + pc.name + "' diameter must be"
+                    " positive");
+        if (!(p.roughness >= 0.0) || !std::isfinite(p.roughness))
+            cfFatal("loopDyn: pipe '" + pc.name + "' roughness must be"
+                    " non-negative");
+        if (!std::isfinite(p.elevation) || !std::isfinite(p.initialFlow))
+            cfFatal("loopDyn: pipe '" + pc.name + "' elevation/initialFlow"
+                    " is not finite");
+        p.sections = pc.sections > 0 ? pc.sections : c.loopDyn.sections;
+        if (p.sections < 1)
+            cfFatal("loopDyn: pipe '" + pc.name + "' needs at least one"
+                    " section");
+        p.bulk = pc.bulkModulus >= 0.0 ? pc.bulkModulus
+                                       : c.loopDyn.bulkModulus;
+        if (!(p.bulk > 0.0) || !std::isfinite(p.bulk))
+            cfFatal("loopDyn: pipe '" + pc.name + "' bulkModulus must be"
+                    " positive");
+        p.area = 0.25 * M_PI * p.diameter * p.diameter;
+        p.dx = p.length / p.sections;
+        p.faceOff = nFaces_;
+        p.cellOff = nCells_;
+        nFaces_ += static_cast<std::size_t>(p.sections) + 1;
+        nCells_ += static_cast<std::size_t>(p.sections);
+        p.q.assign(static_cast<std::size_t>(p.sections) + 1, p.initialFlow);
+        p.pc.resize(static_cast<std::size_t>(p.sections));
+        const double pa = initP[p.from];
+        const double pb = initP[p.to];
+        for (int j = 0; j < p.sections; ++j)
+            p.pc[static_cast<std::size_t>(j)] =
+                pa + (j + 0.5) / p.sections * (pb - pa);
+        pipeNames_.push_back(pc.name);
+        pipes_.push_back(std::move(p));
+    }
+    p_ = initP;
+    t_ = 0.0;
+}
+
+void DistributedLoop::setStartTime(double t0) { t_ = t0; }
+
+double DistributedLoop::step(double dt)
+{
+    if (!(dt > 0.0) || !std::isfinite(dt))
+        cfFatal("loopDyn: dt must be positive and finite");
+    const std::size_t nFace = nFaces_;
+    const std::size_t nCell = nCells_;
+    const std::size_t nNode = nodes_.size();
+    const std::size_t nEq = nFace + nCell + nFree_;
+    const std::size_t nodeBase = nFace + nCell;
+
+    const std::vector<double> prevP = p_;
+    std::vector<std::vector<double>> prevQ(pipes_.size());
+    std::vector<std::vector<double>> prevPC(pipes_.size());
+    for (std::size_t e = 0; e < pipes_.size(); ++e)
+    {
+        prevQ[e] = pipes_[e].q;
+        prevPC[e] = pipes_[e].pc;
+    }
+
+    std::vector<double> x(nEq, 0.0);
+    for (const LoopPipe& p : pipes_)
+    {
+        for (int k = 0; k <= p.sections; ++k)
+            x[p.faceOff + static_cast<std::size_t>(k)] =
+                p.q[static_cast<std::size_t>(k)];
+        for (int j = 0; j < p.sections; ++j)
+            x[nFace + p.cellOff + static_cast<std::size_t>(j)] =
+                p.pc[static_cast<std::size_t>(j)];
+    }
+    for (std::size_t i = 0; i < nNode; ++i)
+        if (!nodes_[i].fixed)
+            x[nodeBase + static_cast<std::size_t>(nodes_[i].unk)] = prevP[i];
+
+    auto nodeCol = [&](std::size_t i) -> long long
+    {
+        const LoopNode& nd = nodes_[i];
+        return nd.fixed ? -1
+                        : static_cast<long long>(
+                              nodeBase + static_cast<std::size_t>(nd.unk));
+    };
+    auto nodeVal = [&](std::size_t i) -> double
+    {
+        const LoopNode& nd = nodes_[i];
+        return nd.fixed
+                   ? prevP[i]
+                   : x[nodeBase + static_cast<std::size_t>(nd.unk)];
+    };
+
+    std::vector<double> r(nEq);
+    std::vector<std::vector<double>> J(nEq, std::vector<double>(nEq, 0.0));
+    double maxRel = 0.0;
+    for (int iter = 0; iter < gates::transientNewtonMaxIter; ++iter)
+    {
+        std::fill(r.begin(), r.end(), 0.0);
+        for (std::size_t i = 0; i < nEq; ++i)
+            std::fill(J[i].begin(), J[i].end(), 0.0);
+        maxRel = 0.0;
+
+        // ---- face momentum rows ----
+        for (std::size_t e = 0; e < pipes_.size(); ++e)
+        {
+            const LoopPipe& p = pipes_[e];
+            const int N = p.sections;
+            for (int k = 0; k <= N; ++k)
+            {
+                const std::size_t row =
+                    p.faceOff + static_cast<std::size_t>(k);
+                const bool boundary = (k == 0 || k == N);
+                const double l = boundary ? 0.5 * p.dx : p.dx;
+                const double inertia = fluid_.rho * l / p.area;
+                const double q = x[row];
+                const double qPrev = prevQ[e][static_cast<std::size_t>(k)];
+                double pUp = 0.0, pDown = 0.0;
+                long long colUp = -1, colDown = -1;
+                if (k == 0)
+                {
+                    pUp = nodeVal(p.from);
+                    colUp = nodeCol(p.from);
+                    colDown = static_cast<long long>(
+                        nFace + p.cellOff);
+                    pDown = x[static_cast<std::size_t>(colDown)];
+                }
+                else if (k == N)
+                {
+                    colUp = static_cast<long long>(
+                        nFace + p.cellOff + static_cast<std::size_t>(N - 1));
+                    pUp = x[static_cast<std::size_t>(colUp)];
+                    pDown = nodeVal(p.to);
+                    colDown = nodeCol(p.to);
+                }
+                else
+                {
+                    colUp = static_cast<long long>(
+                        nFace + p.cellOff + static_cast<std::size_t>(k - 1));
+                    colDown = static_cast<long long>(
+                        nFace + p.cellOff + static_cast<std::size_t>(k));
+                    pUp = x[static_cast<std::size_t>(colUp)];
+                    pDown = x[static_cast<std::size_t>(colDown)];
+                }
+                const double grav =
+                    fluid_.rho * kGravity * p.elevation * (l / p.length);
+                const double fr = loopFrictionPa(fluid_, p.area, l,
+                                                 p.diameter, p.roughness, q);
+                const double slope = loopFrictionSlope(
+                    fluid_, p.area, l, p.diameter, p.roughness, q);
+                r[row] = inertia / dt * (q - qPrev) - (pUp - pDown)
+                       + grav + fr;
+                J[row][row] = inertia / dt + slope;
+                if (colUp >= 0)
+                    J[row][static_cast<std::size_t>(colUp)] -= 1.0;
+                if (colDown >= 0)
+                    J[row][static_cast<std::size_t>(colDown)] += 1.0;
+                const double scale =
+                    std::abs(inertia / dt * (q - qPrev))
+                    + std::abs(pUp - pDown) + std::abs(grav)
+                    + std::abs(fr) + 1.0;
+                maxRel = std::max(maxRel, std::abs(r[row]) / scale);
+            }
+        }
+
+        // ---- cell continuity rows ----
+        for (std::size_t e = 0; e < pipes_.size(); ++e)
+        {
+            const LoopPipe& p = pipes_[e];
+            const int N = p.sections;
+            const double C = p.area * p.dx / p.bulk;
+            for (int j = 0; j < N; ++j)
+            {
+                const std::size_t row =
+                    nFace + p.cellOff + static_cast<std::size_t>(j);
+                const double pc = x[row];
+                const double pcPrev = prevPC[e][static_cast<std::size_t>(j)];
+                const double qj =
+                    x[p.faceOff + static_cast<std::size_t>(j)];
+                const double qj1 =
+                    x[p.faceOff + static_cast<std::size_t>(j) + 1];
+                r[row] = C / dt * (pc - pcPrev) - (qj - qj1);
+                J[row][row] = C / dt;
+                J[row][p.faceOff + static_cast<std::size_t>(j)] -= 1.0;
+                J[row][p.faceOff + static_cast<std::size_t>(j) + 1] += 1.0;
+                const double scale =
+                    std::abs(C / dt * (pc - pcPrev))
+                    + std::abs(qj) + std::abs(qj1) + 1.0;
+                maxRel = std::max(maxRel, std::abs(r[row]) / scale);
+            }
+        }
+
+        // ---- free node continuity rows ----
+        for (std::size_t i = 0; i < nNode; ++i)
+        {
+            const LoopNode& nd = nodes_[i];
+            if (nd.fixed) continue;
+            const std::size_t row =
+                nodeBase + static_cast<std::size_t>(nd.unk);
+            const double pc = x[row];
+            const double storage =
+                nd.volume / (nd.bulk * dt) * (pc - prevP[i]);
+            double netIn = 0.0;
+            for (std::size_t e = 0; e < pipes_.size(); ++e)
+            {
+                const LoopPipe& p = pipes_[e];
+                if (p.to == i)
+                {
+                    const std::size_t col =
+                        p.faceOff + static_cast<std::size_t>(p.sections);
+                    netIn += x[col];
+                    J[row][col] -= 1.0;
+                }
+                if (p.from == i)
+                {
+                    const std::size_t col = p.faceOff;
+                    netIn -= x[col];
+                    J[row][col] += 1.0;
+                }
+            }
+            r[row] = storage - netIn;
+            J[row][row] = nd.volume / (nd.bulk * dt);
+            const double scale =
+                std::abs(storage) + std::abs(netIn) + 1.0;
+            maxRel = std::max(maxRel, std::abs(r[row]) / scale);
+        }
+
+        if (maxRel < gates::transientNewtonGate) break;
+        std::vector<double> negR(nEq);
+        for (std::size_t i = 0; i < nEq; ++i) negR[i] = -r[i];
+        detail::solveDenseLinear(J, negR);
+        for (std::size_t i = 0; i < nEq; ++i)
+        {
+            x[i] += negR[i];
+            if (!std::isfinite(x[i]))
+                cfFatal("loopDyn: non-finite Newton iterate");
+        }
+    }
+
+    // Commit the solved state.
+    for (std::size_t e = 0; e < pipes_.size(); ++e)
+    {
+        LoopPipe& p = pipes_[e];
+        for (int k = 0; k <= p.sections; ++k)
+            p.q[static_cast<std::size_t>(k)] =
+                x[p.faceOff + static_cast<std::size_t>(k)];
+        for (int j = 0; j < p.sections; ++j)
+            p.pc[static_cast<std::size_t>(j)] =
+                x[nFace + p.cellOff + static_cast<std::size_t>(j)];
+    }
+    for (std::size_t i = 0; i < nNode; ++i)
+        if (!nodes_[i].fixed)
+            p_[i] = x[nodeBase + static_cast<std::size_t>(nodes_[i].unk)];
+    t_ += dt;
+    return maxRel;
+}
+
+std::vector<LoopNodeReadout> DistributedLoop::nodeReadouts() const
+{
+    std::vector<LoopNodeReadout> out;
+    out.reserve(nodes_.size());
+    for (std::size_t i = 0; i < nodes_.size(); ++i)
+    {
+        LoopNodeReadout r;
+        r.name = nodes_[i].name;
+        r.pressure = p_[i];
+        out.push_back(r);
+    }
+    return out;
+}
+
+std::vector<LoopPipeReadout> DistributedLoop::pipeReadouts() const
+{
+    std::vector<LoopPipeReadout> out;
+    out.reserve(pipes_.size());
+    for (const LoopPipe& p : pipes_)
+    {
+        LoopPipeReadout r;
+        r.name = p.name;
+        r.sections = p.sections;
+        r.faceFlow = p.q;
+        r.cellPressure = p.pc;
+        out.push_back(r);
+    }
+    return out;
+}
+
 TransientCase loadTransientFromDict(const Dictionary& caseDict)
 {
     TransientCase c;
@@ -4751,6 +5126,24 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
         p.roughness = pd.getScalarOr("roughness", 0.0);
         p.elevation = pd.getScalarOr("elevation", 0.0);
         p.initialFlow = pd.getScalarOr("initialFlow", 0.0);
+        // 5.538 (LOOPDYN): per-pipe distributed discretisation; only read
+        // when the case declares a top-level loopDyn{} block (refused
+        // without it below, so an undeclared case cannot silently ignore one).
+        if (pd.has("sections"))
+        {
+            const double sv = pd.getScalar("sections");
+            if (!(sv >= 1.0) || sv != std::floor(sv))
+                cfFatal("transient: pipe '" + name + "' sections must be a"
+                        " positive integer");
+            p.sections = static_cast<int>(sv);
+        }
+        if (pd.has("bulkModulus"))
+        {
+            p.bulkModulus = pd.getScalar("bulkModulus");
+            if (!(p.bulkModulus > 0.0))
+                cfFatal("transient: pipe '" + name + "' bulkModulus must be"
+                        " positive");
+        }
         p.valveK = pd.getScalarOr("valve", 0.0);
         p.coupledResistance = pd.getScalarOr("coupledResistance", 0.0);
         p.flowIndex = pd.getScalarOr("flowIndex", 0.0);
@@ -6283,6 +6676,81 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                         + "' initial opening outside [minSignal,maxSignal]");
             c.netControls.push_back(lc);
         }
+    }
+
+    // 5.538 (LOOPDYN): opt-in general-loop fully-distributed transient solver.
+    // The block only sets the defaults the pipes inherit; every other key is
+    // refused loudly so a typo cannot silently fall back to the lumped march.
+    if (caseDict.has("loopDyn"))
+    {
+        const Dictionary& ld = caseDict.getDict("loopDyn");
+        for (const std::string& k : ld.keys())
+            if (k != "bulkModulus" && k != "sections")
+                cfFatal("transient: loopDyn declares unknown key '" + k
+                        + "': loopDyn takes bulkModulus and sections");
+        if (!ld.has("bulkModulus"))
+            cfFatal("transient: loopDyn needs bulkModulus (Pa, the pipe-cell"
+                    " fluid bulk modulus)");
+        c.loopDyn.on = true;
+        c.loopDyn.bulkModulus = ld.getScalar("bulkModulus");
+        if (!(c.loopDyn.bulkModulus > 0.0))
+            cfFatal("transient: loopDyn bulkModulus must be positive");
+        c.loopDyn.sections = 1;
+        if (ld.has("sections"))
+        {
+            const double sv = ld.getScalar("sections");
+            if (!(sv >= 1.0) || sv != std::floor(sv))
+                cfFatal("transient: loopDyn sections must be a positive"
+                        " integer");
+            c.loopDyn.sections = static_cast<int>(sv);
+        }
+        // The distributed loop solver marches single-phase hydraulics on the
+        // plain node/pipe graph; every stateful or scheduled extension is a
+        // recorded boundary and is refused rather than silently ignored.
+        if (!c.sssvs.empty() || !c.chokes.empty() || !c.esps.empty()
+            || !c.machs.empty() || !c.stations.empty() || !c.reservoirs.empty()
+            || !c.annulus.empty() || !c.bops.empty() || !c.netControls.empty()
+            || !c.sources.empty() || !c.sourceSchedules.empty()
+            || c.energyOn || c.hxTwoPass.declared || c.tracerCount > 0
+            || c.steadyStateInit || c.pressureGuard.on
+            || c.pressureGuard.hasMin || c.pressureGuard.hasMax)
+            cfFatal("transient: loopDyn cannot be combined with the stateful,"
+                    " scheduled or thermal extensions (sssv/choke/esp/"
+                    "stationMach/station/reservoir/annulus/bop/netControl/"
+                    "sources/sourceSchedule/energy/hxTwoPass/tracers/"
+                    "steadyState/singleOptions): the distributed loop solver"
+                    " carries plain nodes and plain pipes only");
+        for (const TransientNodeConfig& n : c.nodes)
+            if (n.hydrateRate != 0.0 || n.hydrateFraction != 0.0
+                || n.liquidFraction != 1.0)
+                cfFatal("transient: loopDyn: node '" + n.name + "' declares"
+                        " liquidFraction/hydrateFraction/hydrateRate: the"
+                        " distributed loop solver marches single-phase"
+                        " hydraulics");
+        for (const TransientPipeConfig& pc : c.pipes)
+            if (pc.valveK != 0.0 || pc.valveCloseStart >= 0.0
+                || pc.valveOpenStart >= 0.0 || pc.valveEventsOn
+                || pc.coupledResistance != 0.0 || pc.flowIndex != 0.0
+                || pc.consistency != 0.0 || pc.yieldStress != 0.0
+                || pc.gelStrength != 0.0 || pc.gelTime != 0.0
+                || pc.creepRate != 0.0 || pc.betaIn != 1.0
+                || pc.betaOut != 1.0 || pc.controllerType != 0
+                || pc.leakOn || pc.piggingOn || !pc.tracerConc.empty())
+                cfFatal("transient: loopDyn: pipe '" + pc.name + "' declares"
+                        " a valve/controller/rheology/coupling/leak/pig/"
+                        "tracer/momentum-flux key: the distributed loop solver"
+                        " takes plain geometry pipes (from/to/length/diameter/"
+                        "roughness/elevation/initialFlow/sections/"
+                        "bulkModulus)");
+    }
+    else
+    {
+        for (const TransientPipeConfig& pc : c.pipes)
+            if (pc.sections != 0 || pc.bulkModulus >= 0.0)
+                cfFatal("transient: pipe '" + pc.name + "' declares "
+                        + (pc.sections != 0 ? "sections" : "bulkModulus")
+                        + " without a top-level loopDyn{} block: the"
+                          " distributed-loop keys are opt-in");
     }
     return c;
 }

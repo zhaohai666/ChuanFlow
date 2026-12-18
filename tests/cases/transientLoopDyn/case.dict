@@ -1,0 +1,47 @@
+// 5.538 (LOOPDYN): general-loop fully-distributed transient solver.
+// A mesh with two fixed-pressure anchors (A 5.0e5 Pa, C 1.2e5 Pa) and two
+// free compressible junctions (B 0.8 m3 / 2.0e8 Pa, D 0.5 m3 / 1.5e8 Pa),
+// five pipes split into sections along their lengths:
+//   A -> B  P1 (4 sections)
+//   B -> C  P2 (3 sections, explicit pipe bulkModulus 2.0e8)
+//   B -> D  P3 (5 sections)
+//   D -> C  P4 (inherits the loopDyn default 3 sections)
+//   C -> A  P5 (3 sections, carries reverse flow A -> C, Q < 0)
+// The two B-to-C paths form a loop; the C -> A branch closes the ring.
+fluid { rho 850; mu 0.02; }
+
+nodes
+{
+    A { fixedPressure 5.0e5; }
+    B { volume 0.8; bulkModulus 2.0e8; pressure 3.5e5; }
+    C { fixedPressure 1.2e5; }
+    D { volume 0.5; bulkModulus 1.5e8; pressure 2.0e5; }
+}
+
+pipes
+{
+    P1 { from A; to B; length 80; diameter 0.10; roughness 1.0e-4;
+         elevation 4.0; sections 4; initialFlow 0.020; }
+    P2 { from B; to C; length 60; diameter 0.08; roughness 1.0e-4;
+         elevation 2.0; sections 3; initialFlow 0.010;
+         bulkModulus 2.0e8; }
+    P3 { from B; to D; length 100; diameter 0.06; roughness 5.0e-5;
+         elevation -3.0; sections 5; initialFlow 0.006; }
+    P4 { from D; to C; length 40; diameter 0.08; roughness 1.0e-4;
+         elevation 1.0; initialFlow 0.004; }
+    P5 { from C; to A; length 70; diameter 0.09; roughness 1.0e-4;
+         elevation -2.0; sections 3; initialFlow -0.005; }
+}
+
+loopDyn
+{
+    bulkModulus 2.0e8;
+    sections 3;
+}
+
+time
+{
+    dt 0.01;
+    endTime 0.5;
+    reportEvery 1;
+}

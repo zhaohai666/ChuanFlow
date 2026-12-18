@@ -191,7 +191,7 @@ int main(int argc, char** argv)
                 cfFatal("transient checkpoint: needs prefix or restartFrom");
             if (!c.reservoirs.empty() || !c.annulus.empty() || !c.bops.empty()
                 || !c.netControls.empty() || !c.sssvs.empty() || !c.chokes.empty()
-                || !c.esps.empty())
+                || !c.esps.empty() || !c.stations.empty())
                 cfFatal("transient checkpoint: the v1 state snapshot does not"
                         " carry reservoir/annulus/bop/netControl/wellbore-device"
                         " state; remove that block or drop the checkpoint");
@@ -279,6 +279,24 @@ int main(int argc, char** argv)
                           " dp ", num(r.underbalance),
                           " killmud ", num(r.killMudWeight),
                           " sidpp ", num(r.sidpp));
+            }
+            // 5.535 (STATIONVES): the station-vessel readout, one line per
+            // declared station{} vessel (absent when the case declares none,
+            // so untouched traces print exactly what they printed before). All
+            // values are 17-digit so a checker re-derives the vessel's whole
+            // trajectory -- level, holdup, off-take, vent, carry-over, trip --
+            // from the printed rows alone.
+            for (const StationReadout& sv : s.stationReadouts())
+            {
+                log::info("station ", sv.name, " node ", sv.nodeName,
+                          " level ", num17(sv.level), " vliq ",
+                          num17(sv.liquidVolume), " vgas ", num17(sv.gasVolume),
+                          " qliq ", num17(sv.qLiq), " qgas ", num17(sv.qGas),
+                          " qcarry ", num17(sv.qCarry), " cumliq ",
+                          num17(sv.cumLiq), " cumgas ", num17(sv.cumGas),
+                          " cumcarry ", num17(sv.cumCarry), " trip ",
+                          sv.tripped ? 1 : 0, " alarm ",
+                          sv.alarm ? 1 : 0);
             }
             // 5.226: the distributed well-control readout, one line per cell
             // of every declared annulus and one per declared BOP (absent when

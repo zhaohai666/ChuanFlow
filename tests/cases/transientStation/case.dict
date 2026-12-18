@@ -1,0 +1,66 @@
+// 5.535 (STATIONVES): transient station vessels on the lumped transient
+// network (viscous short-line network: rho 850, mu 20, 1 m lines of 0.15 m
+// bore, so pipe rates are O(0.02 m3/s) and every vessel moves visibly inside
+// a one-second march). Two free nodes carry process equipment:
+//   SEP: a separator -- a 1 m3 shell with 1 m2 plan area (initial liquid
+//        0.6 m3 = 0.6 m), proportional level-controlled liquid outlet
+//        (setpoint 0.4 m, gain 0.05 m3/(s m), max 0.01 m3/s) and a
+//        back-pressure gas outlet (1.42e5 Pa, 5e-7 m3/(s Pa)); a 0.01 m3/s
+//        feed keeps it fed, high-level trip at 0.8 m (never reached).
+//   SC:  a slug catcher -- a 1 m3 shell with 1 m2 plan area (initial liquid
+//        0.5 m3 = 0.5 m), constant drain on a 0.1 m deadband (0.002 m3/s),
+//        gas outlet (1.35e5 Pa, 5e-7 m3/(s Pa)), liquid capacity 0.51 m3
+//        (0.51 m level) and a high-level trip at 0.8 m. The slug source
+//        fills the catcher past its capacity inside the march, so the
+//        carry-over arm runs (level pins at capacity, liquid leaves with the
+//        gas).
+fluid { rho 850; mu 20; }
+
+nodes
+{
+    A   { fixedPressure 2.0e5; }
+    SEP { volume 1.0; bulkModulus 2.0e8; pressure 1.5e5; liquidFraction 0.6; }
+    SC  { volume 1.0; bulkModulus 2.0e8; pressure 1.4e5; liquidFraction 0.5; }
+    B   { fixedPressure 1.0e5; }
+}
+
+sources
+{
+    feed { node SEP; rate 0.01; fraction 1.0; }
+    slug { node SC;  rate 0.02; fraction 1.0; }
+}
+
+pipes
+{
+    In  { from A;   to SEP; length 1; diameter 0.15; }
+    Mid { from SEP; to SC;  length 1; diameter 0.15; }
+    Out { from SC;  to B;   length 1; diameter 0.15; }
+}
+
+station
+{
+    SEP
+    {
+        node SEP;
+        area 1.0;
+        liquidOutlet { model level; setpoint 0.4; gain 0.05; max 0.01; }
+        gasOutlet { pressure 1.42e5; conductance 5.0e-7; }
+        highLevel 0.8;
+    }
+    SC
+    {
+        node SC;
+        area 1.0;
+        liquidOutlet { model drain; rate 0.002; deadband 0.1; }
+        gasOutlet { pressure 1.35e5; conductance 5.0e-7; }
+        capacity 0.51;
+        highLevel 0.8;
+    }
+}
+
+time
+{
+    dt 0.002;
+    endTime 1.0;
+    reportEvery 1;
+}

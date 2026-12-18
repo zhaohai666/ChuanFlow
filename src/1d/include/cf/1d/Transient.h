@@ -746,6 +746,75 @@ struct TransientReservoirConfig
                                // energy{}; -1 = the node's own (neutral)
 };
 
+// ---- 5.535 (STATIONVES): opt-in transient station vessels -----------------
+//
+// A station vessel is a process vessel attached to one free node: the node's
+// own geometric volume is the vessel shell and the node's committed mobile
+// liquid volume is the holdup, so the drift-flux transport, sources and the
+// reservoir share already book into the vessel exactly as they book into the
+// node. What the station adds is the process equipment around that shell:
+//
+//  * liquid outlet, off-taking from the node's liquid inventory at the rate
+//    latched at step entry from the committed level L = vL / area:
+//      model level: q = clamp(gain * (L - setpoint), 0, max)   (a proportional
+//                   level controller; closes at the setpoint)
+//      model drain: q = rate while L > deadband, else 0        (a constant
+//                   drain on a deadband: the slug catcher's drain valve)
+//    The off-take enters the node continuity as an outflow (so the vessel
+//    pressure falls as the liquid leaves) and leaves the node's liquid
+//    inventory in commitStep; it cannot drain more than the vessel holds.
+//  * gas outlet (back-pressure valve), implicit in the pressure Newton row:
+//      qG = conductance * max(p - pressure, 0)
+//    and cumulative vented gas volume at vessel conditions.
+//  * carryover: liquid above `capacity` (default the node volume) cannot be
+//    held and leaves with the gas, the slug catcher's carry-over rate; the
+//    cumulative carry-over volume is reported.
+//  * high-level protection: when `highLevel` is declared and the committed
+//    level reaches it, the trip latches (no reset) and seals the gas outlet
+//    -- the level trip that keeps liquid out of the gas line.
+//
+// Every number is a declared case quantity; absent the block nothing is
+// allocated, no row changes and every trace is byte-identical.
+struct TransientStationConfig
+{
+    std::string name;
+    std::string nodeName;
+    double area = 0;            // m2, plan area: level = vL / area
+    bool hasLiquid = false;     // a liquidOutlet{} block was declared
+    bool levelModel = true;     // true: level controller, false: drain valve
+    double setpoint = 0;        // m, level-model setpoint
+    double gain = 0;            // m3/(s m), level-model proportional gain
+    double maxRate = 0;         // m3/s, level-model outlet ceiling
+    double drainRate = 0;       // m3/s, drain-model constant rate
+    double deadband = 0;        // m, drain-model level deadband
+    bool hasGas = false;        // a gasOutlet{} block was declared
+    double gasPressure = 0;     // Pa, back-pressure valve set pressure
+    double gasConductance = 0;  // m3/(s Pa), valve conductance
+    double capacity = 0;        // m3, liquid capacity before carry-over (0 =
+                                // the node volume)
+    bool hasTrip = false;       // a highLevel threshold was declared
+    double tripLevel = 0;       // m, latched trip threshold
+};
+
+/// The station readout of one vessel at the last committed step. Every field
+/// is a report of the state the march actually reached.
+struct StationReadout
+{
+    std::string name;
+    std::string nodeName;
+    double level = 0;            // m, vL / area
+    double liquidVolume = 0;     // m3, committed mobile liquid holdup
+    double gasVolume = 0;        // m3, volume - vL - vH
+    double qLiq = 0;             // m3/s, committed liquid off-take
+    double qGas = 0;             // m3/s, committed gas vent
+    double qCarry = 0;           // m3/s, carry-over rate
+    double cumLiq = 0;           // m3, cumulative liquid off-take
+    double cumGas = 0;           // m3, cumulative gas vent (vessel conditions)
+    double cumCarry = 0;         // m3, cumulative carry-over
+    bool alarm = false;          // level >= highLevel (instantaneous)
+    bool tripped = false;        // latched high-level trip
+};
+
 /// The well-control readout of one reservoir at the last committed step. Every
 /// field is a report of the state the march actually reached -- the influx law
 /// reads the node pressure, the cumulative volumes are the step's own trapezoid
@@ -918,6 +987,9 @@ struct TransientCase
     std::vector<TransientEspConfig> esps;
     // 5.185: opt-in well-control reservoir inflows; each targets one free node.
     std::vector<TransientReservoirConfig> reservoirs;
+    // 5.535 (STATIONVES): opt-in transient station vessels; each targets one
+    // free node (one vessel per node).
+    std::vector<TransientStationConfig> stations;
     // 5.226: opt-in distributed well control; the annulus strings and the BOP
     // rams that seal them.
     std::vector<TransientAnnulusConfig> annulus;
@@ -1068,6 +1140,11 @@ public:
     // from the committed node pressures. Empty when the case declares none,
     // so the app prints nothing and the undeclared path is untouched.
     std::vector<ReservoirReadout> reservoirReadouts() const;
+
+    // ---- 5.535 (STATIONVES): the station-vessel readout, one entry per
+    // declared station{} vessel. Empty when the case declares none, so the app
+    // prints nothing new and the undeclared trace is untouched.
+    std::vector<StationReadout> stationReadouts() const;
 
     // ---- 5.226: the distributed well-control readout. One line per cell of
     // every declared annulus, one line per declared BOP. Both empty when the
@@ -1444,6 +1521,9 @@ private:
         double T = 0, heat = 0;
         // 5.185: index into reservoirs_ (-1 = no reservoir feeds this node).
         int resIdx = -1;
+        // 5.535 (STATIONVES): index into stations_ (-1 = no station vessel on
+        // this node).
+        int stationIdx = -1;
         // Increment 7: the node's flow-weighted per-species concentration and
         // the matching flow-weighted age (s).
         std::vector<double> tracerConc;
@@ -1463,6 +1543,26 @@ private:
                                  // energy{}; -1 = the node's own (neutral)
         bool active = false;
         double volume = 0, gasVolume = 0; // cumulative m3 injected
+    };
+
+    // 5.535 (STATIONVES): one station vessel's running state. The latches
+    // follow the step-entry idiom (solveStep writes them from the committed
+    // state, commitStep advances the persistent fields), so re-solving a step
+    // cannot double-count a drain, a vent or a trip. The cfg is kept so the
+    // readout and the step never round-trip through TransientCase.
+    struct StationEntry
+    {
+        TransientStationConfig cfg;
+        std::size_t nodeIndex = 0;
+        double capacity = 0;
+        // step-entry latches
+        double qLiqLatch = 0;
+        bool tripLatch = false;
+        // committed state (and the last committed step's readout values)
+        double qLiq = 0, qGas = 0, qCarry = 0;
+        double cumLiq = 0, cumGas = 0, cumCarry = 0;
+        double level = 0;
+        bool tripped = false;
     };
 
     // 5.226: one cell of a marched annulus. `vs` is the gas standard-volume
@@ -1578,6 +1678,9 @@ private:
     std::vector<SourceEntry> sourceEntries_;
     // 5.185: the declared reservoir inflows, in declaration order.
     std::vector<ReservoirEntry> reservoirs_;
+    // 5.535 (STATIONVES): the declared station vessels, in declaration order.
+    // Empty on every undeclared case.
+    std::vector<StationEntry> stations_;
     // 5.226: the marched annulus strings and the rams on them, in declaration
     // order. Both empty on every undeclared case.
     std::vector<AnnulusDyn> annuli_;

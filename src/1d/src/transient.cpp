@@ -536,6 +536,49 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         reservoirs_.push_back(e);
     }
 
+    // ---- 5.535 (STATIONVES): the opt-in transient station vessels ----------
+    // One vessel per free node. The node is the shell: it must carry a
+    // positive volume, a positive bulk modulus (the vessel's gas space is the
+    // compliance) and must not be a fixed-pressure port. The wiring is checked
+    // here as well as at load, because the library entry points build a
+    // TransientCase directly. Every error is loud.
+    for (const TransientStationConfig& sc : c.stations)
+    {
+        const label i = net_.nodeIndex(sc.nodeName);
+        NodeDyn& nd = nodes_[static_cast<std::size_t>(i)];
+        if (nd.fixed)
+            cfFatal("transient: station '" + sc.name + "' node '" + sc.nodeName
+                    + "' is a fixedPressure port: a vessel needs a free node"
+                      " to hold its pressure");
+        if (!(nd.volume > 0))
+            cfFatal("transient: station '" + sc.name + "' node '" + sc.nodeName
+                    + "' has no volume: the vessel shell is the node volume");
+        if (!(nd.bulk > 0))
+            cfFatal("transient: station '" + sc.name + "' node '" + sc.nodeName
+                    + "' has no bulkModulus: the vessel gas space has no"
+                      " compliance to compress");
+        if (nd.stationIdx >= 0)
+            cfFatal("transient: node '" + sc.nodeName + "' carries two station"
+                    " vessels ('"
+                    + stations_[static_cast<std::size_t>(nd.stationIdx)]
+                          .cfg.name
+                    + "' and '" + sc.name + "'): one vessel per node");
+        if (!(sc.area > 0))
+            cfFatal("transient: station '" + sc.name + "' needs a positive area");
+        StationEntry e;
+        e.cfg = sc;
+        e.nodeIndex = static_cast<std::size_t>(i);
+        e.capacity = sc.capacity > 0 ? sc.capacity : nd.volume;
+        if (e.capacity > nd.volume)
+            cfFatal("transient: station '" + sc.name + "' capacity exceeds its"
+                    " node volume");
+        e.level = nd.vL / sc.area;
+        e.tripped = sc.hasTrip && e.level >= sc.tripLevel;
+        e.tripLatch = e.tripped;
+        nd.stationIdx = static_cast<int>(stations_.size());
+        stations_.push_back(e);
+    }
+
     for (const TransientPipeConfig& pc : c.pipes)
     {
         NetworkPipe geo;        geo.name = pc.name;
@@ -1179,12 +1222,14 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
 void TransientNetwork::steadyStatePreprocess(const TransientCase& c)
 {
     if (!c.chokes.empty() || !c.sssvs.empty() || !c.esps.empty()
-        || !c.reservoirs.empty() || !c.annulus.empty() || !c.bops.empty()
+        || !c.reservoirs.empty() || !c.stations.empty()
+        || !c.annulus.empty() || !c.bops.empty()
         || !c.netControls.empty() || !c.sourceSchedules.empty())
         cfFatal("transient: options steadyState ON: the steady pre-processor"
                 " supports only the plain single-phase network (fixed/free"
                 " nodes, geometry pipes, constant sources); chokes/valves,"
-                " sssv, esp, reservoirs, annulus/bop, sourceSchedule and"
+                " sssv, esp, reservoirs, station vessels, annulus/bop,"
+                " sourceSchedule and"
                 " netControl are a recorded boundary");
     for (const TransientSource& s : c.sources)
         if (s.start >= 0.0 || s.reopenStart >= 0.0 || s.useTable
@@ -1274,6 +1319,36 @@ std::vector<ReservoirReadout> TransientNetwork::reservoirReadouts() const
         o.underbalanced = p_[r.nodeIndex] < r.pressure;
         o.killMudWeight = r.pressure / (kGravity * r.depth);
         o.sidpp = r.pressure - fluid_.rho * kGravity * r.depth;
+        out.push_back(o);
+    }
+    return out;
+}
+
+// 5.535 (STATIONVES): the station-vessel readout, one entry per declared
+// vessel, read from the committed state the march already carries (the level,
+// holdup and rates the last committed step booked). Empty when the case
+// declares no station{} block, so an undeclared run prints nothing new.
+std::vector<StationReadout> TransientNetwork::stationReadouts() const
+{
+    std::vector<StationReadout> out;
+    out.reserve(stations_.size());
+    for (const StationEntry& st : stations_)
+    {
+        const NodeDyn& nd = nodes_[st.nodeIndex];
+        StationReadout o;
+        o.name = st.cfg.name;
+        o.nodeName = net_.nodeNames[st.nodeIndex];
+        o.level = st.level;
+        o.liquidVolume = nd.vL;
+        o.gasVolume = nd.volume - nd.vL - nd.vH;
+        o.qLiq = st.qLiq;
+        o.qGas = st.qGas;
+        o.qCarry = st.qCarry;
+        o.cumLiq = st.cumLiq;
+        o.cumGas = st.cumGas;
+        o.cumCarry = st.cumCarry;
+        o.alarm = st.cfg.hasTrip && st.level >= st.cfg.tripLevel;
+        o.tripped = st.tripped;
         out.push_back(o);
     }
     return out;
@@ -2033,6 +2108,31 @@ double TransientNetwork::solveStep(double dt)
     for (ReservoirEntry& e : reservoirs_)
         e.active = nodes_[e.nodeIndex].pPrev < e.pressure;
 
+    // 5.535 (STATIONVES): station-vessel step-entry latches. The liquid
+    // off-take reads the committed level L = vL / area, and the high-level
+    // trip reads the same committed level, so the whole step is solved with
+    // one fixed off-take rate and one fixed trip state; a re-solved step sees
+    // the identical law.
+    for (StationEntry& st : stations_)
+    {
+        const NodeDyn& nd = nodes_[st.nodeIndex];
+        const double L = nd.vL / st.cfg.area;
+        double q = 0.0;
+        if (st.cfg.hasLiquid)
+        {
+            if (st.cfg.levelModel)
+            {
+                const double u = st.cfg.gain * (L - st.cfg.setpoint);
+                q = u > 0 ? (u < st.cfg.maxRate ? u : st.cfg.maxRate) : 0.0;
+            }
+            else
+                q = L > st.cfg.deadband ? st.cfg.drainRate : 0.0;
+        }
+        st.qLiqLatch = q;
+        st.tripLatch = st.tripped
+                    || (st.cfg.hasTrip && L >= st.cfg.tripLevel);
+    }
+
     // 5.49: which yielded pipes the static wall is holding, decided once at the
     // start of the step from the state the step starts in. Latching it here
     // rather than asking the Newton loop every pass is what keeps the switch
@@ -2189,6 +2289,23 @@ double TransientNetwork::solveStep(double dt)
                 const ReservoirEntry& r = reservoirs_[static_cast<std::size_t>(ri)];
                 sumIn += r.J * (r.pressure - x[e]);
             }
+            // 5.535 (STATIONVES): the vessel's liquid off-take is the rate the
+            // step-entry latch fixed from the committed level; its gas outlet
+            // is a back-pressure valve: qG = conductance * max(p - pSet, 0),
+            // piecewise linear in the live iterate, so the active branch's
+            // slope is the exact Newton coefficient.
+            const int si = nd.stationIdx;
+            const StationEntry* st = si >= 0
+                ? &stations_[static_cast<std::size_t>(si)] : nullptr;
+            if (st != nullptr)
+            {
+                sumIn -= st->qLiqLatch;
+                if (st->cfg.hasGas && !st->tripLatch)
+                {
+                    const double dpG = x[e] - st->cfg.gasPressure;
+                    if (dpG > 0) sumIn -= st->cfg.gasConductance * dpG;
+                }
+            }
             for (std::size_t k = 0; k < nP; ++k)
             {
                 if (pipes_[k].geo.to == static_cast<label>(i)) sumIn += x[k];
@@ -2199,6 +2316,10 @@ double TransientNetwork::solveStep(double dt)
             if (nd.bulk > 0) J[e][e] = nd.volume / (nd.bulk * dt);
             if (resOn)
                 J[e][e] += reservoirs_[static_cast<std::size_t>(ri)].J;
+            // 5.535 (STATIONVES): the gas outlet's active-branch slope.
+            if (st != nullptr && st->cfg.hasGas && !st->tripLatch
+                && x[e] > st->cfg.gasPressure)
+                J[e][e] += st->cfg.gasConductance;
             for (std::size_t k = 0; k < nP; ++k)
             {
                 if (pipes_[k].geo.to == static_cast<label>(i)) J[e][k] -= 1.0;
@@ -2355,6 +2476,19 @@ void TransientNetwork::commitStep()
         nd.pPrev = x[nP + static_cast<std::size_t>(nd.unk)];
         p_[i] = nd.pPrev;
     }
+    // 5.535 (STATIONVES): book the step's gas vent at the committed node
+    // pressure under the trip latch the solve used (0 while tripped), and
+    // carry the trip latch into the persistent state.
+    for (StationEntry& st : stations_)
+    {
+        const double pNow = p_[st.nodeIndex];
+        double qG = 0.0;
+        if (st.cfg.hasGas && !st.tripLatch && pNow > st.cfg.gasPressure)
+            qG = st.cfg.gasConductance * (pNow - st.cfg.gasPressure);
+        st.qGas = qG;
+        st.cumGas += dt * qG;
+        st.tripped = st.tripLatch;
+    }
     // 5.476 (OLGA-keys / SINGLEOPTIONS): the simulation-level pressure guard
     // reads the committed node pressures of this step and refuses loudly on
     // any violation; inert when no singleOptions{} block was declared.
@@ -2430,6 +2564,33 @@ void TransientNetwork::commitStep()
                 r.volume += dt * qIn;
                 r.gasVolume += dt * qIn * r.gasFraction;
             }
+        }
+        // 5.535 (STATIONVES): the vessel's liquid off-take removes the
+        // latched rate from the node inventory (capped at what the vessel
+        // actually holds) and leaves as a boundary outflow; liquid above the
+        // vessel capacity carries over with the gas. Both are booked in the
+        // global volume ledger as external outflows.
+        if (nd.stationIdx >= 0)
+        {
+            StationEntry& st =
+                stations_[static_cast<std::size_t>(nd.stationIdx)];
+            double q = st.qLiqLatch;
+            if (dt * q > nd.vL) q = nd.vL > 0 ? nd.vL / dt : 0.0;
+            const double drained = dt * q;
+            nd.vL -= drained;
+            st.qLiq = q;
+            st.cumLiq += drained;
+            boundaryInVol -= drained;
+            double carry = 0.0;
+            if (nd.vL > st.capacity)
+            {
+                carry = nd.vL - st.capacity;
+                nd.vL -= carry;
+                st.cumCarry += carry;
+                boundaryInVol -= carry;
+            }
+            st.qCarry = carry / dt;
+            st.level = nd.vL / st.cfg.area;
         }
         if (nd.vL < -1e-9 * std::max(1.0, nd.volume))
             cfFatal("transient: node '" + net_.nodeNames[i]
@@ -3132,6 +3293,11 @@ bool TransientNetwork::stepSatisfies(double dt, double cfl, double dpMax,
             const NodeDyn& nd = nodes_[i];
             if (nd.fixed) continue; // commitStep never moves a Dirichlet node
             dV[i] += dt * nd.sourceLiquid;
+            // 5.535 (STATIONVES): the vessel's liquid off-take leaves the node
+            // inventory at the rate the step solved (latched at step entry).
+            if (nd.stationIdx >= 0)
+                dV[i] -= dt * stations_[static_cast<std::size_t>(nd.stationIdx)]
+                             .qLiqLatch;
             const int ri = nd.resIdx;
             if (ri >= 0 && reservoirs_[static_cast<std::size_t>(ri)].active)
             {
@@ -5485,6 +5651,151 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                 cfFatal("transient: bop '" + name + "' sealPressure must be"
                         " >= 0");
             c.bops.push_back(b);
+        }
+    }
+
+    // 5.535 (STATIONVES): opt-in transient station vessels. Grammar (top-level
+    // block, one sub-block per vessel):
+    //   station
+    //   {
+    //       SEP
+    //       {
+    //           node M;
+    //           area 1.2;
+    //           liquidOutlet { model level; setpoint 0.8; gain 0.05; max 0.02; }
+    //           gasOutlet    { pressure 1.5e5; conductance 1.0e-6; }
+    //           capacity 1.0;
+    //           highLevel 1.5;
+    //       }
+    //   }
+    // Every key is priced here; the node wiring (free node, volume,
+    // compliance, one vessel per node, capacity <= volume) is checked by the
+    // TransientNetwork ctor, which both entry points go through.
+    if (caseDict.has("station"))
+    {
+        const Dictionary& blk = caseDict.getDict("station");
+        if (blk.size() == 0)
+            cfFatal("transient: station{} declares no vessel");
+        for (const std::string& name : blk.keys())
+        {
+            const Dictionary& sd = blk.getDict(name);
+            for (const std::string& k : sd.keys())
+                if (k != "node" && k != "area" && k != "liquidOutlet"
+                    && k != "gasOutlet" && k != "capacity" && k != "highLevel")
+                    cfFatal("transient: station '" + name
+                            + "' declares unknown key '" + k
+                            + "': a vessel is node, area, liquidOutlet,"
+                              " gasOutlet, capacity and highLevel");
+            if (!sd.has("node") || !sd.has("area"))
+                cfFatal("transient: station '" + name
+                        + "' needs node and area");
+            TransientStationConfig s;
+            s.name = name;
+            s.nodeName = sd.getWord("node");
+            s.area = sd.getScalar("area");
+            if (!(s.area > 0))
+                cfFatal("transient: station '" + name
+                        + "' area must be positive");
+            if (sd.has("liquidOutlet"))
+            {
+                const Dictionary& lo = sd.getDict("liquidOutlet");
+                for (const std::string& k : lo.keys())
+                    if (k != "model" && k != "setpoint" && k != "gain"
+                        && k != "max" && k != "rate" && k != "deadband")
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet declares unknown key '" + k
+                                + "'");
+                if (!lo.has("model"))
+                    cfFatal("transient: station '" + name
+                            + "' liquidOutlet needs a model (level or drain)");
+                const std::string model = lo.getWord("model");
+                s.hasLiquid = true;
+                if (model == "level")
+                {
+                    s.levelModel = true;
+                    if (lo.has("rate") || lo.has("deadband"))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet level model takes no"
+                                  " rate or deadband");
+                    if (!lo.has("setpoint") || !lo.has("gain")
+                        || !lo.has("max"))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet level needs setpoint, gain"
+                                  " and max");
+                    s.setpoint = lo.getScalar("setpoint");
+                    s.gain = lo.getScalar("gain");
+                    s.maxRate = lo.getScalar("max");
+                    if (s.setpoint < 0)
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet setpoint must be >= 0");
+                    if (!(s.gain > 0))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet gain must be positive");
+                    if (!(s.maxRate > 0))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet max must be positive");
+                }
+                else if (model == "drain")
+                {
+                    s.levelModel = false;
+                    if (lo.has("setpoint") || lo.has("gain") || lo.has("max"))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet drain model takes no"
+                                  " setpoint, gain or max");
+                    if (!lo.has("rate"))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet drain needs rate");
+                    s.drainRate = lo.getScalar("rate");
+                    s.deadband = lo.getScalarOr("deadband", 0.0);
+                    if (!(s.drainRate > 0))
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet rate must be positive");
+                    if (s.deadband < 0)
+                        cfFatal("transient: station '" + name
+                                + "' liquidOutlet deadband must be >= 0");
+                }
+                else
+                    cfFatal("transient: station '" + name
+                            + "' liquidOutlet model '" + model
+                            + "': level or drain");
+            }
+            if (sd.has("gasOutlet"))
+            {
+                const Dictionary& go = sd.getDict("gasOutlet");
+                for (const std::string& k : go.keys())
+                    if (k != "pressure" && k != "conductance")
+                        cfFatal("transient: station '" + name
+                                + "' gasOutlet declares unknown key '" + k
+                                + "'");
+                if (!go.has("pressure") || !go.has("conductance"))
+                    cfFatal("transient: station '" + name
+                            + "' gasOutlet needs pressure and conductance");
+                s.hasGas = true;
+                s.gasPressure = go.getScalar("pressure");
+                s.gasConductance = go.getScalar("conductance");
+                if (!(s.gasPressure > 0))
+                    cfFatal("transient: station '" + name
+                            + "' gasOutlet pressure must be positive");
+                if (!(s.gasConductance > 0))
+                    cfFatal("transient: station '" + name
+                            + "' gasOutlet conductance must be positive");
+            }
+            if (sd.has("capacity"))
+            {
+                s.capacity = sd.getScalar("capacity");
+                if (!(s.capacity > 0))
+                    cfFatal("transient: station '" + name
+                            + "' capacity must be positive");
+            }
+            if (sd.has("highLevel"))
+            {
+                s.hasTrip = true;
+                s.tripLevel = sd.getScalar("highLevel");
+                if (!(s.tripLevel > 0))
+                    cfFatal("transient: station '" + name
+                            + "' highLevel must be positive");
+            }
+            c.stations.push_back(s);
         }
     }
 

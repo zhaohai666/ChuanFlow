@@ -6348,3 +6348,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-point-elements>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/demister/case.dict)
 set_tests_properties(verify.demister PROPERTIES TIMEOUT 300)
+
+# 5.535 (STATIONVES): transient station vessels on the lumped transient
+# network -- a separator (proportional level-controlled liquid outlet plus a
+# back-pressure gas outlet) and a slug catcher (deadband drain, liquid
+# capacity with carry-over, latched high-level trip sealing the gas outlet)
+# attached to free nodes (the node shell is the vessel, its mobile liquid is
+# the holdup). The checker replays the whole march from the printed 17-digit
+# station rows and the node/pipe rows -- both outlet laws, the holdup
+# transport (upwind fluxes + sources), the off-take cap, the capacity
+# carry-over, every cumulative integrator, the trip latch, and the node
+# pressure row's storage-vs-flux balance -- and exercises the trip arm, the
+# deadband on/off arm, the cap arm, the absent-outlet arms, the undeclared
+# twin and every loud refusal.
+add_test(
+    NAME verify.transientStations
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_stations.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientStation/case.dict)
+set_tests_properties(verify.transientStations PROPERTIES TIMEOUT 300)

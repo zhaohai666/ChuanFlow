@@ -1,0 +1,71 @@
+// 5.537 (STMACH): transient station fluid machinery (pump / compressor) on
+// the lumped transient network. A chain of two machines between three
+// pressure anchors:
+//   A (fixed 1.0e5 Pa) -- P1 (PUMP station) --> B -- P2 (COMP station) -->
+//   C (fixed 4.0e5 Pa)
+// with B a 2 m3 lumped vessel (bulkModulus 2e8, initial 2.5e5 Pa).
+//   PUMP: 2 parallel units (2 x 0.1 m pipe), curve 20 m shutoff / 8 m at
+//         0.02 m3/s, speed command 1.2 at 0.3 s with a 0.1 s lag, both units
+//         running, check valve armed.
+//   COMP: 2 parallel units, curve 2.0e5 Pa shutoff / 0.8e5 Pa at 0.05 m3/s,
+//         speed command 1.1 at 0.5 s with a 0.12 s lag, both units running,
+//         antisurge recycle below 0.02 m3/s (gain 1, max 0.03 m3/s), check
+//         valve armed.
+fluid { rho 850; mu 5; }
+
+nodes
+{
+    A { fixedPressure 1.0e5; }
+    B { volume 2.0; bulkModulus 2.0e8; pressure 2.5e5; liquidFraction 0.5; }
+    C { fixedPressure 4.0e5; }
+}
+
+pipes
+{
+    P1 { from A; to B; length 2; diameter 0.1; }
+    P2 { from B; to C; length 2; diameter 0.1; }
+}
+
+stationMach
+{
+    PUMP
+    {
+        pipe P1;
+        kind pump;
+        units 2;
+        shutoffHead 20;
+        headAtRate 8;
+        rate 0.02;
+        speed0 1;
+        speedCmd 1.2;
+        speedCmdTime 0.3;
+        speedTau 0.1;
+        running 2;
+        checkValve true;
+    }
+    COMP
+    {
+        pipe P2;
+        kind compressor;
+        units 2;
+        shutoffRise 2.0e5;
+        riseAtRate 0.8e5;
+        rate 0.05;
+        speed0 1;
+        speedCmd 1.1;
+        speedCmdTime 0.5;
+        speedTau 0.12;
+        running 2;
+        surgeFlow 0.02;
+        recycleGain 1.0;
+        recycleMax 0.03;
+        checkValve true;
+    }
+}
+
+time
+{
+    dt 0.001;
+    endTime 1.0;
+    reportEvery 1;
+}

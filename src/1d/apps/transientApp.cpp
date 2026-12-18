@@ -191,7 +191,7 @@ int main(int argc, char** argv)
                 cfFatal("transient checkpoint: needs prefix or restartFrom");
             if (!c.reservoirs.empty() || !c.annulus.empty() || !c.bops.empty()
                 || !c.netControls.empty() || !c.sssvs.empty() || !c.chokes.empty()
-                || !c.esps.empty() || !c.stations.empty())
+                || !c.esps.empty() || !c.stations.empty() || !c.machs.empty())
                 cfFatal("transient checkpoint: the v1 state snapshot does not"
                         " carry reservoir/annulus/bop/netControl/wellbore-device"
                         " state; remove that block or drop the checkpoint");
@@ -308,6 +308,24 @@ int main(int argc, char** argv)
                           " cumcarry ", num17(sv.cumCarry), " trip ",
                           sv.tripped ? 1 : 0, " alarm ",
                           sv.alarm ? 1 : 0);
+            }
+            // 5.537 (STMACH): the station fluid-machinery readout, one line
+            // per declared stationMach{} element (absent when the case
+            // declares none, so untouched traces print exactly what they
+            // printed before). The 17-digit state -- effective running units,
+            // shaft speed, the curve rise the row charged, the latched
+            // antisurge recycle -- with the surge and check-valve seal flags
+            // lets a checker replay the whole machine march from the rows.
+            for (const StationMachReadout& mm : s.machReadouts())
+            {
+                log::info("stationMach ", mm.name, " pipe ", mm.pipeName,
+                          " kind ",
+                          mm.kind == 0 ? "pump" : "compressor",
+                          " units ", num17(mm.units), " speed ",
+                          num17(mm.speed), " rise ", num17(mm.rise),
+                          " recycle ", num17(mm.recycle), " surge ",
+                          mm.surge ? 1 : 0, " sealed ",
+                          mm.sealed ? 1 : 0);
             }
             // 5.226: the distributed well-control readout, one line per cell
             // of every declared annulus and one per declared BOP (absent when

@@ -704,6 +704,66 @@ struct TransientEspConfig
     double speedTau = 0;      // s, first-order lag; <= 0 = instantaneous step
 };
 
+// ---- 5.537 (STMACH): opt-in transient station fluid machinery -------------
+//
+// A pump station or compressor station on one pipe (one element per pipe,
+// like sssv/choke/esp). The machine adds its pressure rise along the flow
+// direction to the pipe's momentum row, with the affinity law on the shaft
+// speed (first-order lag, closed form on the time-only schedule, exactly the
+// 5.457 ESP schedule) and the quadratic curve fall-off:
+//   pump (head in m, unit speed):
+//     parallel: rise = rho g h(q / u, N)      (identical units share head)
+//     series:   rise = rho g u h(q, N)
+//     h(q, N) = max(0, N^2 H0 - (H0 - Hq) q^2 / Qr^2),  u = running units
+//   compressor (rise in Pa, unit speed, parallel units):
+//     rise = max(0, N^2 R0 - (R0 - R1) q_c^2 / (u^2 Qr^2)),  q_c = q + q_r
+//     antisurge recycle: q_r = clamp(recycleGain (surgeFlow - q), 0,
+//                                    recycleMax)      (latched at step entry)
+//   effective running units: `running` or the piecewise-linear runTime/runUnits
+//   table (fractional during a ramp); u = 0 leaves no head.
+//   check valve: a seal latch at step entry -- when the shutoff drive
+//     dp - rho g elev + rise(q = 0) <= 0 the row is Q = 0 for that step
+//     (re-evaluated from the committed state, so a re-solve is idempotent).
+struct TransientStationMachConfig
+{
+    std::string name;
+    std::string pipeName;
+    int kind = 0;               // 0 pump, 1 compressor
+    double units = 1;           // installed units (> 0)
+    bool series = false;        // pump only: series arrangement
+    double shutoffHead = 0;     // pump: m at zero rate, unit speed
+    double headAtRate = 0;      // pump: m at `rate`, unit speed
+    double shutoffRise = 0;     // compressor: Pa at zero throughput, unit speed
+    double riseAtRate = 0;      // compressor: Pa at `rate`, unit speed
+    double rate = 0;            // m3/s where the curve point is quoted
+    double speed0 = 1;          // initial speed N/Nref
+    double speedCmd = 1;        // commanded speed after speedCmdTime
+    double speedCmdTime = 0;    // s, command instant
+    double speedTau = 0;        // s, first-order lag; <= 0 = instant step
+    double running = 1;         // effective running units (loader defaults to units)
+    bool hasRunTable = false;   // runTime/runUnits declared
+    std::vector<double> runT, runU;
+    bool checkValve = false;    // seal the pipe when the shutoff drive <= 0
+    double surgeFlow = 0;       // compressor: m3/s surge threshold (0 = off)
+    double recycleGain = 1;     // compressor: recycle slope (dimensionless)
+    double recycleMax = 0;      // compressor: recycle ceiling, m3/s
+};
+
+/// The readout of one station machine at the last committed step, 17-digit
+/// printed so a checker re-derives the whole march from the output alone.
+struct StationMachReadout
+{
+    std::string name;
+    std::string pipeName;
+    int kind = 0;               // 0 pump, 1 compressor
+    double units = 0;           // effective running units the step used
+    double speed = 1;           // N/Nref the step used
+    double rise = 0;            // Pa, pressure rise the row charged
+    double recycle = 0;         // m3/s, antisurge recycle flow (0 for pumps)
+    bool surge = false;         // compressor flow below surgeFlow
+    bool sealed = false;        // check valve sealed the pipe (Q = 0)
+};
+
 // ---- 5.185 (W-class): opt-in well-control reservoir inflow -----------------
 //
 // HONEST BOUNDARIES (a lumped node model of the well, not a multiphase
@@ -1002,6 +1062,9 @@ struct TransientCase
     std::vector<TransientSssvConfig> sssvs;
     std::vector<TransientChokeConfig> chokes;
     std::vector<TransientEspConfig> esps;
+    // 5.537 (STMACH): opt-in transient pump / compressor stations; each
+    // targets one pipe.
+    std::vector<TransientStationMachConfig> machs;
     // 5.185: opt-in well-control reservoir inflows; each targets one free node.
     std::vector<TransientReservoirConfig> reservoirs;
     // 5.535 (STATIONVES): opt-in transient station vessels; each targets one
@@ -1236,6 +1299,10 @@ public:
     /// Empty when the case declares no esp, so an undeclared run reports
     /// nothing new.
     std::vector<PumpOutReadout> pumpOutReadouts() const;
+    /// 5.537 (STMACH): the station machinery output surface, one entry per
+    /// declared stationMach{} element (see StationMachReadout). Empty when
+    /// the case declares no machine, so an undeclared run reports nothing.
+    std::vector<StationMachReadout> machReadouts() const;
     /// Increment 5c-8 (wellout): the OLGA Well group's output surface, one
     /// entry per declared reservoir (see WellOutReadout). Empty when the case
     /// declares no reservoir, so an undeclared run reports nothing new.
@@ -1518,6 +1585,21 @@ private:
         bool lastSealed = false;
         double lastSpeed = 1;
         double lastHead = 0;
+        // 5.537 (STMACH): station machinery (kind 4 pump, kind 5 compressor).
+        // The curve rate reuses `qr`, the pump curve reuses h0/hq, and the
+        // speed schedule reuses the 5.457 speed fields.
+        std::string machName;
+        bool machSeries = false;
+        double machUnits = 1;       // installed units
+        double rise0 = 0, rise1 = 0; // compressor rise curve, Pa at unit speed
+        bool checkValve = false;
+        bool hasRunTable = false;
+        std::vector<double> runT, runU;
+        double runningDefault = 1;
+        double surgeFlow = 0, recycleGain = 1, recycleMax = 0;
+        // values the last solved step actually used (the readout rows)
+        double lastUnits = 0, lastRise = 0, lastRecycle = 0;
+        bool lastSurge = false;
     };
     struct NodeDyn
     {

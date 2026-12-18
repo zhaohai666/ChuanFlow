@@ -6388,3 +6388,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientWellCoup/case.dict)
 set_tests_properties(verify.transientWellCoupling PROPERTIES TIMEOUT 300)
+
+# 5.537 (STMACH): transient station fluid machinery (pump / compressor) on
+# the transient network -- opt-in `stationMach{}` elements on pipes (one
+# wellbore element per pipe) charging a speed-lagged quadratic pump or
+# compressor rise along the flow direction, running units from `running` or
+# a runTime/runUnits table, compressor antisurge recycle latched at step
+# entry, and a check-valve seal latch when the shutoff drive <= 0. The
+# checker replays the whole march from the 17-digit stationMach rows and the
+# 12-digit node/pipe/branchOut rows (speed, units, curve rise, recycle, surge
+# and seal flags, pipe momentum rows with the machine rise charged, free-node
+# pressure rows); arms: series pump, run table with a seal/reopen cycle,
+# recycle clamp, surge-off, sealed pump, undeclared twin and every loud
+# refusal.
+add_test(
+    NAME verify.transientStationMach
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_station_mach.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientStationMach/case.dict)
+set_tests_properties(verify.transientStationMach PROPERTIES TIMEOUT 300)

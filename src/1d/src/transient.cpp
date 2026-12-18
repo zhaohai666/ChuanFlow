@@ -316,6 +316,61 @@ double espHeadSlope(double stages, double h0, double hq, double qr, double q)
     return -stages * 2.0 * (h0 - hq) * q / (qr * qr);
 }
 
+// ---- 5.537 (STMACH) station fluid-machinery curves, all closed form ------
+
+/// A station machine's rise and its slope d(rise)/dq at rate q. The units
+/// are the curve's own (pump: m of head, scaled rho g into Pa by the caller;
+/// compressor: Pa):
+///   pump parallel: h = max(0, N^2 H0 - (H0 - Hq) (q/u)^2 / Qr^2)
+///   pump series:   h = u max(0, N^2 H0 - (H0 - Hq) q^2 / Qr^2)
+///   compressor:    r = max(0, N^2 R0 - (R0 - R1) (q + recycle)^2 /
+///                                (u^2 Qr^2))
+/// u = effective running units; u <= 0 leaves no rise (no unit running). The
+/// slope is zero where the max clips at zero (the derivative of the live
+/// branch the Newton diagonal charges). Qr <= 0 is a flat N^2 curve.
+struct StationMachCurve
+{
+    double value;
+    double slope;
+};
+
+StationMachCurve stationMachRise(int kind, bool series, double u, double n,
+                                 double r0, double r1, double qr,
+                                 double q, double recycle)
+{
+    if (!(u > 0)) return {0.0, 0.0};
+    if (!(qr > 0))
+    {
+        double v = n * n * r0;
+        if (kind == 4 && series) v *= u;
+        return v > 0 ? StationMachCurve{v, 0.0} : StationMachCurve{0.0, 0.0};
+    }
+    const double qr2 = qr * qr;
+    double raw = 0.0, slope = 0.0;
+    if (kind == 4) // pump: head in m at unit speed
+    {
+        if (series)
+        {
+            raw = u * (n * n * r0 - (r0 - r1) * q * q / qr2);
+            slope = -u * 2.0 * (r0 - r1) * q / qr2;
+        }
+        else
+        {
+            const double q1 = q / u;
+            raw = n * n * r0 - (r0 - r1) * q1 * q1 / qr2;
+            slope = -2.0 * (r0 - r1) * q / (u * u * qr2);
+        }
+    }
+    else // compressor: rise in Pa at unit speed, parallel units
+    {
+        const double qc = q + recycle;
+        raw = n * n * r0 - (r0 - r1) * qc * qc / (u * u * qr2);
+        slope = -2.0 * (r0 - r1) * qc / (u * u * qr2);
+    }
+    if (!(raw > 0)) return {0.0, 0.0};
+    return {raw, slope};
+}
+
 // ---- 5.226 (§5.226) distributed well control: the BOP ram schedule ---------
 
 /// The ram's closure position at time t: 0 while open, a linear ramp over
@@ -980,6 +1035,60 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
         w.lastHead = espHeadAt(w.stages, w.h0, w.hq, w.qr,
                                pipes_[k].qPrev, w.lastSpeed);
     }
+    // 5.537 (STMACH): station pumps/compressors share the one-local-loss
+    // account per pipe (claim() refuses a base valve, a coupled resistance or
+    // a second element on the same pipe). kind 4 = pump, kind 5 = compressor;
+    // the curve rate reuses qr, the pump curve h0/hq and the speed schedule
+    // the 5.457 fields, the compressor curve its own rise0/rise1.
+    for (const TransientStationMachConfig& m : c.machs)
+    {
+        const std::size_t k = claim(m.pipeName, "stationMach '" + m.name + "'");
+        WellboreDyn& w = well_[k];
+        w.kind = m.kind == 0 ? 4 : 5;
+        w.machName = m.name;
+        w.machSeries = m.kind == 0 && m.series;
+        w.machUnits = m.units;
+        w.rise0 = m.kind == 0 ? m.shutoffHead : m.shutoffRise;
+        w.rise1 = m.kind == 0 ? m.headAtRate : m.riseAtRate;
+        w.qr = m.rate;
+        w.speed0 = m.speed0; w.speedCmd = m.speedCmd;
+        w.speedCmdTime = m.speedCmdTime; w.speedTau = m.speedTau;
+        w.checkValve = m.checkValve;
+        w.hasRunTable = m.hasRunTable;
+        w.runT = m.runT; w.runU = m.runU;
+        w.runningDefault = m.running;
+        w.surgeFlow = m.surgeFlow; w.recycleGain = m.recycleGain;
+        w.recycleMax = m.recycleMax;
+        // the t = 0 readouts: the same closed forms the first step starts from
+        w.lastSpeed = espSpeedAt(w.speed0, w.speedCmd, w.speedCmdTime,
+                                 w.speedTau, 0.0);
+        w.lastUnits = w.hasRunTable ? eventTableAt(w.runT, w.runU, 0.0)
+                                    : w.runningDefault;
+        if (w.kind == 5 && w.surgeFlow > 0)
+        {
+            const double hi = w.recycleMax > 0 ? w.recycleMax : 0.0;
+            w.lastRecycle = std::min(std::max(w.recycleGain
+                                              * (w.surgeFlow - pipes_[k].qPrev),
+                                              0.0), hi);
+        }
+        const NetworkPipe& geo = pipes_[k].geo;
+        const double scale = w.kind == 4 ? fluid_.rho * kGravity : 1.0;
+        const StationMachCurve mr = stationMachRise(
+            w.kind, w.machSeries, w.lastUnits, w.lastSpeed, w.rise0, w.rise1,
+            w.qr, pipes_[k].qPrev, w.lastRecycle);
+        w.lastSurge = w.kind == 5 && w.surgeFlow > 0
+                      && pipes_[k].qPrev < w.surgeFlow;
+        if (w.checkValve)
+        {
+            const StationMachCurve mr0 = stationMachRise(
+                w.kind, w.machSeries, w.lastUnits, w.lastSpeed, w.rise0,
+                w.rise1, w.qr, 0.0, w.lastRecycle);
+            const double dp = nodes_[geo.from].pPrev - nodes_[geo.to].pPrev;
+            const double grav = fluid_.rho * kGravity * geo.elevation;
+            w.lastSealed = dp - grav + scale * mr0.value <= 0.0;
+        }
+        w.lastRise = w.lastSealed ? 0.0 : scale * mr.value;
+    }
 
     // unknown map: free nodes get columns after the pipe-flow block
     p_.assign(nodes_.size(), 0.0);
@@ -1230,14 +1339,15 @@ TransientNetwork::TransientNetwork(const TransientCase& c)
 void TransientNetwork::steadyStatePreprocess(const TransientCase& c)
 {
     if (!c.chokes.empty() || !c.sssvs.empty() || !c.esps.empty()
+        || !c.machs.empty()
         || !c.reservoirs.empty() || !c.stations.empty()
         || !c.annulus.empty() || !c.bops.empty()
         || !c.netControls.empty() || !c.sourceSchedules.empty())
         cfFatal("transient: options steadyState ON: the steady pre-processor"
                 " supports only the plain single-phase network (fixed/free"
                 " nodes, geometry pipes, constant sources); chokes/valves,"
-                " sssv, esp, reservoirs, station vessels, annulus/bop,"
-                " sourceSchedule and"
+                " sssv, esp, stationMach, reservoirs, station vessels,"
+                " annulus/bop, sourceSchedule and"
                 " netControl are a recorded boundary");
     for (const TransientSource& s : c.sources)
         if (s.start >= 0.0 || s.reopenStart >= 0.0 || s.useTable
@@ -1560,6 +1670,12 @@ double TransientNetwork::solveStep(double dt)
     // inside the Newton loop and only its slope enters the diagonal.
     std::vector<char> sealed(nP, 0);
     std::vector<double> espN(nP, 0.0);
+    // 5.537 (STMACH): the machine's time-only state (speed, running units)
+    // and the step-entry antisurge recycle latch. The check valve's seal
+    // reuses `sealed` (one wellbore element per pipe).
+    std::vector<double> machN(nP, 0.0);
+    std::vector<double> machU(nP, 0.0);
+    std::vector<double> machRecycle(nP, 0.0);
     for (std::size_t k = 0; k < nP; ++k)
     {
         WellboreDyn& w = well_[k];
@@ -1583,6 +1699,39 @@ double TransientNetwork::solveStep(double dt)
         {
             espN[k] = espSpeedAt(w.speed0, w.speedCmd, w.speedCmdTime,
                                  w.speedTau, tNew);
+        }
+        else if (w.kind == 4 || w.kind == 5)
+        {
+            // 5.537 (STMACH): speed by the same closed-form lag as the ESP,
+            // running units from `running` or the runTime/runUnits table at
+            // the implicit new time, antisurge recycle latched from the
+            // committed rate, and the check-valve seal latched from the
+            // committed pressures (all time/state-only at step entry, so a
+            // re-solve of the same step answers identically).
+            machN[k] = espSpeedAt(w.speed0, w.speedCmd, w.speedCmdTime,
+                                  w.speedTau, tNew);
+            machU[k] = w.hasRunTable ? eventTableAt(w.runT, w.runU, tNew)
+                                     : w.runningDefault;
+            if (w.kind == 5 && w.surgeFlow > 0)
+            {
+                const double hi = w.recycleMax > 0 ? w.recycleMax : 0.0;
+                machRecycle[k] = std::min(std::max(
+                    w.recycleGain * (w.surgeFlow - pipes_[k].qPrev), 0.0),
+                    hi);
+            }
+            if (w.checkValve)
+            {
+                const NetworkPipe& geo = pipes_[k].geo;
+                const double scale = w.kind == 4 ? fluid_.rho * kGravity : 1.0;
+                const StationMachCurve mr0 = stationMachRise(
+                    w.kind, w.machSeries, machU[k], machN[k], w.rise0,
+                    w.rise1, w.qr, 0.0, machRecycle[k]);
+                const double dp =
+                    nodes_[static_cast<std::size_t>(geo.from)].pPrev
+                    - nodes_[static_cast<std::size_t>(geo.to)].pPrev;
+                const double grav = fluid_.rho * kGravity * geo.elevation;
+                sealed[k] = dp - grav + scale * mr0.value <= 0.0 ? 1 : 0;
+            }
         }
     }
 
@@ -2260,14 +2409,27 @@ double TransientNetwork::solveStep(double dt)
             // so the implicit row stays well-posed at any q. Both are zero for
             // an undeclared pipe, bit-for-bit the pre-E7a row.
             const WellboreDyn& w = well_[k];
-            const double headPa = w.kind == 3
-                ? fluid_.rho * kGravity
-                  * espHeadAt(w.stages, w.h0, w.hq, w.qr, x[k], espN[k])
-                : 0.0;
-            const double headSlope = w.kind == 3
-                ? -fluid_.rho * kGravity
-                  * espHeadSlope(w.stages, w.h0, w.hq, w.qr, x[k])
-                : 0.0;
+            double headPa = 0.0;
+            double headSlope = 0.0;
+            if (w.kind == 3)
+            {
+                headPa = fluid_.rho * kGravity
+                       * espHeadAt(w.stages, w.h0, w.hq, w.qr, x[k], espN[k]);
+                headSlope = -fluid_.rho * kGravity
+                          * espHeadSlope(w.stages, w.h0, w.hq, w.qr, x[k]);
+            }
+            else if (w.kind == 4 || w.kind == 5)
+            {
+                // 5.537 (STMACH): a station pump/compressor charges its rise
+                // along the flow direction with the live curve slope on the
+                // Newton diagonal, the same shape as the 5.457 ESP row.
+                const double scale = w.kind == 4 ? fluid_.rho * kGravity : 1.0;
+                const StationMachCurve mr = stationMachRise(
+                    w.kind, w.machSeries, machU[k], machN[k], w.rise0, w.rise1,
+                    w.qr, x[k], machRecycle[k]);
+                headPa = scale * mr.value;
+                headSlope = -scale * mr.slope;
+            }
             r[k] = pd.inertia / dt * (x[k] - pd.qPrev) - dp + grav + fr + vd + cc
                  - headPa;
             J[k][k] = pd.inertia / dt + slope
@@ -2365,6 +2527,23 @@ double TransientNetwork::solveStep(double dt)
         {
             w.lastSpeed = espN[k];
             w.lastHead = espHeadAt(w.stages, w.h0, w.hq, w.qr, x[k], w.lastSpeed);
+        }
+        else if (w.kind == 4 || w.kind == 5)
+        {
+            // 5.537 (STMACH): freeze what the solved step's row charged. A
+            // sealed check valve charged Q = 0 and no rise; the surge flag
+            // reports the committed throughput below the declared threshold.
+            const double scale = w.kind == 4 ? fluid_.rho * kGravity : 1.0;
+            const StationMachCurve mr = stationMachRise(
+                w.kind, w.machSeries, machU[k], machN[k], w.rise0, w.rise1,
+                w.qr, x[k], machRecycle[k]);
+            w.lastSpeed = machN[k];
+            w.lastUnits = machU[k];
+            w.lastRecycle = machRecycle[k];
+            w.lastSealed = sealed[k] != 0;
+            w.lastRise = w.lastSealed ? 0.0 : scale * mr.value;
+            w.lastSurge = w.kind == 5 && w.surgeFlow > 0
+                          && x[k] < w.surgeFlow;
         }
     }
 
@@ -3793,6 +3972,36 @@ std::vector<PumpOutReadout> TransientNetwork::pumpOutReadouts() const
     return out;
 }
 
+// 5.537 (STMACH): the station machinery output surface, one entry per
+// declared stationMach{} element, read from the state the last solved step
+// latched -- no new state. A checker re-derives every number from the rows
+// alone: the speed schedule (closed-form lag), the running-units table, the
+// quadratic curve rise at the committed rate (machRecycle for the
+// compressor's latched recycle), the antisurge recycle law, the surge flag
+// (rate below surgeFlow) and the check-valve seal latch (shutoff drive
+// dp - rho g elevation + rise(q = 0) <= 0 from the committed pressures).
+std::vector<StationMachReadout> TransientNetwork::machReadouts() const
+{
+    std::vector<StationMachReadout> out;
+    for (std::size_t k = 0; k < well_.size(); ++k)
+    {
+        const WellboreDyn& w = well_[k];
+        if (w.kind != 4 && w.kind != 5) continue;
+        StationMachReadout r;
+        r.name = w.machName;
+        r.pipeName = pipeNames_[k];
+        r.kind = w.kind == 4 ? 0 : 1;
+        r.units = w.lastUnits;
+        r.speed = w.lastSpeed;
+        r.rise = w.lastRise;
+        r.recycle = w.lastRecycle;
+        r.surge = w.lastSurge;
+        r.sealed = w.lastSealed;
+        out.push_back(r);
+    }
+    return out;
+}
+
 // Increment 5c-8 (wellout): the Well group's output surface, read from the
 // state the march already carries -- no new latches. Every number is the
 // same one the existing `reservoir` line prints (reservoirReadouts re-reads
@@ -3865,8 +4074,9 @@ std::vector<NodeOutReadout> TransientNetwork::nodeOutReadouts() const
 // committed (q_, p_): the base-valve + SSSV/choke + controller K ride one
 // valve account (the same schedule re-reads valveOut/sssv/ctrl print), the
 // convective shape term is the declared beta pair, and the two remaining
-// accounts -- inertance (consecutive frames' Q and dt) and the ESP rise (the
-// pumpOut row) -- are re-derivable from the output alone:
+// accounts -- inertance (consecutive frames' Q and dt) and the machine rise
+// (the ESP pumpOut row or the 5.537 stationMach row) -- are re-derivable
+// from the output alone:
 //   DPBR      = p_from - p_to
 //   DPGBR     = rho * g * elevation
 //   DPFBR     = R > 0 ? R * q : frictionDp(geo, fluid, q, drive)
@@ -5492,6 +5702,180 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
             if (e.speedTau < 0)
                 cfFatal("transient: esp '" + name + "' speedTau must be >= 0");
             c.esps.push_back(e);
+        }
+    }
+
+    // ---- 5.537 (STMACH): the opt-in station fluid machinery -----------------
+    // Grammar (top-level block, one sub-block per machine):
+    //   stationMach
+    //   {
+    //       P1
+    //       {
+    //           pipe main;
+    //           kind pump;            // pump | compressor
+    //           units 2;              // installed units (> 0)
+    //           series false;         // pump only (true = series units)
+    //           shutoffHead 80; headAtRate 50; rate 0.05;
+    //           // compressor instead:
+    //           // shutoffRise 2.0e6; riseAtRate 1.0e6;
+    //           // surgeFlow 0.01; recycleGain 1; recycleMax 0.02;
+    //           speed0 1; speedCmd 1.1; speedCmdTime 2; speedTau 0.5;
+    //           running 2;            // or runTime (0 1 3); runUnits (2 0 2);
+    //           checkValve true;
+    //       }
+    //   }
+    // Every key is priced here; the pipe wiring (one wellbore element per
+    // pipe) is checked by claimTarget, both entry points sharing the loader.
+    if (caseDict.has("stationMach"))
+    {
+        const Dictionary& blk = caseDict.getDict("stationMach");
+        if (blk.size() == 0)
+            cfFatal("transient: stationMach{} declares no machine");
+        for (const std::string& name : blk.keys())
+        {
+            const Dictionary& md = blk.getDict(name);
+            for (const std::string& k : md.keys())
+                if (k != "pipe" && k != "kind" && k != "units" && k != "series"
+                    && k != "shutoffHead" && k != "headAtRate"
+                    && k != "shutoffRise" && k != "riseAtRate" && k != "rate"
+                    && k != "speed0" && k != "speedCmd" && k != "speedCmdTime"
+                    && k != "speedTau" && k != "running" && k != "runTime"
+                    && k != "runUnits" && k != "checkValve"
+                    && k != "surgeFlow" && k != "recycleGain"
+                    && k != "recycleMax")
+                    cfFatal("transient: stationMach '" + name
+                            + "' declares unknown key '" + k + "'");
+            if (!md.has("pipe") || !md.has("kind") || !md.has("rate"))
+                cfFatal("transient: stationMach '" + name
+                        + "' needs pipe, kind and rate");
+            TransientStationMachConfig m;
+            m.name = name;
+            m.pipeName = md.getWord("pipe");
+            claimTarget(m.pipeName, "stationMach '" + name + "'");
+            const std::string kindWord = md.getWord("kind");
+            if (kindWord == "pump") m.kind = 0;
+            else if (kindWord == "compressor") m.kind = 1;
+            else cfFatal("transient: stationMach '" + name + "' kind '"
+                         + kindWord + "': pump or compressor");
+            m.units = md.getScalarOr("units", 1.0);
+            if (!(m.units > 0))
+                cfFatal("transient: stationMach '" + name
+                        + "' units must be positive");
+            const bool hasRunT = md.has("runTime");
+            const bool hasRunU = md.has("runUnits");
+            if (hasRunT != hasRunU)
+                cfFatal("transient: stationMach '" + name
+                        + "' declares runTime and runUnits only one of the"
+                          " two: the running-units schedule needs both");
+            if (hasRunT && md.has("running"))
+                cfFatal("transient: stationMach '" + name
+                        + "' declares both running and a runTime/runUnits"
+                          " table: one running-units schedule");
+            if (hasRunT)
+            {
+                m.hasRunTable = true;
+                m.runT = md.getScalarList("runTime");
+                m.runU = md.getScalarList("runUnits");
+                if (m.runT.size() != m.runU.size())
+                    cfFatal("transient: stationMach '" + name
+                            + "' runTime and runUnits must be the same"
+                              " length");
+                for (std::size_t i = 0; i < m.runT.size(); ++i)
+                {
+                    if (m.runT[i] < 0 || (i && m.runT[i] < m.runT[i - 1]))
+                        cfFatal("transient: stationMach '" + name
+                                + "' runTime must be non-negative and"
+                                  " ascending");
+                    if (m.runU[i] < 0 || m.runU[i] > m.units)
+                        cfFatal("transient: stationMach '" + name
+                                + "' runUnits must be in [0, units]");
+                }
+                m.running = m.runU.front();
+            }
+            else
+            {
+                m.running = md.getScalarOr("running", m.units);
+                if (m.running < 0 || m.running > m.units)
+                    cfFatal("transient: stationMach '" + name
+                            + "' running must be in [0, units]");
+            }
+            m.rate = md.getScalar("rate");
+            if (!(m.rate > 0))
+                cfFatal("transient: stationMach '" + name
+                        + "' rate must be positive");
+            m.speed0 = md.getScalarOr("speed0", 1.0);
+            m.speedCmd = md.getScalarOr("speedCmd", 1.0);
+            m.speedCmdTime = md.getScalarOr("speedCmdTime", 0.0);
+            m.speedTau = md.getScalarOr("speedTau", 0.0);
+            if (!(m.speed0 > 0) || !(m.speedCmd > 0))
+                cfFatal("transient: stationMach '" + name
+                        + "' speeds must be positive");
+            if (m.speedCmdTime < 0)
+                cfFatal("transient: stationMach '" + name
+                        + "' speedCmdTime must be >= 0");
+            if (m.speedTau < 0)
+                cfFatal("transient: stationMach '" + name
+                        + "' speedTau must be >= 0");
+            m.checkValve = md.has("checkValve")
+                ? md.getBool("checkValve") : false;
+            if (m.kind == 0)
+            {
+                for (const std::string& k : md.keys())
+                    if (k == "shutoffRise" || k == "riseAtRate"
+                        || k == "surgeFlow" || k == "recycleGain"
+                        || k == "recycleMax")
+                        cfFatal("transient: stationMach '" + name
+                                + "' pump declares compressor key '" + k
+                                + "'");
+                if (md.has("series")) m.series = md.getBool("series");
+                if (!md.has("shutoffHead") || !md.has("headAtRate"))
+                    cfFatal("transient: stationMach '" + name
+                            + "' pump needs shutoffHead and headAtRate");
+                m.shutoffHead = md.getScalar("shutoffHead");
+                m.headAtRate = md.getScalar("headAtRate");
+                if (!(m.shutoffHead > 0))
+                    cfFatal("transient: stationMach '" + name
+                            + "' shutoffHead must be positive");
+                if (!(m.headAtRate >= 0 && m.headAtRate < m.shutoffHead))
+                    cfFatal("transient: stationMach '" + name
+                            + "' headAtRate must be in [0, shutoffHead)");
+            }
+            else
+            {
+                if (md.has("series"))
+                    cfFatal("transient: stationMach '" + name
+                            + "' compressor declares series: compressor"
+                              " units are parallel only");
+                for (const std::string& k : md.keys())
+                    if (k == "shutoffHead" || k == "headAtRate")
+                        cfFatal("transient: stationMach '" + name
+                                + "' compressor declares pump key '" + k
+                                + "'");
+                if (!md.has("shutoffRise") || !md.has("riseAtRate"))
+                    cfFatal("transient: stationMach '" + name
+                            + "' compressor needs shutoffRise and riseAtRate");
+                m.shutoffRise = md.getScalar("shutoffRise");
+                m.riseAtRate = md.getScalar("riseAtRate");
+                if (!(m.shutoffRise > 0))
+                    cfFatal("transient: stationMach '" + name
+                            + "' shutoffRise must be positive");
+                if (!(m.riseAtRate >= 0 && m.riseAtRate < m.shutoffRise))
+                    cfFatal("transient: stationMach '" + name
+                            + "' riseAtRate must be in [0, shutoffRise)");
+                m.surgeFlow = md.getScalarOr("surgeFlow", 0.0);
+                m.recycleGain = md.getScalarOr("recycleGain", 1.0);
+                m.recycleMax = md.getScalarOr("recycleMax", 0.0);
+                if (m.surgeFlow < 0)
+                    cfFatal("transient: stationMach '" + name
+                            + "' surgeFlow must be >= 0");
+                if (!(m.recycleGain > 0))
+                    cfFatal("transient: stationMach '" + name
+                            + "' recycleGain must be positive");
+                if (m.recycleMax < 0)
+                    cfFatal("transient: stationMach '" + name
+                            + "' recycleMax must be >= 0");
+            }
+            c.machs.push_back(m);
         }
     }
 

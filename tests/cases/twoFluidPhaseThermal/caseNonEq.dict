@@ -1,0 +1,41 @@
+// 5.534 (THPHASE): phase thermal non-equilibrium - two-temperature pipe
+// sealed and insulated from the wall (wallHeatTransfer 0), wall temperature
+// parked exactly at the declared saturation temperature so neither boiling
+// nor condensation fires and only the interphase exchange is active.
+//
+// 5 sections of 1 m x 0.1 m, uniform alpha 0.5, vM = 0. The liquid starts
+// at 300 K and the gas at 400 K; the implicit exchange
+// K = interphaseHtc * 6 alpha(1-alpha)/d * A dx relaxes them toward the
+// capacity-weighted equilibrium T = (C_l T_l + C_g T_g)/(C_l + C_g)
+// (liquid holds ~99% of the capacity), conserving total sensible energy.
+// Each step solves the coupled 2n implicit Euler system with each phase's
+// own wall conductance share alpha_p k' dx. Checked by
+// tests/check_two_fluid_phase_thermal.py.
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; cL 4180; cG 2100; }
+pipe { length 5; diameter 0.1; roughness 0; angleDeg 0; sections 5; }
+closure { model wallis; slipVelocity 0; }
+initial { alpha 0.5; water 0; temperature 300; }
+boundaries
+{
+    inlet { type sealed; }
+    outlet { type sealed; }
+}
+thermal
+{
+    wallHeatTransfer 0;
+    wallModel constant;
+    wallTemperature 373.15;
+    phaseThermal
+    {
+        enable true;
+        saturationTemperature 373.15;
+        latentHeat 2260000;
+        boilingHtc 5000;
+        condensationHtc 3000;
+        interphaseHtc 200;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 300;
+        initialGasTemperature 400;
+    }
+}
+time { dt 0.05; endTime 2; reportEvery 1; }

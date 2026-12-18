@@ -463,6 +463,21 @@ int main(int argc, char** argv)
             log::info("twoFluid slugCapture: alphaThreshold ",
                       num(c.slugCapture.alphaThreshold), " minLength ",
                       num(c.slugCapture.minLength));
+        // 5.534 (THPHASE): phase thermal non-equilibrium + boiling/
+        // condensation declaration; absent unless the block is enabled.
+        if (c.thermalOn && c.thermal.phaseThermalOn)
+            log::info("twoFluid phaseThermal: saturationTemperature ",
+                      num(c.thermal.saturationTemperature), " latentHeat ",
+                      num(c.thermal.latentHeat), " boilingHtc ",
+                      num(c.thermal.boilingHtc), " condensationHtc ",
+                      num(c.thermal.condensationHtc), " interphaseHtc ",
+                      num(c.thermal.interphaseHtc),
+                      " interfacialDiameter ",
+                      num(c.thermal.interfacialDiameter),
+                      " initialLiquidTemperature ",
+                      num(c.thermal.initialLiquidTemperature),
+                      " initialGasTemperature ",
+                      num(c.thermal.initialGasTemperature));
         if (c.compositionOn)
         {
             log::info(compositionDecl(c)); // G1
@@ -637,6 +652,16 @@ int main(int argc, char** argv)
             const std::vector<double> hc
                 = (c.thermalOn && c.thermal.htcOn) ? s.cellHtc()
                                                    : std::vector<double>();
+            // 5.534 (THPHASE): gated phase-thermal cell columns
+            const bool phaseTh = c.thermalOn && c.thermal.phaseThermalOn;
+            const std::vector<double> phTl
+                = phaseTh ? s.cellLiquidTemperature() : std::vector<double>();
+            const std::vector<double> phTg
+                = phaseTh ? s.cellGasTemperature() : std::vector<double>();
+            const std::vector<double> phQpc
+                = phaseTh ? s.cellPhaseWallHeat() : std::vector<double>();
+            const std::vector<double> phGam
+                = phaseTh ? s.cellPhaseGain() : std::vector<double>();
             const std::vector<double> ep
                 = c.fluid.gasR > 0 ? s.cellPressure() : std::vector<double>();
             const std::vector<double> hy
@@ -960,6 +985,14 @@ int main(int argc, char** argv)
                                       + " aG " + num17(aG3[i])),
                           su.empty() ? "" : (" susp " + num17(su[i])
                                              + " sandbed " + num17(sb[i])),
+                          phTl.empty()
+                              ? std::string()
+                              : (" aPh " + num17(a[i])
+                                 + " Tl " + num17(phTl[i])
+                                 + " Tg " + num17(phTg[i])
+                                 + " Tm " + num17(T[i])
+                                 + " qpc " + num17(phQpc[i])
+                                 + " gam " + num17(phGam[i])),
                           compositionReport(s, i),
                           blackOilReport(s, i));
             }
@@ -1298,6 +1331,9 @@ int main(int argc, char** argv)
             if (!T.empty())
                 log::info("thermal: qWall ", num(s.wallHeatRate()),
                           " qInlet ", num(s.inletHeatRate()));
+            if (c.thermalOn && c.thermal.phaseThermalOn)
+                log::info("phaseThermal: qPhase ",
+                          num17(s.phaseHeatRate()));
             if (c.formationOn)
             {
                 log::info("formation: qFar ", num(s.formationHeatRate()),

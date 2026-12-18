@@ -471,6 +471,36 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
             && !(cfg_.outlet.temperature > 0))
             cfFatal("twoFluid: thermal on needs an outlet boundary temperature");
         T_.assign(n_, cfg_.temperature0);
+        // 5.534 (THPHASE): separate phase temperatures start from the
+        // declared phase initial values; the stored mixture temperature is
+        // their capacity-weighted mean so every existing reader stays
+        // consistent from t = 0.
+        if (th.phaseThermalOn)
+        {
+            if (cfg_.formationOn)
+                cfFatal("twoFluid: thermal phaseThermal cannot be combined"
+                        " with formation{}");
+            if (cfg_.sixEquationOn)
+                cfFatal("twoFluid: thermal phaseThermal cannot be combined"
+                        " with sixEquation{}");
+            if (cfg_.fluid.gasR > 0 || cfg_.compositionOn
+                || cfg_.blackOilOn || cfg_.massTransferOn)
+                cfFatal("twoFluid: thermal phaseThermal needs the"
+                        " incompressible two-fluid closure (no EOS,"
+                        " composition, blackOil or massTransfer)");
+            Tl_.assign(n_, th.initialLiquidTemperature);
+            Tg_.assign(n_, th.initialGasTemperature);
+            phaseGain_.assign(n_, 0.0);
+            phaseHeat_.assign(n_, 0.0);
+            for (int i = 0; i < n_; ++i)
+            {
+                const double cl = alpha_[i] * f.rhoL * f.cL;
+                const double cg = (1.0 - alpha_[i]) * f.rhoG * f.cG;
+                const double den = cl + cg;
+                T_[i] = den > 0
+                    ? (cl * Tl_[i] + cg * Tg_[i]) / den : 0.5 * (Tl_[i] + Tg_[i]);
+            }
+        }
     }
 
     if (cfg_.formationOn)
@@ -6654,6 +6684,171 @@ void TwoFluidPipe::emulsionRheologyStep(double dt)
     }
 }
 
+// 5.534 (THPHASE): phase thermal non-equilibrium + wall boiling/condensation.
+// See TwoFluidThermal for the declared model. The step runs in three stages:
+//   1. wall phase change on the current holdup state: boiling/condensation
+//      wall heat q_pc, mass flux gam, holdup update alpha -= gam dt/(rhoL dx);
+//   2. one implicit Euler solve on the 2n phase temperatures (own capacity,
+//      own upwind phase-flux advection, holdup-weighted wall conductance,
+//      implicit interphase exchange K = h_i a_i A dx);
+//   3. mixture temperature T = (C_l T_l + C_g T_g)/(C_l + C_g) and the wall
+//      heat report (sensible split + latent q_pc).
+void TwoFluidPipe::phaseThermalStep(double dt)
+{
+    const TwoFluidFluid& f = cfg_.fluid;
+    const TwoFluidThermal& th = cfg_.thermal;
+    const double area = M_PI * diameter_ * diameter_ / 4.0;
+    const double wallPerLen = M_PI * diameter_;
+    if (static_cast<int>(Tl_.size()) != n_) Tl_.assign(n_, cfg_.temperature0);
+    if (static_cast<int>(Tg_.size()) != n_) Tg_.assign(n_, cfg_.temperature0);
+    if (static_cast<int>(phaseGain_.size()) != n_) phaseGain_.assign(n_, 0.0);
+    if (static_cast<int>(phaseHeat_.size()) != n_) phaseHeat_.assign(n_, 0.0);
+
+    // ---- 1. wall boiling / condensation driven by the wall temperature
+    phaseHeatRate_ = 0.0;
+    std::vector<double> tw(n_, 0.0);
+    for (int i = 0; i < n_; ++i)
+    {
+        const double w = cfg_.formationOn ? formT_[i][0]
+                                          : wallTemperatureAt(i, t_ + dt);
+        tw[i] = w;
+        if (cfg_.ambientScheduleOn) wallTUsed_[i] = w;
+        const double rhoL = compositionLiquidDensity(i);
+        const double a = alpha_[i];
+        double gam = 0.0;
+        if (w > th.saturationTemperature && a > 0.0)
+        {
+            const double q = th.boilingHtc * wallPerLen * dxs_[i] * a
+                           * (w - th.saturationTemperature);
+            gam = q / (th.latentHeat * area);
+            const double cap = rhoL * a * dxs_[i] / dt;
+            if (gam > cap) gam = cap;
+        }
+        else if (w < th.saturationTemperature && a < 1.0)
+        {
+            const double q = th.condensationHtc * wallPerLen * dxs_[i]
+                           * (1.0 - a) * (th.saturationTemperature - w);
+            gam = -q / (th.latentHeat * area);
+            const double rhoG = cellGasDensity(i);
+            const double cap = rhoG * (1.0 - a) * dxs_[i] / dt;
+            if (-gam > cap) gam = -cap;
+        }
+        phaseGain_[i] = gam;
+        phaseHeat_[i] = th.latentHeat * gam * area;
+        phaseHeatRate_ += phaseHeat_[i];
+        // liquid-equivalent volume transfer: the same convention the
+        // fractional mass-transfer exchange uses (alpha -= dM/(rhoL dx))
+        alpha_[i] = a - gam * dt / (rhoL * dxs_[i]);
+        if (alpha_[i] < 0.0) alpha_[i] = 0.0;
+        if (alpha_[i] > 1.0) alpha_[i] = 1.0;
+    }
+
+    // ---- 2. implicit two-temperature solve (dense 2n system)
+    const int m = 2 * n_;
+    std::vector<std::vector<double>> mat(m, std::vector<double>(m, 0.0));
+    std::vector<double> rhs(m, 0.0);
+    std::vector<double> cl(n_, 0.0), cg(n_, 0.0);
+    for (int i = 0; i < n_; ++i)
+    {
+        const double kw = wallConductancePerLength(i) * dxs_[i];
+        const double a = alpha_[i];
+        const double rhoL = compositionLiquidDensity(i);
+        const double rhoG = cellGasDensity(i);
+        cl[i] = area * dxs_[i] * a * rhoL * f.cL;
+        cg[i] = area * dxs_[i] * (1.0 - a) * rhoG * f.cG;
+        const double kid = th.interphaseHtc * (6.0 * a * (1.0 - a)
+                          / th.interfacialDiameter) * area * dxs_[i];
+        const int rl = 2 * i, rg = 2 * i + 1;
+        if (cl[i] > 0.0)
+        {
+            const double gwl = a * kw;
+            mat[rl][rl] += cl[i] / dt + gwl + kid;
+            mat[rl][rg] -= kid;
+            rhs[rl] += cl[i] / dt * Tl_[i] + gwl * tw[i];
+        }
+        else
+        {
+            mat[rl][rl] = 1.0;
+            rhs[rl] = Tl_[i];
+        }
+        if (cg[i] > 0.0)
+        {
+            const double gwg = (1.0 - a) * kw;
+            mat[rg][rg] += cg[i] / dt + gwg + kid;
+            mat[rg][rl] -= kid;
+            rhs[rg] += cg[i] / dt * Tg_[i] + gwg * tw[i];
+        }
+        else
+        {
+            mat[rg][rg] = 1.0;
+            rhs[rg] = Tg_[i];
+        }
+    }
+    // phase enthalpy advection on each phase's own face flux, same
+    // conservative receive-capacity upwind form as the mixture solve
+    inletHeatRate_ = 0.0;
+    for (int j = 0; j <= n_; ++j)
+    {
+        const double kl = area * f.rhoL * f.cL
+                        * std::abs(liquidFaceFlux_[j]);
+        const double kg = area * f.rhoG * f.cG
+                        * std::abs(gasFaceFlux_[j]);
+        const double tbL = j == 0 ? cfg_.inlet.temperature
+                                  : cfg_.outlet.temperature;
+        auto addFace = [&](int phase, double q, double k, double tb)
+        {
+            if (q == 0.0) return;
+            const int up = q > 0 ? j - 1 : j;
+            const int dn = q > 0 ? j : j - 1;
+            if (dn < 0 || dn >= n_) return;
+            if (phase == 0 && cl[dn] <= 0.0) return;
+            if (phase == 1 && cg[dn] <= 0.0) return;
+            const int rdn = 2 * dn + phase;
+            if (up >= 0 && up < n_) mat[rdn][2 * up + phase] -= k;
+            else rhs[rdn] += k * tb;
+            mat[rdn][rdn] += k;
+        };
+        addFace(0, liquidFaceFlux_[j], kl, tbL);
+        addFace(1, gasFaceFlux_[j], kg, tbL);
+        // boundary inflow enthalpy bookkeeping (same as the mixture solve)
+        if (j == 0)
+        {
+            if (liquidFaceFlux_[j] > 0)
+                inletHeatRate_ += kl * cfg_.inlet.temperature;
+            if (gasFaceFlux_[j] > 0)
+                inletHeatRate_ += kg * cfg_.inlet.temperature;
+        }
+        else if (j == n_)
+        {
+            if (liquidFaceFlux_[j] < 0)
+                inletHeatRate_ += kl * cfg_.outlet.temperature;
+            if (gasFaceFlux_[j] < 0)
+                inletHeatRate_ += kg * cfg_.outlet.temperature;
+        }
+    }
+    detail::solveDenseLinear(mat, rhs);
+    for (int i = 0; i < n_; ++i)
+    {
+        Tl_[i] = rhs[2 * i];
+        Tg_[i] = rhs[2 * i + 1];
+        const double den = cl[i] + cg[i];
+        T_[i] = den > 0.0
+            ? (cl[i] * Tl_[i] + cg[i] * Tg_[i]) / den
+            : 0.5 * (Tl_[i] + Tg_[i]);
+    }
+
+    // ---- 3. wall heat report: sensible split + signed latent wall heat
+    wallHeatRate_ = 0.0;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double kw = wallConductancePerLength(i) * dxs_[i];
+        const double a = alpha_[i];
+        wallHeatRate_ += a * kw * (tw[i] - Tl_[i])
+                       + (1.0 - a) * kw * (tw[i] - Tg_[i])
+                       + phaseHeat_[i];
+    }
+}
+
 void TwoFluidPipe::thermalStep(double dt)
 {
     if (!cfg_.thermalOn) return;
@@ -6670,6 +6865,15 @@ void TwoFluidPipe::thermalStep(double dt)
     {
         if (static_cast<int>(htc_.size()) != n_) htc_.assign(n_, 0.0);
         for (int i = 0; i < n_; ++i) htc_[i] = cellFilmCoefficient(i);
+    }
+
+    // 5.534 (THPHASE): opt-in two-temperature non-equilibrium with wall
+    // boiling/condensation; leaves the 5.521/5.528 single-temperature
+    // solve below untouched when not declared.
+    if (th.phaseThermalOn)
+    {
+        phaseThermalStep(dt);
+        return;
     }
 
     // implicit Euler on the section temperatures. The phase enthalpies ride
@@ -9382,6 +9586,81 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     = hd.getScalar("gasConductivity");
             }
         }
+        // 5.534 (THPHASE): opt-in phase thermal non-equilibrium + wall
+        // boiling/condensation sub-block. `enable false` keeps the single-
+        // temperature path byte for byte.
+        if (th.has("phaseThermal"))
+        {
+            const Dictionary& pd = th.getDict("phaseThermal");
+            static const char* kPthKeys[] = {
+                "enable", "saturationTemperature", "latentHeat",
+                "boilingHtc", "condensationHtc", "interphaseHtc",
+                "interfacialDiameter", "initialLiquidTemperature",
+                "initialGasTemperature"};
+            for (const std::string& k : pd.keys())
+            {
+                bool known = false;
+                for (const char* w : kPthKeys)
+                    if (k == w) { known = true; break; }
+                if (!known)
+                    cfFatal("twoFluid: thermal phaseThermal declares unknown"
+                            " key '" + k + "'");
+            }
+            const std::string en = pd.getWordOr("enable", "true");
+            if (en == "true") c.thermal.phaseThermalOn = true;
+            else if (en == "false") c.thermal.phaseThermalOn = false;
+            else cfFatal("twoFluid: phaseThermal enable must be true or"
+                         " false");
+            if (c.thermal.phaseThermalOn)
+            {
+                auto need = [&](const char* key) -> double
+                {
+                    if (!pd.has(key))
+                        cfFatal("twoFluid: phaseThermal needs " +
+                                std::string(key));
+                    return pd.getScalar(key);
+                };
+                c.thermal.saturationTemperature
+                    = need("saturationTemperature");
+                c.thermal.latentHeat = need("latentHeat");
+                c.thermal.boilingHtc = need("boilingHtc");
+                c.thermal.condensationHtc = need("condensationHtc");
+                c.thermal.interphaseHtc = need("interphaseHtc");
+                c.thermal.interfacialDiameter = need("interfacialDiameter");
+                if (!(c.thermal.saturationTemperature > 0.0))
+                    cfFatal("twoFluid: phaseThermal saturationTemperature"
+                            " must be positive");
+                if (!(c.thermal.latentHeat > 0.0))
+                    cfFatal("twoFluid: phaseThermal latentHeat must be"
+                            " positive");
+                if (!(c.thermal.boilingHtc > 0.0))
+                    cfFatal("twoFluid: phaseThermal boilingHtc must be"
+                            " positive");
+                if (!(c.thermal.condensationHtc > 0.0))
+                    cfFatal("twoFluid: phaseThermal condensationHtc must be"
+                            " positive");
+                if (!(c.thermal.interphaseHtc > 0.0))
+                    cfFatal("twoFluid: phaseThermal interphaseHtc must be"
+                            " positive");
+                if (!(c.thermal.interfacialDiameter > 0.0))
+                    cfFatal("twoFluid: phaseThermal interfacialDiameter must"
+                            " be positive");
+                c.thermal.initialLiquidTemperature
+                    = pd.has("initialLiquidTemperature")
+                          ? pd.getScalar("initialLiquidTemperature")
+                          : c.temperature0;
+                c.thermal.initialGasTemperature
+                    = pd.has("initialGasTemperature")
+                          ? pd.getScalar("initialGasTemperature")
+                          : c.temperature0;
+                if (!(c.thermal.initialLiquidTemperature > 0.0))
+                    cfFatal("twoFluid: phaseThermal initialLiquidTemperature"
+                            " must be positive");
+                if (!(c.thermal.initialGasTemperature > 0.0))
+                    cfFatal("twoFluid: phaseThermal initialGasTemperature"
+                            " must be positive");
+            }
+        }
     }
 
     if (caseDict.has("formation"))
@@ -12076,6 +12355,12 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
     if (caseDict.has("slugCapture"))
         cfFatal("twoFluid: slugCapture is a serial-row feature; the branch"
                 " network row carries no slug-capture report columns yet");
+    // 5.534 (THPHASE): the phase-thermal report columns exist only on the
+    // serial row.
+    if (nc.perPipe.thermalOn && nc.perPipe.thermal.phaseThermalOn)
+        cfFatal("twoFluid: thermal phaseThermal is a serial-row feature;"
+                " the branch network row carries no phase-thermal report"
+                " columns yet");
 
     if (!caseDict.has("network"))
         cfFatal("twoFluid: network case has no network{} block");

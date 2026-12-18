@@ -468,6 +468,40 @@ struct TwoFluidThermal
     //       vanishes (h_mix = hG) and with alpha = 1 the single-phase liquid
     //       film hL is returned.
     int htcPattern = 0;
+    // 5.534 (THPHASE): opt-in phase thermal non-equilibrium + wall
+    // boiling/condensation, declared as thermal{ phaseThermal{ ... } }.
+    // Two-temperature model: liquid and gas carry separate temperatures
+    // T_l, T_g with their own sensible capacities C_p = A dx alpha_p rho_p c_p,
+    // their own upwind advective enthalpy on their own face flux, their
+    // holdup-weighted share of the wall conductance alpha_p k' dx, and an
+    // implicit interphase exchange K = interphaseHtc * a_i * A dx with
+    // a_i = 6 alpha (1 - alpha) / interfacialDiameter (spherical dispersion,
+    // zero in both single-phase limits). One implicit Euler solve on the 2n
+    // system; the mixture temperature T = (C_l T_l + C_g T_g)/(C_l + C_g) is
+    // what every downstream closure reads.
+    // Wall phase change (same block): with wall temperature Tw and declared
+    // saturationTemperature Tsat and latentHeat L:
+    //   boiling when Tw > Tsat and liquid present:
+    //     q_b = boilingHtc * (pi D dx) * alpha * (Tw - Tsat)  [W]
+    //     gam_b = q_b / (L A)  [kg/(m2 s)], capped by the liquid mass
+    //   condensation when Tw < Tsat and gas present:
+    //     q_c = condensationHtc * (pi D dx) * (1-alpha) * (Tsat - Tw) [W]
+    //     gam_c = q_c / (L A), capped by the gas inventory
+    // net gam = gam_b - gam_c moves gasMass += gam dt and
+    // alpha -= gam dt / (rhoL dx); latent heat is the signed phase-change
+    // wall heat q_pc = L * gam * A, so total enthalpy (sensible + L m_gas)
+    // balances the wall exchange while the sensible temperatures see only
+    // the sensible wall split. Zero/absent block keeps the 5.521/5.528 path
+    // byte for byte.
+    bool phaseThermalOn = false;
+    double saturationTemperature = 0; // K, declared Tsat
+    double latentHeat = 0;            // J/kg
+    double boilingHtc = 0;            // W/(m2 K)
+    double condensationHtc = 0;       // W/(m2 K)
+    double interphaseHtc = 0;         // W/(m2 K)
+    double interfacialDiameter = 0;   // m
+    double initialLiquidTemperature = 0; // K, 0 = initial temperature
+    double initialGasTemperature = 0;    // K, 0 = initial temperature
 };
 
 /// Radial formation conduction grid (D3). Without it the wall is an infinite
@@ -2648,6 +2682,13 @@ public:
     /// 5.230: the wall temperature the last thermal step actually saw, per
     /// section, K (ambientSchedule on); zeros unless the block is declared.
     std::vector<double> cellWallTemperature() const { return wallTUsed_; }
+    // 5.534 (THPHASE): phase temperatures and phase-thermal diagnostics;
+    // vectors are sized only when thermal phaseThermal is enabled.
+    std::vector<double> cellLiquidTemperature() const { return Tl_; }
+    std::vector<double> cellGasTemperature() const { return Tg_; }
+    std::vector<double> cellPhaseGain() const { return phaseGain_; }
+    std::vector<double> cellPhaseWallHeat() const { return phaseHeat_; }
+    double phaseHeatRate() const { return phaseHeatRate_; }
     /// 5.272: hydrate kinetics deposition layer thickness per section, m
     /// (hydrateDeposit on); zeros unless the block is declared. The bore
     /// reads d_eff = d_deposit - 2 * delta (the 5.227 channel).
@@ -3599,6 +3640,7 @@ private:
             || cfg_.scaleDepositOn;
     }
     void thermalStep(double dt);
+    void phaseThermalStep(double dt); // 5.534 (THPHASE)
     void formationStep(double dt);
     /// 5.521 (HTC): flow-regime internal film coefficient h_mix (W/(m2 K))
     /// of section i from the current holdup/phase velocities/conductivities.
@@ -4042,6 +4084,12 @@ private:
     // 5.521 (HTC): per-section internal film coefficient of the last thermal
     // step, W/(m2 K); sized only when thermal{} declares the htc{} block.
     std::vector<double> htc_;
+    // 5.534 (THPHASE): separate phase temperatures, last step's signed
+    // phase-change mass flux kg/(m2 s), per-cell signed phase-change wall
+    // heat W and its sum; allocated only when phaseThermal is enabled.
+    std::vector<double> Tl_, Tg_;
+    std::vector<double> phaseGain_, phaseHeat_;
+    double phaseHeatRate_ = 0;
     // radial formation grid (formationOn): node radii shared across sections,
     // per-section face conductances / node capacities / node temperatures
     std::vector<double> formR_;              // M+1 node radii, m

@@ -5677,6 +5677,30 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSlugCapture/caseDecay.dict)
 set_tests_properties(verify.twoFluidSlugCapture PROPERTIES TIMEOUT 240)
 
+# 5.534 (THPHASE): opt-in phase thermal non-equilibrium + wall boiling /
+# condensation inside thermal{ phaseThermal{ ... } }. Two phase temperatures
+# with own capacities, upwind phase-flux enthalpy advection, holdup-weighted
+# wall conductance shares and implicit interphase exchange
+# K = interphaseHtc * 6 alpha(1-alpha)/d * A dx; wall boiling (Tw > Tsat) and
+# condensation (Tw < Tsat) drive the declared heat-transfer coefficients into
+# a mass flux gam = q/(L A), holdup update alpha -= gam dt/(rhoL dx) and
+# signed latent wall heat q_pc = L gam A. Three decks grade an insulated
+# non-equilibrium relaxation, boiling, and condensation with a checker that
+# replays the whole update, both implicit rows, mixture identity and scheme
+# energy from the 17-digit reported cells alone, adds closed-form geometric
+# holdup laws, variants (wall split, doubled interphase Htc, default initial
+# temperatures, half step, cap-limited condensation), byte-identical
+# enable-false twins and thirteen refusals.
+add_test(
+    NAME verify.twoFluidPhaseThermal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_phase_thermal.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseThermal/caseNonEq.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseThermal/caseBoil.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseThermal/caseCond.dict)
+set_tests_properties(verify.twoFluidPhaseThermal PROPERTIES TIMEOUT 240)
+
 # 5.404 (P3-external): the first comparison against measurements nobody here
 # took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
 # horizontal, 10 bar(g) air-water), five runs transcribed line by line from the

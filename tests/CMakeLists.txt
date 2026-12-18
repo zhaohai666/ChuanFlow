@@ -5654,6 +5654,29 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidWaterMomentum/caseDip.dict)
 set_tests_properties(verify.twoFluidWaterMomentum PROPERTIES TIMEOUT 240)
 
+# 5.533 (SLUGCAP): the read-only sub-cell slug capture layer
+# (`slugCapture{ enable true; alphaThreshold ...; minLength ...; }`). A body
+# is a maximal run of cells at or above the holdup threshold whose span
+# reaches minLength; its faces sit on the linear threshold crossings between
+# neighbouring cell centres (domain ends extrapolate/clip), the inventory is
+# the field integral over the span, and a ledger of INIT/MERGE/OUT/DISSOLVE
+# lives tracks emergent face speeds, the swept capture/shed budget and the
+# outlet liquid discharge. The checker re-scans every reported holdup frame
+# and replays the whole ledger from the field alone on three decks (one slug
+# INIT -> OUT with the outlet pin, two bodies merging with the lowest id
+# surviving, a marginal body dissolving), grades threshold/minLength/dt
+# variants and a slug{} coexist run, proves the opt-in read-only twins are
+# byte-identical and refuses six malformed or serial-row declarations.
+add_test(
+    NAME verify.twoFluidSlugCapture
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_slug_capture.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSlugCapture/caseFront.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSlugCapture/casePair.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSlugCapture/caseDecay.dict)
+set_tests_properties(verify.twoFluidSlugCapture PROPERTIES TIMEOUT 240)
+
 # 5.404 (P3-external): the first comparison against measurements nobody here
 # took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
 # horizontal, 10 bar(g) air-water), five runs transcribed line by line from the

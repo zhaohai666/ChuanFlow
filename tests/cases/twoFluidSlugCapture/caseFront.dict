@@ -1,0 +1,69 @@
+// 5.533 (SLUGCAP): complete sub-cell slug capture - one captured slug body
+// on a steady Wallis film.
+//
+// 40 m x 0.1 m, 40 sections of dx = 1 m. Wallis closure us = 0.5 at vM = 1.0
+// (vsl 0.1 + vsg 0.9): F(a) = 0.5 a^2 + 0.5 a, and the base film holdup
+// alpha_lo = 0.17082039325003 solves F(alpha_lo) = 0.1 exactly. The fill
+// plants a 12-cell slug body at alpha_hi = 0.82287565553203 (cells 2..13,
+// the root of F = 0.75). slugCapture{ alphaThreshold 0.5; minLength 1.0; }
+// captures the body with sub-cell threshold faces: INIT on the first step,
+// the field drives it down the pipe at ~1 m/s (the front is a shock at
+// 0.9968 m/s, the tail crossing at F'(0.5) = 1.0), the nose sweeps the film
+// cell ahead (captured) and the tail sweeps the film behind (shed), the
+// front pins at the outlet arc while the body drains (outVol accumulates the
+// outlet liquid flux), and the object retires as OUT with duration and
+// discharge. The block is read-only: stripping the slugcap lines leaves the
+// block-free run byte-identical. Checked by check_two_fluid_slug_capture.py.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+}
+
+pipe
+{
+    length 40;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 40;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0.5;
+}
+
+initial
+{
+    alpha 0.17082039325003;
+    water 0;
+    fills
+    {
+        body { from 2; to 14; alpha 0.82287565553203; }
+    }
+}
+
+slugCapture
+{
+    enable true;
+    alphaThreshold 0.5;
+    minLength 1.0;
+}
+
+boundaries
+{
+    inlet { type phaseRates; vsl 0.1; vsg 0.9; }
+    outlet { type fixedPressure; p 5e6; }
+}
+
+time
+{
+    dt 0.05;
+    endTime 40;
+    reportEvery 1;
+}

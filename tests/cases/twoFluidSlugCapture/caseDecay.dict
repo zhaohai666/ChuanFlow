@@ -1,0 +1,63 @@
+// 5.533 (SLUGCAP): complete sub-cell slug capture - a marginal single-cell
+// slug body that the field smears away (DISSOLVE) before it can travel.
+//
+// Same 40 m / Wallis us = 0.5 / vM = 1.0 film as caseFront.dict, but the fill
+// plants one marginal cell at alpha = 0.65 (cell 5, isolated on the 0.1708
+// film) and minLength is 0.2 m. The capture sees the body on the first step
+// (captured span ~0.57 m, holdup ~0.63), the rarefaction/shock pair smears it
+// away below the capture criterion within a third of a second, and the
+// object retires as DISSOLVE (never reached the outlet, outVol 0, shed > 0
+// from the retreating tail sweep). Checked by check_two_fluid_slug_capture.py.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+}
+
+pipe
+{
+    length 40;
+    diameter 0.1;
+    roughness 0;
+    angleDeg 0;
+    sections 40;
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0.5;
+}
+
+initial
+{
+    alpha 0.17082039325003;
+    water 0;
+    fills
+    {
+        body { from 5; to 6; alpha 0.65; }
+    }
+}
+
+slugCapture
+{
+    enable true;
+    alphaThreshold 0.5;
+    minLength 0.2;
+}
+
+boundaries
+{
+    inlet { type phaseRates; vsl 0.1; vsg 0.9; }
+    outlet { type fixedPressure; p 5e6; }
+}
+
+time
+{
+    dt 0.05;
+    endTime 3;
+    reportEvery 1;
+}

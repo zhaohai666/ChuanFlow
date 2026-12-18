@@ -721,6 +721,90 @@ struct TwoFluidSlugTrackEvent
     double duration = 0; // OUT only: t - tBorn
 };
 
+/// 5.533 (SLUGCAP): complete sub-cell slug capture. Where the 5.161 tracking
+/// layer rides a declared front law on cell-lumped runs, this layer captures
+/// the slug bodies directly from the holdup field at sub-cell precision and
+/// follows them through their whole life cycle; it is read-only over the
+/// transport's final field (it never writes the holdup back):
+///   (1) sub-cell capture. A body is a maximal run of cells with
+///       alpha >= alphaThreshold whose captured span reaches minLength. The
+///       faces sit on the linear threshold crossing between cell centres
+///       (rear: between the last film centre and the first body centre;
+///       front: between the last body centre and the next film centre), so
+///       the faces resolve the fronts inside a cell; a run touching a domain
+///       end extrapolates the linear profile of its boundary cell and its
+///       neighbour to the crossing, clipped at the domain face (a flat or
+///       outward-rising profile holds the face at 0 / the outlet arc). The
+///       inventory is the piecewise-constant field integral over [xR, xF]
+///       (m3 per m2 of bore) and holdup = inv / L.
+///   (2) emergent kinematics. No front law is declared: the faces ride the
+///       field, and each matched body reports the speeds the field gave,
+///       uF = (xF - xF_prev)/dt and uR = (xR - xR_prev)/dt.
+///   (3) capture/shed budget. Every step a matched body sweeps its nose over
+///       the film cell ahead (holdup aAhead) and its tail over the film cell
+///       behind (aBehind): the liquid volumes captured into the slug and
+///       left behind are accumulated as
+///         captured += max(xF - xF_prev, 0) * aAhead,
+///         shed     += max(xR - xR_prev, 0) * aBehind
+///       (a face that retreats captures/sheds nothing; a domain end has no
+///       film cell and contributes zero).
+///   (4) life cycle. Bodies are matched to the live objects by span overlap
+///       in flow order: an unmatched body is captured (INIT, fresh id), a
+///       body overlapping several live objects coalesces them (MERGE, the
+///       lowest id survives, the absorbed objects' outVol/captured/shed add
+///       into it), a matched body continues its object. A body holding the
+///       last cell has reached the outlet: the object is marked atOutlet and
+///       accumulates the outlet liquid flux into outVol every such step; an
+///       object no body holds retires as OUT when it ever reached the outlet
+///       (with outVol and duration = t - tBorn), otherwise as DISSOLVE. The
+///       event journal carries every INIT/MERGE/OUT/DISSOLVE.
+/// Simplifications, stated honestly: one dimension, the bodies are
+/// re-identified from the field every step (a body that splits off a live
+/// object starts a fresh id), a merge is full coalescence over the new
+/// span's field inventory, the outlet discharge is the outlet liquid flux
+/// while the body covers the last cell, and the capture/shed sweeps weigh
+/// the single film cell neighbouring the face.
+struct TwoFluidSlugCapture
+{
+    double alphaThreshold = 0.5; // holdup that captures a cell, (0, 1)
+    double minLength = 0.5;      // m, shortest captured body (>= 0)
+};
+
+struct TwoFluidSlugCap
+{
+    int id = 0;            // capture order, kept through a merge
+    double xR = 0;         // m, rear face (sub-cell threshold crossing)
+    double xF = 0;         // m, front face (outlet face when the last cell is held)
+    double length = 0;     // m, xF - xR
+    double inv = 0;        // m, liquid inventory over [xR, xF] (m3 per m2 of bore)
+    double holdup = 0;     // inv / length
+    double uF = 0;         // m/s, emergent front speed (dxF/dt from the field)
+    double uR = 0;         // m/s, emergent rear speed (dxR/dt from the field)
+    double tBorn = 0;      // s, INIT time
+    double captured = 0;   // m, liquid swept into the nose over the slug's life
+    double shed = 0;       // m, liquid swept out of the tail over the slug's life
+    double outVol = 0;     // m, outlet liquid flux integrated while at the outlet
+    bool atOutlet = false; // true once the body holds the outlet cell
+};
+
+struct TwoFluidSlugCapEvent
+{
+    double t = 0;        // s, event time (step end)
+    int id = 0;          // surviving object's id
+    int kind = 0;        // 1 INIT, 2 MERGE, 3 OUT, 4 DISSOLVE
+    double xR = 0;       // m, faces at the event instant
+    double xF = 0;
+    double length = 0;   // m
+    double inv = 0;      // m, field inventory at the event
+    double holdup = 0;   // inv / length
+    double uF = 0;       // m/s
+    double uR = 0;       // m/s
+    double captured = 0; // m, cumulative nose capture
+    double shed = 0;     // m, cumulative tail shed
+    double outVol = 0;   // OUT only: accumulated outlet discharge
+    double duration = 0; // OUT / DISSOLVE only: t - tBorn
+};
+
 /// O3 (5.162): OLGA-aligned distributed purge (blowdown) wave - the riser
 /// emptying stage of the severe-slugging cycle. The 5.142 terrain oscillator
 /// is the lumped-parameter approximation; this layer distributes the blowdown
@@ -2246,6 +2330,9 @@ struct TwoFluidCase
     bool slugTrackingOn = false; // Lagrangian slug tracking solved
                                  // (slugTracking{} present)
     TwoFluidSlugTracking slugTracking;
+    bool slugCaptureOn = false;  // 5.533 (SLUGCAP): sub-cell slug capture
+                                 // solved (slugCapture{} present)
+    TwoFluidSlugCapture slugCapture;
     bool terrainOn = false;      // low-point pooling map solved (terrain{} present)
     TwoFluidTerrain terrain;
     bool purgeWaveOn = false;    // distributed purge wave solved
@@ -2953,6 +3040,19 @@ public:
     {
         return slugTracks_;
     }
+    /// 5.533 (SLUGCAP): the live captured slug objects in flow order (empty
+    /// unless the slugCapture{} block is present and enabled). See
+    /// TwoFluidSlugCapture.
+    const std::vector<TwoFluidSlugCap>& slugCaps() const
+    {
+        return slugCaps_;
+    }
+    /// 5.533 (SLUGCAP): the capture event journal (INIT/MERGE/OUT/DISSOLVE)
+    /// in occurrence order; empty unless slugCapture{} is enabled.
+    const std::vector<TwoFluidSlugCapEvent>& slugCapEvents() const
+    {
+        return slugCapJournal_;
+    }
     /// E7b (5.182): the SLUG/FILM cell partition (1 = the cell centre lies
     /// inside a live tracked slug span, 0 = film), all-zero unless
     /// slugTracking{} is present AND zoning was declared. See
@@ -3268,6 +3368,11 @@ private:
     /// O2 (5.161): advance/generate/merge/retire the Lagrangian slug
     /// objects over the transport's final field (see TwoFluidSlugTracking).
     void slugTrackStep(double dt);
+    /// 5.533 (SLUGCAP): sub-cell slug capture and life cycle over the
+    /// transport's final holdup field (INIT/MERGE/OUT/DISSOLVE, capture/shed
+    /// budget, outlet discharge). Read-only over the field. See
+    /// TwoFluidSlugCapture.
+    void slugCaptureStep(double dt);
     /// O3 (5.162): relax the gas-cap state, trigger / propagate / complete
     /// the distributed purge wave over the riser window (see
     /// TwoFluidPurgeWave). Writes the holdup field behind the front.
@@ -3723,6 +3828,11 @@ private:
     std::vector<TwoFluidSlugTrack> slugTracks_; // O2: live tracked slugs
     std::vector<TwoFluidSlugTrackEvent> slugTrackJournal_; // O2: events
     int slugTrackNextId_ = 0; // O2: generation counter
+    // 5.533 (SLUGCAP): live captured slugs and the capture event journal;
+    // allocated only when slugCapture is on.
+    std::vector<TwoFluidSlugCap> slugCaps_;
+    std::vector<TwoFluidSlugCapEvent> slugCapJournal_;
+    int slugCapNextId_ = 0;
     TwoFluidPurgeState purgeState_; // O3: live purge wave state
     std::vector<TwoFluidPurgeEvent> purgeJournal_; // O3: events
     bool purgeInit_ = false;  // O3: cap state seeded from the base EOS

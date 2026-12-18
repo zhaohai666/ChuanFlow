@@ -6420,6 +6420,7 @@ void TwoFluidPipe::step(double dt)
     thermalStep(dt);
     emulsionRheologyStep(dt); // 5.531: rides the new T and vM
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
+    slugCaptureStep(dt); // 5.533 (SLUGCAP): field-coupled slug capture
     piggingStep(dt); // E6 (5.176): reduced pig rides the final holdup field
     acousticsStep(dt); // E7c (5.183): linear acoustic layer (report-only)
     vMOld_ = vM_;
@@ -7695,6 +7696,204 @@ void TwoFluidPipe::slugTrackStep(double dt)
         e.uR = o.uR;
         slugTrackJournal_.push_back(e);
     }
+}
+
+void TwoFluidPipe::slugCaptureStep(double dt)
+{
+    if (!cfg_.slugCaptureOn) return;
+    const TwoFluidSlugCapture& sc = cfg_.slugCapture;
+    const double thr = sc.alphaThreshold;
+    const double evT = t_ + dt;
+
+    std::vector<double> cen(n_);
+    double totalArc = 0;
+    for (int i = 0; i < n_; ++i)
+    {
+        cen[i] = totalArc + 0.5 * dxs_[i];
+        totalArc += dxs_[i];
+    }
+
+    // Sub-cell body scan over the final holdup field: maximal runs of cells
+    // with alpha >= alphaThreshold; the faces sit on the linear threshold
+    // crossing between the neighbouring cell centres (domain ends snap to
+    // the faces), the inventory is the piecewise-constant field integral
+    // over [xR, xF]. Read-only: the holdup field is never modified.
+    struct CapBody
+    {
+        int l = 0, r = 0;
+        double xR = 0, xF = 0, length = 0, inv = 0, holdup = 0;
+    };
+    auto scan = [&]()
+    {
+        std::vector<CapBody> out;
+        int i = 0;
+        while (i < n_)
+        {
+            if (alpha_[i] < thr) { ++i; continue; }
+            const int l = i;
+            while (i + 1 < n_ && alpha_[i + 1] >= thr) ++i;
+            const int r = i;
+            CapBody b;
+            b.l = l;
+            b.r = r;
+            if (l == 0)
+            {
+                // inlet-touching rear: extrapolate the linear profile of
+                // the first two cells up to the threshold crossing, clipped
+                // at the inlet face (a flat or falling profile holds it)
+                if (n_ >= 2 && alpha_[1] > alpha_[0])
+                {
+                    const double slope = (alpha_[1] - alpha_[0])
+                                       / (cen[1] - cen[0]);
+                    const double x = cen[0] + (thr - alpha_[0]) / slope;
+                    b.xR = std::min(std::max(x, 0.0), cen[0]);
+                }
+                else b.xR = 0.0;
+            }
+            else
+            {
+                const double f = (alpha_[l] - thr)
+                               / (alpha_[l] - alpha_[l - 1]);
+                b.xR = cen[l] - f * (cen[l] - cen[l - 1]);
+            }
+            if (r == n_ - 1)
+            {
+                // outlet-touching front: extrapolate the last two centres'
+                // profile to the crossing, clipped at the outlet face
+                if (n_ >= 2 && alpha_[n_ - 2] > alpha_[n_ - 1])
+                {
+                    const double slope = (alpha_[n_ - 1] - alpha_[n_ - 2])
+                                       / (cen[n_ - 1] - cen[n_ - 2]);
+                    const double x = cen[n_ - 1]
+                                   + (thr - alpha_[n_ - 1]) / slope;
+                    b.xF = std::min(std::max(x, cen[n_ - 1]), totalArc);
+                }
+                else b.xF = totalArc;
+            }
+            else
+            {
+                const double f = (alpha_[r] - thr)
+                               / (alpha_[r] - alpha_[r + 1]);
+                b.xF = cen[r] + f * (cen[r + 1] - cen[r]);
+            }
+            b.length = b.xF - b.xR;
+            double inv = 0, acc = 0;
+            for (int k = 0; k < n_; ++k)
+            {
+                const double o = std::min(b.xF, acc + dxs_[k])
+                               - std::max(b.xR, acc);
+                if (o > 0) inv += alpha_[k] * o;
+                acc += dxs_[k];
+            }
+            b.inv = inv;
+            b.holdup = b.length > 0 ? inv / b.length : 0.0;
+            out.push_back(b);
+            ++i;
+        }
+        return out;
+    };
+
+    // Capture ledger: bodies are matched to the live objects by span overlap
+    // in flow order; unmatched bodies INIT, multi-object bodies MERGE (the
+    // lowest id survives, discharge/capture/shed accumulators add), matched
+    // bodies update their faces, emergent speeds and capture/shed sweeps.
+    const double outFlux = liquidFlux(alpha_[n_ - 1], slip_[n_ - 1], n_ - 1);
+    auto emit = [&](int kind, const TwoFluidSlugCap& o, double duration)
+    {
+        TwoFluidSlugCapEvent e;
+        e.t = evT;
+        e.id = o.id;
+        e.kind = kind;
+        e.xR = o.xR;
+        e.xF = o.xF;
+        e.length = o.length;
+        e.inv = o.inv;
+        e.holdup = o.holdup;
+        e.uF = o.uF;
+        e.uR = o.uR;
+        e.captured = o.captured;
+        e.shed = o.shed;
+        e.outVol = kind == 3 ? o.outVol : 0.0;
+        e.duration = duration;
+        slugCapJournal_.push_back(e);
+    };
+
+    std::vector<TwoFluidSlugCap> next;
+    std::vector<char> used(slugCaps_.size(), 0);
+    for (const CapBody& b : scan())
+    {
+        if (b.length < sc.minLength) continue;
+        // film holdups the moving faces sweep: the cell just ahead of the
+        // front and just behind the rear (a domain end has no film cell)
+        const double aAhead = b.r < n_ - 1 ? alpha_[b.r + 1] : 0.0;
+        const double aBehind = b.l > 0 ? alpha_[b.l - 1] : 0.0;
+        std::vector<int> hits;
+        for (std::size_t k = 0; k < slugCaps_.size(); ++k)
+            if (!used[k] && b.xR < slugCaps_[k].xF
+                && b.xF > slugCaps_[k].xR)
+                hits.push_back(static_cast<int>(k));
+        const bool atOut = b.r == n_ - 1;
+        if (hits.empty())
+        {
+            TwoFluidSlugCap o;
+            o.id = slugCapNextId_++;
+            o.xR = b.xR;
+            o.xF = b.xF;
+            o.length = b.length;
+            o.inv = b.inv;
+            o.holdup = b.holdup;
+            o.tBorn = evT;
+            o.atOutlet = atOut;
+            if (atOut) o.outVol += outFlux * dt;
+            next.push_back(o);
+            emit(1, o, 0.0);
+            continue;
+        }
+        int surv = hits[0];
+        double oldXR = slugCaps_[hits[0]].xR;
+        double oldXF = slugCaps_[hits[0]].xF;
+        for (int k : hits)
+        {
+            if (slugCaps_[k].id < slugCaps_[surv].id) surv = k;
+            oldXR = std::min(oldXR, slugCaps_[k].xR);
+            oldXF = std::max(oldXF, slugCaps_[k].xF);
+        }
+        TwoFluidSlugCap o = slugCaps_[surv];
+        for (int k : hits)
+        {
+            used[k] = 1;
+            if (k == surv) continue;
+            o.outVol += slugCaps_[k].outVol;
+            o.captured += slugCaps_[k].captured;
+            o.shed += slugCaps_[k].shed;
+            o.atOutlet = o.atOutlet || slugCaps_[k].atOutlet;
+        }
+        // the emergent speeds and sweeps price the new span against the
+        // union of the matched spans (the trailing rear and the leading
+        // front), so a merge does not report the absorbed front's jump
+        o.uF = (b.xF - oldXF) / dt;
+        o.uR = (b.xR - oldXR) / dt;
+        o.captured += std::max(b.xF - oldXF, 0.0) * aAhead;
+        o.shed += std::max(b.xR - oldXR, 0.0) * aBehind;
+        o.xR = b.xR;
+        o.xF = b.xF;
+        o.length = b.length;
+        o.inv = b.inv;
+        o.holdup = b.holdup;
+        o.atOutlet = o.atOutlet || atOut;
+        if (atOut) o.outVol += outFlux * dt;
+        next.push_back(o);
+        if (hits.size() > 1) emit(2, o, 0.0);
+    }
+    // Objects no body holds have left the field: OUT when they ever reached
+    // the outlet, DISSOLVE otherwise.
+    for (std::size_t k = 0; k < slugCaps_.size(); ++k)
+    {
+        if (used[k]) continue;
+        emit(slugCaps_[k].atOutlet ? 3 : 4, slugCaps_[k],
+             evT - slugCaps_[k].tBorn);
+    }
+    slugCaps_.swap(next);
 }
 
 void TwoFluidPipe::purgeWaveStep(double dt)
@@ -10536,6 +10735,30 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         c.slugTrackingOn = enable;
     }
 
+    if (caseDict.has("slugCapture"))
+    {
+        // 5.533 (SLUGCAP): complete sub-cell slug capture. The block is
+        // opt-in and enable false (or no block at all) leaves the run
+        // byte-identical.
+        const Dictionary& cd = caseDict.getDict("slugCapture");
+        bool enable = true;
+        if (cd.has("enable"))
+        {
+            const std::string w = cd.getWord("enable");
+            if (w == "true") enable = true;
+            else if (w == "false") enable = false;
+            else cfFatal("twoFluid: slugCapture enable must be true or false");
+        }
+        c.slugCapture.alphaThreshold = cd.getScalarOr("alphaThreshold", 0.5);
+        c.slugCapture.minLength = cd.getScalarOr("minLength", 0.5);
+        if (c.slugCapture.alphaThreshold <= 0.0
+            || c.slugCapture.alphaThreshold >= 1.0)
+            cfFatal("twoFluid: slugCapture alphaThreshold must be in (0, 1)");
+        if (c.slugCapture.minLength < 0.0)
+            cfFatal("twoFluid: negative slugCapture minLength");
+        c.slugCaptureOn = enable;
+    }
+
     if (caseDict.has("purgeWave"))
     {
         // O3 (5.162): the distributed riser purge (blowdown) wave. The
@@ -11848,6 +12071,11 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
         cfFatal("twoFluid: waterPhase waterMomentum is a serial-row feature;"
                 " the branch network row carries no water-momentum report"
                 " columns yet");
+    // 5.533 (SLUGCAP): the slug-capture report columns and the capture
+    // ledger exist only on the serial row.
+    if (caseDict.has("slugCapture"))
+        cfFatal("twoFluid: slugCapture is a serial-row feature; the branch"
+                " network row carries no slug-capture report columns yet");
 
     if (!caseDict.has("network"))
         cfFatal("twoFluid: network case has no network{} block");

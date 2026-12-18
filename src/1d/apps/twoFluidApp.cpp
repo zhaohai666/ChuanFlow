@@ -457,6 +457,12 @@ int main(int argc, char** argv)
                       + num(c.waterPhase.muWater);
             log::info(line);
         }
+        // 5.533 (SLUGCAP): the sub-cell slug capture names its declared
+        // threshold and shortest captured body; absent when not declared
+        if (c.slugCaptureOn)
+            log::info("twoFluid slugCapture: alphaThreshold ",
+                      num(c.slugCapture.alphaThreshold), " minLength ",
+                      num(c.slugCapture.minLength));
         if (c.compositionOn)
         {
             log::info(compositionDecl(c)); // G1
@@ -498,6 +504,13 @@ int main(int argc, char** argv)
         std::size_t purgeCursor = 0;
         // E6 (5.176): cursor over the pig ARRIVE journal
         std::size_t pigCursor = 0;
+        // 5.533 (SLUGCAP): cursor over the capture event journal and the
+        // running accumulators over it (the slugcapStats line)
+        std::size_t slugCapCursor = 0;
+        long long slugCapInit = 0, slugCapMerge = 0, slugCapOut = 0;
+        long long slugCapDissolve = 0;
+        double slugCapFirstInitT = 0.0, slugCapLastInitT = 0.0;
+        double slugCapOutVol = 0.0;
 
         auto emit = [&](const TwoFluidPipe& s)
         {
@@ -1098,6 +1111,87 @@ int main(int argc, char** argv)
                               num17(meanVol), " meanLength ",
                               num17(meanLen), " freq ", num17(freq));
                 }
+            }
+            if (c.slugCaptureOn)
+            {
+                // 5.533 (SLUGCAP): live captured slugs (one state line per
+                // body), the event journal lines not yet reported, and the
+                // cumulative capture statistics on `slugcapStats`
+                const std::vector<TwoFluidSlugCap>& objs = s.slugCaps();
+                double liveCap = 0, liveShed = 0, liveLen = 0, liveVol = 0;
+                double liveHol = 0, liveSpd = 0;
+                for (const TwoFluidSlugCap& o : objs)
+                {
+                    log::info("slugcap ", o.id, " t ", num(s.time()),
+                              " xR ", num17(o.xR), " xF ", num17(o.xF),
+                              " L ", num17(o.length), " inv ", num17(o.inv),
+                              " holdup ", num17(o.holdup), " uF ",
+                              num17(o.uF), " uR ", num17(o.uR), " cap ",
+                              num17(o.captured), " shed ", num17(o.shed),
+                              " event NONE");
+                    liveCap += o.captured;
+                    liveShed += o.shed;
+                    liveLen += o.length;
+                    liveVol += o.inv;
+                    liveHol += o.holdup;
+                    liveSpd += o.uF;
+                }
+                const std::vector<TwoFluidSlugCapEvent>& evs
+                    = s.slugCapEvents();
+                for (; slugCapCursor < evs.size(); ++slugCapCursor)
+                {
+                    const TwoFluidSlugCapEvent& e = evs[slugCapCursor];
+                    const char* kind = e.kind == 1 ? "INIT"
+                                     : e.kind == 2 ? "MERGE"
+                                     : e.kind == 3 ? "OUT" : "DISSOLVE";
+                    if (e.kind == 1)
+                    {
+                        if (slugCapInit == 0) slugCapFirstInitT = e.t;
+                        slugCapLastInitT = e.t;
+                        ++slugCapInit;
+                    }
+                    else if (e.kind == 2) ++slugCapMerge;
+                    else if (e.kind == 3)
+                    {
+                        ++slugCapOut;
+                        slugCapOutVol += e.outVol;
+                    }
+                    else ++slugCapDissolve;
+                    std::string line = "slugcap " + std::to_string(e.id)
+                        + " t " + num(e.t) + " xR " + num17(e.xR)
+                        + " xF " + num17(e.xF) + " L " + num17(e.length)
+                        + " inv " + num17(e.inv) + " holdup "
+                        + num17(e.holdup) + " uF " + num17(e.uF)
+                        + " uR " + num17(e.uR) + " cap "
+                        + num17(e.captured) + " shed " + num17(e.shed)
+                        + " event " + kind;
+                    if (e.kind == 3)
+                        line += " out " + num17(e.outVol) + " duration "
+                              + num17(e.duration);
+                    else if (e.kind == 4)
+                        line += " duration " + num17(e.duration);
+                    log::info(line);
+                }
+                if (!objs.empty())
+                {
+                    const double invN = 1.0 / objs.size();
+                    liveLen *= invN;
+                    liveVol *= invN;
+                    liveHol *= invN;
+                    liveSpd *= invN;
+                }
+                const double span = slugCapLastInitT - slugCapFirstInitT;
+                const double freq = (slugCapInit >= 2 && span > 0)
+                                        ? (slugCapInit - 1) / span : 0.0;
+                log::info("slugcapStats t ", num(s.time()), " live ",
+                          objs.size(), " init ", slugCapInit, " merge ",
+                          slugCapMerge, " dissolve ", slugCapDissolve,
+                          " out ", slugCapOut, " meanLength ",
+                          num17(liveLen), " meanVolume ", num17(liveVol),
+                          " meanHoldup ", num17(liveHol), " meanSpeed ",
+                          num17(liveSpd), " cap ", num17(liveCap),
+                          " shed ", num17(liveShed), " freq ", num17(freq),
+                          " outVol ", num17(slugCapOutVol));
             }
             if (c.purgeWaveOn)
             {

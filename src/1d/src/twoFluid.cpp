@@ -10,6 +10,7 @@
 #include "cf/common/Error.h"
 
 #include "cf/1d/Network.h" // churchillFriction
+#include "cf/1d/GasLiftValve.h" // 5.527 GLTRANS: 5.89 valve bellows + nozzle
 #include "cf/pvt/WaxSolubility.h" // van't Hoff wax saturation (5.96)
 #include "cf/pvt/WaxCoutinho.h"   // Coutinho activity wax saturation
 #include "cf/pvt/Components.h" // G1: named components for the feed (5.143)
@@ -333,6 +334,34 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                         feedZ_[k][i] = fd.z[k];
             }
         }
+    }
+
+    // 5.527 (GLTRANS): map the declared gas-lift injection point to its cell
+    // and initialise the lumped casing state (closed valve, zero flow).
+    if (cfg_.gasLiftOn)
+    {
+        const TwoFluidGasLift& gl = cfg_.gasLift;
+        if (!(cfg_.fluid.gasR > 0))
+            cfFatal("twoFluid: gasLift needs the gas EOS (fluid gasR > 0)");
+        if (!(gl.at >= 0.0 && gl.at <= length_))
+            cfFatal("twoFluid: gasLift at must lie in [0, pipe length]");
+        double arc0 = 0.0;
+        gasLiftCell_ = n_ - 1;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double arc1 = arc0 + dxs_[i];
+            if (gl.at >= arc0 && (gl.at < arc1 || i == n_ - 1))
+            {
+                gasLiftCell_ = i;
+                break;
+            }
+            arc0 = arc1;
+        }
+        gasLiftPc_ = gl.casingPressure;
+        gasLiftRate_ = 0.0;
+        gasLiftCum_ = 0.0;
+        gasLiftOpen_ = false;
+        gasLiftChoked_ = false;
     }
 
     // O3 (5.162): the purge wave window must be a real window on this
@@ -4785,6 +4814,115 @@ void TwoFluidPipe::distFeedStep(double dt)
     }
 }
 
+void TwoFluidPipe::gasLiftStep(double dt)
+{
+    if (!cfg_.gasLiftOn) return;
+    const TwoFluidGasLift& gl = cfg_.gasLift;
+    const std::vector<double> pCell = cellPressure();
+    const double pt = pCell[gasLiftCell_];
+    if (!(pt > 0.0))
+        cfFatal("twoFluid: gasLift needs a positive tubing pressure at"
+                " section " + std::to_string(gasLiftCell_));
+    const GasLiftValve valve{gl.domePressure, gl.areaRatio,
+                             gl.springPressure, gl.portArea,
+                             gl.dischargeCoeff, gl.kappa};
+    const GasLiftValveThresholds th = gasLiftValveThresholds(valve, pt);
+    const double cVol = cfg_.fluid.gasR * gl.casingTemperature
+                      / gl.casingVolume; // Pa per kg
+    auto rateAt = [&](double p, bool& choked) -> double
+    {
+        choked = false;
+        if (!(p > pt)) return 0.0;
+        const double rhoUp = p / (cfg_.fluid.gasR * gl.casingTemperature);
+        const GasLiftValveFlow fl = gasLiftValveFlow(valve, p, rhoUp, pt);
+        choked = fl.choked;
+        return fl.massRate;
+    };
+    // implicit Euler on the casing mass balance:
+    //   V_c/(gasR T_c) (Pc_new - Pc_old) = dt (supply - mdot(Pc_new, Pt)).
+    // Its residual is strictly increasing in Pc_new (mdot is non-decreasing),
+    // so a bracketed bisection to 1e-12 relative has a unique root.
+    auto solveOpen = [&](double pOld, double& pOut, double& rateOut,
+                         bool& chokedOut) -> void
+    {
+        auto residual = [&](double p, double& r, bool& c) -> double
+        {
+            r = rateAt(p, c);
+            return p - pOld - dt * cVol * (gl.supplyRate - r);
+        };
+        double lo = 0.0;
+        double rHi = 0.0;
+        bool cHi = false;
+        double hi = std::max(pOld + dt * cVol * gl.supplyRate, pt) + 1.0;
+        double gHi = residual(hi, rHi, cHi);
+        int grow = 0;
+        while (gHi < 0.0 && grow++ < 200)
+        {
+            hi *= 2.0;
+            gHi = residual(hi, rHi, cHi);
+        }
+        if (!(gHi >= 0.0))
+            cfFatal("twoFluid: gasLift casing pressure root has no upper"
+                    " bracket");
+        for (int it = 0; it < 200; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            double rM = 0.0;
+            bool cM = false;
+            const double gM = residual(mid, rM, cM);
+            if (gM > 0.0) hi = mid;
+            else lo = mid;
+            if (hi - lo <= 1e-12 * std::max(1.0, hi)) break;
+        }
+        pOut = 0.5 * (lo + hi);
+        rateOut = rateAt(pOut, chokedOut);
+    };
+    const double pOld = gasLiftPc_;
+    double pNew = pOld;
+    double rate = 0.0;
+    bool choked = false;
+    if (!gasLiftOpen_)
+    {
+        const double pTry = pOld + dt * cVol * gl.supplyRate;
+        if (pTry >= th.openingPressure)
+        {
+            solveOpen(pOld, pNew, rate, choked);
+            gasLiftOpen_ = true;
+        }
+        else
+        {
+            pNew = pTry;
+            rate = 0.0;
+            choked = false;
+            gasLiftOpen_ = false;
+        }
+    }
+    else
+    {
+        solveOpen(pOld, pNew, rate, choked);
+        // one-step hysteresis: an open valve closes only when its own open
+        // solution falls to the closing pressure, and only while the spread
+        // is non-negative (with Pvo < Pvc the port "runs open").
+        if (pNew <= th.closingPressure
+            && th.openingPressure >= th.closingPressure)
+        {
+            gasLiftOpen_ = false;
+            pNew = pOld + dt * cVol * gl.supplyRate;
+            rate = 0.0;
+            choked = false;
+        }
+    }
+    gasLiftPc_ = pNew;
+    gasLiftRate_ = rate;
+    gasLiftChoked_ = choked;
+    if (rate > 0.0)
+    {
+        const double area = 0.25 * M_PI * diameter_ * diameter_;
+        gasMass_[gasLiftCell_] += dt * rate / area;
+        gasLiftCum_ += dt * rate;
+    }
+}
+
 void TwoFluidPipe::entrainmentStep(double dt)
 {
     if (!cfg_.entrainmentOn) return;
@@ -5936,6 +6074,7 @@ void TwoFluidPipe::step(double dt)
         implicitContentTransport(dt, pvAOld, pvRiders);
     }
     distFeedStep(dt); // 5.519 (DISTFEED): explicit source after the transport
+    gasLiftStep(dt); // 5.527 (GLTRANS): casing + IPO valve gas injection
     terrainSlugStep(dt);
     purgeWaveStep(dt); // O3 (5.162): the blowdown front rides the final field
     entrainmentStep(dt);
@@ -9366,6 +9505,93 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             }
     }
 
+    // 5.527 (GLTRANS): transient gas lift on a serial wellbore - one lumped
+    // casing volume feeding a 5.89 IPO valve at `at` that injects gas mass
+    // into the containing cell. Every key is read loudly; undeclared keeps
+    // every existing output byte for byte.
+    if (caseDict.has("gasLift"))
+    {
+        const Dictionary& gd = caseDict.getDict("gasLift");
+        static const char* kLiftKeys[] = {"at", "casingVolume",
+                                          "casingTemperature",
+                                          "casingPressure", "supplyRate",
+                                          "domePressure", "areaRatio",
+                                          "springPressure", "portArea",
+                                          "dischargeCoeff", "kappa"};
+        for (const std::string& key : gd.keys())
+        {
+            bool known = false;
+            for (const char* w : kLiftKeys)
+                if (key == w) { known = true; break; }
+            if (!known)
+                cfFatal("twoFluid: gasLift declares unknown key '" + key
+                        + "' (at, casingVolume, casingTemperature,"
+                          " casingPressure, supplyRate, domePressure,"
+                          " areaRatio, springPressure, portArea,"
+                          " dischargeCoeff, kappa)");
+        }
+        auto readScalar = [&](const char* key, bool required,
+                              double& out) -> void
+        {
+            if (!gd.has(key))
+            {
+                if (required)
+                    cfFatal(std::string("twoFluid: gasLift needs ")
+                            + key);
+                return;
+            }
+            const Dictionary::Node& n = gd.find(key);
+            if (n.kind != Dictionary::Kind::scalar)
+                cfFatal(std::string("twoFluid: gasLift ") + key
+                        + " must be a number");
+            if (!std::isfinite(n.scalar))
+                cfFatal(std::string("twoFluid: gasLift ") + key
+                        + " must be finite");
+            out = n.scalar;
+        };
+        TwoFluidGasLift gl;
+        readScalar("at", true, gl.at);
+        readScalar("casingVolume", true, gl.casingVolume);
+        readScalar("casingTemperature", true, gl.casingTemperature);
+        readScalar("casingPressure", true, gl.casingPressure);
+        readScalar("supplyRate", true, gl.supplyRate);
+        readScalar("domePressure", true, gl.domePressure);
+        readScalar("areaRatio", true, gl.areaRatio);
+        readScalar("springPressure", false, gl.springPressure);
+        readScalar("portArea", true, gl.portArea);
+        readScalar("dischargeCoeff", true, gl.dischargeCoeff);
+        readScalar("kappa", true, gl.kappa);
+        if (!(gl.at >= 0.0))
+            cfFatal("twoFluid: gasLift at must be non-negative (metres"
+                    " along the pipe)");
+        if (!(gl.casingVolume > 0.0))
+            cfFatal("twoFluid: gasLift casingVolume must be positive");
+        if (!(gl.casingTemperature > 0.0))
+            cfFatal("twoFluid: gasLift casingTemperature must be positive");
+        if (!(gl.casingPressure > 0.0))
+            cfFatal("twoFluid: gasLift casingPressure must be positive"
+                    " (absolute)");
+        if (!(gl.supplyRate >= 0.0))
+            cfFatal("twoFluid: gasLift supplyRate must be non-negative");
+        if (!(gl.domePressure > 0.0))
+            cfFatal("twoFluid: gasLift domePressure must be positive"
+                    " (absolute)");
+        if (!(gl.areaRatio > 0.0 && gl.areaRatio < 1.0))
+            cfFatal("twoFluid: gasLift areaRatio must lie in (0, 1)");
+        if (!(gl.springPressure >= 0.0))
+            cfFatal("twoFluid: gasLift springPressure must be non-negative");
+        if (!(gl.portArea > 0.0))
+            cfFatal("twoFluid: gasLift portArea must be positive");
+        if (!(gl.dischargeCoeff > 0.0 && gl.dischargeCoeff <= 1.0))
+            cfFatal("twoFluid: gasLift dischargeCoeff must lie in (0, 1]");
+        if (!(gl.kappa > 1.0))
+            cfFatal("twoFluid: gasLift kappa must exceed 1");
+        if (!(c.fluid.gasR > 0.0))
+            cfFatal("twoFluid: gasLift needs the gas EOS (fluid gasR > 0)");
+        c.gasLiftOn = true;
+        c.gasLift = gl;
+    }
+
     // J3 (5.451): the flash -> holdup closure. Every key read loudly; it
     // consumes the per-cell PR flash, so a composition{} feed is required.
     if (caseDict.has("massTransfer"))
@@ -10929,6 +11155,11 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
     if (caseDict.has("feed"))
         cfFatal("twoFluid: feed is a serial-row feature; the branch network"
                 " row carries no distributed-feed report columns yet");
+    // 5.527 (GLTRANS): same rule for gasLift - the network frame carries no
+    // gasLift columns and the junction Newton owns the branch inventories.
+    if (caseDict.has("gasLift"))
+        cfFatal("twoFluid: gasLift is a serial-row feature; the branch network"
+                " row carries no gasLift report columns yet");
     // 5.229 (H1b): same rule for the six-equation block - the network frame
     // carries no uG/uL columns and the junction Newton owns the branch
     // velocity, so a declaration there would run unreported physics.

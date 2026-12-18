@@ -5,6 +5,7 @@
 #include <string>
 
 #include "cf/1d/TwoFluid.h"
+#include "cf/1d/GasLiftValve.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -347,6 +348,23 @@ int main(int argc, char** argv)
                 log::info("twoFluid emulsion inversion: waterCut ",
                           num(c.emulsion.inversionWaterCut));
         }
+        // 5.527 (GLTRANS): the transient gas-lift declaration names its
+        // injection point, casing state, valve settings and lift gas.
+        if (c.gasLiftOn)
+        {
+            const TwoFluidGasLift& gl = c.gasLift;
+            log::info("twoFluid gasLift: at ", num17(gl.at),
+                      " casingVolume ", num17(gl.casingVolume),
+                      " casingTemperature ", num17(gl.casingTemperature),
+                      " casingPressure ", num17(gl.casingPressure),
+                      " supplyRate ", num17(gl.supplyRate),
+                      " domePressure ", num17(gl.domePressure),
+                      " areaRatio ", num17(gl.areaRatio),
+                      " springPressure ", num17(gl.springPressure),
+                      " portArea ", num17(gl.portArea),
+                      " dischargeCoeff ", num17(gl.dischargeCoeff),
+                      " kappa ", num17(gl.kappa));
+        }
         if (c.inhibitorOn)
             log::info("twoFluid inhibitor: kDepression ",
                       num(c.inhibitor.kDepression), " initial ",
@@ -456,6 +474,38 @@ int main(int argc, char** argv)
         {
             log::info("t ", num(s.time()), " vm ", num(s.mixtureVelocity()),
                       " dp ", num(s.pressureDrop()));
+            // 5.527 (GLTRANS): the gas-lift state of this frame - injection
+            // cell, its tubing pressure, the casing pressure, the valve's
+            // force-balance thresholds at that pressure, the port rate, the
+            // cumulative injected mass and the open/choked bits. Absent
+            // unless gasLift{} is declared.
+            if (c.gasLiftOn)
+            {
+                const TwoFluidGasLift& gl = c.gasLift;
+                const int cell = s.gasLiftCell();
+                const std::vector<double> pc = s.cellPressure();
+                const double pt = (cell >= 0
+                                   && cell < static_cast<int>(pc.size()))
+                                      ? pc[cell] : 0.0;
+                double pvo = 0.0, pvc = 0.0;
+                if (pt > 0.0)
+                {
+                    const GasLiftValve valve{gl.domePressure, gl.areaRatio,
+                                             gl.springPressure, gl.portArea,
+                                             gl.dischargeCoeff, gl.kappa};
+                    const GasLiftValveThresholds th
+                        = gasLiftValveThresholds(valve, pt);
+                    pvo = th.openingPressure;
+                    pvc = th.closingPressure;
+                }
+                log::info("gasLift cell ", cell, " pt ", num17(pt),
+                          " pc ", num17(s.gasLiftCasingPressure()),
+                          " pvo ", num17(pvo), " pvc ", num17(pvc),
+                          " mdot ", num17(s.gasLiftInjectionRate()),
+                          " cum ", num17(s.gasLiftCumulativeMass()),
+                          " open ", s.gasLiftValveOpen() ? 1 : 0,
+                          " choked ", s.gasLiftChoked() ? 1 : 0);
+            }
             // 5.410 (T3): prove the separated-layer closure is driving the
             // solve, not just being parsed - printed only when a section
             // carries a live layer solution this step

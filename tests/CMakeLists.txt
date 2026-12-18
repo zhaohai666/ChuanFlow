@@ -2995,6 +2995,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsionInversion/case.dict)
 
+# 5.527 (GLTRANS): transient gas lift on a serial two-fluid wellbore: one
+# IPO valve fed by a lumped isothermal casing volume (implicit Euler mass
+# balance + opening/closing hysteresis, isentropic port flow with choking and
+# the one-way check). The checker re-solves the casing pressure root and the
+# hysteresis state frame by frame from the published valve relations, pins the
+# four arms (open, close/seating, choked, shut), the byte-identical
+# gasLift-off twin, the injection effect on the solve and the loud refusals.
+add_test(
+    NAME verify.twoFluidGasLift
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_gas_lift.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasLift/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasLift/caseClose.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasLift/caseChoked.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasLift/caseShut.dict)
+
 # G10 sand / cuttings transport: the suspended fraction riding the liquid
 # upwind, the settling/erosion bed exchange, the thin-layer feedback bore
 # and the loud rejections.

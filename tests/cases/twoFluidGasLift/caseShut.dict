@@ -1,0 +1,41 @@
+// 5.527 GLTRANS shut arm: Pvo 5.67 MPa never reached; valve stays closed, mdot 0, gasLift state is a pure report.
+// 5.527 (GLTRANS): transient gas lift on a serial two-fluid wellbore.
+//
+// One IPO valve at 10 m is fed by a lumped casing volume (V_c = 0.01 m3,
+// T_c = 300 K) at supplyRate 0.01 kg/s. The line runs on the ideal-gas EOS
+// (gasR 500) from a 2 MPa outlet; the initial casing pressure 2.4 MPa is
+// below the valve's opening pressure, so the valve starts CLOSED and the
+// casing pressure climbs until it crosses Pvo, opens, and injects gas into
+// the cell at 10 m. The frame report carries the valve state after each
+// step: cell, pt, pc, pvo, pvc, mdot, cum, open, choked.
+// verified by tests/check_two_fluid_gas_lift.py (ctest verify.twoFluidGasLift).
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; gasR 500; }
+
+pipe { length 20; diameter 0.2; roughness 0; angleDeg 0; sections 20; }
+
+closure { stratified off; model wallis; slipVelocity 0.3; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.15; vsg 0.25; waterFraction 0; }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; waterFraction 0; }
+}
+
+gasLift
+{
+    at 10.0;
+    casingVolume 0.01;
+    casingTemperature 300;
+    casingPressure 3.4e6;
+    supplyRate 0.005;
+    domePressure 5e6;
+    areaRatio 0.25;
+    springPressure 0;
+    portArea 2e-6;
+    dischargeCoeff 0.85;
+    kappa 1.3;
+}
+
+time { dt 0.02; endTime 1; reportEvery 1; }

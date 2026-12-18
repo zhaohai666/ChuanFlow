@@ -546,6 +546,49 @@ struct TwoFluidDistFeed
     std::vector<double> z;    // normalised mole fractions, size = component count
 };
 
+/// 5.527 (GLTRANS): transient gas lift on a serial two-fluid wellbore. One
+/// injection-pressure-operated (IPO) valve sits at the declared point `at`,
+/// fed by a lumped casing gas volume at the declared casing state; the valve
+/// bellows/port force balance and the isentropic nozzle ARE the 5.89 pair
+/// (GasLiftValve.h), so the opening pressure Pvo, closing pressure Pvc and the
+/// mass rate through the port are the same published laws:
+///   F_open  = Pc (Ab - Ap) + Pt Ap,  F_close = Pd Ab + St (Ab - Ap),
+///   Pvo = Pd/(1-R) + St - R/(1-R) Pt,  Pvc = Pd + St (1-R),
+///   mdot = Cd Ap sqrt(2 rhoUp pUp k/(k-1) [r^(2/k) - r^((k+1)/k)]),
+/// with R = Ap/Ab, r = Pt/Pc (choked at r* = (2/(k+1))^(k/(k-1))) - Guo,
+/// Lyons & Ghalambor, "Petroleum Production Engineering" (2007) sec. 13.5
+/// Eqs (13.42)-(13.43); API RP 11V6; the CAMCO/Unocal valve manuals. All
+/// pressures are ABSOLUTE (the two-fluid EOS pressure is absolute).
+///
+/// The casing is a lumped isothermal ideal-gas volume V_c at T_c with gas
+/// constant the declared fluid.gasR: its pressure Pc(t) obeys the mass balance
+///   V_c/(gasR T_c) dPc/dt = supplyRate - mdot(Pc, Pt),
+/// advanced by implicit Euler each step (monotone scalar root, bisection to
+/// 1e-12 relative). Pt is the gas-EOS pressure of the injection cell after
+/// the step's transport. The valve carries ONE bit of history: it opens when
+/// the closed-port casing prediction reaches Pvo(Pt), and closes only when an
+/// open-step solution falls to Pvc(Pt) or below - provided Pvo >= Pvc; when
+/// the production pressure makes Pvo < Pvc ("runs open") an open valve stays
+/// open, and no within-step chatter is resolved. The port injects gas mass
+/// into the injection cell after the transport (explicit operator split,
+/// same convention as feed{}): gasMass += dt mdot / area, no momentum or
+/// energy source, and in composition{} cases the lift gas carries no separate
+/// tracer. Undeclared -> no source, no report lines, output byte-identical.
+struct TwoFluidGasLift
+{
+    double at = 0;              // m along the pipe (the cell containing it)
+    double casingVolume = 0;    // m3, lumped casing gas volume V_c
+    double casingTemperature = 0; // K, casing gas temperature T_c
+    double casingPressure = 0;  // Pa absolute, initial casing pressure Pc(0)
+    double supplyRate = 0;      // kg/s surface gas supply into the casing
+    double domePressure = 0;    // Pa absolute, nitrogen dome charge Pd
+    double areaRatio = 0;       // R = Ap/Ab in (0, 1)
+    double springPressure = 0;  // Pa, spring preload St (0 = none)
+    double portArea = 0;        // m2, port flow area Ap
+    double dischargeCoeff = 0;  // Cd in (0, 1]
+    double kappa = 0;           // cp/cv of the lift gas (> 1)
+};
+
 /// Slug-body detection over the transported holdup field: a statistics
 /// layer, not a two-regime model. A body is a maximal run of consecutive
 /// sections with alpha >= alphaThreshold whose total length reaches
@@ -2082,6 +2125,11 @@ struct TwoFluidCase
     // Empty -> byte-identical.
     bool distFeedOn = false;
     std::vector<TwoFluidDistFeed> distFeeds;
+    // 5.527 (GLTRANS): transient gas lift on a serial wellbore - one lumped
+    // casing volume feeding an IPO valve at `at` that injects gas mass into
+    // the containing cell. Serial-row feature; undeclared byte-identical.
+    bool gasLiftOn = false;
+    TwoFluidGasLift gasLift;
     // J3 (5.451): massTransfer{ relaxation tau; } - the flash -> holdup
     // closure. Each cell's gas inventory relaxes toward the PR flash's
     // equilibrium vapour MASS fraction of its own (T, p, z) state; the
@@ -2708,6 +2756,18 @@ public:
         for (int i = 0; i < n_; ++i) mu[i] = liquidViscosityAt(i);
         return mu;
     }
+    /// 5.527 (GLTRANS): the injection cell of the declared gas lift (the cell
+    /// whose interval contains `at`; -1 when gasLift{} is not declared) and
+    /// the live casing/valve state of the last step: casing pressure Pc
+    /// (Pa absolute), injection mass rate through the port (kg/s), the valve
+    /// open/choked bits and the total injected mass (kg). Zeroed/false unless
+    /// gasLift{} is declared.
+    int gasLiftCell() const { return gasLiftCell_; }
+    double gasLiftCasingPressure() const { return gasLiftPc_; }
+    double gasLiftInjectionRate() const { return gasLiftRate_; }
+    double gasLiftCumulativeMass() const { return gasLiftCum_; }
+    bool gasLiftValveOpen() const { return gasLiftOpen_; }
+    bool gasLiftChoked() const { return gasLiftChoked_; }
     /// Slug bodies in the current holdup field: maximal runs of sections
     /// with alpha >= alphaThreshold and length >= minLength, in flow
     /// order (empty unless the slug{} block is present). See TwoFluidSlug.
@@ -3167,6 +3227,10 @@ private:
     /// post-transport cell inventories (holdup, water cut, liquid-carried
     /// composition and riders, gas inventory).
     void distFeedStep(double dt);
+    /// 5.527 (GLTRANS): advance the lumped casing pressure and the IPO valve
+    /// (implicit Euler on the casing mass balance, one hysteresis bit), then
+    /// inject the port's gas mass into the injection cell's gas inventory.
+    void gasLiftStep(double dt);
     /// Liquid density the cell's holdup inertia and interphase exchange are
     /// priced at: the last flash's liquid density when it found a liquid
     /// (beta < 1), the declared fluid.rhoL where the flash is vapour-only or
@@ -3639,6 +3703,14 @@ private:
                            // unavailable (0 = none declared)
     double wallHeatRate_ = 0;
     double inletHeatRate_ = 0;
+    // 5.527 (GLTRANS): gas-lift live state (only allocated/updated when
+    // gasLift{} is declared; the undeclared path never touches them).
+    int gasLiftCell_ = -1;      // cell containing `at`
+    double gasLiftPc_ = 0;      // Pa absolute, casing pressure state
+    double gasLiftRate_ = 0;    // kg/s, port mass rate of the last step
+    double gasLiftCum_ = 0;     // kg, total injected mass
+    bool gasLiftOpen_ = false;  // valve hysteresis state
+    bool gasLiftChoked_ = false; // port sonic at the last step
     // 5.521 (HTC): per-section internal film coefficient of the last thermal
     // step, W/(m2 K); sized only when thermal{} declares the htc{} block.
     std::vector<double> htc_;

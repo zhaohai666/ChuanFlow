@@ -347,6 +347,27 @@ int main(int argc, char** argv)
             if (c.emulsion.inversion)
                 log::info("twoFluid emulsion inversion: waterCut ",
                           num(c.emulsion.inversionWaterCut));
+            // 5.531 (EMULRHEO): the constitutive closure names every
+            // declared coefficient; absent when the sub-block is off
+            if (c.emulsion.rheology.on)
+            {
+                const TwoFluidEmulsionRheology& r = c.emulsion.rheology;
+                std::string line = "twoFluid emulsion rheology:";
+                if (r.yieldStress > 0)
+                    line += " yieldStress " + num17(r.yieldStress)
+                          + " yieldThreshold " + num17(r.yieldThreshold)
+                          + " yieldExponent " + num17(r.yieldExponent);
+                if (r.elasticOn)
+                    line += " elasticModulus " + num17(r.elasticModulus)
+                          + " relaxationTime " + num17(r.relaxationTime);
+                if (r.solidsOn)
+                    line += " solids onset " + num17(r.solidOnset)
+                          + " slope " + num17(r.solidSlope)
+                          + " cap " + num17(r.solidCap)
+                          + " rate " + num17(r.solidRate)
+                          + " initial " + num17(r.solidInitial);
+                log::info(line);
+            }
         }
         // 5.527 (GLTRANS): the transient gas-lift declaration names its
         // injection point, casing state, valve settings and lift gas.
@@ -706,6 +727,23 @@ int main(int argc, char** argv)
             const std::vector<double> me
                 = c.emulsionOn ? s.cellLiquidViscosity()
                                : std::vector<double>();
+            // 5.531 (EMULRHEO): gated columns of the emulsion constitutive
+            // closure - absent unless the corresponding sub-model is declared
+            const std::vector<double> ty
+                = (c.emulsionOn && c.emulsion.rheology.on
+                   && c.emulsion.rheology.yieldStress > 0)
+                      ? s.cellEmulsionYieldStress()
+                      : std::vector<double>();
+            const std::vector<double> te
+                = (c.emulsionOn && c.emulsion.rheology.on
+                   && c.emulsion.rheology.elasticOn)
+                      ? s.cellEmulsionElasticStress()
+                      : std::vector<double>();
+            const std::vector<double> ems
+                = (c.emulsionOn && c.emulsion.rheology.on
+                   && c.emulsion.rheology.solidsOn)
+                      ? s.cellEmulsionSolids()
+                      : std::vector<double>();
             const std::vector<double> sa
                 = c.sandOn ? s.cellSand() : std::vector<double>();
             const std::vector<double> be
@@ -848,6 +886,9 @@ int main(int argc, char** argv)
                                       : (" Teq " + num(teq[i])
                                          + " dTsub " + num(dts[i])),
                           me.empty() ? "" : (" muEff " + num(me[i])),
+                          ty.empty() ? "" : (" tauY " + num17(ty[i])),
+                          te.empty() ? "" : (" tauE " + num17(te[i])),
+                          ems.empty() ? "" : (" solid " + num17(ems[i])),
                           sa.empty() ? "" : (" sand " + num(sa[i])),
                           be.empty() ? "" : (" bed " + num(be[i])),
                           wt.empty() ? "" : (" wallT " + num(wt[i])),

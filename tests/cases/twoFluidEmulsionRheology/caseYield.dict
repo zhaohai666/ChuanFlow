@@ -1,0 +1,75 @@
+// 5.531 (EMULRHEO): emulsion constitutive closure - yield + Maxwell
+// viscoelastic wall stress on a pressure-driven horizontal line.
+//
+// 20 m x 0.02 m, 20 sections of dx = 1 m, alpha = 0.5 (gas 20 kg/m3,
+// liquid 900 kg/m3) and a 40% water cut: Krieger-Dougherty with the declared
+// packingLimit 0.74 / intrinsicViscosity 2.5 sets the emulsion viscosity, the
+// percolating yield law adds tau_y(phi_eff) and a Maxwell element carries a
+// per-section elastic stress tau_e. Fixed inlet pressure 4 bar against a
+// 0 bar outlet: the drive is far above the static threshold, the mixture
+// accelerates from rest (vm0 = 0) and the elastic stress builds from zero
+// toward its steady G gamma lambda. No thermal{} block (no solids in this
+// deck); the checker replays the yield law, the elastic recurrence, the
+// wall-stress momentum residual and the dp sum, and compares against a twin
+// with the rheology block removed.
+// verified by tests/check_two_fluid_emulsion_rheology.py
+// (ctest verify.twoFluidEmulsionRheology).
+
+fluid
+{
+    rhoL 900;
+    rhoG 20;
+    muL  0.02;
+    muG  1e-5;
+}
+
+emulsion
+{
+    model kriegerDougherty;
+    muWater 0.001;
+    packingLimit 0.74;
+    intrinsicViscosity 2.5;
+    rheology
+    {
+        yieldStress 100;
+        yieldThreshold 0.1;
+        yieldExponent 2.0;
+        elasticModulus 0.3;
+        relaxationTime 0.5;
+    }
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 0.5;
+    water 0.4;
+}
+
+pipe
+{
+    length 20;
+    diameter 0.02;
+    roughness 0;
+    angleDeg 0;
+    sections 20;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 4e5; alpha 0.5; waterFraction 0.4; }
+    outlet { type fixedPressure; p 0;   alpha 0.5; waterFraction 0.4; }
+}
+
+time
+{
+    dt 0.02;
+    endTime 1.0;
+    reportEvery 1;
+}

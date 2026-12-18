@@ -5617,6 +5617,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidThreePhase/caseSealed.dict)
 set_tests_properties(verify.twoFluidThreePhase PROPERTIES TIMEOUT 240)
 
+# 5.531 (EMULRHEO): the opt-in emulsion constitutive closure
+# (`emulsion{ rheology{ yieldStress/yieldThreshold/yieldExponent,
+# elasticModulus/relaxationTime, solids{...} } }`). Two runs grade it:
+# a pressure-driven horizontal line with the percolating yield stress and the
+# Maxwell viscoelastic wall stress (momentum residual replayed on the frozen
+# tau_e and old holdup), and a sealed cooling thermal line where the
+# temperature-driven solid fraction joins the dispersed fraction in the
+# Krieger-Dougherty viscosity and the yield law. The checker also replays the
+# sub-model / parameter / inversion variants, the held-column latch, the
+# `enable false` byte-identical twin and 23 loud refusals.
+add_test(
+    NAME verify.twoFluidEmulsionRheology
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_emulsion_rheology.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsionRheology/caseYield.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEmulsionRheology/caseSolids.dict)
+set_tests_properties(verify.twoFluidEmulsionRheology PROPERTIES TIMEOUT 240)
+
 # 5.404 (P3-external): the first comparison against measurements nobody here
 # took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
 # horizontal, 10 bar(g) air-water), five runs transcribed line by line from the

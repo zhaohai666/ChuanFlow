@@ -898,6 +898,52 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                 || !(cfg_.emulsion.intrinsicViscosity > 0.0)))
             cfFatal("twoFluid: emulsion kriegerDougherty needs packingLimit in"
                     " (0, 1] and a positive intrinsicViscosity");
+        // 5.531 (EMULRHEO): the opt-in constitutive closure. The loader
+        // already validated the declaration; the constructor re-checks the
+        // invariants that matter at run time and sizes the two states.
+        const TwoFluidEmulsionRheology& er = cfg_.emulsion.rheology;
+        if (er.on)
+        {
+            if (cfg_.emulsion.model != 3)
+                cfFatal("twoFluid: emulsion rheology needs model"
+                        " kriegerDougherty (packingLimit)");
+            if (er.yieldStress > 0
+                && (!(er.yieldThreshold >= 0.0
+                      && er.yieldThreshold < cfg_.emulsion.packingLimit)
+                    || !(er.yieldExponent > 0)))
+                cfFatal("twoFluid: emulsion rheology yield needs a threshold"
+                        " in [0, packingLimit) and a positive exponent");
+            if (er.elasticOn
+                && (!(er.elasticModulus > 0) || !(er.relaxationTime > 0)))
+                cfFatal("twoFluid: emulsion rheology viscoelastic needs a"
+                        " positive elasticModulus and relaxationTime");
+            solid_.assign(n_, 0.0);
+            elastic_.assign(n_, 0.0);
+            if (er.solidsOn)
+            {
+                if (!cfg_.thermalOn)
+                    cfFatal("twoFluid: emulsion rheology solids needs a"
+                            " thermal{} block (it prices the section"
+                            " temperature)");
+                if (!(er.solidSlope > 0)
+                    || !(er.solidCap > 0
+                         && er.solidCap < cfg_.emulsion.packingLimit)
+                    || !(er.solidRate > 0)
+                    || !(er.solidInitial >= 0
+                         && er.solidInitial <= er.solidCap))
+                    cfFatal("twoFluid: emulsion rheology solids needs positive"
+                            " slope/rate, cap in (0, packingLimit) and"
+                            " initial in [0, cap]");
+                solid_.assign(n_, er.solidInitial);
+                for (int i = 0; i < n_; ++i)
+                    if (!(emulsionDispersedFraction(i) + solid_[i]
+                          < cfg_.emulsion.packingLimit))
+                        cfFatal("twoFluid: emulsion rheology solids initial"
+                                " puts the effective dispersed fraction at or"
+                                " above packingLimit (section "
+                                + std::to_string(i) + ")");
+            }
+        }
     }
 
     // 5.520 (BLACKVISC): the black-oil viscosity feedback prices the wall
@@ -1878,6 +1924,47 @@ double TwoFluidPipe::ghostGasDensity(const TwoFluidBoundary& b, int cell) const
 // Newtonian liquid share of the wall law. Both laws are exactly muL at
 // phi = 0, so a dry line - and the whole standing suite, which never
 // declares emulsion{} - reads the old number verbatim.
+//
+// 5.531 (EMULRHEO): the opt-in rheology sub-block adds the precipitated
+// solid fraction to the dispersed fraction for the Krieger-Dougherty
+// exponent (phi_eff = phi_d + solid); without it the arithmetic below is
+// exactly the 5.526 expression.
+double TwoFluidPipe::emulsionDispersedFraction(int i) const
+{
+    const double phi = std::min(std::max(water_[i], 0.0), 1.0);
+    if (cfg_.emulsion.inversion && phi >= cfg_.emulsion.inversionWaterCut)
+        return 1.0 - phi;
+    return phi;
+}
+
+double TwoFluidPipe::emulsionEffectiveDispersed(int i) const
+{
+    const double phid = emulsionDispersedFraction(i);
+    if (!emulsionRheologyOn() || !cfg_.emulsion.rheology.solidsOn)
+        return phid;
+    return phid + solid_[i];
+}
+
+double TwoFluidPipe::emulsionYieldStressAt(int i) const
+{
+    if (!emulsionRheologyOn()) return 0.0;
+    const TwoFluidEmulsionRheology& r = cfg_.emulsion.rheology;
+    if (!(r.yieldStress > 0)) return 0.0;
+    const double phie = emulsionEffectiveDispersed(i);
+    if (!(phie > r.yieldThreshold)) return 0.0;
+    const double x = (phie - r.yieldThreshold)
+                   / (cfg_.emulsion.packingLimit - r.yieldThreshold);
+    return r.yieldStress * std::pow(x, r.yieldExponent);
+}
+
+bool TwoFluidPipe::staticYieldOn() const
+{
+    if (cfg_.fluid.yieldStress > 0) return true;
+    if (!emulsionRheologyOn()) return false;
+    return cfg_.emulsion.rheology.yieldStress > 0
+        || cfg_.emulsion.rheology.elasticOn;
+}
+
 double TwoFluidPipe::liquidViscosityAt(int i) const
 {
     const TwoFluidFluid& f = cfg_.fluid;
@@ -1895,15 +1982,18 @@ double TwoFluidPipe::liquidViscosityAt(int i) const
     // phi_d = phi - the pre-5.526 path bit for bit.
     const TwoFluidEmulsion& em = cfg_.emulsion;
     double muC = f.muL, muD = em.muWater, phiD = phi;
-    bool inverted = false;
     if (em.inversion && phi >= em.inversionWaterCut)
     {
         muC = em.muWater;
         muD = f.muL;
         phiD = 1.0 - phi;
-        inverted = true;
     }
-    (void)inverted;
+    // 5.531 (EMULRHEO): precipitated solids join the dispersed fraction
+    // in the Krieger-Dougherty exponent (only when the closure is on, so
+    // the old declarations never touch this branch).
+    if (emulsionRheologyOn() && em.rheology.solidsOn)
+        phiD += solid_[i];
+    (void)muD;
     if (em.model == 1) // brinkman/Einstein: continuous (1 + 2.5 phi_dispersed)
         return muC * (1.0 + 2.5 * phiD);
     if (em.model == 2)
@@ -2158,7 +2248,8 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
     const double d = fb ? dEff_[i] : diameter_;
     const double rr = depositFb ? depositRoughnessM() / d
                                 : relrough_[i];
-    if (f.flowIndex <= 0 && !(f.yieldStress > 0))
+    const bool emRheo = emulsionRheologyOn();
+    if (f.flowIndex <= 0 && !(f.yieldStress > 0) && !emRheo)
     {
         // 5.75/5.77: the undeclared branch is the old law verbatim -- the
         // whole standing two-fluid suite is its bit-for-bit witness. With
@@ -2201,9 +2292,18 @@ double TwoFluidPipe::cellFriction(int i, double vM) const
         tau = a * liquidViscosityAt(i) * gamma + (1.0 - a) * gasViscosityAt(i) * gamma;
     }
     if (f.yieldStress > 0) tau += a * f.yieldStress;
+    // 5.531 (EMULRHEO): the emulsion yield stress and the frozen Maxwell
+    // elastic stress join the liquid share of the wall stress. With the
+    // closure off neither term is read, so the pre-5.531 expression above
+    // stands bit for bit.
+    if (emRheo)
+    {
+        tau += a * emulsionYieldStressAt(i);
+        if (cfg_.emulsion.rheology.elasticOn) tau += a * elastic_[i];
+    }
     const double muEff = tau / gamma;
     const double re = rho * v * d / muEff;
-    if (f.yieldStress > 0 && re < 1e-9)
+    if ((f.yieldStress > 0 || emRheo) && re < 1e-9)
     {
         // 5.77: churchillFriction clamps Re at 1e-12. A yielded fluid's
         // mu_eff = tau_w/gamma diverges as v -> 0, so Re ~ v^2 dives
@@ -2247,12 +2347,22 @@ double TwoFluidPipe::gravityHeadPa() const
 
 double TwoFluidPipe::yieldThresholdPa() const
 {
-    if (!(cfg_.fluid.yieldStress > 0)) return 0.0;
+    const bool emRheo = emulsionRheologyOn();
+    if (!(cfg_.fluid.yieldStress > 0) && !emRheo) return 0.0;
     double sum = 0;
     const bool fb = layerFeedbackOn();
     for (int i = 0; i < n_; ++i)
+    {
+        double tau = cfg_.fluid.yieldStress;
+        // 5.531 (EMULRHEO): the emulsion yield stress and the frozen
+        // elastic stress are part of the static wall; with the closure off
+        // tau stays the declared fluid yieldStress bit for bit
+        if (emRheo)
+            tau += emulsionYieldStressAt(i)
+                 + (cfg_.emulsion.rheology.elasticOn ? elastic_[i] : 0.0);
         sum += 4.0 * dxs_[i] / (fb ? dEff_[i] : diameter_) * alpha_[i]
-             * cfg_.fluid.yieldStress;
+             * tau;
+    }
     return sum;
 }
 
@@ -2296,7 +2406,7 @@ double TwoFluidPipe::restResidualPa(double dt, double dpDrive) const
 
 bool TwoFluidPipe::yieldCrossing(double dt, double u, double dpDrive) const
 {
-    if (!(cfg_.fluid.yieldStress > 0) || vMOld_ == 0.0) return false;
+    if (!staticYieldOn() || vMOld_ == 0.0) return false;
     const double drive = dpDrive - gravityHeadPa();
     if (std::abs(drive) > yieldThresholdPa()) return false;
     // 5.49's crossing, stated on the residual: on the old branch friction
@@ -2344,7 +2454,7 @@ double TwoFluidPipe::momentumResidual(double dt, double u,
                      * dxs_[i];
     }
     double fr = 0;
-    if (u == 0.0 && cfg_.fluid.yieldStress > 0)
+    if (u == 0.0 && staticYieldOn())
     {
         // 5.77: the u -> 0 limit of the yielded wall law is the SIGNED
         // distributed threshold, not zero -- the same convention 5.49's
@@ -2427,7 +2537,7 @@ void TwoFluidPipe::momentumSolve(double dt)
         if (std::abs(r) <= 1e-12 * scale) break;
         const double h = std::max(1e-6 * std::max(std::abs(u), 1e-3), 1e-12);
         double slope;
-        if (std::abs(u) <= h && cfg_.fluid.yieldStress > 0)
+        if (std::abs(u) <= h && staticYieldOn())
         {
             // 5.77: stay on ONE side of rest. The yielded wall law is
             // continuous on each side but jumps across u = 0, so a
@@ -6203,6 +6313,7 @@ void TwoFluidPipe::step(double dt)
     // 5.518 (BLACKOIL): solution-gas exchange (opt-in blackOil{ relaxation })
     blackOilStep(dt);
     thermalStep(dt);
+    emulsionRheologyStep(dt); // 5.531: rides the new T and vM
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
     piggingStep(dt); // E6 (5.176): reduced pig rides the final holdup field
     acousticsStep(dt); // E7c (5.183): linear acoustic layer (report-only)
@@ -6385,6 +6496,56 @@ double TwoFluidPipe::wallConductancePerLength(int i) const
     if (!(gFilm > 0.0)) return 0.0;
     if (!(th.wallHeatTransfer > 0.0)) return gFilm;
     return 1.0 / (1.0 / gFilm + 1.0 / th.wallHeatTransfer);
+}
+
+// 5.531 (EMULRHEO): per-step update of the two state variables of the
+// opt-in emulsion constitutive closure, operator-split after the thermal
+// solve (so T_new is the frame the report shows) and after the momentum
+// solve (so vM_ is the velocity the step actually reached):
+//   solids:  s_new = (s_old + dt rate s_eq(T_new)) / (1 + dt rate),
+//            s_eq(T) = clamp(slope (onset - T), 0, cap);
+//            reaches packingLimit -> loud cfFatal, never a clamp
+//   elastic: tau_e_new = (tau_e_old + G gamma_new dt)/(1 + dt/lambda),
+//            gamma = 8 |vM| / d on the same effective bore cellFriction uses
+// The wall friction of the step that is ending used the OLD state (frozen
+// tau_e, old s), so a checker can replay the momentum residual with the
+// previous frame's columns. Undeclared / disabled: no-op.
+void TwoFluidPipe::emulsionRheologyStep(double dt)
+{
+    if (!emulsionRheologyOn()) return;
+    const TwoFluidEmulsionRheology& r = cfg_.emulsion.rheology;
+    if (r.solidsOn)
+    {
+        for (int i = 0; i < n_; ++i)
+        {
+            const double drive = r.solidSlope * (r.solidOnset - T_[i]);
+            const double seq = std::min(std::max(drive, 0.0), r.solidCap);
+            const double sNew = (solid_[i] + dt * r.solidRate * seq)
+                              / (1.0 + dt * r.solidRate);
+            if (!(emulsionDispersedFraction(i) + sNew
+                  < cfg_.emulsion.packingLimit))
+                cfFatal("twoFluid: emulsion rheology solids reached the"
+                        " packingLimit (section " + std::to_string(i)
+                        + ", effective dispersed fraction "
+                        + std::to_string(emulsionDispersedFraction(i) + sNew)
+                        + ")");
+            solid_[i] = sNew;
+        }
+    }
+    if (r.elasticOn)
+    {
+        const bool fb = depositFeedbackOn() || cfg_.blockageOn
+                     || cfg_.hydraulicFeedbackOn || cfg_.hydrateDepositOn
+                     || cfg_.waxDepositOn || cfg_.scaleDepositOn;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double d = fb ? dEff_[i] : diameter_;
+            const double gamma = 8.0 * std::abs(vM_) / d;
+            elastic_[i] = (elastic_[i]
+                           + r.elasticModulus * gamma * dt)
+                        / (1.0 + dt / r.relaxationTime);
+        }
+    }
 }
 
 void TwoFluidPipe::thermalStep(double dt)
@@ -9191,10 +9352,10 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         for (const std::string& key : ed.keys())
             if (key != "model" && key != "muWater" && key != "inversion"
                 && key != "inversionWaterCut" && key != "packingLimit"
-                && key != "intrinsicViscosity")
+                && key != "intrinsicViscosity" && key != "rheology")
                 cfFatal("twoFluid: emulsion declares unknown key '" + key
                         + "' (model, muWater, inversion, inversionWaterCut,"
-                          " packingLimit, intrinsicViscosity)");
+                          " packingLimit, intrinsicViscosity, rheology)");
         const std::string m = ed.getWord("model");
         if (m == "brinkman") c.emulsion.model = 1;
         else if (m == "richardson") c.emulsion.model = 2;
@@ -9255,6 +9416,152 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 cfFatal("twoFluid: emulsion packingLimit must lie in (0, 1]");
             if (!(c.emulsion.intrinsicViscosity > 0.0))
                 cfFatal("twoFluid: emulsion intrinsicViscosity must be positive");
+        }
+        // 5.531 (EMULRHEO): opt-in complete emulsion constitutive closure.
+        // Parsed and validated even with `enable false` so a re-enabled file
+        // cannot carry a typo; without the block `rheology.on` stays false and
+        // the 5.526 path above is untouched.
+        if (ed.has("rheology"))
+        {
+            const Dictionary& rd = ed.getDict("rheology");
+            TwoFluidEmulsionRheology& r = c.emulsion.rheology;
+            for (const std::string& key : rd.keys())
+                if (key != "enable" && key != "yieldStress"
+                    && key != "yieldThreshold" && key != "yieldExponent"
+                    && key != "elasticModulus" && key != "relaxationTime"
+                    && key != "solids")
+                    cfFatal("twoFluid: emulsion rheology declares unknown key '"
+                            + key + "' (enable, yieldStress, yieldThreshold,"
+                              " yieldExponent, elasticModulus, relaxationTime,"
+                              " solids)");
+            r.on = true;
+            if (rd.has("enable"))
+            {
+                const Dictionary::Node& n = rd.find("enable");
+                if (n.kind != Dictionary::Kind::word)
+                    cfFatal("twoFluid: emulsion rheology enable must be true"
+                            " or false");
+                if (n.word == "true") r.on = true;
+                else if (n.word == "false") r.on = false;
+                else cfFatal("twoFluid: emulsion rheology enable must be true"
+                             " or false");
+            }
+            if (c.emulsion.model != 3)
+                cfFatal("twoFluid: emulsion rheology needs model"
+                        " kriegerDougherty (packingLimit)");
+            auto rkey = [&](const char* key, double& out) -> bool
+            {
+                if (!rd.has(key)) return false;
+                const Dictionary::Node& n = rd.find(key);
+                if (n.kind != Dictionary::Kind::scalar)
+                    cfFatal(std::string("twoFluid: emulsion rheology ") + key
+                            + " must be a number");
+                if (!std::isfinite(n.scalar))
+                    cfFatal(std::string("twoFluid: emulsion rheology ") + key
+                            + " must be finite");
+                out = n.scalar;
+                return true;
+            };
+            bool anyYield = false;
+            {
+                bool hy = rkey("yieldStress", r.yieldStress);
+                bool ht = rkey("yieldThreshold", r.yieldThreshold);
+                bool he = rkey("yieldExponent", r.yieldExponent);
+                anyYield = hy || ht || he;
+                if (anyYield && !(hy && ht && he))
+                    cfFatal("twoFluid: emulsion rheology yield needs"
+                            " yieldStress, yieldThreshold and yieldExponent");
+                if (anyYield)
+                {
+                    if (!(r.yieldStress > 0))
+                        cfFatal("twoFluid: emulsion rheology yieldStress must"
+                                " be positive");
+                    if (!(r.yieldThreshold >= 0.0
+                          && r.yieldThreshold < c.emulsion.packingLimit))
+                        cfFatal("twoFluid: emulsion rheology yieldThreshold"
+                                " must lie in [0, packingLimit)");
+                    if (!(r.yieldExponent > 0))
+                        cfFatal("twoFluid: emulsion rheology yieldExponent"
+                                " must be positive");
+                }
+            }
+            bool anyElastic = false;
+            {
+                bool hm = rkey("elasticModulus", r.elasticModulus);
+                bool hr = rkey("relaxationTime", r.relaxationTime);
+                anyElastic = hm || hr;
+                if (anyElastic && !(hm && hr))
+                    cfFatal("twoFluid: emulsion rheology viscoelastic needs"
+                            " elasticModulus and relaxationTime");
+                if (anyElastic)
+                {
+                    if (!(r.elasticModulus > 0))
+                        cfFatal("twoFluid: emulsion rheology elasticModulus"
+                                " must be positive");
+                    if (!(r.relaxationTime > 0))
+                        cfFatal("twoFluid: emulsion rheology relaxationTime"
+                                " must be positive");
+                    r.elasticOn = true;
+                }
+            }
+            if (rd.has("solids"))
+            {
+                const Dictionary& sd = rd.getDict("solids");
+                for (const std::string& key : sd.keys())
+                    if (key != "onset" && key != "slope" && key != "cap"
+                        && key != "rate" && key != "initial")
+                        cfFatal("twoFluid: emulsion rheology solids declares"
+                                " unknown key '" + key + "' (onset, slope,"
+                                " cap, rate, initial)");
+                auto skey = [&](const char* key, double& out, bool req)
+                {
+                    if (!sd.has(key))
+                    {
+                        if (req)
+                            cfFatal(std::string("twoFluid: emulsion rheology"
+                                                " solids needs ") + key);
+                        return;
+                    }
+                    const Dictionary::Node& n = sd.find(key);
+                    if (n.kind != Dictionary::Kind::scalar)
+                        cfFatal(std::string("twoFluid: emulsion rheology"
+                                            " solids ") + key
+                                + " must be a number");
+                    if (!std::isfinite(n.scalar))
+                        cfFatal(std::string("twoFluid: emulsion rheology"
+                                            " solids ") + key
+                                + " must be finite");
+                    out = n.scalar;
+                };
+                skey("onset", r.solidOnset, true);
+                skey("slope", r.solidSlope, true);
+                skey("cap", r.solidCap, true);
+                skey("rate", r.solidRate, true);
+                r.solidInitial = 0.0;
+                skey("initial", r.solidInitial, false);
+                if (!(r.solidSlope > 0))
+                    cfFatal("twoFluid: emulsion rheology solids slope must be"
+                            " positive");
+                if (!(r.solidCap > 0
+                      && r.solidCap < c.emulsion.packingLimit))
+                    cfFatal("twoFluid: emulsion rheology solids cap must lie"
+                            " in (0, packingLimit)");
+                if (!(r.solidRate > 0))
+                    cfFatal("twoFluid: emulsion rheology solids rate must be"
+                            " positive");
+                if (!(r.solidInitial >= 0 && r.solidInitial <= r.solidCap))
+                    cfFatal("twoFluid: emulsion rheology solids initial must"
+                            " lie in [0, cap]");
+                if (!c.thermalOn)
+                    cfFatal("twoFluid: emulsion rheology solids needs a"
+                            " thermal{} block (it prices the section"
+                            " temperature)");
+                r.solidsOn = true;
+            }
+            if (!anyYield && !anyElastic && !r.solidsOn)
+                cfFatal("twoFluid: emulsion rheology declares no model"
+                        " (yieldStress/yieldThreshold/yieldExponent,"
+                        " elasticModulus/relaxationTime or solids{})");
         }
     }
 
@@ -11399,6 +11706,11 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
         cfFatal("twoFluid: waterPhase threePhaseConservation is a serial-row"
                 " feature; the branch network row carries no phase-flux"
                 " report columns yet");
+    // 5.531 (EMULRHEO): the emulsion constitutive report columns (tauY,
+    // tauE, solid) exist only on the serial row.
+    if (nc.perPipe.emulsionOn && nc.perPipe.emulsion.rheology.on)
+        cfFatal("twoFluid: emulsion rheology is a serial-row feature; the"
+                " branch network row carries no rheology report columns yet");
 
     if (!caseDict.has("network"))
         cfFatal("twoFluid: network case has no network{} block");

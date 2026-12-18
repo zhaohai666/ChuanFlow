@@ -1,0 +1,92 @@
+// 5.531 (EMULRHEO): emulsion constitutive closure - temperature-driven solid
+// precipitation feeding the Krieger-Dougherty viscosity and the yield law.
+//
+// A sealed, stagnant 10 m x 0.02 m horizontal line (alpha = 1, slipVelocity 0,
+// both boundaries sealed, so every transport flux vanishes and the thermal
+// step only exchanges with the declared constant wall temperature). The
+// liquid is a 35% water-cut emulsion whose initial 330 K cools toward the
+// 280 K wall; the declared solids solubility s_eq(T) = clamp(slope*(onset-T),
+// 0, cap) crosses zero at T = 310 K, so the initial 0.02 solid fraction first
+// dissolves and then re-precipitates toward 0.12. The precipitated fraction
+// joins the dispersed water fraction in phi_eff = phi_d + s, which drives both
+// muEff (Krieger-Dougherty) and tauY (percolating yield stress). The checker
+// replays the temperature, the implicit-Euler solid recursion, the effective
+// fraction, muEff and tauY from the report alone; vm stays exactly zero (the
+// sealed column never moves).
+// verified by tests/check_two_fluid_emulsion_rheology.py
+// (ctest verify.twoFluidEmulsionRheology).
+
+fluid
+{
+    rhoL 900;
+    rhoG 20;
+    muL  0.02;
+    muG  1e-5;
+    cL   2000;
+    cG   2150;
+}
+
+emulsion
+{
+    model kriegerDougherty;
+    muWater 0.001;
+    packingLimit 0.74;
+    intrinsicViscosity 2.5;
+    rheology
+    {
+        yieldStress 100;
+        yieldThreshold 0.1;
+        yieldExponent 2.0;
+        solids
+        {
+            onset 310;
+            slope 0.004;
+            cap 0.2;
+            rate 0.2;
+            initial 0.02;
+        }
+    }
+}
+
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 1;
+    water 0.35;
+    temperature 330;
+}
+
+pipe
+{
+    length 10;
+    diameter 0.02;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+thermal
+{
+    wallHeatTransfer 50;
+    wallModel constant;
+    wallTemperature 280;
+}
+
+time
+{
+    dt 1.0;
+    endTime 60;
+    reportEvery 1;
+}

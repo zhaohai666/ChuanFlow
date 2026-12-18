@@ -1398,6 +1398,57 @@ struct TwoFluidEntrainment
 /// Newtonian muL verbatim), 1 = brinkman, 2 = richardson. muWater is the
 /// dispersed water's own viscosity (only richardson reads it; it is still
 /// required so the declaration says what the emulsion is made of).
+/// 5.531 (EMULRHEO): opt-in full emulsion constitutive closure on top of the
+/// Krieger-Dougherty mixing viscosity: a percolating yield stress, a Maxwell
+/// viscoelastic wall stress and a temperature-driven solid precipitation
+/// kinetic. Every coefficient is a DECLARED key (the kernel carries no curve
+/// fit table), the block is optional and absent/false leaves the 5.526 path
+/// byte-identical.
+///
+///  * Yield: per-cell emulsion yield stress
+///        tau_y = yieldStress * ((phi_eff - yieldThreshold) /
+///                               (phi_max - yieldThreshold)) ^ yieldExponent
+///    for phi_eff > yieldThreshold, 0 below; phi_eff is the dispersed liquid
+///    fraction of the 5.526 law plus the precipitated solids fraction, and
+///    phi_max is the declared packingLimit. It adds a * alpha to the liquid
+///    wall stress (and to the static hold threshold), same convention as
+///    5.77's fluid yieldStress.
+///  * Viscoelastic: a Maxwell element carried as a per-section elastic stress
+///    state tau_e (Pa). The wall friction freezes tau_e at the step start
+///    (operator split, same lag convention as the other riders) and adds
+///    alpha * tau_e to the wall stress; after the step the state updates by
+///    implicit Euler on d tau_e/dt = G gamma - tau_e / lambda with the
+///    section wall rate gamma = 8 |vM| / d:
+///        tau_e_new = (tau_e_old + G gamma_new dt) / (1 + dt / lambda).
+///    At steady shear it reproduces the Maxwell extra viscosity G lambda.
+///  * Solids: precipitated solid volume fraction of the liquid s_i, an
+///    implicit-Euler first-order relaxation toward a linear solubility
+///    curve of the section temperature:
+///        s_eq(T) = clamp(solidSlope (solidOnset - T), 0, solidCap)
+///        s_new = (s_old + dt solidRate s_eq(T_new)) / (1 + dt solidRate)
+///    s adds to phi_eff in both the Krieger-Dougherty viscosity and the
+///    yield stress; a cell that reaches packingLimit is a loud cfFatal.
+///    Requires a thermal{} block (it prices the section temperature).
+struct TwoFluidEmulsionRheology
+{
+    bool on = false;          // false = absent or `enable false`
+    // yield sub-model (all three keys together when any is declared)
+    double yieldStress = 0;   // Pa, yield scale at packingLimit
+    double yieldThreshold = 0;// phi_0, percolation threshold [0, phi_max)
+    double yieldExponent = 0; // m > 0
+    // viscoelastic Maxwell stress
+    bool elasticOn = false;
+    double elasticModulus = 0; // Pa, G > 0
+    double relaxationTime = 0; // s, lambda > 0
+    // temperature-driven solid precipitation
+    bool solidsOn = false;
+    double solidOnset = 0;    // K, zero-solubility temperature
+    double solidSlope = 0;    // 1/K, s_eq = slope (onset - T)
+    double solidCap = 0;      // max solid volume fraction of the liquid
+    double solidRate = 0;     // 1/s, relaxation toward s_eq
+    double solidInitial = 0;  // initial solid volume fraction of the liquid
+};
+
 struct TwoFluidEmulsion
 {
     int model = 0;        // 0 = off, 1 = brinkman, 2 = richardson,
@@ -1426,6 +1477,7 @@ struct TwoFluidEmulsion
     double inversionWaterCut = 0.5; // (0, 1), required when inversion is true
     double packingLimit = 0.0;      // phi_max, required by kriegerDougherty
     double intrinsicViscosity = 0.0; // [eta], required by kriegerDougherty
+    TwoFluidEmulsionRheology rheology; // 5.531 (EMULRHEO), opt-in
 };
 
 /// G10: 1D sand / cuttings transport, a DECLARED reduced model in the
@@ -2811,6 +2863,30 @@ public:
         for (int i = 0; i < n_; ++i) mu[i] = liquidViscosityAt(i);
         return mu;
     }
+    /// 5.531 (EMULRHEO): gated per-section reports of the emulsion
+    /// constitutive closure. Each returns an empty vector unless its
+    /// sub-model is declared (`yieldStress > 0`, `elasticOn`, `solidsOn`).
+    std::vector<double> cellEmulsionYieldStress() const
+    {
+        if (!emulsionRheologyOn()
+            || !(cfg_.emulsion.rheology.yieldStress > 0))
+            return std::vector<double>();
+        std::vector<double> t(n_);
+        for (int i = 0; i < n_; ++i) t[i] = emulsionYieldStressAt(i);
+        return t;
+    }
+    std::vector<double> cellEmulsionElasticStress() const
+    {
+        if (!emulsionRheologyOn() || !cfg_.emulsion.rheology.elasticOn)
+            return std::vector<double>();
+        return elastic_;
+    }
+    std::vector<double> cellEmulsionSolids() const
+    {
+        if (!emulsionRheologyOn() || !cfg_.emulsion.rheology.solidsOn)
+            return std::vector<double>();
+        return solid_;
+    }
     /// 5.527 (GLTRANS): the injection cell of the declared gas lift (the cell
     /// whose interval contains `at`; -1 when gasLift{} is not declared) and
     /// the live casing/valve state of the last step: casing pressure Pc
@@ -3430,6 +3506,28 @@ private:
     // effective Newtonian liquid viscosity at a section: the emulsion law
     // on the transported water cut when declared, muL otherwise
     double liquidViscosityAt(int i) const;
+    // 5.531 (EMULRHEO): the opt-in emulsion constitutive closure. Off
+    // (undeclared, or `rheology { enable false; }`) every helper is inert.
+    bool emulsionRheologyOn() const
+    {
+        return cfg_.emulsionOn && cfg_.emulsion.rheology.on;
+    }
+    // dispersed LIQUID volume fraction of the 5.526 inversion law (water
+    // droplets unless inverted, then oil droplets), without solids
+    double emulsionDispersedFraction(int i) const;
+    // effective dispersed fraction: the above plus the precipitated solids
+    // when the rheology closure is on (exactly the dispersed fraction
+    // otherwise, so the pre-5.531 path is bit-identical)
+    double emulsionEffectiveDispersed(int i) const;
+    // per-section emulsion yield stress, Pa (0 when the sub-model is off
+    // or phi_eff is below the declared percolation threshold)
+    double emulsionYieldStressAt(int i) const;
+    // 5.531: a nonzero emulsion yield/elastic state joins the 5.77 static
+    // wall latch (held row, one-sided Newton stencil, rest residual)
+    bool staticYieldOn() const;
+    // 5.531: per-step update of the solid fraction and the Maxwell elastic
+    // stress after the thermal solve (implicit Euler, operator split)
+    void emulsionRheologyStep(double dt);
     // liquid-flux function coefficients F(a) = qa a^2 + qb a + qc at the
     // current mixture velocity (algebraic closures; the dynamic closure
     // builds face-local coefficients from the slip state)
@@ -3634,6 +3732,11 @@ private:
     // 5.530 (THCONS): per-face phase volume fluxes of the independent
     // three-phase conservation mode; allocated only when that mode is on
     std::vector<double> faceOilFlux_, faceWaterFlux_, faceGasPhaseFlux_;
+    // 5.531 (EMULRHEO): per-section precipitation solid volume fraction of
+    // the liquid and Maxwell elastic wall stress, Pa; sized only when the
+    // emulsion rheology sub-model is declared.
+    std::vector<double> solid_;   // fraction of the liquid volume
+    std::vector<double> elastic_; // tau_e, Pa
     std::vector<double> hydrate_; // hydrate volume fraction of the slurry
     std::vector<double> hydrateDelta_; // this step's hydrate volume change
                                        // per bulk m3 (the latent-heat source

@@ -95,4 +95,23 @@ struct WhitsonC7plusFamilySplit
 WhitsonC7plusFamilySplit whitsonC7plusGammaSplitFamilies(
     scalar zC7plus, const std::vector<WhitsonC7plusFamilySpec>& families);
 
+/// 5.542 (PVTWINV): moment-inverse of the three-family split. When the family
+/// shapes (alpha, beta, eta, components) are declared and the fractions are
+/// unknown, the overall C7+ moments Mn (number-average MW) and Mw
+/// (weight-average MW) fix the three fractions by the mixture identities
+///   sum F_f = 1,
+///   Mn       = sum F_f Mn_f,
+///   Mn * Mw  = sum F_f Mn_f Mw_f
+/// (mole-fraction weighted moments of a superposition of number
+/// distributions; Whitson & Brule, SPE Monograph 20), which is a 3x3 linear
+/// system with the closed shifted-gamma family moments. Returns the split at
+/// the recovered fractions; refuses a singular system (shapes whose moment
+/// rows coincide), a non-physical Mw <= Mn, or a solution with any fraction
+/// outside (0, 1]. The family fractions in `families` are ignored (the caller
+/// must not declare them in this mode). The general nonlinear inverse where
+/// alpha/beta/eta are also unknown remains a recorded boundary.
+WhitsonC7plusFamilySplit whitsonC7plusGammaSplitFamiliesFromMoments(
+    scalar zC7plus, scalar Mn, scalar Mw,
+    const std::vector<WhitsonC7plusFamilySpec>& families);
+
 } // namespace cf::pvt

@@ -6485,3 +6485,28 @@ add_test(
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/simpleProfile/case.dict)
 set_tests_properties(verify.simpleProfile PROPERTIES TIMEOUT 300)
+
+# 5.542 (PVTWINV): Whitson three-family moment inverse in the Pipesim PVT
+# driver. `whitsonC7plusFamilies {}` with the family shapes (alpha, beta, eta,
+# components) and the overall C7+ moments Mn/Mw but WITHOUT per-family
+# `fraction` entries recovers the three fractions from the 3x3 mixed-moment
+# system  sum F = 1, sum F Mn_f = Mn, sum F Mn_f Mw_f = Mn Mw  (shifted-gamma
+# closed moments Mn = eta + alpha*beta, E[M^2] = eta^2 + 2 eta alpha beta +
+# alpha(alpha+1) beta^2, Mw = E[M^2]/Mn), then splits each family with the
+# verified equal-mole kernel. Judgements: independent gamma P(a,x) and 3x3
+# solve pin the fractions at 1e-12, momentFit Mn/Mw and residuals ~0
+# (1e-10), every family's cut table (boundaries via independent quantiles,
+# z = F*zC/N, MW from P(a+1,.)) at 1e-12, cut sums = F*zC and total = C7+
+# fraction; a second moment target and the round trip back into declared-
+# fraction mode (same cuts at 1e-12); refusals for only Mn / only Mw, both
+# moments and a family fraction, missing fractions in declared mode, unknown
+# top-level / family keys, Mw <= Mn, non-positive Mn/Mw, identical shapes
+# (singular 3x3), moments with no positive split, two families, zero
+# components, non-positive alpha; stripped block prints no family lines.
+add_test(
+    NAME verify.pvtWhitsonMoment
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pvt_whitson_moment.py
+        $<TARGET_FILE:chflow-pvt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtWhitsonMoment/case.dict)
+set_tests_properties(verify.pvtWhitsonMoment PROPERTIES TIMEOUT 300)

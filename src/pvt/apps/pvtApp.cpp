@@ -1761,12 +1761,32 @@ int main(int argc, char** argv)
         // `whitsonC7plusFamilies{}`. The three family fractions are DECLARED
         // (sum = 1 enforced by the kernel) and each family is split on its own
         // shifted gamma distribution by the verified 5.260 equal-mole kernel;
-        // an infinite cut top prints as -1.
+        // an infinite cut top prints as -1. 5.542: when the family fractions
+        // are omitted and the overall C7+ `Mn` and `Mw` are declared with the
+        // shapes, the fractions are recovered by the 3x3 moment inverse (and
+        // the fit residual is printed on a `momentFit` line).
         if (caseDict.has("whitsonC7plusFamilies"))
         {
             const Dictionary& wf = caseDict.getDict("whitsonC7plusFamilies");
+            for (const std::string& k : wf.keys())
+            {
+                if (k == "fraction" || k == "Mn" || k == "Mw" || k == "families")
+                    continue;
+                cfFatal("pvt: whitsonC7plusFamilies has an unknown entry '" + k
+                        + "' (allowed: fraction, Mn, Mw, families)");
+            }
+            if (!wf.has("families"))
+                cfFatal("pvt: whitsonC7plusFamilies declares no families block");
+            const bool hasMn = wf.has("Mn"), hasMw = wf.has("Mw");
+            if (hasMn != hasMw)
+                cfFatal("pvt: whitsonC7plusFamilies moment inverse needs both"
+                        " Mn and Mw (the overall C7+ number- and weight-average"
+                        " MW)");
+            const bool inverse = hasMn && hasMw;
             const Dictionary& fd = wf.getDict("families");
             std::vector<WhitsonC7plusFamilySpec> specs;
+            int declaredFrac = 0;
+            std::string missingFraction;
             for (const std::string& fn : fd.keys())
             {
                 const Dictionary& fbd = fd.getDict(fn);
@@ -1785,15 +1805,53 @@ int main(int argc, char** argv)
                 }
                 WhitsonC7plusFamilySpec s;
                 s.name = fn;
-                s.fraction = fbd.getScalar("fraction");
+                if (fbd.has("fraction"))
+                {
+                    ++declaredFrac;
+                    s.fraction = fbd.getScalar("fraction");
+                }
+                else
+                {
+                    s.fraction = 0.0;
+                    if (missingFraction.empty()) missingFraction = fn;
+                }
                 s.alpha = fbd.getScalar("alpha");
                 s.beta = fbd.getScalar("beta");
                 s.eta = fbd.getScalar("eta");
                 s.components = static_cast<std::size_t>(fbd.getInt("components"));
                 specs.push_back(s);
             }
-            const WhitsonC7plusFamilySplit fs =
-                whitsonC7plusGammaSplitFamilies(wf.getScalar("fraction"), specs);
+            if (inverse && declaredFrac > 0)
+                cfFatal("pvt: whitsonC7plusFamilies declares both Mn/Mw and a"
+                        " family fraction: the fractions are recovered from the"
+                        " moments, not declared");
+            if (!inverse && declaredFrac == 0)
+                cfFatal("pvt: whitsonC7plusFamilies declares no family fraction"
+                        " and no Mn/Mw moments to recover them from");
+            if (!inverse && declaredFrac != static_cast<int>(specs.size()))
+                cfFatal("pvt: whitsonC7plusFamilies family '" + missingFraction
+                        + "' declares no fraction: declare all three fractions,"
+                          " or give Mn/Mw for the moment inverse");
+            WhitsonC7plusFamilySplit fs = inverse
+                ? whitsonC7plusGammaSplitFamiliesFromMoments(
+                      wf.getScalar("fraction"), wf.getScalar("Mn"),
+                      wf.getScalar("Mw"), specs)
+                : whitsonC7plusGammaSplitFamilies(wf.getScalar("fraction"),
+                                                  specs);
+            if (inverse)
+            {
+                scalar fitMn = 0.0, fitM2 = 0.0;
+                for (const WhitsonC7plusFamilyEntry& e : fs.families)
+                {
+                    fitMn += e.fraction * e.numberAverageMW;
+                    fitM2 += e.fraction * e.numberAverageMW * e.weightAverageMW;
+                }
+                const scalar fitMw = fitM2 / fitMn;
+                log::info("pvt whitsonC7plusFamilies momentFit Mn ", num17(fitMn),
+                          " Mw ", num17(fitMw),
+                          " residualMn ", num17(fitMn - wf.getScalar("Mn")),
+                          " residualMw ", num17(fitMw - wf.getScalar("Mw")));
+            }
             scalar sumF = 0.0, sumZ = 0.0;
             for (const WhitsonC7plusFamilyEntry& e : fs.families)
             {

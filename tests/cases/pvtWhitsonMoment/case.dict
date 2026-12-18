@@ -1,0 +1,24 @@
+// 5.542 (PVTWINV): Whitson n/C/S three-family moment inverse on the C7+ --
+// the checker's base deck. Each family's shifted-gamma shape (alpha, beta,
+// eta) and cut count are declared, the three family fractions are NOT: they
+// are recovered from the overall C7+ moments Mn=166.15000000000001 g/mol and
+// Mw=183.26722840806499 g/mol, which come from the reference split 0.55/0.30/0.15
+// (n/C/S) with this same shape table. The checker re-solves the 3x3 moment
+// system independently and pins the recovered fractions, family cuts, and
+// momentFit residuals.
+composition { methane 0.5; nHexane 0.5; }
+temperature 300.0;
+pressures (4.0e6);
+
+whitsonC7plusFamilies
+{
+    fraction 0.12;
+    Mn 166.15000000000001;
+    Mw 183.26722840806499;
+    families
+    {
+        n { alpha 2.0; beta 40.0; eta 98.0; components 4; }
+        C { alpha 1.8; beta 35.0; eta 96.0; components 3; }
+        S { alpha 1.5; beta 30.0; eta 92.0; components 3; }
+    }
+}

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <utility>
 
 #include "cf/common/Error.h"
 
@@ -157,6 +158,90 @@ WhitsonC7plusFamilySplit whitsonC7plusGammaSplitFamilies(
         out.families.push_back(e);
     }
     return out;
+}
+
+WhitsonC7plusFamilySplit whitsonC7plusGammaSplitFamiliesFromMoments(
+    scalar zC7plus, scalar Mn, scalar Mw,
+    const std::vector<WhitsonC7plusFamilySpec>& families)
+{
+    if (families.size() != 3)
+        cfFatal("pvt: whitsonC7plus moment inverse needs exactly three"
+                " families (n/C/S)");
+    if (!std::isfinite(Mn) || !(Mn > 0.0))
+        cfFatal("pvt: whitsonC7plus moment inverse needs a finite positive Mn"
+                " [g/mol]");
+    if (!std::isfinite(Mw) || !(Mw > 0.0))
+        cfFatal("pvt: whitsonC7plus moment inverse needs a finite positive Mw"
+                " [g/mol]");
+    if (!(Mw > Mn))
+        cfFatal("pvt: whitsonC7plus moment inverse needs Mw > Mn (a shifted"
+                " gamma C7+ has Mw > Mn; got Mn=" + std::to_string(Mn)
+                + ", Mw=" + std::to_string(Mw) + ")");
+
+    // Augmented matrix: rows are sum F_f = 1, sum F_f Mn_f = Mn and
+    // sum F_f Mn_f Mw_f = Mn * Mw (all mole-fraction weighted moments of the
+    // superposition of number distributions).
+    scalar A[3][4] = {{1.0, 1.0, 1.0, 1.0}, {0.0, 0.0, 0.0, Mn}, {0.0, 0.0, 0.0, Mn * Mw}};
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        const WhitsonC7plusFamilySpec& f = families[i];
+        if (!std::isfinite(f.alpha) || !(f.alpha > 0.0)
+            || !std::isfinite(f.beta) || !(f.beta > 0.0)
+            || !std::isfinite(f.eta) || !(f.eta >= 0.0))
+            cfFatal("pvt: whitsonC7plus family '" + f.name + "' needs finite"
+                    " alpha > 0, beta > 0, eta >= 0");
+        if (f.components < 1)
+            cfFatal("pvt: whitsonC7plus family '" + f.name + "' needs at least"
+                    " one component");
+        const scalar mn = f.eta + f.alpha * f.beta;
+        const scalar m2 = f.eta * f.eta + 2.0 * f.eta * f.alpha * f.beta
+                          + f.alpha * (f.alpha + 1.0) * f.beta * f.beta;
+        A[1][i] = mn;
+        A[2][i] = m2;
+    }
+
+    // Row scaling makes the pivots comparable before partial pivoting.
+    for (int r = 0; r < 3; ++r)
+    {
+        const scalar sc = std::max(std::abs(A[r][0]),
+                                   std::max(std::abs(A[r][1]), std::abs(A[r][2])));
+        if (!(sc > 0.0))
+            cfFatal("pvt: whitsonC7plus moment inverse has an empty moment row");
+        for (int j = 0; j < 4; ++j) A[r][j] /= sc;
+    }
+    for (int col = 0; col < 3; ++col)
+    {
+        int piv = col;
+        for (int r = col + 1; r < 3; ++r)
+            if (std::abs(A[r][col]) > std::abs(A[piv][col])) piv = r;
+        if (std::abs(A[piv][col]) <= 1.0e-12)
+            cfFatal("pvt: whitsonC7plus moment inverse is singular (the"
+                    " declared family shapes do not distinguish three"
+                    " fractions; pivot " + std::to_string(A[piv][col]) + ")");
+        if (piv != col)
+            for (int j = 0; j < 4; ++j) std::swap(A[col][j], A[piv][j]);
+        const scalar diag = A[col][col];
+        for (int j = col; j < 4; ++j) A[col][j] /= diag;
+        for (int r = 0; r < 3; ++r)
+        {
+            if (r == col) continue;
+            const scalar fac = A[r][col];
+            if (fac == 0.0) continue;
+            for (int j = col; j < 4; ++j) A[r][j] -= fac * A[col][j];
+        }
+    }
+
+    std::vector<WhitsonC7plusFamilySpec> solved = families;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        const scalar F = A[i][3];
+        if (!std::isfinite(F) || !(F > 0.0) || F > 1.0)
+            cfFatal("pvt: whitsonC7plus moment inverse gives no positive"
+                    " three-family split for the declared shapes and Mn/Mw:"
+                    " F(" + families[i].name + ")=" + std::to_string(F));
+        solved[i].fraction = F;
+    }
+    return whitsonC7plusGammaSplitFamilies(zC7plus, solved);
 }
 
 } // namespace cf::pvt

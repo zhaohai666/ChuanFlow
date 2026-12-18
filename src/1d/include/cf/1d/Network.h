@@ -1511,6 +1511,15 @@ public:
     SteadyCompositionTracking compositionTracking;
     CompositionZoneEngine compositionZoneEngine;
     std::vector<std::vector<double>> nodeCompositionFixed;
+    // 5.525 (PVTZONE): static multi-fluid PVT zones loaded from separate PVT
+    // dictionaries. Each declared zone names a `file` carrying a `fluid pvt`
+    // block and the `pipes` priced with that file's own rho(p)/mu(p) table
+    // (assigned to NetworkPipe::pvtZone, so effectivePvtFluid() picks it in
+    // every hydraulic march and node balance). Absent the block, every field
+    // is empty and every existing case is bit for bit unchanged.
+    bool fluidZonesOn = false;
+    std::vector<std::string> fluidZoneNames;   // declaration order
+    std::vector<std::string> pipeFluidZone;    // per pipe: zone name or ""
     /// 5.507 (NETCOMP): the compositional fluid THIS row is priced with. Identical to
     /// `pvtFluid` when the row carries no zone (the default on every case that has
     /// ever run), so every `solvePipeFlowPvt(pipe, net.pvtFluid, ...)` call site

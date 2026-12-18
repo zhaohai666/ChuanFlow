@@ -3135,6 +3135,21 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkCompositionTracking/case.dict)
 
+# PVTZONE (5.525): static multi-fluid PVT zones across separate PVT files. The
+# opt-in fluidZones{} block assigns each listed pipe its own file's fluid pvt
+# table (tabulated or generated PR76+LBC); unzoned rows keep the case fluid.
+# The checker independently rebuilds the base and zone tables, verifies every
+# flowZoneTable/fluidZone row against them, checks volumetric conservation and
+# pressure continuity at the zone-boundary node, the unzoned twin (no fluidZone
+# token), the identical-fluid zone byte identity on node/pipe/steady lines, and
+# 14 loud refusals.
+add_test(
+    NAME verify.networkFluidZones
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_fluid_zones.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkFluidZones/case.dict)
+
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the
 # reported holdup field, reconciles every GEN against the slug{} scan, checks

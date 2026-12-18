@@ -1,0 +1,11 @@
+// 5.525 (PVTZONE): tabulated PVT table (rho/mu lists) for the dense zone.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );
+        rho ( 18.0 54.0 90.0 144.0 );
+        mu ( 8.0e-6 1.1e-5 1.4e-5 1.9e-5 );
+        temperature 300.0;
+    }
+}

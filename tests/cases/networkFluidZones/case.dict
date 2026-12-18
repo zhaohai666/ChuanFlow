@@ -1,0 +1,53 @@
+// 5.525 (PVTZONE) -- static multi-fluid PVT zones across separate PVT files.
+//
+// One network, three rows, three different PVT tables: R1 takes the base
+// network fluid (methane 0.70/0.20/0.10), R2 is priced with the light
+// compositional PVT file zoneA.dict (0.90/0.07/0.03), and R3 with the
+// tabulated PVT file zoneB.dict. G (5e6 Pa) and E (3e6 Pa) are held, J is
+// solved so the three rows' rates balance at the zone boundary node.
+// verified by tests/check_network_fluid_zones.py
+// (ctest verify.networkFluidZones).
+
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );
+        compositional
+        {
+            composition { methane 0.70; ethane 0.20; propane 0.10; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}
+
+nodes
+{
+    G { pressure 5.0e6; }
+    J { }
+    E { pressure 3.0e6; }
+}
+
+pipes
+{
+    R1 { from G; to J; length 1000; diameter 0.100; roughness 4.6e-5; }
+    R2 { from J; to E; length 800;  diameter 0.100; roughness 4.6e-5; }
+    R3 { from J; to E; length 1200; diameter 0.120; roughness 4.6e-5; }
+}
+
+fluidZones
+{
+    Light
+    {
+        file "zoneA.dict";
+        pipes ( R2 );
+    }
+    Dense
+    {
+        file "zoneB.dict";
+        pipes ( R3 );
+    }
+}
+
+solve { maxIter 300; tol 1e-11; }

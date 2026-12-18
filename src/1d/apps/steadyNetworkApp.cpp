@@ -1326,6 +1326,26 @@ int main(int argc, char** argv)
                           "table limits)");
         }
 
+        // 5.525 (PVTZONE): echo each declared zone's own rho(p)/mu(p) table once,
+        // in declaration order. Absent `fluidZones{}`, not a byte changes.
+        if (net.fluidZonesOn)
+        {
+            for (const std::string& zname : net.fluidZoneNames)
+            {
+                const PvtFluid* zf = nullptr;
+                for (std::size_t k = 0; k < net.pipes.size(); ++k)
+                    if (net.pipeFluidZone[k] == zname && net.pipes[k].pvtZone)
+                    {
+                        zf = net.pipes[k].pvtZone.get();
+                        break;
+                    }
+                if (!zf) continue;
+                for (std::size_t j = 0; j < zf->pressure.size(); ++j)
+                    log::info("fluidZoneTable ", zname, " p ",
+                              num17(zf->pressure[j]), " rho ",
+                              num17(zf->rho[j]), " mu ", num17(zf->mu[j]));
+            }
+        }
         log::info("network: ", net.nNodes(), " nodes, ", net.pipes.size(), " pipes");
 
         // 5.400 (G6f): with the coupling block the steady answer is a fixed
@@ -1433,6 +1453,35 @@ int main(int argc, char** argv)
         for (std::size_t i = 0; i < net.nNodes(); ++i)
         {
             log::info("node ", net.nodeNames[i], " p ", num(res.nodePressure[i]));
+        }
+        // 5.525 (PVTZONE): the zone partition, then each zoned row's solved rate
+        // and its zone fluid's rho/mu at both endpoint pressures. Absent the
+        // block, no line is printed and every existing trace is bit for bit.
+        if (net.fluidZonesOn)
+        {
+            int zonedPipes = 0;
+            std::ostringstream znames;
+            znames << std::setprecision(17);
+            for (const std::string& nm : net.fluidZoneNames) znames << " " << nm;
+            for (const std::string& zn : net.pipeFluidZone)
+                if (!zn.empty()) ++zonedPipes;
+            log::info("fluidZoneSummary zones ",
+                      static_cast<int>(net.fluidZoneNames.size()), " pipes ",
+                      zonedPipes, " names", znames.str());
+            for (std::size_t k = 0; k < net.pipes.size(); ++k)
+            {
+                if (net.pipeFluidZone[k].empty()) continue;
+                const NetworkPipe& p = net.pipes[k];
+                const PvtFluid& zf = net.effectivePvtFluid(p);
+                const double pF = res.nodePressure[static_cast<std::size_t>(p.from)];
+                const double pT = res.nodePressure[static_cast<std::size_t>(p.to)];
+                log::info("fluidZone ", p.name, " zone ", net.pipeFluidZone[k],
+                          " q ", num(res.pipeFlows[k].flowRate),
+                          " pFrom ", num17(pF), " rhoFrom ", num17(zf.density(pF)),
+                          " muFrom ", num17(zf.viscosity(pF)),
+                          " pTo ", num17(pT), " rhoTo ", num17(zf.density(pT)),
+                          " muTo ", num17(zf.viscosity(pT)));
+            }
         }
         if (net.compositionTracking.on)
         {

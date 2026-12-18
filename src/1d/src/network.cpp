@@ -3101,11 +3101,15 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         // state outside them is refused, not clamped. The march itself still
         // prices every segment through the clamped lookup (Newton iterates
         // wander); this is the honest post-solve guard on the FINAL state.
-        if (net.hasPvtFluid && net.pvtFluid.tableToleranceStrict &&
-            !net.pvtFluid.pressure.empty())
+        // 5.525 (PVTZONE): the strict-table guard is the ROW's own fluid's
+        // table limit when a zone fluid is attached; bit for bit the network
+        // fluid on every unzoned row.
+        const PvtFluid& strictFluid = net.effectivePvtFluid(pipe);
+        if (net.hasPvtFluid && strictFluid.tableToleranceStrict &&
+            !strictFluid.pressure.empty())
         {
-            const double lo = net.pvtFluid.pressure.front();
-            const double hi = net.pvtFluid.pressure.back();
+            const double lo = strictFluid.pressure.front();
+            const double hi = strictFluid.pressure.back();
             if (!(pF >= lo && pF <= hi))
                 cfFatal("steadyNetwork: tableTolerance off, pipe " + pipe.name
                         + " inlet pressure " + std::to_string(pF)
@@ -7304,9 +7308,13 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         }
     }
 
-    if (caseDict.has("fluid"))
+    // 5.525 (PVTZONE): the fluid block parser lifted into a lambda so a
+    // separate PVT file's `fluid { pvt { ... } }` block builds its PvtFluid
+    // with the same statements, order and wording as the case's own fluid.
+    // The body is the pre-5.525 block verbatim (only `fd` is now a parameter),
+    // so every existing case and error message is unchanged.
+    auto applyFluidBlock = [](OneDNetwork& net, const Dictionary& fd)
     {
-        const Dictionary& fd = caseDict.getDict("fluid");
         if (fd.has("blackoil") && fd.has("pvt"))
             cfFatal("steadyNetwork: fluid cannot be both blackoil and pvt");
         if (fd.has("blackoil"))
@@ -7540,7 +7548,10 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
             net.fluid.rho = fd.getScalar("rho");
             net.fluid.mu = fd.getScalar("mu");
         }
-    }
+    };
+    if (caseDict.has("fluid"))
+        applyFluidBlock(net, caseDict.getDict("fluid"));
+
     if (!net.hasBlackOil && !net.hasPvtFluid
         && (!(net.fluid.rho > 0) || !(net.fluid.mu > 0)))
         cfFatal("steadyNetwork: fluid needs positive rho and mu");
@@ -10294,6 +10305,129 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         net.hxTwoPass = hx;
     }
 
+    // 5.525 (PVTZONE): static multi-fluid PVT zones across separate PVT files.
+    //
+    // A single-pvt network prices every row with ONE rho(p)/mu(p) table (or,
+    // with compositionTracking, one regenerated from a mixed composition over
+    // the SAME component set). This block lets a network carry MULTIPLE PVT
+    // tables: each zone names a file that contains its own
+    // `fluid { pvt { ... } }` block (tabulated or compositional) and a list of
+    // pipes priced with that table. The pipe's own rho/mu (hence friction,
+    // Reynolds number, pressure drop and the node rate it delivers) comes from
+    // its zone fluid; every pipe without a zone keeps the case's own declared
+    // fluid. The zones are STATIC geometry/fluid partitions: no composition is
+    // mixed across a zone boundary (a node joining two zones simply conserves
+    // the volumetric rate each row delivers at the shared node pressure).
+    //
+    // Refused, loudly: a non-pvt network fluid (constant or black-oil), nesting
+    // with compositionTracking / streamTracking / thermalCoupling / hxTwoPass /
+    // any thermal or flow-assurance pipe (one shared streamline temperature is
+    // not defined across zones with different tables), an empty block / empty
+    // pipe list / unknown key, an unreadable or fluid-less zone file, a zone
+    // file that is black-oil or a constant fluid or liveFlash, an unknown pipe
+    // name, and a pipe claimed by two zones. Every unread datum and every
+    // ambiguous partition is a refusal, not a silent pick.
+    if (caseDict.has("fluidZones"))
+    {
+        if (net.hasBlackOil || !net.hasPvtFluid)
+            cfFatal("steadyNetwork: fluidZones needs a fluid pvt network fluid"
+                    " (fluid pvt ...): a constant or black-oil fluid cannot host"
+                    " per-pipe PVT zones");
+        if (caseDict.has("compositionTracking"))
+            cfFatal("steadyNetwork: fluidZones composes with compositionTracking"
+                    " only by running two composition fixed points over the same"
+                    " rows; that nesting is not in this package");
+        if (net.streamTracking.on)
+            cfFatal("steadyNetwork: fluidZones composes with streamTracking only"
+                    " by running one inside the other, and that nesting is not in"
+                    " this package");
+        if (net.thermalCoupling.on)
+            cfFatal("steadyNetwork: fluidZones composes with thermalCoupling only"
+                    " by running one inside the other, and that nesting is not in"
+                    " this package");
+        if (net.hxTwoPass.declared)
+            cfFatal("steadyNetwork: fluidZones composes with hxTwoPass only by"
+                    " running one inside the other, and that nesting is not in"
+                    " this package");
+        for (const NetworkPipe& p : net.pipes)
+            if (p.thermalOn() || p.waxDeclared || p.sandDeclared
+                || net.pigging.on)
+                cfFatal("steadyNetwork: fluidZones needs an isothermal single-"
+                        "phase pvt network: pipe '" + p.name + "' carries"
+                        " thermal or flow-assurance physics, and one shared"
+                        " temperature/stream history across zones with different"
+                        " PVT tables is not in this package");
+        const Dictionary& fz = caseDict.getDict("fluidZones");
+        if (fz.size() == 0)
+            cfFatal("steadyNetwork: fluidZones declares no zone");
+        net.pipeFluidZone.assign(net.pipes.size(), std::string());
+        for (const std::string& zname : fz.keys())
+        {
+            const Dictionary& z = fz.getDict(zname);
+            for (const std::string& key : z.keys())
+                if (key != "file" && key != "pipes")
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' declares unknown key '" + key
+                            + "' (file, pipes)");
+            if (!z.has("file"))
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' needs file (a dictionary carrying fluid pvt)");
+            if (!z.has("pipes"))
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' needs pipes (a list of pipe names)");
+            const std::string path = z.getWord("file");
+            if (path.empty())
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' file must be a non-empty path");
+            const std::vector<std::string> names = z.getWordList("pipes");
+            if (names.empty())
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' lists no pipe");
+            Dictionary zfile;
+            OneDNetwork znet;
+            try
+            {
+                zfile = Dictionary::parseFile(path);
+                if (!zfile.has("fluid"))
+                    cfFatal("zone file has no fluid block");
+                applyFluidBlock(znet, zfile.getDict("fluid"));
+            }
+            catch (const std::exception& e)
+            {
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' file '" + path + "': " + e.what());
+            }
+            if (!znet.hasPvtFluid || znet.hasBlackOil)
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' file '" + path + "' must declare fluid pvt"
+                        " (tabulated or compositional), not black-oil or a"
+                        " constant rho/mu");
+            if (znet.pvtFluid.liveFlash)
+                cfFatal("steadyNetwork: fluidZones zone '" + zname
+                        + "' file '" + path + "' declares liveFlash: a per-"
+                        "station flash for every pipe of the zone is not in"
+                        " this package (drop liveFlash for a generated table)");
+            auto zoneFluid = std::make_shared<PvtFluid>(znet.pvtFluid);
+            for (const std::string& pname : names)
+            {
+                std::size_t k = net.pipes.size();
+                for (std::size_t i = 0; i < net.pipes.size(); ++i)
+                    if (net.pipes[i].name == pname) { k = i; break; }
+                if (k == net.pipes.size())
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' names unknown pipe '" + pname + "'");
+                if (!net.pipeFluidZone[k].empty())
+                    cfFatal("steadyNetwork: fluidZones pipe '" + pname
+                            + "' is assigned to zones '" + net.pipeFluidZone[k]
+                            + "' and '" + zname + "'");
+                net.pipeFluidZone[k] = zname;
+                net.pipes[k].pvtZone = zoneFluid;
+            }
+            net.fluidZoneNames.push_back(zname);
+        }
+        net.fluidZonesOn = true;
+    }
+
     // 5.507 (NETCOMP): the multicomponent composition block, and the refusal of a
     // node feed datum nobody reads. Placed at the end for the same reason as
     // streamTracking above: `nodes`, `pipes`, `thermalCoupling`, `pigging` and
@@ -10323,6 +10457,10 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         if (!(net.compositionTracking.underRelaxation > 0.0)
             || net.compositionTracking.underRelaxation > 1.0)
             cfFatal("steadyNetwork: compositionTracking underRelaxation outside (0, 1]");
+        if (net.fluidZonesOn)
+            cfFatal("steadyNetwork: compositionTracking composes with fluidZones"
+                    " only by running two composition fixed points over the same"
+                    " rows; that nesting is not in this package");
         if (net.hasBlackOil || !net.hasPvtFluid || !net.pvtFluid.composition
             || !net.compositionZoneEngine.valid)
             cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"

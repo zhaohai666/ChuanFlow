@@ -1,0 +1,14 @@
+// 5.525 (PVTZONE): compositional PVT table for the light (methane-rich) zone.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );
+        compositional
+        {
+            composition { methane 0.90; ethane 0.07; propane 0.03; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}

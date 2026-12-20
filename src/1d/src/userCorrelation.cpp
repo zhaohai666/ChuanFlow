@@ -1,11 +1,10 @@
 #include "cf/1d/UserCorrelation.h"
 
-#include <dlfcn.h>
-
 #include <mutex>
 #include <unordered_map>
 
 #include "cf/common/Error.h"
+#include "PluginLoad.h"
 
 namespace cf
 {
@@ -36,17 +35,21 @@ CfUserHoldupFn cfUserCorrelationLoad(const std::string& path)
     const auto it = g_registry.find(path);
     if (it != g_registry.end()) return it->second.fn;
 
-    // RTLD_NOW: resolve the whole object at load, so a library that cannot
-    // link fails HERE (a loud parse-time refusal) rather than on first call.
-    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    // RTLD_NOW / eager resolution: resolve the whole object at load, so a
+    // library that cannot link fails HERE (a loud parse-time refusal) rather
+    // than on first call.
+    void* handle = plugin::openLibrary(path);
     if (!handle)
+    {
+        const char* why = plugin::lastError();
         cfFatal("network: correlationLibrary '" + path + "' cannot be loaded: "
-                + std::string(dlerror() ? dlerror() : "unknown dl error")
+                + std::string(why ? why : "unknown dl error")
                 + ": a user correlation is a declared law, and a library that"
                   " will not load is refused, not skipped");
-    dlerror(); // clear any stale error before the symbol lookup
-    void* sym = dlsym(handle, "cfUserHoldup");
-    const char* err = dlerror();
+    }
+    plugin::clearError(); // clear any stale error before the symbol lookup
+    void* sym = plugin::loadSymbol(handle, "cfUserHoldup");
+    const char* err = plugin::lastError();
     if (err || !sym)
     {
         // The handle stays registered (as a null entry) so a repeated

@@ -1,11 +1,10 @@
 #include "cf/1d/UserDevice.h"
 
-#include <dlfcn.h>
-
 #include <mutex>
 #include <unordered_map>
 
 #include "cf/common/Error.h"
+#include "PluginLoad.h"
 
 namespace cf
 {
@@ -47,23 +46,26 @@ const CfDeviceInstance* cfUserDeviceLoad(const std::string& path,
 
     if (!e.handle)
     {
-        // RTLD_NOW: resolve the whole object at load, so a library that
-        // cannot link fails HERE (a loud parse-time refusal) rather than
-        // on first call.
-        e.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        // RTLD_NOW / eager resolution: resolve the whole object at load, so a
+        // library that cannot link fails HERE (a loud parse-time refusal)
+        // rather than on first call.
+        e.handle = plugin::openLibrary(path);
         if (!e.handle)
+        {
+            const char* why = plugin::lastError();
             cfFatal("network: device library '" + path
                     + "' cannot be loaded: "
-                    + std::string(dlerror() ? dlerror() : "unknown dl error")
+                    + std::string(why ? why : "unknown dl error")
                     + ": a user device is a declared machine, and a library"
                       " that will not load is refused, not skipped");
-        dlerror(); // clear any stale error before the symbol lookups
+        }
+        plugin::clearError(); // clear any stale error before the symbol lookups
     }
 
     // The whole ABI must be present, with the right version. A missing
     // symbol or a foreign version is a refusal, never a guess.
-    void* sym = dlsym(e.handle, "cf_device_abi_version");
-    const char* err = dlerror();
+    void* sym = plugin::loadSymbol(e.handle, "cf_device_abi_version");
+    const char* err = plugin::lastError();
     if (err || !sym)
         cfFatal("network: device library '" + path + "' does not export"
                 " cf_device_abi_version: the user device ABI is"
@@ -82,11 +84,11 @@ const CfDeviceInstance* cfUserDeviceLoad(const std::string& path,
 
     CfDeviceInstance inst;
     inst.library = path;
-    void* sDestroy = dlsym(e.handle, "cf_device_destroy");
-    void* sEval = dlsym(e.handle, "cf_device_evaluate");
-    void* sErr = dlsym(e.handle, "cf_device_last_error");
-    void* sCreate = dlsym(e.handle, "cf_device_create");
-    err = dlerror();
+    void* sDestroy = plugin::loadSymbol(e.handle, "cf_device_destroy");
+    void* sEval = plugin::loadSymbol(e.handle, "cf_device_evaluate");
+    void* sErr = plugin::loadSymbol(e.handle, "cf_device_last_error");
+    void* sCreate = plugin::loadSymbol(e.handle, "cf_device_create");
+    err = plugin::lastError();
     if (err || !sDestroy || !sEval || !sErr || !sCreate)
         cfFatal("network: device library '" + path + "' does not export"
                 " the full user device ABI: "

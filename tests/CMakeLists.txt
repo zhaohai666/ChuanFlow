@@ -3734,6 +3734,17 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConvImplicit/caseCoarse.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqConvImplicit/caseSaddle.dict)
 
+# 5.543 (P0-1): opt-in MUSCL/TVD limiter on the explicit six-equation holdup
+# faces and phase-velocity self-advection: per-frame independent replay under
+# the first-order branch and each of minmod/vanLeer/MC/superbee, byte-identical
+# key-deleted twin, bounds/TVD, holdup-only arm and the loud refusals.
+add_test(
+    NAME verify.twoFluidSixEqLimiter
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sixeq_limiter.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiter/caseLimiter.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

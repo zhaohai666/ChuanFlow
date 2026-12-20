@@ -122,6 +122,36 @@ double godunovQuadratic(double qa, double qb, double qc, double aL, double aR)
     return qc + a * (qb + qa * a);
 }
 
+/// 5.543 (P0-1): TVD limiter function phi(r) in the downstream/upstream slope
+/// ratio form used by the 3D reconstruction (src/3d/src/discrete/
+/// reconstruction.cpp): minmod = min(r,1), vanLeer = 2r/(1+r),
+/// MC = min(2r, (1+r)/2, 2), superbee = max(min(2r,1), min(r,2)); opposite
+/// signed gradients (r <= 0) get zero slope. limiter == 0 is unavailable here:
+/// the caller only invokes this on the opt-in limiter path.
+double tvdLimiterPhi(int limiter, double r)
+{
+    if (r <= 0.0) return 0.0;
+    switch (limiter)
+    {
+        case 1: return std::min(r, 1.0);
+        case 2: return 2.0 * r / (1.0 + r);
+        case 3: return std::min(std::min(2.0 * r, 0.5 * (1.0 + r)), 2.0);
+        case 4: return std::max(std::min(2.0 * r, 1.0), std::min(r, 2.0));
+        default: return 0.0;
+    }
+}
+
+/// Limited cell slope (dimensionless slope * dx) from the cell and its two
+/// neighbours; 0 at the boundary cells (zero-gradient ghost) or where the
+/// gradient reverses sign.
+double tvdLimitedSlope(int limiter, double aL, double aC, double aR)
+{
+    const double s1 = aC - aL;
+    if (s1 == 0.0) return 0.0;
+    const double s2 = aR - aC;
+    return tvdLimiterPhi(limiter, s2 / s1) * s1;
+}
+
 /// 5.515 (CALCITEKIN): Plummer-Wigley-Parkhurst (1978) calcite surface rate
 /// with the Plummer & Busenberg (1982) Ksp(T). Returns the net surface flux
 /// in mmol cm^-2 s^-1 (positive = dissolution, negative = precipitation) and
@@ -3026,6 +3056,7 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
     // and drag. Undeclared, the arrays stay empty and every expression below
     // keeps its pre-5.522 form verbatim.
     const bool convOn = cfg_.sixEquation.convection;
+    const int tvdLim = cfg_.sixEquation.limiter;
     std::vector<double> convG, convL;
     if (convOn)
     {
@@ -3036,14 +3067,41 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
         auto grad = [&](const std::vector<double>& u)
         {
             std::vector<double> g(n_, 0.0);
+            if (tvdLim <= 0)
+            {
+                for (int i = 0; i < n_; ++i)
+                {
+                    const double fl = i == 0 ? 0.5 * u[0] * u[0]
+                                             : flux(u[i - 1], u[i]);
+                    const double fr = i == n_ - 1 ? 0.5 * u[n_ - 1] * u[n_ - 1]
+                                                  : flux(u[i], u[i + 1]);
+                    g[i] = (fr - fl) / dxs_[i];
+                }
+                return g;
+            }
+            // 5.543 (P0-1): MUSCL/TVD face reconstruction of the phase
+            // velocity before the upwind u^2/2 flux. Boundary faces keep the
+            // zero-gradient cell value; interior faces take the limited
+            // extrapolated state from the upwind side (the sign of the
+            // face-mean of the two reconstructed states selects the donor).
+            std::vector<double> slope(n_, 0.0);
             for (int i = 0; i < n_; ++i)
             {
-                const double fl = i == 0 ? 0.5 * u[0] * u[0]
-                                         : flux(u[i - 1], u[i]);
-                const double fr = i == n_ - 1 ? 0.5 * u[n_ - 1] * u[n_ - 1]
-                                              : flux(u[i], u[i + 1]);
-                g[i] = (fr - fl) / dxs_[i];
+                const double ul = i == 0 ? u[0] : u[i - 1];
+                const double ur = i == n_ - 1 ? u[n_ - 1] : u[i + 1];
+                slope[i] = tvdLimitedSlope(tvdLim, ul, u[i], ur);
             }
+            auto faceFlux = [&](int j) -> double
+            {
+                if (j == 0) return 0.5 * u[0] * u[0];
+                if (j == n_) return 0.5 * u[n_ - 1] * u[n_ - 1];
+                const double uL = u[j - 1] + 0.5 * slope[j - 1];
+                const double uR = u[j] - 0.5 * slope[j];
+                const double donor = 0.5 * (uL + uR) >= 0.0 ? uL : uR;
+                return 0.5 * donor * donor;
+            };
+            for (int i = 0; i < n_; ++i)
+                g[i] = (faceFlux(i + 1) - faceFlux(i)) / dxs_[i];
             return g;
         };
         convG = grad(oldG);
@@ -4452,6 +4510,35 @@ void TwoFluidPipe::transportStep(double dt)
 
     const TwoFluidBoundary& in = cfg_.inlet;
     const TwoFluidBoundary& out = cfg_.outlet;
+    // 5.543 (P0-1): opt-in MUSCL/TVD reconstruction of the interior holdup
+    // faces before the Godunov solve. Cell slopes use the limited
+    // neighbour-ratio form; boundary cells keep a zero slope (zero-gradient
+    // ghost) and boundary faces remain untouched. Clamped to [0,1] so a
+    // reconstructed state stays a valid holdup. limiter == 0 leaves the
+    // face states exactly alpha_[j-1]/alpha_[j] (byte-identical path).
+    const int tvdLim = cfg_.sixEquation.limiter;
+    std::vector<double> alphaSlope;
+    if (tvdLim > 0)
+    {
+        alphaSlope.assign(n_, 0.0);
+        for (int i = 0; i < n_; ++i)
+        {
+            const double aL = i == 0 ? alpha_[0] : alpha_[i - 1];
+            const double aR = i == n_ - 1 ? alpha_[n_ - 1] : alpha_[i + 1];
+            alphaSlope[i] = tvdLimitedSlope(tvdLim, aL, alpha_[i], aR);
+        }
+    }
+    auto faceAlphaL = [&](int j) -> double
+    {
+        if (tvdLim <= 0) return alpha_[j - 1];
+        return std::min(std::max(alpha_[j - 1] + 0.5 * alphaSlope[j - 1],
+                                 0.0), 1.0);
+    };
+    auto faceAlphaR = [&](int j) -> double
+    {
+        if (tvdLim <= 0) return alpha_[j];
+        return std::min(std::max(alpha_[j] - 0.5 * alphaSlope[j], 0.0), 1.0);
+    };
     std::vector<double> flux(n_ + 1), wflux(n_ + 1);
     // 5.402: the oil/water relative (drift) flux of the water volume, per face
     std::vector<double> driftFlux(n_ + 1, 0.0);
@@ -4499,22 +4586,25 @@ void TwoFluidPipe::transportStep(double dt)
             else
                 flux[n_] = liquidFlux(alpha_[n_ - 1], faceSlip(n_), n_ - 1);
         }
-        else if (slipClosure())
-        {
-            const double s = faceSlip(j);
-            flux[j] = godunovQuadratic(s, vM_ - s, 0.0, alpha_[j - 1],
-                                       alpha_[j]);
-        }
-        else if (faceLocal)
-        {
-            double fqa, fqb, fqc;
-            liquidCoeffsAt(j, fqa, fqb, fqc);
-            flux[j] = godunovQuadratic(fqa, fqb, fqc, alpha_[j - 1],
-                                       alpha_[j]);
-        }
         else
         {
-            flux[j] = godunovQuadratic(qa, qb, qc, alpha_[j - 1], alpha_[j]);
+            const double aL = faceAlphaL(j);
+            const double aR = faceAlphaR(j);
+            if (slipClosure())
+            {
+                const double s = faceSlip(j);
+                flux[j] = godunovQuadratic(s, vM_ - s, 0.0, aL, aR);
+            }
+            else if (faceLocal)
+            {
+                double fqa, fqb, fqc;
+                liquidCoeffsAt(j, fqa, fqb, fqc);
+                flux[j] = godunovQuadratic(fqa, fqb, fqc, aL, aR);
+            }
+            else
+            {
+                flux[j] = godunovQuadratic(qa, qb, qc, aL, aR);
+            }
         }
 
         // water cut rides the liquid flux, upwinded on the flux direction
@@ -12027,7 +12117,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         static const char* kSixKeys[] = {
             "enable", "writeBack", "uG0", "uL0",
             "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint",
-            "liveClosures", "convection"};
+            "liveClosures", "convection", "limiter"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -12037,7 +12127,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                 cfFatal("twoFluid: sixEquation declares unknown key '" + k
                         + "' (enable, writeBack, uG0, uL0, implicitPV,"
                         + " newtonTol, newtonMaxIter, saddlePoint,"
-                        + " liveClosures, convection)");
+                        + " liveClosures, convection, limiter)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -12177,6 +12267,32 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         if (!enable && c.sixEquation.convection)
             cfFatal("twoFluid: sixEquation convection needs the six-equation"
                     " rows: enable false leaves no phase momenta to convect");
+        // 5.543 (P0-1): opt-in TVD limiter for the explicit holdup faces and
+        // (with convection true) the phase-velocity self-advection.
+        c.sixEquation.limiter = 0;
+        if (sd.has("limiter"))
+        {
+            const std::string w = sd.getWord("limiter");
+            if (w == "none" || w == "off") c.sixEquation.limiter = 0;
+            else if (w == "minmod") c.sixEquation.limiter = 1;
+            else if (w == "vanLeer") c.sixEquation.limiter = 2;
+            else if (w == "MC" || w == "mc") c.sixEquation.limiter = 3;
+            else if (w == "superbee") c.sixEquation.limiter = 4;
+            else
+                cfFatal("twoFluid: sixEquation limiter '" + w
+                        + "' is not one of none, minmod, vanLeer, MC, "
+                          "superbee");
+        }
+        if (!enable && c.sixEquation.limiter != 0)
+            cfFatal("twoFluid: sixEquation limiter needs the six-equation"
+                    " rows: enable false leaves no holdup or phase flux to"
+                    " reconstruct");
+        if (c.sixEquation.limiter != 0 && c.sixEquation.implicitPV)
+            cfFatal("twoFluid: sixEquation limiter applies to the explicit"
+                    " Godunov holdup transport and phase-velocity convection;"
+                    " implicitPV true owns the step with the smooth"
+                    " Lax-Friedrichs block-Newton flux and cannot combine"
+                    " with limiter");
         if (enable)
         {
             // the phase rows drive on the cell's own pressure gradient:

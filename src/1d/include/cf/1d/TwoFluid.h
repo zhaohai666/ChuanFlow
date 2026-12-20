@@ -1146,6 +1146,17 @@ struct TwoFluidSixEquation
     /// donor branch at the old iterate and carry the exact neighbour velocity
     /// columns). Undeclared (false), the momentum rows stay byte-identical.
     bool convection = false;
+    /// 5.543 (P0-1): MUSCL/TVD reconstruction of the explicit six-equation
+    /// holdup faces and phase-velocity self-advection (second-order in smooth
+    /// regions, first-order at extrema/shocks):
+    ///   0 none (default; donor/Godunov first-order, all paths bit-identical)
+    ///   1 minmod, 2 vanLeer, 3 MC, 4 superbee (same phi(r) forms as the 3D
+    ///     reconstruction in src/3d/src/discrete/reconstruction.cpp).
+    /// Applied to the interior holdup faces in transportStep and, when
+    /// convection true, to the phase-velocity u^2/2 flux in
+    /// sixEquationMomentumSolve. The implicitPV block-Newton arm carries the
+    /// smooth Lax-Friedrichs holdup flux and is refused with a limiter (v1).
+    int limiter = 0;
 };
 
 struct TwoFluidPigEvent

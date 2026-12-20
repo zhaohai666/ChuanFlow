@@ -1,0 +1,253 @@
+# ChuanFlow 剩余 P0 / P1 可执行开发计划
+
+> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）
+> 依据：[GAP_AUDIT_2026-12-16.md](GAP_AUDIT_2026-12-16.md)、[产品定位符合性排查.md](产品定位符合性排查.md)、[README.md](README.md)
+> 生成日期：2026-12-20
+
+## 0. 口径与排序原则
+
+### 0.1 已由 §5.479–§5.542 收口、本计划不再重复立项
+- 3D 隐式可压/耦合求解器首批（Newton–Krylov + PR 真实气体）、隐式开边界、LU-SGS 预条件、原生 GMRES(m)+ILU(0)（§5.479–§5.490）
+- 统一 PVT 进 3D 能量/多相与变密度 EOS 动量（PVT3D/PVTMP/VARDEN，§5.480–§5.490）
+- 两流体 PR EOS/声学/活闭合/完整传质/网络环路、恒温/非等温组分、瞬态黑油、分布进料、孔隙与降阶三相已有多项落地（§5.516–§5.534）
+- realizable/RNG k-ε、SA/Wilcox k-ω/BSL/γ-Reθ/DDES/IDDES、Euler-Euler 虚拟质量/升力/壁面润滑/相间换热相变、QUICK/NVD/WENO5、restart/checkpoint、CGNS/EnSight/Fluent 写出、滑移网格/overset/弹性壁面 FSI（§5.491–§5.501）
+- 地面设施多批点元（多级压缩/加热炉/TEMA/除雾器/液滴沉降/多壳程/壳型）、ESP 高级与瞬态、BWRS/API SRK、组分追踪、多流体区（稳态）、Arps、砾石充填、瞬态站场容器/机械、一般环路瞬态与驱动、3D `slip/movingWall/massFlowInlet/profile` 边界、Whitson 三族矩反演（§5.502–§5.542）
+
+### 0.2 优先级定义
+- **P0**：对标 OLGA/Fluent 核心主张尚未闭合，或卡住其他任务的求解器/物理底座。
+- **P1**：工业覆盖度与外部可信度缺口；按「依赖前置 → ROI → 可验证性」排序。
+- **P2 不在本计划内**：PVT 二源核实失败的族、人工举升残余、油田级规划/UQ、辐射非灰/光谱、井筒套管分布等，留待后续。
+
+### 0.3 全局执行纪律（每个任务包必须满足的 DoD）
+1. **opt-in**：新能力用新区块/新键/新枚举值显式开启；缺省/删除新键的输出与当前 HEAD 逐字节一致（checker 必须含孪生对照）。
+2. **独立验收锚**：新增 `tests/check_<feature>.py` + `tests/cases/<feature>/case.dict`，在 `tests/CMakeLists.txt` 注册 `verify.<feature>`；checker 用 Python 独立重推公式/守恒，不调用被测实现自身。
+3. **拒收优先**：畸形声明、越界值、互斥键必须 `cfFatal` 响亮拒收，并在 checker 中逐条实测。
+4. **公式来源纪律**：经验相关式至少 2 个独立公开来源交叉核实；核实不了只登记边界，不落码、不伪造。
+5. **完整回归**：包内跑 `ctest --test-dir build` 全量（当前基线 503 项），新包只增不减；与既有功能交集处跑窄回归。
+6. **文档同步**：`README.md` 增 §5.543 起的条目（含诚实边界）；`GAP_AUDIT_2026-12-16.md` 顶部进展行追加本包交付摘要与在册测试数变化。
+7. **提交粒度**：一包一提交；提交信息 `5.xxx (CODE): <摘要>`；先代码+测试+文档，再推送。
+
+---
+
+## 1. 总览：分波次执行
+
+| 波次 | 任务 | 领域 | 规模 | 依赖 | 出口标准 |
+|---|---|---|---|---|---|
+| W1 | P0-1 | OLGA 两流体全耦合 | XL | 无（复用 §5.522–§5.534 基元） | 全耦合算例守恒 + 大 dt 稳定 + 默认逐位不变 |
+| W1 | P0-2 | OLGA 瞬态多流体区与全组分 | L | 无（复用 §5.516–§5.525） | 跨区组成混合/气相示踪/源项闭合 |
+| W1 | P0-3 | Fluent 可压与高马赫收尾 | L | 无（复用 §5.479–§5.490、§5.447、§5.495） | 跨音速加速 + 真实气体输运 + 可压多相/反应 |
+| W2 | P1-1 | 管网组分与多流体区（网络侧） | M | P0-2 部分复用 | 稳态全组分混合、逐管 liveFlash 区、界面追踪 |
+| W2 | P1-2 | OLGA 传热与相变 | M | 无（复用 §5.521/§5.528/§5.534） | 流型判据、夹带、Rohsenow/Nusselt、Tsat(p)、体积源 |
+| W2 | P1-3 | 地面设施与站场容器内件 | M | 无（复用 §5.502–§5.514、§5.535） | 湿气压缩修正、聚结内件、容器分离/夹带/闪蒸 |
+| W2 | P1-4 | 流动保障机理深度 | L | 无（复用 §5.515 等） | 硫酸盐动力学、H2S/NORSOK 腐蚀、沥青质沉积、弯头侵蚀 |
+| W2 | P1-5 | 统一/三相机理多相模型 | L | 无（复用 OLGAS-steady/TUFFP-steady 骨架） | 统一模型骨架 + 三相闭合关系 + 极限/守恒锚 |
+| W3 | P1-6 | 复杂井筒、完井与储层耦合 | XL | P1-5 可选 | 分段压裂网络、相对渗透率/水锥、井筒-储层耦合、历史拟合 |
+| W3 | P1-7 | 段塞路由与瞬态段塞捕集器 | M | 无（复用 §5.533/§5.535） | 多分支网络/立管段塞路由、捕集器瞬态液位/联锁 |
+| W3 | P1-8 | OLGA 流动保障双向强耦合 | L | P1-2/P1-4 | 热力学-传热-沉积/剥离闭环收敛与守恒 |
+| W3 | P1-9 | OLGA 数值与输出面 | M | P0-1 | 自适应刚性时间步 + 输出变量面补齐 |
+| W4 | P1-10 | Fluent 湍流模型残余 | L | 无 | v2-f/RSM 变体/SAS/WMLES + 壁面函数族 |
+| W4 | P1-11 | Fluent 多相残余（VOF / EE / DPM / PBM） | XL | 无 | 可压 VOF、耦合相间源项、界面锐化、PBM 在线耦合 |
+| W4 | P1-12 | Fluent 燃烧与化学 | XL | P1-10、P1-11 可选 | 详细机理输运、flamelet/EDC、点火/火焰速度、NOx/soot |
+| W4 | P1-13 | Fluent 传热与 CHT 残余 | L | 无 | 沸腾/冷凝、接触热阻/壳导热、多区辐射换热 |
+| W4 | P1-14 | Fluent 网格、BC 与离散残余 | L | 无 | CAD/几何修复、边界层 prism、非共形映射界面、稳态带回流压力出口 |
+| W4 | P1-15 | Fluent 线性代数与并行 | XL | 无 | 稀疏直接解、几何多重网格、并行 AMG、MPI 覆盖面、GPU 内核 |
+| W4 | P1-16 | Fluent 动网格/FSI/AMR 残余 | L | 无（复用 §5.501） | 结构动力学/附加质量、自动重划、多面体 AMR、并行非一致界面 |
+| W5 | P1-17 | 3D/耦合统一 PVT 残余与通用场级耦合 | L | P0-3、P1-15 | 混合物 PR 路由、bindings 接入、场级双向耦合/联合仿真 |
+| W5 | P1-18 | Fluent 旗舰物理族尾项 | L | W4 | 气动声学 FW-H/宽带噪声、等离子/电池、高保真燃烧链路 |
+
+> 并行车道：1D/Pipesim/OLGA 车道（P0-1、P0-2、P1-1–P1-9）与 3D/Fluent 车道（P0-3、P1-10–P1-18）代码面基本不重叠，可并行推进；W2 内 P1-2/P1-3/P1-4 可并行；W4 内 P1-10/P1-13/P1-14/P1-15 可并行。
+
+---
+
+## 2. P0 任务卡
+
+### P0-1 两流体完整耦合瞬态求解器
+**目标**：把声学、相动量、能量、传质从「分块/显式/滞后」升级为可选的完整耦合块 Newton/Newton–Krylov；补齐高精度限制器与跨相动量通量。
+
+**现状**：`sixEquation{ implicitPV true }` 已有 `[uG,uL,α,mG]` 块 Newton（§5.522/§5.523）；`acoustics{ nonlinear true; implicit true; }` 已有 2×2 块三对角隐式中点（§5.524）；`thermal{ phaseThermal{} }` 已有双温度+壁面沸腾/冷凝（§5.534）；`waterPhase{ waterMomentum/threePhaseConservation }` 与乳液本构已落地（§5.530–§5.532）。缺：各子系统不在同一状态向量/残差中；α/相动量仅一阶；无跨相动量通量。
+
+**代码落点**：
+- `src/1d/include/cf/1d/TwoFluid.h`、`src/1d/src/twoFluid.cpp`（状态向量、残差/雅可比装配、高阶重构、限制器、跨相通量）
+- `src/1d/src/transient.cpp`、`src/1d/apps/twoFluidApp.cpp`、`src/1d/apps/transientApp.cpp`（入口与控制项）
+- `src/common`（复用 `BlockTridiagonal`/`solveBlockTridiagonal`，必要时扩展块大小可变/稀疏块求解）
+
+**执行步骤**：
+1. **盘点挂接点**：在 `twoFluid.cpp` 标出当前 `assembleImplicitPV`、声学块、`phaseThermal`、传质/相变、三相守恒的残差与雅可比装配函数，画一张「状态变量—残差行—当前归属」表，确定统一未知量顺序与门控键。
+2. **限制器与跨相动量通量（显式臂先行）**：给 α 与逐相速度加 MUSCL/TVD 重构（minmod/vanLeer/MC/superbee，参考 3D §5.427/§5.495 词表）；增加跨相动量通量（界面质量交换携带相速度）项，默认关关闭时逐位走旧路。
+3. **全耦合隐式**：新增 opt-in（建议 `sixEquation{ fullyCoupled true; }` 或 `implicitPV{ coupled { ... } }`），把 `[uG,uL,uW,α,p,ρ,T]`（按声明裁剪）并入一个块 Newton，雅可比块三对角 + 邻接列；压力取 EOS 活态、温度/传质耦合项进同一残差；全局化用 Armijo 阻尼，线性求解复用块三对角或 Newton–Krylov。
+4. **解耦/退化守卫**：未声明新键、`implicitPV false`、单相/等温/无相变时走既有路径并逐字节一致；对未支持的组合（如 `fullyCoupled` + 未知闭合、与 `flashFeedback` 冲突等）响亮拒收。
+5. **验收锚（建议 `verify.twoFluidFullyCoupled`）**：
+   - A 守恒：闭管多相+传热+传质算例逐帧质量/能量/体积闭合到机器量级；
+   - B 大 dt：声学 CFL>1 且 holdup 对流 CFL>1 下稳定收敛（`acoustic CFL ≈ 375` 量级沿用 §5.449 口径）；
+   - C 与参考解：细 dt/显式极限趋同（Richardson 或独立 Python 重推）；
+   - D 默认路径逐字节孪生；E 拒收清单逐条实测；
+   - F 性能回归：既有两流体全量测试不退化。
+6. **文档**：README §5.543+ 条目 + GAP_AUDIT 进展行 + 在册测试数。
+
+**风险/边界**：全耦合非线性强，需保留分块路径作为 fallback；声学层目前「只报告不回写平均态」的边界要在新耦合中显式改判并留证；随机/相变闭合必须给来源或登记边界。
+
+---
+
+### P0-2 瞬态多流体区与全组分热力学
+**目标**：补齐瞬态跨多 PVT 文件的多流体区、逐区闪蒸/相平衡、气相独立组成示踪，以及分布进料的动量/能量源。
+
+**现状**：`fluidZones{}` 仅稳态跨多 PVT 文件（§5.525）；`composition{ zones{} }` 已有沿程初始流体区（§5.516）；`composition{ coupledFlash true }`（§5.517）；`blackOil{}`（§5.518）；`feed{}` 为显式算子分裂、无动量/能量源（§5.519）。
+
+**代码落点**：`src/1d/src/twoFluid.cpp`、`src/1d/src/transient.cpp`、`src/1d/include/cf/1d/TwoFluid.h`、`src/pvt`（多区 PVT 表/闪蒸接口）、`src/1d/apps/twoFluidApp.cpp`。
+
+**执行步骤**：
+1. 复用 `fluidZones{}` 的稳态解析口径，在瞬态路径增加沿程区间→PVT 文件/组成 z 的映射；区间界面做组成混合（按摩尔/体积通量守恒）与状态刷新。
+2. 逐区 `liveFlash`/`coupledFlash` 路由：每格按所属区取 PVT，闪蒸结果进入压力/密度/动量（沿用 §5.517 固定点+总导数列）。
+3. 气相独立组成示踪：给气相增加组成/示踪标量输运（迎风、有界、与液相传输一致），补守恒账。
+4. 分布进料源项：在 `feed{}` 现有显式注入外增加可选动量源与能量源（按段长/面积分摊），并校验源项与总质量/能量账一致；默认不加源逐字节不变。
+5. **验收锚（建议 `verify.twoFluidTransientFluidZones`）**：两区不同 PVT/组成瞬态，界面混合后总摩尔/质量守恒；源项开关对照；默认删键逐字节孪生；多组拒收（缺区、重叠区、非法 PVT 路径等）。
+6. 文档同步。
+
+**风险/边界**：三相瞬态与全组分热力学的边界（现有 `threePhaseConservation` 是三体积守恒而非完整三相闪蒸）需在文档如实区分，避免重复宣称。
+
+---
+
+### P0-3 Fluent 可压与高马赫收尾
+**目标**：闭合「跨音速稳态加速、一般真实气体输运、可压多相/反应流」三项。
+
+**现状**：§5.479 隐式可压/耦合首批、§5.480–§5.490 隐式开边界/LU-SGS/原生 GMRES+ILU；§5.447 纯组分 PR + HLLC 去 γ 化；§5.495 高阶空间格式。缺：跨音速稳态加速、一般真实气体输运、可压多相/反应。
+
+**代码落点**：`src/3d/apps/compressibleApp.cpp`、`src/3d/apps/RealGasEos.h`、`src/3d/src/solvers/`、`src/3d/include/cf/fvm/`、`src/3d/src/discrete/`（线性求解器复用）。
+
+**执行步骤**：
+1. **跨音速稳态加速**：在隐式可压/耦合求解器上接伪时间推进/局部时间步与 CFL 自适应（复用 Newton–Krylov + LU-SGS/GMRES），对跨音速喷管/翼型类算例给出残差收敛与迭代次数对照；`time`/`steady` 控制项走 opt-in。
+2. **真实气体输运**：PR 混合物（多组分 kij + `phFlash` 路由）、Mathias-Copeman/Twu α 臂（补解析二阶导）、温度/压力相关黏度与导热（来源二源核实）；边界由 `eos{}`/`transport{}` 声明。
+3. **可压多相/反应流**：让 VOF/Euler-Euler/燃烧消耗 `EosModel`/PR（至少可压 VOF 与单步反应）；给出可压气泡/激波-界面/反应激波算例，默认理想气体路径逐字节不变。
+4. **验收锚（建议 `verify.compressibleTransonic`、`verify.realGasTransport`、`verify.compressibleMultiphase`）**：解析/文献参考解、守恒、默认孪生、拒收列表；`verify.realGasShockTube` 等既有锚不退化。
+5. 文档同步（GAP_AUDIT 的「可压与高马赫」行更新）。
+
+**风险/边界**：强激波/跨音速下 Newton 全局化与正性保护；混合物 PR 与输运性质数据可得性；不能把「批算可跑」冒充加速，需给同机对照。
+
+---
+
+## 3. P1 任务卡
+
+### P1-1 管网组分与多流体区（网络侧残余）
+**目标**：跨区组成混合与分区界面追踪、`liveFlash` 逐管区、管内存留/瞬态组分输运与稳态网络全组分闪蒸耦合。
+**落点**：`src/1d/src/network.cpp`、`src/1d/src/transient.cpp`、`src/1d/src/twoFluid.cpp`、`src/pvt`。
+**步骤**：扩展 `fluidZones{}`/`composition{}` 至瞬态与网络节点混合；逐管 `liveFlash` 区；增加管内组分存留（一维对流）与稳态逐管全组分闪蒸（PR phFlash）；验收：多区网络质量/摩尔守恒、分区界面追踪、默认孪生 + 拒收。
+**依赖**：与 P0-2 共享 PVT 区路由，可复用其解析层。
+
+### P1-2 OLGA 传热与相变
+**目标**：流型图判据/转换、界面波与液滴夹带、Rohsenow/Nusselt 沸腾冷凝 HTC、相变体积源进压力连续性、随压力变化 Tsat、多组分相变热力学。
+**落点**：`src/1d/src/twoFluid.cpp`（`thermal{}`/`htc`/`phaseThermal`）、`src/pvt`。
+**步骤**：① 流型判据/转换图（Taitel-Dukler/Barnea 等公开图，二源核实）驱动 `htc pattern`；② 界面波/液滴夹带耦合既有 `entrainedFraction` 场；③ Rohsenow（沸腾）/Nusselt（膜状冷凝）HTC 作为 `htc{}` 新枚举，默认 `mixed` 不变；④ 相变体积源写入连续性（压力方程）；⑤ `Tsat(p)` 由饱和曲线/PR 饱和压力求根；⑥ 多组分相变走 §5.517 闪蒸路由。
+**验收**：Nu/Rohsenow 解析锚、压力依赖 Tsat 锚、相变质量/能量守恒、默认孪生与拒收。
+
+### P1-3 地面设施与站场容器内件
+**目标**：湿气压缩物性修正、聚结板/叶片式内件与聚结动力学；站场容器内件（分离效率、液滴夹带、闪蒸）。
+**落点**：`src/1d/src/compressor.cpp`、`surfaceFacilities.cpp`、`demister.cpp`、`separator.cpp`、`transient.cpp`（`station{}`）。
+**步骤**：① 湿气压缩修正按公开标准/文献二源核实后落 opt-in；② 聚结内件若无法二源核实则按纪律只登记边界（不伪造成交付），可先做已可核实的压降/效率；③ `station{}` 增可选内件：分离效率曲线、出口带液率、闪蒸气量，进 17 位 `station` 行扩展；④ 验收：与文献/闭式对照、质量守恒、默认孪生+拒收。
+
+### P1-4 流动保障机理深度
+**目标**：硫酸盐（重晶石/石膏）动力学结垢、H2S/NORSOK 腐蚀与流型修正、沥青质全组分沉积、冲刷 3D/弯头侵蚀。
+**落点**：`src/1d/src/twoFluid.cpp`（`scale{}`/`corrosionRate`/`asphalteneFraction`/`sandFraction`）、`src/1d/src/network.cpp`、`src/3d/src/dpm`（弯头侵蚀）。
+**步骤**：① 硫酸盐动力学（经典速率式+Ksp(T)+活度，二源核实）扩 `scale{ model ... }`；② H2S/NORSOK 腐蚀模型与流型修正（对照 de Waard 既有路径）；③ 沥青质全组分沉积（组成依赖，接闪蒸/扩散-沉积）；④ 弯头/3D 侵蚀（DPM 颗粒侵角模型或 1D 弯头经验式，二源核实）。
+**验收**：发表动力学锚/极限退化、守恒、默认孪生、拒收列表。
+
+### P1-5 统一/三相机理多相模型
+**目标**：在 OLGAS-steady 公开骨架与 TUFFP-steady 基础上补统一模型闭合与三相闭合关系。
+**落点**：`src/1d/include/cf/1d/BeggsBrill.h`、`src/1d/src/beggsBrill.cpp`、`network.cpp` 关联式枚举、`src/1d/src/xiaoHorizontal.cpp` 等。
+**步骤**：① 统一流型图与持液率/压降闭合骨架（明确哪些是公开机理、哪些是边界）；② 三相（油-水-气）闭合：含水率→混合黏度/密度/界面张力与油水滑移；③ 提供 `correlation` 新枚举/variant 并在 GUI/解析器同步；④ 验收：极限（WC=0/1 退化到两相）、单调性、守恒与外部/自洽锚；不能取得外部实验数据时如实记录（沿用 §9.6 口径）。
+**风险**：数据可得性有限，优先做能二源核实/可单调验证的部分。
+
+### P1-6 复杂井筒、完井与储层耦合
+**目标**：分段压裂网络、相对渗透率/水锥、井筒-储层网格耦合、储层历史拟合。
+**落点**：`src/1d/src/nodal.cpp`、`nodeAnalysis.cpp`、`network.cpp`、`historyMatch.cpp`，必要时新增 `src/1d/src/reservoir.cpp` 与头文件；3D 侧井筒耦合可复用 `src/coupling`。
+**步骤**：① 储层模型：相对渗透率表、毛管压力、水锥/水体能量、Peaceman 井指数；② 分段压裂：多段井/裂缝导流能力网络（沿用多分支井 §5.157 口径）；③ 井筒-储层耦合（扩展 §5.536 单链→网格/多井）；④ 历史拟合器接入储层参数；⑤ 验收：解析/半解析锚、物质平衡、默认孪生、拒收。
+
+### P1-7 段塞路由与瞬态段塞捕集器
+**目标**：多分支网络/立管系统段塞路由；瞬态段塞捕集器（液位/联锁）。
+**落点**：`src/1d/src/twoFluid.cpp`（`slugCapture{}`/`slugTrack`）、`src/1d/src/transient.cpp`（`station{}` 捕集器内件）、`network` 瞬态网络节点混合。
+**步骤**：① 分支节点段塞守恒路由（体积/持液/频率传递规则）；② 立管严重段塞循环（低点捕获-上升-排放）扩展；③ 捕集器接瞬态两相流：入口段塞体积/频率驱动液位，联锁/排液阀；④ 验收：网络质量/体积守恒、段塞体积巡回、液位控制闭环与拒收。
+
+### P1-8 OLGA 流动保障双向强耦合
+**目标**：流动保障模块与全组分热力学、传热、沉积/剥离双向强耦合。
+**落点**：`src/1d/src/twoFluid.cpp`（wax/hydrate/asphaltene/scale/sand + thermal + composition/flashFeedback）。
+**步骤**：把沉积层热阻/有效内径反馈进传热与动量；相变/溶解耦合浓度场；多模块同场求解的顺序与收敛（Picard/Newton 外层）；验收：耦合守恒、对单向解有可测移动、默认孪生、拒收。
+
+### P1-9 OLGA 数值与输出面
+**目标**：全系统全隐式自适应刚性求解器（自适应时间步/误差控制）、OLGA 输出变量面补齐。
+**落点**：`src/1d/src/twoFluid.cpp`、`transient.cpp`、`output_variables.json`（若在仓库内，按实际路径）、GUI 监测树（`gui/frontend/dist/workspace.js` 等）。
+**步骤**：① 基于 P0-1 的余量估计做自适应 dt（嵌入式误差/步拒收，opt-in）；② 按 `output_variables.json` 缺口逐项补只读输出行（Jet pump/Global 已做一部分）；③ 验收：误差控制收敛阶、守恒、默认孪生、输出逐位不冲突。
+
+### P1-10 Fluent 湍流模型残余
+**目标**：v2-f、LRR/SSG RSM 变体、SAS、动态 Smagorinsky/WMLES；enhanced/scalable/y+ 自适应壁面函数与粗糙度。
+**落点**：`src/3d/src/turbulence/`、`src/3d/include/cf/fvm/`、`src/3d/apps/{simpleFoamApp,pisoFoamApp,rsmApp,lesApp}.cpp`。
+**步骤**：逐模型 opt-in（枚举/新块），每个模型配经典基准（槽道/后台阶/周期山等）与文献/解析对照；壁面函数族接入 `yPlus` 现有机制；验收：守恒/有界、默认孪生、拒收、基准剖面带宽。
+
+### P1-11 Fluent 多相残余
+**目标**：VOF 可压/VOF-DPM 耦合/膜-相变交换/沸腾成核；Euler-Euler 湍流扩散/多相湍流耦合/PBM 在线耦合/界面锐化；DPM 多组分传质/燃烧/破碎聚并/碰壁侵蚀沉积/颗粒辐射/DEM/VOF↔DPM 杂交。
+**落点**：`src/3d/src/multiphase/`（`EulerEuler`、`Plic.h`）、`src/3d/src/dpm/`、`src/3d/include/cf/fvm/Dpm.h`、`src/3d/apps/{vofApp,eulerEulerApp,dpmApp,mixturePbmApp,qmomApp}.cpp`。
+**步骤**：按子项拆小包（每包一个 opt-in 键 + 一个 checker）：先 interface sharpening（T18 已确认两侧均无压缩项）与 PBM 在线耦合；再做可压 VOF 与 VOF-DPM 耦合；DPM 逐步补传质/碰壁/辐射/DEM；每包验证质量/动量守恒与默认孪生。
+**风险**：工作量大，需严格切片，禁止一次大改。
+
+### P1-12 Fluent 燃烧与化学
+**目标**：详细机理输运、flamelet/EDC/PDF 输运、预混火焰速度、点火、NOx/soot、湍流-化学相互作用。
+**落点**：`src/3d/apps/combustionApp.cpp`、`combustionDetailedApp.cpp`、`src/3d/src/fields/`、`solvers/`。
+**步骤**：先详细机理组分输运（扩散+源项+温度耦合）；再做 EDC/flamelet 闭合；补点火/预混火焰速度/NOx/soot 各自 opt-in；验收：0D/1D 层流火焰速度/点火延迟/激波点燃等解析/文献锚、元素守恒、默认孪生。
+
+### P1-13 Fluent 传热与 CHT 残余
+**目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
+**落点**：`src/3d/apps/{chtApp,meltingApp,p1App,radiationDoS2sApp}.cpp`、`src/3d/src/solvers/`、`fields/`。
+**步骤**：逐项 opt-in；以解析传导/接触热阻/沸腾曲线为锚；验证能量守恒与默认孪生。
+
+### P1-14 Fluent 网格、BC 与离散残余
+**目标**：CAD 导入/几何修复、边界层 prism 自动生成、原生多面体网格、非共形/映射界面、网格质量修复；非共形映射界面/跨 patch 映射、时间相关剖面、SIMPLE 稳态带回流控制 pressureOutlet。
+**落点**：`src/3d/src/mesh/`、`src/3d/src/io/`、`src/3d/src/solvers/`、`src/3d/apps/{simpleFoamApp,pisoFoamApp,openFoamMeshApp}.cpp`。
+**步骤**：先低风险 BC/离散项（时间相关剖面、稳态 pressureOutlet 回流控制、跨 patch 映射）；再网格修复/棱柱层/CAD；每项独立锚（几何守恒、通量闭合、默认孪生）。
+
+### P1-15 Fluent 线性代数与并行
+**目标**：稀疏直接解、几何多重网格、GPU 设备核、并行 AMG、动态负载均衡、MPI 覆盖面（VOF/Euler-Euler/可压/湍流/能量）。
+**落点**：`src/common/`、`src/3d/src/discrete/`、`src/3d/src/parallel/`、`src/3d/apps/mpi*.cpp`。
+**步骤**：① 稀疏直接解/几何多重网格接入压力方程（默认路径不变）；② MPI 覆盖逐模型（先可压，再多相）与并行 AMG；③ GPU 内核（Kokkos/CUDA 条件编译，无硬件时如实登记未验证）；④ 并行一致性锚（np=1/2/4 逐格差/通量守恒）。
+**风险**：GPU 验证依赖硬件；不允许把未实测的加速比写进结论。
+
+### P1-16 Fluent 动网格/FSI/AMR 残余
+**目标**：通用结构动力学/附加质量、自动网格变形/重划、一般多面体 AMR、多块/并行非一致界面。
+**落点**：`src/3d/apps/{dynamicMesh6DofApp,fsiApp,slidingMeshApp,adaptiveRefineApp,oversetApp}.cpp`、`src/3d/src/mesh/`。
+**步骤**：逐项 opt-in；先并行非一致界面与多面体 AMR，再结构动力学/附加质量；锚：几何守恒/GCL、能量/动量守恒、默认孪生。
+
+### P1-17 3D/耦合统一 PVT 残余与通用场级耦合
+**目标**：3D 混合物 PR（多组分 kij/phFlash 路由）、Mathias-Copeman/Twu α 臂、VOF/EE 可压 PR 臂、`src/bindings` 的 `readPhases` 接入 `pvt{}`；通用场级双向耦合（速度/湍流/组分/多相）与结构/声学/工艺设备联合仿真。
+**落点**：`src/3d/apps/{FluidProperties.h,RealGasEos.h,pisoFoamApp,simpleFoamApp,vofApp,eulerEulerApp}.cpp`、`src/coupling/`（`CoupledNetwork.h`、`interfaceMap`、`solverGraph`、4 个耦合 app）、`src/bindings/`。
+**步骤**：① 补 mixture PR 与输运路由（与 P0-3 共用）；② `readPhases` 接 `pvt{}`；③ 把现有 1D↔3D 耦合扩展为场级双向交换（速度/湍流/组分/多相）并复用 `ConservativeSurfaceMap`/`SolverGraph` 编排；验收：跨维逐字符物性、质量/动量守恒、默认孪生、拒收。
+
+### P1-18 Fluent 旗舰物理族尾项
+**目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。
+**落点**：新增 `src/3d/apps/` 对应 app 与 `src/3d/src/` 新模块。
+**步骤**：以独立 app + 经典基准（FW-H 单极子/偶极子解析解等）落地；多相反应流在 P1-11/P1-12 完成后串联；验收：解析锚、守恒、默认孪生。优先级排在最后，可按业务需求裁剪。
+
+---
+
+## 4. 建议里程碑与检查点
+
+| 里程碑 | 包含 | 验收检查 |
+|---|---|---|
+| M-A（P0 底座） | P0-1、P0-2、P0-3 | 三项 checker 入册；全量 ctest ≥ 当前 503 + 新增；默认路径逐位不变；GAP_AUDIT 三条 P0 行更新或改判 |
+| M-B（OLGA/Pipesim P1 第一梯队） | P1-1、P1-2、P1-3、P1-4、P1-5 | 每包 opt-in + 独立锚；文献/来源边界登记完整 |
+| M-C（OLGA/Pipesim P1 第二梯队） | P1-6、P1-7、P1-8、P1-9 | 耦合/守恒/联锁锚；全量回归 |
+| M-D（Fluent P1 第一梯队） | P1-10、P1-13、P1-14、P1-15 | 基准剖面/解析锚；并行一致性；默认孪生 |
+| M-E（Fluent P1 第二梯队） | P1-11、P1-12、P1-16 | 多相/燃烧/动网格分组小包交付；全量回归 |
+| M-F（平台/尾项） | P1-17、P1-18 | 跨维耦合与旗舰基准；文档收口 |
+
+**每包 PR 提交前的固定检查命令（Windows/Linux 通用）**：
+```powershell
+cmake --build build
+ctest --test-dir build --output-on-failure -R "verify.<feature>"
+ctest --test-dir build --output-on-failure
+```
+> 若本机构建目录不同，替换 `build` 为实际配置目录；全量回归耗时较长时先跑窄回归再跑全量。
+
+## 5. 主要风险与回退策略
+1. **公式/数据不可得**：沿用 §9.6 口径，先在计划中标记「核实失败 → 只登记边界、不落码」；不允许合成数据冒充外部真值。
+2. **默认路径回归**：每包必须含「删键/缺省 vs 旧路径逐字节」孪生锚；出现差异先排查是否触发了既有门控。
+3. **非线性/稳定性**：全耦合与高阶限制器采用 opt-in + 分步开关（先显式臂、再隐式臂），保留旧路径作为 fallback。
+4. **规模控制**：P1-6/P1-11/P1-12/P1-15/P1-16 为 XL，必须拆成「一包一键一 checker」的小提交，禁止大爆炸式合并。
+5. **性能宣称**：只报同机同文件对照实测，不允许把「迭代数下降」写成「加速比提升」（沿用 §5.418/T21 口径）。
+6. **测试环境**：GUI/外部数据类验证需要真实窗口或外部硬件时，在文档注明未验证边界，不把未测写成通过。

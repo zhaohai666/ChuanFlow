@@ -6755,3 +6755,24 @@ add_test(
         $<TARGET_FILE:chflow-3d-compressible>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleMultiphase/case.dict)
 set_tests_properties(verify.compressibleMultiphase PROPERTIES TIMEOUT 300)
+
+# 5.559 (FWH): stationary-surface Ffowcs Williams-Hawkings acoustics
+# (Farassat Formulation 1A, M = 0) in `chflow-3d-fwh`: a declared sphere
+# carries normal-velocity (`radialVelocity`) and pressure (`pressure`) time
+# tables shaped by angular mode 0 (uniform) / 1 (cos theta), retarded-time
+# integration across sphere panels, 4th-order time derivative. The checker
+# builds the exact exterior spherical-wave surface data (l=0 monopole
+# A e^{ikr}/r, l=1 dipole A h_1^(1)(kr) cos theta), takes its own DFT at the
+# drive frequency and compares with the closed-form field at R=2.5/5/20 (k a
+# = 1), the 1/r law, the cos(theta) directivity and pi/2 null, panel
+# refinement (12x24 -> 48x96), the compact monopole thickness law and compact
+# Curle dipole loading law (k a = 0.02), two-arm superposition (1e-12), the
+# registered zero smoke deck, and 19 loud refusals including a retarded time
+# outside the surface table.
+add_test(
+    NAME verify.fwhAcoustics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fwh_acoustics.py
+        $<TARGET_FILE:chflow-3d-fwh>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/fwhAcoustics/case.dict)
+set_tests_properties(verify.fwhAcoustics PROPERTIES TIMEOUT 300)

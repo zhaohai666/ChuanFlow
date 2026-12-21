@@ -118,3 +118,9 @@ if(MPI_CXX_FOUND)
             cf3d cf_common MPI::MPI_CXX ${PETSc_LIBRARIES})
     endif()
 endif()
+
+# 5.559 (FWH): far-field Ffowcs Williams-Hawkings analogy (Farassat 1A,
+# stationary data surface) on a declared sphere with thickness and loading
+# surface time tables; self-contained, no cf3d dependency needed.
+add_executable(chflow-3d-fwh fwhApp.cpp)
+target_link_libraries(chflow-3d-fwh PRIVATE cf_common)

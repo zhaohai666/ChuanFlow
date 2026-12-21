@@ -798,6 +798,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitPrecond/casePr.dict)
 set_tests_properties(verify.compressibleImplicitPrecond PROPERTIES TIMEOUT 300)
 
+# 5.553 (STEADY): opt-in pseudo-time steady acceleration (`steady{}` with
+# local/global time steps and an adaptive CFL schedule) plus the quasi-1D
+# nozzle area table (`nozzle{}`) on the density-based compressible arm. The
+# checker re-derives the isentropic area-Mach solution, choked mass flow and
+# total pressure in Python, and holds: transonic nozzle convergence and throat
+# crossing, same fixed point for local vs global time stepping at fewer
+# local iterations, adaptive CFL converging where fixed cfl0 stalls inside
+# the same maxIter cap, first-order halving under 40 -> 80 cell refinement,
+# steady + LU-SGS agreeing with diagonal, the legacy implicit Sod deck
+# untouched, and the steady/nozzle refusal list.
+add_test(
+    NAME verify.compressibleTransonic
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_transonic.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleSteady/caseNozzle.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleImplicitSod/case.dict)
+set_tests_properties(verify.compressibleTransonic PROPERTIES TIMEOUT 600)
+
 # 5.480 (PVT3D): unified PVT prices the 3D energy equation. The momentum
 # liveFlash provider's thermo{} block supplies rho/cp/kappa/beta from the same
 # cf_pvt TP flash; the checker pins the state against chflow-pvt and an

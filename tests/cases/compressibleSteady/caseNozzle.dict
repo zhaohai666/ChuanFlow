@@ -1,0 +1,102 @@
+// 5.553 (STEADY): quasi-1D transonic nozzle steady state on a one-dimensional
+// block mesh along x. The cross-section A(x) = A* (1 + (2x-1)^2) with throat
+// A* = 0.01 at x = 0.5 is tabulated on 41 nodes (piecewise linear in the app;
+// the checker evaluates the same analytic area profile). With gamma = 1.4,
+// p0 = 1, rho0 = 1, T0 = 1 the area ratio A_in/A* = A_ex/A* = 2 gives the
+// isentropic inflow Mach 0.305903834189 and outflow Mach 2.197198121652.
+//
+// The deck declares steady{} instead of time{} and consumes implicit{} for the
+// Newton-GMRES tolerances. Each pseudo-time iteration solves
+//     R(U) = (U - U^n)/dt_i - L(U) = 0
+// with the local time step dt_i = cfl / max_f(|u_n| + c)/dn sampled at the
+// iteration start, and the CFL column adapts (x1.2 per converged iteration,
+// x0.5 backoff on a failed Newton solve) between cflMin and cflMax.
+//
+// Anchors the checker holds: the converged field meets the isentropic
+// area-Mach profile, chokes at the throat, keeps the cell-centre mass flow
+// within a few percent of the analytic value with the first-order refinement
+// rate when the mesh is halved, the update norm falls below residualTol, the
+// adaptive schedule converges inside a cap at which fixed cfl0 = 1 stalls, and
+// local time stepping reaches the same fixed point as the global step faster.
+block
+{
+    min (0 0 0);
+    max (1 0.04 0.04);
+    cells (40 1 1);
+    xmin { name left;   type inlet; }
+    xmax { name right;  type outlet; }
+    ymin { name bottom; type wall; }
+    ymax { name top;    type wall; }
+    zmin { name front;  type symmetry; }
+    zmax { name back;   type symmetry; }
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 1e9;
+    left  { rho 0.954701902727; p 0.937162502432; u 0.358610082593; }
+    right { rho 0.954701902727; p 0.937162502432; u 0.358610082593; }
+}
+
+characteristic
+{
+    left  { rho 0.954701902727; p 0.937162502432; velocity (0.358610082593 0 0); }
+    right { rho 0.184627988982; p 0.093932645733; velocity (1.854354424143 0 0); }
+}
+
+nozzle
+{
+    area (
+        0 0.02 0.025 0.019025
+        0.05 0.0181 0.075 0.017225
+        0.1 0.0164 0.125 0.015625
+        0.15 0.0149 0.175 0.014225
+        0.2 0.0136 0.225 0.013025
+        0.25 0.0125 0.275 0.012025
+        0.3 0.0116 0.325 0.011225
+        0.35 0.0109 0.375 0.010625
+        0.4 0.0104 0.425 0.010225
+        0.45 0.0101 0.475 0.010025
+        0.5 0.01 0.525 0.010025
+        0.55 0.0101 0.575 0.010225
+        0.6 0.0104 0.625 0.010625
+        0.65 0.0109 0.675 0.011225
+        0.7 0.0116 0.725 0.012025
+        0.75 0.0125 0.775 0.013025
+        0.8 0.0136 0.825 0.014225
+        0.85 0.0149 0.875 0.015625
+        0.9 0.0164 0.925 0.017225
+        0.95 0.0181 0.975 0.019025
+        1 0.02
+    );
+}
+
+steady
+{
+    maxIter 300;
+    residualTol 1e-8;
+    cfl0 1.0;
+    cflMin 0.1;
+    cflMax 20.0;
+    cflGrowth 1.2;
+    cflBackoff 0.5;
+    localTimeStep true;
+    cflAdapt true;
+    reportEvery 1;
+}
+
+implicit
+{
+    newtonTol 1e-8;
+    maxNewton 20;
+    gmresTol 1e-8;
+    gmresRestart 40;
+    gmresMax 300;
+    lineSearchMax 10;
+    maxCfl 20.0;
+    preconditioner diagonal;
+}
+
+output { vtk nozzle.vtu; }

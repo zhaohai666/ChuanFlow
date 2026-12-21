@@ -219,6 +219,48 @@ void solve5(const Lu5& f, const scalar* b, scalar* x)
     }
 }
 
+
+// 5.553 (STEADY): pseudo-time steady controls. Every control is required by
+// the case (no defaults): the CFL schedule and the residual target are the
+// promise the run makes about how it reaches the steady state.
+struct SteadyControls
+{
+    int maxIter = 0;
+    scalar residualTol = 0;
+    scalar cfl0 = 0;
+    scalar cflMin = 0;
+    scalar cflMax = 0;
+    scalar cflGrowth = 0;
+    scalar cflBackoff = 0;
+    bool localTimeStep = false;
+    bool cflAdapt = false;
+    int reportEvery = 1;
+};
+
+// 5.553 (STEADY): quasi-1D nozzle cross-section A(x) as a piecewise-linear
+// table (x, A) with the end nodes clamped. Only used by the steady pseudo-time
+// arm on a one-dimensional mesh: the axial face areas become A(x_f) and the
+// cell volumes A(x_c) dx, with the p dA/dx momentum source closing the
+// quasi-1D Euler system.
+struct NozzleArea
+{
+    std::vector<scalar> x;
+    std::vector<scalar> area;
+
+    scalar value(scalar xx) const
+    {
+        if (xx <= x.front()) return area.front();
+        if (xx >= x.back()) return area.back();
+        for (std::size_t k = 0; k + 1 < x.size(); ++k)
+            if (xx <= x[k + 1])
+            {
+                const scalar f = (xx - x[k]) / (x[k + 1] - x[k]);
+                return area[k] + f * (area[k + 1] - area[k]);
+            }
+        return area.back();
+    }
+};
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -282,6 +324,90 @@ int main(int argc, char* argv[])
             eos = std::move(ig);
         }
 
+        // 5.553 (STEADY): opt-in pseudo-time steady march (`steady{}` replaces
+        // the physical `time{}` block). The steady arm reuses the implicit
+        // backward-Euler Newton-GMRES kernel with a per-cell pseudo time step
+        // and an adaptive CFL schedule.
+        const bool steadyOn = caseDict.has("steady");
+        if (steadyOn && (transport.viscous() || transport.conducting()))
+            cfFatal("compressible: steady{} conflicts with viscous/heatFlux"
+                    " transport: the steady pseudo-time arm prices the inviscid"
+                    " operator only");
+
+        // 5.553 (STEADY): opt-in quasi-1D nozzle area table. Requires steady{}
+        // (the area weighting is wired into the pseudo-time steady arm), a
+        // one-dimensional mesh along x, and no viscous/heat-flux transport.
+        NozzleArea nozzle;
+        bool nozzleOn = false;
+        if (caseDict.has("nozzle"))
+        {
+            if (!steadyOn)
+                cfFatal("compressible: nozzle{} requires steady{}: the quasi-1D"
+                        " area weighting is wired into the pseudo-time steady"
+                        " arm only");
+            if (transport.viscous() || transport.conducting())
+                cfFatal("compressible: nozzle{} conflicts with viscous/heatFlux"
+                        " transport: the quasi-1D area weighting does not price"
+                        " the stress or heat flux");
+            const Dictionary& nd = caseDict.getDict("nozzle");
+            for (const std::string& k : nd.keys())
+                if (k != "area")
+                    cfFatal("compressible: unknown key '" + k + "' in nozzle{}");
+            if (!nd.has("area"))
+                cfFatal("compressible: nozzle{} needs an area (...) table");
+            if (nd.find("area").kind != Dictionary::Kind::list)
+                cfFatal("compressible: nozzle area must be a numeric list");
+            const std::vector<scalar> pts = nd.getScalarList("area");
+            if (pts.size() % 2 != 0 || pts.size() < 4)
+                cfFatal("compressible: nozzle area needs at least two (x A) pairs");
+            for (std::size_t k = 0; k + 1 < pts.size(); k += 2)
+            {
+                const scalar xx = pts[k], aa = pts[k + 1];
+                if (!std::isfinite(xx) || !std::isfinite(aa))
+                    cfFatal("compressible: nozzle area coordinates must be finite");
+                if (k > 0 && !(xx > nozzle.x.back()))
+                    cfFatal("compressible: nozzle area x values must strictly ascend");
+                if (!(aa > 0.0))
+                    cfFatal("compressible: nozzle area values must be positive");
+                nozzle.x.push_back(xx);
+                nozzle.area.push_back(aa);
+            }
+            const Field<Vector>& cc = mesh.cellCentres();
+            const Field<Vector>& fc = mesh.faceCentres();
+            const Field<Vector>& sfM = mesh.faceSf();
+            const Field<scalar>& aM = mesh.faceAreas();
+            scalar xMin = fc[0].x, xMax = fc[0].x;
+            scalar yMin = fc[0].y, yMax = fc[0].y;
+            scalar zMin = fc[0].z, zMax = fc[0].z;
+            for (label f = 0; f < mesh.nFaces(); ++f)
+            {
+                xMin = std::min(xMin, fc[f].x);
+                xMax = std::max(xMax, fc[f].x);
+                yMin = std::min(yMin, fc[f].y);
+                yMax = std::max(yMax, fc[f].y);
+                zMin = std::min(zMin, fc[f].z);
+                zMax = std::max(zMax, fc[f].z);
+            }
+            const scalar tol = 1e-9 * std::max(std::max(xMax - xMin, yMax - yMin),
+                                               std::max(zMax - zMin, scalar{1.0}));
+            for (label f = 0; f < mesh.nInternalFaces(); ++f)
+            {
+                const Vector nHat = sfM[f] / aM[f];
+                if (std::abs(nHat.x) <= 0.999)
+                    cfFatal("compressible: nozzle{} needs a one-dimensional mesh"
+                            " along x (one cell across y and z)");
+            }
+            for (label i = 0; i < mesh.nCells(); ++i)
+                if (std::abs(cc[i].y - 0.5 * (yMin + yMax)) > tol
+                    || std::abs(cc[i].z - 0.5 * (zMin + zMax)) > tol)
+                    cfFatal("compressible: nozzle{} needs a one-dimensional mesh"
+                            " along x (one cell across y and z)");
+            if (!(nozzle.x.front() <= xMin + tol && nozzle.x.back() >= xMax - tol))
+                cfFatal("compressible: nozzle area table must span the mesh"
+                        " x-range");
+            nozzleOn = true;
+        }
+
         const Dictionary& ini = caseDict.getDict("initial");
         const scalar xDiaphragm = ini.getScalar("diaphragm");
         const Dictionary& iniL = ini.getDict("left");
@@ -293,26 +419,39 @@ int main(int argc, char* argv[])
         const scalar pRi = iniR.getScalar("p");
         const scalar uRi = iniR.getScalar("u");
 
-        const Dictionary& timeD = caseDict.getDict("time");
-        const scalar dt = timeD.getScalar("dt");
-        const scalar endTime = timeD.getScalar("endTime");
-        const int reportEvery = static_cast<int>(timeD.getScalar("reportEvery"));
+        // 5.553 (STEADY): steady{} replaces the physical time block; a deck
+        // declares either time{} or steady{}, never both.
+        if (steadyOn && caseDict.has("time"))
+            cfFatal("compressible: steady{} replaces time{} -- declare one of"
+                    " them, not both");
+        scalar dt = 0.0;
+        scalar endTime = 0.0;
+        int reportEvery = 1;
+        std::string timeScheme = "backwardEuler";
+        bool rk2 = false;
+        if (!steadyOn)
+        {
+            const Dictionary& timeD = caseDict.getDict("time");
+            dt = timeD.getScalar("dt");
+            endTime = timeD.getScalar("endTime");
+            reportEvery = static_cast<int>(timeD.getScalar("reportEvery"));
 
-        // 5.423 (T26): temporal order. `euler` (absent -> every existing case) is
-        // the forward-Euler single-stage update the standing checkers mirror.
-        // `rk2` is the SSP-RK2 (Shu-Osher) two-stage update, the second-order
-        // companion to the first-order Godunov/MUSCL space scheme: it advances the
-        // SAME semi-discrete operator L(q) = -div Phi(q) twice and combines the
-        // stages as convex CFL-preserving averages, so mass/momentum/energy stay
-        // exactly conserved (L conserves them at each stage) and the CFL<=1 guard
-        // below still bounds stability (SSP coefficient of RK2 is 1).
-        const std::string timeScheme = timeD.getWordOr("scheme", "euler");
-        if (timeScheme != "euler" && timeScheme != "rk2" && timeScheme != "backwardEuler")
-            cfFatal("compressible: time scheme must be euler, rk2 or backwardEuler, got '"
-                    + timeScheme + "' -- a temporal scheme that is not implemented must"
-                    " not be accepted, because the case would report a result it did"
-                    " not solve");
-        const bool rk2 = timeScheme == "rk2";
+            // 5.423 (T26): temporal order. `euler` (absent -> every existing case) is
+            // the forward-Euler single-stage update the standing checkers mirror.
+            // `rk2` is the SSP-RK2 (Shu-Osher) two-stage update, the second-order
+            // companion to the first-order Godunov/MUSCL space scheme: it advances the
+            // SAME semi-discrete operator L(q) = -div Phi(q) twice and combines the
+            // stages as convex CFL-preserving averages, so mass/momentum/energy stay
+            // exactly conserved (L conserves them at each stage) and the CFL<=1 guard
+            // below still bounds stability (SSP coefficient of RK2 is 1).
+            timeScheme = timeD.getWordOr("scheme", "euler");
+            if (timeScheme != "euler" && timeScheme != "rk2" && timeScheme != "backwardEuler")
+                cfFatal("compressible: time scheme must be euler, rk2 or backwardEuler, got '"
+                        + timeScheme + "' -- a temporal scheme that is not implemented must"
+                        " not be accepted, because the case would report a result it did"
+                        " not solve");
+            rk2 = timeScheme == "rk2";
+        }
 
         // 5.479 (IMP3D): implicit backward Euler. Opt-in twice over: the time
         // scheme must name backwardEuler AND the implicit{} block must declare
@@ -320,15 +459,20 @@ int main(int argc, char* argv[])
         // because the tolerances and the CFL ceiling are the promise the run
         // makes about how tightly it solved and how far it stepped; a hidden
         // default would let a case claim an implicit solve it never asked for.
-        const bool implicitBe = timeScheme == "backwardEuler";
+        // 5.553: steady{} also requires implicit{} (the Newton-GMRES tolerances).
+        const bool implicitBe = steadyOn || timeScheme == "backwardEuler";
         if (implicitBe != caseDict.has("implicit"))
-            cfFatal(std::string("compressible: implicit{} and time{ scheme backwardEuler }"
-                    " must be declared together -- ")
-                    + (implicitBe
-                           ? "backwardEuler without implicit{} has no tolerances to"
-                             " solve to"
-                           : "implicit{} would be left unconsumed by scheme '" + timeScheme
-                                 + "'"));
+            cfFatal(steadyOn
+                    ? std::string("compressible: steady{} and implicit{} must be declared"
+                                  " together -- steady without implicit{} has no tolerances"
+                                  " to solve to")
+                    : std::string("compressible: implicit{} and time{ scheme backwardEuler }"
+                                  " must be declared together -- ")
+                          + (implicitBe
+                                 ? "time{ scheme backwardEuler } without implicit{} has no"
+                                   " tolerances to solve to"
+                                 : "implicit{} would be left unconsumed by scheme '"
+                                       + timeScheme + "'"));
         implicit::Controls impCtl;
         scalar impMaxCfl = 0.0;
         // 5.488 (IMPPC): the linear-solver preconditioner is an opt-in key.
@@ -388,6 +532,71 @@ int main(int argc, char* argv[])
             // Jacobian-vector product sees the ghost's interior dependence.
             // The wall-only refusal of 5.479 is lifted; realGas +
             // characteristic is still refused below by the invariant gate.
+        }
+
+        // 5.553 (STEADY): steady pseudo-time controls. Every key is required
+        // and validated; the steady CFL ceiling cannot exceed implicit maxCfl.
+        SteadyControls steadyCtl;
+        if (steadyOn)
+        {
+            const Dictionary& sd = caseDict.getDict("steady");
+            for (const std::string& k : sd.keys())
+            {
+                if (k == "maxIter" || k == "residualTol" || k == "cfl0"
+                    || k == "cflMin" || k == "cflMax" || k == "cflGrowth"
+                    || k == "cflBackoff" || k == "localTimeStep"
+                    || k == "cflAdapt" || k == "reportEvery")
+                    continue;
+                cfFatal("compressible: unknown key '" + k + "' in steady{}");
+            }
+            for (const char* k : {"maxIter", "residualTol", "cfl0", "cflMin",
+                                  "cflMax", "cflGrowth", "cflBackoff",
+                                  "localTimeStep", "cflAdapt", "reportEvery"})
+                if (!sd.has(k))
+                    cfFatal(std::string("compressible: steady{} must declare '") + k
+                            + "' -- no steady control is defaulted");
+            steadyCtl.maxIter = static_cast<int>(sd.getInt("maxIter"));
+            steadyCtl.residualTol = sd.getScalar("residualTol");
+            steadyCtl.cfl0 = sd.getScalar("cfl0");
+            steadyCtl.cflMin = sd.getScalar("cflMin");
+            steadyCtl.cflMax = sd.getScalar("cflMax");
+            steadyCtl.cflGrowth = sd.getScalar("cflGrowth");
+            steadyCtl.cflBackoff = sd.getScalar("cflBackoff");
+            steadyCtl.reportEvery = static_cast<int>(sd.getInt("reportEvery"));
+            auto steadyBool = [&](const char* key) -> bool
+            {
+                const std::string w = sd.getWord(key);
+                if (w == "true") return true;
+                if (w == "false") return false;
+                cfFatal(std::string("compressible: steady ") + key
+                        + " must be true or false, got '" + w + "'");
+                return false;
+            };
+            steadyCtl.localTimeStep = steadyBool("localTimeStep");
+            steadyCtl.cflAdapt = steadyBool("cflAdapt");
+            if (steadyCtl.maxIter < 1)
+                cfFatal("compressible: steady maxIter must be at least 1");
+            if (steadyCtl.reportEvery < 1)
+                cfFatal("compressible: steady reportEvery must be at least 1");
+            if (!(steadyCtl.residualTol > 0.0)
+                || !std::isfinite(steadyCtl.residualTol))
+                cfFatal("compressible: steady residualTol must be positive and finite");
+            if (!(steadyCtl.cfl0 > 0.0) || !std::isfinite(steadyCtl.cfl0))
+                cfFatal("compressible: steady cfl0 must be positive and finite");
+            if (!(steadyCtl.cflMin > 0.0) || !std::isfinite(steadyCtl.cflMin))
+                cfFatal("compressible: steady cflMin must be positive and finite");
+            if (!(steadyCtl.cflMax > 0.0) || !std::isfinite(steadyCtl.cflMax))
+                cfFatal("compressible: steady cflMax must be positive and finite");
+            if (!(steadyCtl.cflMin <= steadyCtl.cfl0
+                  && steadyCtl.cfl0 <= steadyCtl.cflMax))
+                cfFatal("compressible: steady needs cflMin <= cfl0 <= cflMax");
+            if (!(steadyCtl.cflGrowth > 1.0) || !std::isfinite(steadyCtl.cflGrowth))
+                cfFatal("compressible: steady cflGrowth must exceed 1");
+            if (!(steadyCtl.cflBackoff > 0.0 && steadyCtl.cflBackoff < 1.0)
+                || !std::isfinite(steadyCtl.cflBackoff))
+                cfFatal("compressible: steady cflBackoff must lie in (0, 1)");
+            if (steadyCtl.cflMax > impMaxCfl)
+                cfFatal("compressible: steady cflMax exceeds implicit maxCfl");
         }
 
         // 5.416 (W4): second-order reconstruction, opt-in. Absent (every
@@ -480,6 +689,50 @@ int main(int argc, char* argv[])
         const Field<label>& neighbour = mesh.neighbour();
         const label nInt = mesh.nInternalFaces();
 
+        // 5.553 (STEADY): effective cell volumes, face areas and face area
+        // vectors. Without nozzle{} they equal the mesh arrays (byte-identical
+        // standing paths); with nozzle{} the axial faces carry A(x_f) and the
+        // cell volume A(x_c) dx, and nozzleLeft/Right hold the two bounding
+        // cross-sections for the quasi-1D p dA/dx momentum source.
+        std::vector<scalar> volEff(vol.begin(), vol.end());
+        std::vector<scalar> faceAreaEff(magSf.begin(), magSf.end());
+        std::vector<Vector> sfEff(sf.begin(), sf.end());
+        std::vector<scalar> nozzleLeft(static_cast<std::size_t>(n), 0.0);
+        std::vector<scalar> nozzleRight(static_cast<std::size_t>(n), 0.0);
+        if (nozzleOn)
+        {
+            scalar A0 = 0.0;
+            for (label f = 0; f < mesh.nFaces(); ++f)
+            {
+                const Vector nHat = sf[f] / magSf[f];
+                if (std::abs(nHat.x) <= 0.999) continue;
+                if (A0 == 0.0) A0 = magSf[f];
+                else if (std::abs(magSf[f] - A0) > 1e-9 * A0)
+                    cfFatal("compressible: nozzle{} needs a uniform cross-section"
+                            " block mesh along x");
+            }
+            if (!(A0 > 0.0))
+                cfFatal("compressible: nozzle{} found no x-normal mesh face");
+            const Field<Vector>& cc = mesh.cellCentres();
+            const Field<Vector>& fc = mesh.faceCentres();
+            for (label f = 0; f < mesh.nFaces(); ++f)
+            {
+                const Vector nHat = sf[f] / magSf[f];
+                if (std::abs(nHat.x) <= 0.999) continue;
+                const scalar aa = nozzle.value(fc[f].x);
+                faceAreaEff[f] = aa;
+                sfEff[f] = sf[f] * (aa / magSf[f]);
+            }
+            for (label i = 0; i < n; ++i)
+            {
+                const scalar dx = vol[i] / A0;
+                const scalar aa = nozzle.value(cc[i].x);
+                volEff[i] = vol[i] * (aa / A0);
+                nozzleLeft[i] = nozzle.value(cc[i].x - 0.5 * dx);
+                nozzleRight[i] = nozzle.value(cc[i].x + 0.5 * dx);
+            }
+        }
+
         // face-normal distances for the CFL guard: on a general polyhedral
         // mesh V/maxFaceArea is not the distance a wave has to cross, so the
         // guard reads the smallest normal centre-to-centre / centre-to-face
@@ -494,11 +747,11 @@ int main(int argc, char* argv[])
             const scalar rho = leftSide ? rhoLi : rhoRi;
             const scalar p = leftSide ? pLi : pRi;
             const Vector u(leftSide ? uLi : uRi, 0.0, 0.0);
-            massV[i] = rho * vol[i];
-            momV[i] = rho * u * vol[i];
+            massV[i] = rho * volEff[i];
+            momV[i] = rho * u * volEff[i];
             energyV[i] = rho * (realGas ? eos->internalEnergy(rho, p)
                                         : p / ((gamma - 1.0) * rho)
-                              + 0.5 * dot(u, u)) * vol[i];
+                              + 0.5 * dot(u, u)) * volEff[i];
         }
 
         scalar mass0 = 0, energy0 = 0, mom0x = 0;
@@ -509,7 +762,8 @@ int main(int argc, char* argv[])
             mom0x += momV[i].x;
         }
 
-        const int nSteps = static_cast<int>(std::lround(endTime / dt));
+        const int nSteps = steadyOn ? 0
+            : static_cast<int>(std::lround(endTime / dt));
         log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
                   " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
                   realGas ? " eos pengRobinson" : " gamma ", realGas ? "" : num(gamma));
@@ -528,6 +782,27 @@ int main(int argc, char* argv[])
                       " lineSearchMax ", impCtl.lineSearchMax, " maxCfl ", num(impMaxCfl));
         if (implicitBe && impPrecond == "lusgs")
             log::info("implicit preconditioner: lusgs");
+        if (steadyOn)
+            log::info("steady: maxIter ", steadyCtl.maxIter, " residualTol ",
+                      num(steadyCtl.residualTol), " cfl0 ", num(steadyCtl.cfl0),
+                      " cflMin ", num(steadyCtl.cflMin), " cflMax ",
+                      num(steadyCtl.cflMax), " cflGrowth ", num(steadyCtl.cflGrowth),
+                      " cflBackoff ", num(steadyCtl.cflBackoff),
+                      " localTimeStep ", steadyCtl.localTimeStep ? "true" : "false",
+                      " cflAdapt ", steadyCtl.cflAdapt ? "true" : "false",
+                      " reportEvery ", steadyCtl.reportEvery);
+        if (nozzleOn)
+        {
+            scalar aMin = nozzle.area.front(), aMax = nozzle.area.front();
+            for (const scalar aa : nozzle.area)
+            {
+                aMin = std::min(aMin, aa);
+                aMax = std::max(aMax, aa);
+            }
+            log::info("nozzle: quasi-1D area table points ", nozzle.x.size(),
+                      " x ", num(nozzle.x.front()), " to ", num(nozzle.x.back()),
+                      " area ", num(aMin), " to ", num(aMax));
+        }
 
         std::vector<scalar> rho(n), p(n), c(n);
         std::vector<Vector> vel(n);
@@ -536,14 +811,15 @@ int main(int argc, char* argv[])
         {
             for (label i = 0; i < n; ++i)
             {
-                rho[i] = massV[i] / vol[i];
+                rho[i] = massV[i] / volEff[i];
                 vel[i] = momV[i] / massV[i];
                 const scalar e = energyV[i] / massV[i] - 0.5 * dot(vel[i], vel[i]);
                 // 5.447: the ideal arm keeps the closed forms with their exact
                 // operation order (bit-identical to the standing checkers); the
                 // PR arm inverts its own conserved state per cell -- once per
                 // cell per stage, the budget the EOS is defined for.
-                p[i] = realGas ? eos->pressure(rho[i], energyV[i] / vol[i], momV[i] / vol[i])
+                p[i] = realGas ? eos->pressure(rho[i], energyV[i] / volEff[i],
+                                               momV[i] / volEff[i])
                                : (gamma - 1.0) * rho[i] * e;
                 c[i] = realGas ? eos->soundSpeed(rho[i], p[i])
                                : std::sqrt(gamma * p[i] / rho[i]);
@@ -567,10 +843,11 @@ int main(int argc, char* argv[])
         {
             for (label i = 0; i < n; ++i)
             {
-                rhoT[i] = m[i] / vol[i];
+                rhoT[i] = m[i] / volEff[i];
                 velT[i] = mom[i] / m[i];
                 const scalar ee = e[i] / m[i] - 0.5 * dot(velT[i], velT[i]);
-                pT[i] = realGas ? eos->pressure(rhoT[i], e[i] / vol[i], mom[i] / vol[i])
+                pT[i] = realGas ? eos->pressure(rhoT[i], e[i] / volEff[i],
+                                                mom[i] / volEff[i])
                                 : (gamma - 1.0) * rhoT[i] * ee;
                 cT[i] = realGas ? eos->soundSpeed(rhoT[i], pT[i])
                                 : std::sqrt(gamma * pT[i] / rhoT[i]);
@@ -615,7 +892,7 @@ int main(int argc, char* argv[])
                     const Vector nHat = sf[f] / magSf[f];
                     phiFace[static_cast<std::size_t>(f)] =
                         0.5 * (rhoT[o] * dot(velT[o], nHat) + rhoT[nn] * dot(velT[nn], nHat))
-                        * magSf[f];
+                        * faceAreaEff[f];
                 }
                 Field<scalar> rhoF(rhoT.begin(), rhoT.end());
                 Field<scalar> pF(pT.begin(), pT.end());
@@ -656,16 +933,16 @@ int main(int argc, char* argv[])
                         // side's own acoustic data; the library State/Flux
                         // mirror the app-local ones field for field.
                         const compressible::Flux g = compressible::hllcAcoustic(
-                            {rhoT[o], rhoT[o] * velT[o], e[o] / vol[o]}, pT[o], velT[o], cT[o],
-                            {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / vol[nn]}, pT[nn], velT[nn], cT[nn],
+                            {rhoT[o], rhoT[o] * velT[o], e[o] / volEff[o]}, pT[o], velT[o], cT[o],
+                            {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / volEff[nn]}, pT[nn], velT[nn], cT[nn],
                             nHat);
                         phi = {g.mass, g.mom, g.energy};
                     }
                     else
                     {
-                        phi = hllc({rhoT[o], rhoT[o] * velT[o], e[o] / vol[o]},
+                        phi = hllc({rhoT[o], rhoT[o] * velT[o], e[o] / volEff[o]},
                                    pT[o], velT[o], cT[o],
-                                   {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / vol[nn]},
+                                   {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / volEff[nn]},
                                    pT[nn], velT[nn], cT[nn], nHat, gamma);
                     }
                 }
@@ -709,7 +986,8 @@ int main(int argc, char* argv[])
                         phi = hllc(sa, pa, va, ca, sb, pb, vb, cb, nHat, gamma);
                     }
                 }
-                const Flux face{phi.mass * magSf[f], phi.mom * magSf[f], phi.energy * magSf[f]};
+                const Flux face{phi.mass * faceAreaEff[f], phi.mom * faceAreaEff[f],
+                                 phi.energy * faceAreaEff[f]};
                 dm[o] -= face.mass;
                 dmom[o] -= face.mom;
                 dE[o] -= face.energy;
@@ -723,8 +1001,8 @@ int main(int argc, char* argv[])
                 const label pid = facePatch[static_cast<std::size_t>(f)];
                 if (pid < 0 || !charOn[static_cast<std::size_t>(pid)])
                 {
-                    dmom[o] -= pT[o] * sf[f];
-                    wallRaw += (pT[o] * sf[f]).x;
+                    dmom[o] -= pT[o] * sfEff[f];
+                    wallRaw += (pT[o] * sfEff[f]).x;
                     continue;
                 }
                 // 5.445: the ghost state carries the far field's incoming
@@ -785,12 +1063,20 @@ int main(int argc, char* argv[])
                 }
                 const State sG{rhoF, rhoF * vF,
                                pF / (gamma - 1.0) + 0.5 * rhoF * dot(vF, vF)};
-                const Flux phi = hllc({rhoT[o], rhoT[o] * vi, e[o] / vol[o]},
+                const Flux phi = hllc({rhoT[o], rhoT[o] * vi, e[o] / volEff[o]},
                                        pT[o], vi, cT[o],
                                        sG, pF, vF, cF, nHat, gamma);
-                dm[o] -= phi.mass * magSf[f];
-                dmom[o] -= phi.mom * magSf[f];
-                dE[o] -= phi.energy * magSf[f];
+                dm[o] -= phi.mass * faceAreaEff[f];
+                dmom[o] -= phi.mom * faceAreaEff[f];
+                dE[o] -= phi.energy * faceAreaEff[f];
+            }
+
+            // 5.553 (STEADY): quasi-1D pressure source on the axial momentum
+            // p (A_right - A_left); absent nozzle{} it is not even evaluated.
+            if (nozzleOn)
+            {
+                for (label i = 0; i < n; ++i)
+                    dmom[i].x += pT[i] * (nozzleRight[i] - nozzleLeft[i]);
             }
 
             if (transport.viscous() || transport.conducting())
@@ -806,8 +1092,8 @@ int main(int argc, char* argv[])
                         compressible::viscousStressDivergence(mesh, gradU, transport.mu);
                     for (label i = 0; i < n; ++i)
                     {
-                        dmom[i] += divTau[i] * vol[i];
-                        dE[i] += dot(velT[i], divTau[i]) * vol[i];
+                        dmom[i] += divTau[i] * volEff[i];
+                        dE[i] += dot(velT[i], divTau[i]) * volEff[i];
                     }
                 }
                 if (transport.conducting())
@@ -821,7 +1107,7 @@ int main(int argc, char* argv[])
                     const Field<scalar> divQ =
                         compressible::heatFluxDivergence(mesh, gradT, transport.kappa);
                     for (label i = 0; i < n; ++i)
-                        dE[i] += divQ[i] * vol[i];
+                        dE[i] += divQ[i] * volEff[i];
                 }
             }
             return true;
@@ -863,6 +1149,29 @@ int main(int argc, char* argv[])
                           " pmin ", num(pmin), " pmax ", num(pmax), " cfl ", num(cfl));
             return std::isfinite(mass) && std::isfinite(energy)
                 && std::isfinite(pmin) && std::isfinite(pmax);
+        };
+
+        // 5.553 (STEADY): per pseudo-time iteration report line. It prints on
+        // its own `steady iter` prefix so the `euler t` parser of the time
+        // arms never mistakes a steady line for a time frame.
+        auto reportSteady = [&](int iter, scalar res, const implicit::Report* rep) -> bool
+        {
+            primitives();
+            scalar pmin = p[0], pmax = p[0];
+            for (label i = 0; i < n; ++i)
+            {
+                pmin = std::min(pmin, p[i]);
+                pmax = std::max(pmax, p[i]);
+            }
+            scalar mass = 0;
+            for (label i = 0; i < n; ++i) mass += massV[i];
+            log::info("steady iter ", iter, " res ", num(res), " cfl ", num(cfl),
+                      " newton ", rep ? rep->newtonIters : 0,
+                      " gmres ", rep ? rep->gmresIters : 0,
+                      " pmin ", num(pmin), " pmax ", num(pmax),
+                      " mass ", num(mass));
+            return std::isfinite(mass) && std::isfinite(pmin)
+                && std::isfinite(pmax) && std::isfinite(res);
         };
 
         if (!implicitBe)
@@ -991,8 +1300,31 @@ int main(int argc, char* argv[])
                     out[static_cast<std::size_t>(f)] = b;
                 }
             };
-            for (int step = 1; step <= nSteps && ok; ++step)
+            // 5.553 (STEADY): the implicit time-step loop doubles as the
+            // pseudo-time steady iteration. In steady mode `step` is the
+            // iteration index, dtCell carries a per-cell backward-Euler step
+            // (local time stepping) or a common global step, and a Newton
+            // solve that fails with cflAdapt on backs the CFL off and retries
+            // the same iteration from the unchanged state.
+            const int impSteps = steadyOn ? steadyCtl.maxIter : nSteps;
+            std::vector<scalar> dtCell(static_cast<std::size_t>(n), dt);
+            scalar steadyCfl = steadyOn ? steadyCtl.cfl0 : 0.0;
+            bool steadyConverged = false;
+            bool steadyDone = false;
+            int steadyAttempts = 0;
+            const int steadyAttemptCap
+                = steadyOn ? std::max(steadyCtl.maxIter * 64, 64) : 0;
+            for (int step = 1; step <= impSteps && ok && !steadyDone; ++step)
             {
+                bool stepSolved = false;
+                while (!stepSolved && ok)
+                {
+                    if (steadyOn && ++steadyAttempts > steadyAttemptCap)
+                    {
+                        log::error("steady: too many CFL retries at iteration ", step);
+                        ok = false;
+                        break;
+                    }
                 for (label i = 0; i < n; ++i)
                 {
                     const std::size_t u = static_cast<std::size_t>(i);
@@ -1003,14 +1335,14 @@ int main(int argc, char* argv[])
                         ok = false;
                         break;
                     }
-                    const scalar rho0 = m0 / vol[u];
+                    const scalar rho0 = m0 / volEff[u];
                     const Vector v0 = momV[u] / m0;
                     const scalar eint0 = energyV[u] / m0 - 0.5 * dot(v0, v0);
                     scalar p0 = 0, c0 = 0;
                     try
                     {
                         p0 = realGas
-                                 ? eos->pressure(rho0, energyV[u] / vol[u], momV[u] / vol[u])
+                                 ? eos->pressure(rho0, energyV[u] / volEff[u], momV[u] / volEff[u])
                                  : (gamma - 1.0) * rho0 * eint0;
                         c0 = realGas ? eos->soundSpeed(rho0, p0)
                                      : std::sqrt(gamma * p0 / rho0);
@@ -1045,6 +1377,75 @@ int main(int argc, char* argv[])
                 // freeze the characteristic branches at the step-start state
                 primitives();
                 setCharBranches(rho, p, c, vel, charBranch);
+
+                // 5.553 (STEADY): the pseudo-time step from the current state.
+                // The cell rate is the largest face spectral radius
+                // aFace = max(|u_n| + c) over the normal centre-to-centre
+                // distance dn; local time stepping gives each cell
+                // dt_i = cfl / rate_i, the global step uses the single
+                // largest rate so every cell carries dt = cfl / maxRate.
+                if (steadyOn)
+                {
+                    const Field<Vector>& distVec = mesh.deltaCoeffVec();
+                    std::vector<scalar> cellRate(static_cast<std::size_t>(n), 0.0);
+                    scalar maxRate = 0.0;
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                    {
+                        const label o = owner[f];
+                        const Vector nHat = sf[f] / magSf[f];
+                        const scalar dn = std::abs(dot(distVec[f], nHat));
+                        if (!(dn > 0.0)) continue;
+                        scalar aFace = std::abs(dot(vel[o], nHat)) + c[o];
+                        if (f < nInt)
+                        {
+                            const label nn = neighbour[f];
+                            aFace = std::max(aFace,
+                                             std::abs(dot(vel[nn], nHat)) + c[nn]);
+                        }
+                        const scalar rate = aFace / dn;
+                        if (!(rate > 0.0) || !std::isfinite(rate))
+                        {
+                            log::error("steady: non-finite wave rate at iteration ", step);
+                            ok = false;
+                            break;
+                        }
+                        maxRate = std::max(maxRate, rate);
+                        cellRate[static_cast<std::size_t>(o)]
+                            = std::max(cellRate[static_cast<std::size_t>(o)], rate);
+                        if (f < nInt)
+                            cellRate[static_cast<std::size_t>(neighbour[f])]
+                                = std::max(cellRate[static_cast<std::size_t>(neighbour[f])],
+                                           rate);
+                    }
+                    if (!ok) break;
+                    if (!(maxRate > 0.0) || !std::isfinite(maxRate))
+                    {
+                        log::error("steady: no positive wave rate at iteration ", step);
+                        ok = false;
+                        break;
+                    }
+                    if (steadyCtl.localTimeStep)
+                    {
+                        for (label i = 0; i < n; ++i)
+                        {
+                            const scalar r = cellRate[static_cast<std::size_t>(i)];
+                            if (!(r > 0.0) || !std::isfinite(r))
+                            {
+                                log::error("steady: cell ", i,
+                                           " has no positive wave rate");
+                                ok = false;
+                                break;
+                            }
+                            dtCell[static_cast<std::size_t>(i)] = steadyCfl / r;
+                        }
+                        if (!ok) break;
+                    }
+                    else
+                    {
+                        const scalar dtG = steadyCfl / maxRate;
+                        std::fill(dtCell.begin(), dtCell.end(), dtG);
+                    }
+                }
 
                 // Scratch for one residual evaluation. A non-physical trial
                 // state (non-positive mass, a pressure the EOS refuses, a
@@ -1088,11 +1489,12 @@ int main(int argc, char* argv[])
                     for (label i = 0; i < n; ++i)
                     {
                         const std::size_t b = 5 * static_cast<std::size_t>(i);
-                        const scalar fm = (m[i] - Ubase[b + 0] - dt * dm[i]) / D[b + 0];
-                        const scalar fx = (mom[i].x - Ubase[b + 1] - dt * dmom[i].x) / D[b + 1];
-                        const scalar fy = (mom[i].y - Ubase[b + 2] - dt * dmom[i].y) / D[b + 2];
-                        const scalar fz = (mom[i].z - Ubase[b + 3] - dt * dmom[i].z) / D[b + 3];
-                        const scalar fe = (e[i] - Ubase[b + 4] - dt * dE[i]) / D[b + 4];
+                        const scalar dti = dtCell[static_cast<std::size_t>(i)];
+                        const scalar fm = (m[i] - Ubase[b + 0] - dti * dm[i]) / D[b + 0];
+                        const scalar fx = (mom[i].x - Ubase[b + 1] - dti * dmom[i].x) / D[b + 1];
+                        const scalar fy = (mom[i].y - Ubase[b + 2] - dti * dmom[i].y) / D[b + 2];
+                        const scalar fz = (mom[i].z - Ubase[b + 3] - dti * dmom[i].z) / D[b + 3];
+                        const scalar fe = (e[i] - Ubase[b + 4] - dti * dE[i]) / D[b + 4];
                         if (!std::isfinite(fm) || !std::isfinite(fx) || !std::isfinite(fy)
                             || !std::isfinite(fz) || !std::isfinite(fe))
                             return false;
@@ -1146,15 +1548,18 @@ int main(int argc, char* argv[])
                             lam = std::max(lam, std::abs(dot(velT[nn], nHat)) + cT[nn]);
                         }
                         if (!(lam > 0.0) || !std::isfinite(lam)) return false;
-                        sigma[static_cast<std::size_t>(owner[u])] += lam * magSf[u] / vol[owner[u]];
+                        sigma[static_cast<std::size_t>(owner[u])]
+                            += lam * faceAreaEff[u] / volEff[owner[u]];
                         if (f < nInt)
                             sigma[static_cast<std::size_t>(neighbour[u])]
-                                += lam * magSf[u] / vol[neighbour[u]];
+                                += lam * faceAreaEff[u] / volEff[neighbour[u]];
                     }
                     diag.resize(nU);
                     for (label i = 0; i < n; ++i)
                     {
-                        const scalar d = 1.0 + dt * sigma[static_cast<std::size_t>(i)];
+                        const scalar d = 1.0
+                            + dtCell[static_cast<std::size_t>(i)]
+                                  * sigma[static_cast<std::size_t>(i)];
                         if (!(d > 0.0) || !std::isfinite(d)) return false;
                         for (int k = 0; k < 5; ++k)
                             diag[5 * static_cast<std::size_t>(i) + k] = d;
@@ -1243,7 +1648,7 @@ int main(int argc, char* argv[])
                     {
                         const std::size_t b = 5 * static_cast<std::size_t>(i);
                         for (int k = 0; k < 5; ++k)
-                            uvol[b + k] = (Ubase[b + k] + D[b + k] * wv[b + k]) / vol[i];
+                            uvol[b + k] = (Ubase[b + k] + D[b + k] * wv[b + k]) / volEff[i];
                         const scalar* u = &uvol[b];
                         const scalar p = lsPressure(u);
                         if (!(p > 0.0) || !(u[0] > 0.0)) return false;
@@ -1278,8 +1683,9 @@ int main(int argc, char* argv[])
                         const std::size_t bj = 5 * static_cast<std::size_t>(cj);
                         for (int r = 0; r < 5; ++r)
                             for (int c = 0; c < 5; ++c)
-                                m(r, c) = -dt * g(r, c) * D[bj + c]
-                                        / (D[bi + r] * vol[cj]);
+                                m(r, c) = -dtCell[static_cast<std::size_t>(ri)]
+                                        * g(r, c) * D[bj + c]
+                                        / (D[bi + r] * volEff[cj]);
                     };
                     for (label f = 0; f < mesh.nFaces(); ++f)
                     {
@@ -1308,7 +1714,7 @@ int main(int argc, char* argv[])
                                     GR(r, c) = 0.5
                                         * (AR(r, c) - (r == c ? lam : 0.0));
                                 }
-                            const scalar A = magSf[f];
+                            const scalar A = faceAreaEff[f];
                             for (int r = 0; r < 5; ++r)
                                 for (int c = 0; c < 5; ++c)
                                 {
@@ -1338,7 +1744,7 @@ int main(int argc, char* argv[])
                                 if (!lsFluxJac(&uvol[5 * static_cast<std::size_t>(o)],
                                                nHat, An))
                                     return false;
-                                const scalar A = magSf[f];
+                                const scalar A = faceAreaEff[f];
                                 for (int r = 0; r < 5; ++r)
                                     for (int c = 0; c < 5; ++c)
                                         gdiag[static_cast<std::size_t>(o)](r, c)
@@ -1364,7 +1770,7 @@ int main(int argc, char* argv[])
                                     if (!(pp > 0.0) || !(pm > 0.0)) return false;
                                     dpdu[j] = (pp - pm) / (2.0 * eps);
                                 }
-                                const Vector& sfv = sf[f];
+                                const Vector& sfv = sfEff[f];
                                 for (int r = 1; r < 4; ++r)
                                 {
                                     const scalar comp = r == 1 ? sfv.x
@@ -1385,8 +1791,8 @@ int main(int argc, char* argv[])
                         for (int r = 0; r < 5; ++r)
                             for (int c = 0; c < 5; ++c)
                                 mii(r, c) = (r == c ? 1.0 : 0.0)
-                                          - dt * gdiag[ii](r, c) * D[b + c]
-                                                / (D[b + r] * vol[i]);
+                                          - dtCell[ii] * gdiag[ii](r, c) * D[b + c]
+                                                / (D[b + r] * volEff[i]);
                         bool okf = factor5(mii, lsLu[ii]);
                         for (scalar shift = 1e-8; !okf && shift <= 1e-4; shift *= 10.0)
                         {
@@ -1506,22 +1912,47 @@ int main(int argc, char* argv[])
                     if (same) { settled = true; break; }
                     charBranch.swap(nb);
                 }
-                if (!rep.converged)
+                if (!rep.converged || !settled)
                 {
-                    log::error("euler: implicit Newton did not converge at step ", step,
-                               " (", rep.failure, ") newton ", rep.newtonIters,
-                               " gmres ", rep.gmresIters, " res ", num(rep.finalResidual));
-                    ok = false;
-                    break;
-                }
-                if (!settled)
-                {
+                    if (steadyOn)
+                    {
+                        // 5.553: adaptive CFL schedule backs off on a failed
+                        // pseudo-time Newton solve and retries the same
+                        // iteration from the previous (unchanged) state.
+                        if (steadyCtl.cflAdapt
+                            && steadyCfl > steadyCtl.cflMin * (1.0 + 1e-12))
+                        {
+                            steadyCfl = std::max(steadyCfl * steadyCtl.cflBackoff,
+                                                 steadyCtl.cflMin);
+                            log::info("steady: iteration ", step, " CFL backoff to ",
+                                      num(steadyCfl),
+                                      rep.converged ? " (characteristic branch not settled)"
+                                                    : " (Newton failure)");
+                            continue;
+                        }
+                        log::error("steady: pseudo-time Newton did not converge at iteration ",
+                                   step, " (",
+                                   rep.converged ? "characteristic branch did not settle"
+                                                 : rep.failure,
+                                   ") newton ", rep.newtonIters, " gmres ",
+                                   rep.gmresIters, " res ", num(rep.finalResidual));
+                        ok = false;
+                        break;
+                    }
+                    if (!rep.converged)
+                    {
+                        log::error("euler: implicit Newton did not converge at step ", step,
+                                   " (", rep.failure, ") newton ", rep.newtonIters,
+                                   " gmres ", rep.gmresIters, " res ", num(rep.finalResidual));
+                        ok = false;
+                        break;
+                    }
                     log::error("euler: characteristic boundary branch did not settle"
                                " within 8 re-solves at step ", step);
                     ok = false;
                     break;
                 }
-                if (!(lastCfl <= impMaxCfl))
+                if (!steadyOn && !(lastCfl <= impMaxCfl))
                 {
                     log::error("euler: implicit CFL ", num(lastCfl),
                                " exceeds declared maxCfl ", num(impMaxCfl), " at step ", step);
@@ -1529,6 +1960,7 @@ int main(int argc, char* argv[])
                     break;
                 }
                 cfl = lastCfl;
+                if (steadyOn) cfl = steadyCfl;
                 for (label i = 0; i < n; ++i)
                 {
                     const std::size_t b = 5 * static_cast<std::size_t>(i);
@@ -1538,15 +1970,57 @@ int main(int argc, char* argv[])
                                      Ubase[b + 3] + D[b + 3] * w[b + 3]);
                     energyV[i] = Ubase[b + 4] + D[b + 4] * w[b + 4];
                 }
+                if (steadyOn)
+                {
+                    // 5.553 (STEADY): the scaled Newton update norm
+                    // ||w||_2 / sqrt(nU) is the dimensionless state change per
+                    // pseudo-time iteration; residualTol is the stop target.
+                    scalar wn2 = 0.0;
+                    for (const scalar wk : w) wn2 += wk * wk;
+                    const scalar res = std::sqrt(wn2 / static_cast<scalar>(nU));
+                    const bool last = step == impSteps;
+                    const bool hitTol = res <= steadyCtl.residualTol;
+                    if (step % steadyCtl.reportEvery == 0 || hitTol || last)
+                    {
+                        if (!reportSteady(step, res, &rep))
+                        {
+                            log::error("steady: non-finite field at iteration ", step);
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (hitTol)
+                    {
+                        steadyConverged = true;
+                        steadyDone = true;
+                        stepSolved = true;
+                        break;
+                    }
+                    if (!last && steadyCtl.cflAdapt)
+                        steadyCfl = std::min(steadyCfl * steadyCtl.cflGrowth,
+                                             steadyCtl.cflMax);
+                    stepSolved = true;
+                    break;
+                }
                 impulseX += dt * lastWallRaw;
                 t += dt;
-                if (step % reportEvery != 0 && step != nSteps) continue;
+                stepSolved = true;
+                if (step % reportEvery != 0 && step != nSteps) break;
                 if (!reportStep(t, &rep))
                 {
                     log::error("euler: non-finite field at step ", step);
                     ok = false;
                     break;
                 }
+                }
+            }
+            if (steadyOn && ok)
+            {
+                if (steadyConverged)
+                    log::info("steady: converged residualTol ", num(steadyCtl.residualTol));
+                else
+                    log::warn("steady: stopped at maxIter ", steadyCtl.maxIter,
+                              " without meeting residualTol ", num(steadyCtl.residualTol));
             }
         }
 

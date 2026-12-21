@@ -1,6 +1,6 @@
 # ChuanFlow 剩余 P0 / P1 可执行开发计划
 
-> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）；进展：§5.543 LIMIT / §5.544 LIMITERIMP（限制器两臂齐备）、§5.545 INTERMOM（跨相动量通量两臂）、§5.546 PTHMOM（`phaseThermal` 相变 Γ 的动量耦合）、§5.547 LIMBND（限制器覆盖边界 face 与 `fFaceC` 侧支）、§5.548 FULLCPL（两流体五排全耦合块 Newton `[uG,uL,α,mG,T]`）、§5.549 TFLZONE（瞬态多流体区 `fluidZones{}` PVT 字典组成映射 + 逐区耦合/滞后闪蒸路由）、§5.550 GASCOMP（气相独立组成示踪 `composition{ gasComposition true; }`：`gY_k` 质量分数随气相质量通量迎风输运并定价 PR 压力）、§5.551 FEEDSRC（分布进料 `liquidVelocity`/`gasVelocity`/`temperature` 动量/能量源）、§5.552 ZONEPVT（瞬态多流体区逐区两相 PVT 表 `fluid pvt { pressure; rhoL; rhoG; muL; muG; }`：气相库存密度经 rhoG(p) 反演压力并查表 rhoL/muL/muG 路由相物性/动量/热步）已落，在册测试 513
+> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）；进展：§5.543 LIMIT / §5.544 LIMITERIMP（限制器两臂齐备）、§5.545 INTERMOM（跨相动量通量两臂）、§5.546 PTHMOM（`phaseThermal` 相变 Γ 的动量耦合）、§5.547 LIMBND（限制器覆盖边界 face 与 `fFaceC` 侧支）、§5.548 FULLCPL（两流体五排全耦合块 Newton `[uG,uL,α,mG,T]`）、§5.549 TFLZONE（瞬态多流体区 `fluidZones{}` PVT 字典组成映射 + 逐区耦合/滞后闪蒸路由）、§5.550 GASCOMP（气相独立组成示踪 `composition{ gasComposition true; }`：`gY_k` 质量分数随气相质量通量迎风输运并定价 PR 压力）、§5.551 FEEDSRC（分布进料 `liquidVelocity`/`gasVelocity`/`temperature` 动量/能量源）、§5.552 ZONEPVT（瞬态多流体区逐区两相 PVT 表 `fluid pvt { pressure; rhoL; rhoG; muL; muG; }`：气相库存密度经 rhoG(p) 反演压力并查表 rhoL/muL/muG 路由相物性/动量/热步）已落，在册测试 513；§5.553 STEADY（P0-3 第一增量）可压稳态伪时间推进 `steady{}`（局部/全局时间步 + CFL 自适应，十键必给、与 `time{}` 互斥、强制 `implicit{}`、与黏性/热流互斥）与准一维喷管 `nozzle{}`（`A(x)` 面积表、`A(x_f)` 面/`A(x_c)dx` 体 + `p dA/dx` 源，一维 x 单块网格校验），跨音速喷管解析锚 `verify.compressibleTransonic` 80 项（Mach 均值/最大误差 0.0132/0.0257、壅塞质量流比 0.982、local 78 vs global 124 同不动点场差 3.1e-7、恒定 cfl=1 300 次停 1.89e-5 vs 自适应 78 次达 1e-8、40→80 格误差比 0.50/0.51/0.51/0.50、steady+lusgs 66 次同解、既有隐式 Sod 时间臂不变、19 条拒收），在册测试 513→514
 > 依据：[GAP_AUDIT_2026-12-16.md](GAP_AUDIT_2026-12-16.md)、[产品定位符合性排查.md](产品定位符合性排查.md)、[README.md](README.md)
 > 生成日期：2026-12-20
 
@@ -116,15 +116,17 @@
 ### P0-3 Fluent 可压与高马赫收尾
 **目标**：闭合「跨音速稳态加速、一般真实气体输运、可压多相/反应流」三项。
 
-**现状**：§5.479 隐式可压/耦合首批、§5.480–§5.490 隐式开边界/LU-SGS/原生 GMRES+ILU；§5.447 纯组分 PR + HLLC 去 γ 化；§5.495 高阶空间格式。缺：跨音速稳态加速、一般真实气体输运、可压多相/反应。
+**现状**：§5.479 隐式可压/耦合首批、§5.480–§5.490 隐式开边界/LU-SGS/原生 GMRES+ILU；§5.447 纯组分 PR + HLLC 去 γ 化；§5.495 高阶空间格式；§5.553 已补跨音速稳态加速（`steady{}` 伪时间局部/全局时间步 + CFL 自适应）与准一维喷管 `nozzle{}`（解析等熵锚 80 项）。缺：一般真实气体输运、可压多相/反应流、二维/三维翼型跨音速验证。
 
 **代码落点**：`src/3d/apps/compressibleApp.cpp`、`src/3d/apps/RealGasEos.h`、`src/3d/src/solvers/`、`src/3d/include/cf/fvm/`、`src/3d/src/discrete/`（线性求解器复用）。
 
 **执行步骤**：
 1. **跨音速稳态加速**：在隐式可压/耦合求解器上接伪时间推进/局部时间步与 CFL 自适应（复用 Newton–Krylov + LU-SGS/GMRES），对跨音速喷管/翼型类算例给出残差收敛与迭代次数对照；`time`/`steady` 控制项走 opt-in。
+    **进展**：§5.553 已交付——`compressibleApp.cpp` 新增 `steady{}`（十键必给拒缺省/未知键、与 `time{}` 互斥、强制 `implicit{}`、与 `viscous/heatFlux` 互斥、`cflMax ≤ implicit maxCfl`）以 `R(U)=(U−U^n)/dt_i−L(U)=0` 复用 Newton–GMRES（局部 `dt_i=cfl/rate_i` 或全局 `dt=cfl/maxRate`，特征边界分支冻结+重解，对角/LU-SGS 均消费有效几何），更新范数 `||w||₂/√(5N) ≤ residualTol` 停，失败按 `cflBackoff` 原地重试、成功按 `cflGrowth` 封顶；`nozzle{}` 分区线性面积表把准一维 Euler 的 `A(x_f)` 面通量、`A(x_c)dx` 体积与 `p(A_R−A_L)` 源接进同一算子；`verify.compressibleTransonic` 80 项（跨音速喷管解析面积-马赫锚、local vs global 同不动点且 78/124 迭代、恒定 cfl 300 次 1.89e-5 vs 自适应 78 次 1e-8、40→80 格误差减半、steady+lusgs 66 次、既有隐式 Sod 不变、19 条拒收）。未做：二维/翼型跨音速与黏性稳态。
 2. **真实气体输运**：PR 混合物（多组分 kij + `phFlash` 路由）、Mathias-Copeman/Twu α 臂（补解析二阶导）、温度/压力相关黏度与导热（来源二源核实）；边界由 `eos{}`/`transport{}` 声明。
 3. **可压多相/反应流**：让 VOF/Euler-Euler/燃烧消耗 `EosModel`/PR（至少可压 VOF 与单步反应）；给出可压气泡/激波-界面/反应激波算例，默认理想气体路径逐字节不变。
 4. **验收锚（建议 `verify.compressibleTransonic`、`verify.realGasTransport`、`verify.compressibleMultiphase`）**：解析/文献参考解、守恒、默认孪生、拒收列表；`verify.realGasShockTube` 等既有锚不退化。
+    **进展**：`verify.compressibleTransonic` 已交付 80 项（解析面积-马赫反演/壅塞流/总压独立 Python 推导、局部/全局/恒定 CFL 三对照、网格加密一阶、steady+lusgs、既有 `compressibleImplicitSod` 时间臂不变、19 条拒收）；`verify.realGasTransport`/`verify.compressibleMultiphase` 待步骤 2/3。
 5. 文档同步（GAP_AUDIT 的「可压与高马赫」行更新）。
 
 **风险/边界**：强激波/跨音速下 Newton 全局化与正性保护；混合物 PR 与输运性质数据可得性；不能把「批算可跑」冒充加速，需给同机对照。

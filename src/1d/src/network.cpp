@@ -10324,9 +10324,16 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
     // any thermal or flow-assurance pipe (one shared streamline temperature is
     // not defined across zones with different tables), an empty block / empty
     // pipe list / unknown key, an unreadable or fluid-less zone file, a zone
-    // file that is black-oil or a constant fluid or liveFlash, an unknown pipe
-    // name, and a pipe claimed by two zones. Every unread datum and every
-    // ambiguous partition is a refusal, not a silent pick.
+    // file that is black-oil or a constant fluid, an unknown pipe name, and a
+    // pipe claimed by two zones. Every unread datum and every ambiguous
+    // partition is a refusal, not a silent pick.
+    //
+    // 5.557 (PVTZONELF): a zone file may also declare `liveFlash true` (a
+    // compositional fluid whose per-station TP flash + LBC + optional WK sigma
+    // is the march's property law); that zone's rows then flash every station
+    // from the zone file's own composition/T instead of reading a table, and
+    // the report announces `fluidZoneLiveFlash <zone> path tpFlash` plus the
+    // pipe's `flashStation` readout, exactly as an unzoned live-flash pipe does.
     if (caseDict.has("fluidZones"))
     {
         if (net.hasBlackOil || !net.hasPvtFluid)
@@ -10402,11 +10409,8 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                         + "' file '" + path + "' must declare fluid pvt"
                         " (tabulated or compositional), not black-oil or a"
                         " constant rho/mu");
-            if (znet.pvtFluid.liveFlash)
-                cfFatal("steadyNetwork: fluidZones zone '" + zname
-                        + "' file '" + path + "' declares liveFlash: a per-"
-                        "station flash for every pipe of the zone is not in"
-                        " this package (drop liveFlash for a generated table)");
+            // 5.557 (PVTZONELF): a liveFlash zone file is kept as its own
+            // live-flash state; every pipe it zones flashes at each station.
             auto zoneFluid = std::make_shared<PvtFluid>(znet.pvtFluid);
             for (const std::string& pname : names)
             {

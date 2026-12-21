@@ -1340,6 +1340,14 @@ int main(int argc, char** argv)
                         break;
                     }
                 if (!zf) continue;
+                // 5.557 (PVTZONELF): a live-flash zone has no rho/mu table to
+                // echo; announce its path instead (new line only on that arm).
+                if (zf->liveFlash)
+                {
+                    log::info("fluidZoneLiveFlash zone ", zname,
+                              " path tpFlash");
+                    continue;
+                }
                 for (std::size_t j = 0; j < zf->pressure.size(); ++j)
                     log::info("fluidZoneTable ", zname, " p ",
                               num17(zf->pressure[j]), " rho ",

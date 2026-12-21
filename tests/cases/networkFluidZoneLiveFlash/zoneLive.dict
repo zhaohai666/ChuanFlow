@@ -1,0 +1,20 @@
+// 5.557 (PVTZONELF): live-flash PVT file for the Flash zone. The zone fluid
+// declares its own methane / n-butane composition at 320 K and a per-station
+// PR tpFlash + LBC + WK surface tension instead of a rho/mu table.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.5e6 3.0e6 4.0e6 6.0e6 9.0e6 );
+
+        compositional
+        {
+            composition { methane 0.80; nButane 0.20; }
+            temperature 320.0;
+            phase stable;
+            liveFlash true;
+            sigmaFromP true;
+            parachors fromTable;
+        }
+    }
+}

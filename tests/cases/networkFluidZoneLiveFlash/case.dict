@@ -1,0 +1,44 @@
+// 5.557 (PVTZONELF) -- fluidZones{} accepts a liveFlash zone file.
+//
+// Two rows in series between held nodes G (5 MPa) and E (3 MPa): the unzoned
+// R1 reads the base tabulated fluid, while R2 belongs to the Flash zone whose
+// file declares a compositional fluid with liveFlash true (methane 0.80 /
+// n-butane 0.20 at 320 K, WK sigma from parachors). R2 is priced by the
+// per-station PR tpFlash path of its own zone fluid, not by a table.
+// verified by tests/check_network_fluid_zone_live_flash.py
+// (ctest verify.networkFluidZoneLiveFlash).
+
+fluid
+{
+    pvt
+    {
+        pressure ( 1.5e6 3.0e6 4.0e6 6.0e6 9.0e6 );
+        rho ( 80.0 110.0 130.0 160.0 200.0 );
+        mu ( 1.3e-5 1.4e-5 1.5e-5 1.7e-5 2.0e-5 );
+        temperature 320.0;
+    }
+}
+
+nodes
+{
+    G { pressure 5.0e6; }
+    J { }
+    E { pressure 3.0e6; }
+}
+
+pipes
+{
+    R1 { from G; to J; length 800;  diameter 0.100; roughness 4.6e-5; }
+    R2 { from J; to E; length 1000; diameter 0.100; roughness 4.6e-5; }
+}
+
+fluidZones
+{
+    Flash
+    {
+        file "zoneLive.dict";
+        pipes ( R2 );
+    }
+}
+
+solve { maxIter 300; tol 1e-11; }

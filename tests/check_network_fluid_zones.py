@@ -33,7 +33,9 @@ This checker does not trust any kernel property function. It:
   refuse   malformed declarations fail loudly: empty block, unknown zone key,
            missing file/pipes, empty pipe list, unknown pipe, duplicate pipe,
            unreadable/missing file, fluid-less file, constant-fluid file,
-           black-oil file, liveFlash zone file, nesting with compositionTracking.
+           black-oil file, nesting with compositionTracking. A zone file that
+           declares `liveFlash true` is accepted since 5.557 (PVTZONELF) and
+           is verified by check_network_fluid_zone_live_flash.py.
 """
 import math
 import os
@@ -469,16 +471,6 @@ open(blackzone, "w").write(
 refuses("blackoil_zone_file",
         abs_src.replace(os.path.join(case_dir, "zoneA.dict"), blackzone),
         "must declare fluid pvt")
-livezone = os.path.join(TMP, "live_zone.dict")
-open(livezone, "w").write(
-    "fluid\n{\n    pvt\n    {\n        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );\n"
-    "        compositional\n        {\n"
-    "            composition { methane 0.90; ethane 0.07; propane 0.03; }\n"
-    "            temperature 300.0;\n            phase stable;\n"
-    "            liveFlash true;\n        }\n    }\n}\n")
-refuses("liveflash_zone_file",
-        abs_src.replace(os.path.join(case_dir, "zoneA.dict"), livezone),
-        "declares liveFlash")
 refuses("nested_compositionTracking",
         abs_src + "\ncompositionTracking\n{\n    maxPasses 10;\n    tolerance 1e-12;\n}\n",
         "fluidZones composes with compositionTracking")

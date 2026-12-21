@@ -3223,13 +3223,33 @@ set_tests_properties(verify.networkCompositionLiveFlash PROPERTIES TIMEOUT 900)
 # flowZoneTable/fluidZone row against them, checks volumetric conservation and
 # pressure continuity at the zone-boundary node, the unzoned twin (no fluidZone
 # token), the identical-fluid zone byte identity on node/pipe/steady lines, and
-# 14 loud refusals.
+# 13 loud refusals (a liveFlash zone file is accepted since 5.557 PVTZONELF and
+# is covered by verify.networkFluidZoneLiveFlash).
 add_test(
     NAME verify.networkFluidZones
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/check_network_fluid_zones.py
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkFluidZones/case.dict)
+
+# PVTZONELF (5.557): a fluidZones{} zone file may declare `liveFlash true`.
+# That zone's pipes are priced at each march station by the zone file's own
+# PR76 tpFlash + LBC (+ optional WK sigma) instead of a rho/mu table; the
+# report announces fluidZoneLiveFlash <zone> path tpFlash (no fluidZoneTable
+# rows for that zone) plus the pipe's flashStation / sigmaOutlet readout, and
+# unzoned rows keep the base tabulated fluid. The checker independently
+# re-derives all 24 station properties and both endpoint rho/mu, verifies the
+# volumetric conservation and pressure continuity, holds the generated-table
+# zone twin (independent stable-PR/LBC grid table, no flashStation) and the
+# no-fluidZones twin against the live-flash path, and requires 14 loud
+# load-time refusals.
+add_test(
+    NAME verify.networkFluidZoneLiveFlash
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_fluid_zone_live_flash.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkFluidZoneLiveFlash/case.dict)
+set_tests_properties(verify.networkFluidZoneLiveFlash PROPERTIES TIMEOUT 600)
 
 # O2 (5.161): Lagrangian slug tracking with a full leading edge. The checker
 # re-derives the whole advance/retire/merge/generate cycle in Python from the

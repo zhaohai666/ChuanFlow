@@ -1,0 +1,60 @@
+// 5.555 (COMPMULTI): mixed ideal / Peng-Robinson HEM mixture.
+//
+// One `idealGas` species (air) and one `pengRobinson` species (CO2) with the
+// declared critical point and ideal-gas cp; the left half is pure air, the
+// right half pure CO2, so the contact carries a composition jump across which
+// the (T, p) equilibrium solve runs in every mixed cell. The checker
+// restates the HEM closure independently (its own PR cubic root, its own
+// departure energy, its own (v, e) -> (T, p) damped Newton and its own
+// central-difference sound speed) and grades every VTU cell:
+//   v(T, p, Y) = 1/rho to 1e-9, (v, e) -> (T, p) re-solve agrees with the
+//   written T to 1e-8, and c to 1e-6; mass, energy and both species masses
+//   are conserved in the closed domain to 1e-12.
+mixture
+{
+    species
+    {
+        air
+        {
+            type idealGas;
+            gamma 1.4;
+            molarMass 0.0289644;
+        }
+        carbonDioxide
+        {
+            type pengRobinson;
+            Tc 304.128;
+            Pc 7.3773e6;
+            omega 0.2239;
+            M 0.044010;
+            cpA 22.26;
+            cpB 5.981e-2;
+        }
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (60 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 3.5; u 0; p 3.0e5; Y { air 1.0; carbonDioxide 0.0; } }
+    right { rho 1.8; u 0; p 1.0e5; Y { air 0.0; carbonDioxide 1.0; } }
+}
+
+time
+{
+    dt 2.0e-6;
+    endTime 1.2e-4;
+    reportEvery 10;
+}
+
+output
+{
+    vtk caseMixedHem.vtu;
+}

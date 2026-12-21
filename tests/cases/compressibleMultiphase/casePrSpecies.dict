@@ -1,0 +1,44 @@
+// 5.555 (COMPMULTI): single-species Peng-Robinson reference arm, the standing
+// pre-5.555 path (`eos{ type pengRobinson; ... }`, no mixture block).
+//
+// A 1 m, 80-cell CO2 shock tube (10 bar driver at rho 18, 1 bar driven at
+// rho 1.8). casePrSpeciesMixture.dict repeats this exact deck with the same
+// CO2 declared as the one `pengRobinson` species of `mixture{}`; the checker
+// runs both and holds every cell field to 1e-7, proving the mixture HEM
+// closure reproduces the single-gas PR arm it is built on.
+eos
+{
+    type pengRobinson;
+    Tc 304.128;
+    Pc 7.3773e6;
+    omega 0.2239;
+    M 0.044010;
+    cpA 22.26;
+    cpB 5.981e-2;
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (80 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 18.0; u 0; p 1.0e6; }
+    right { rho 1.8;  u 0; p 1.0e5; }
+}
+
+time
+{
+    dt 5.0e-6;
+    endTime 2.5e-4;
+    reportEvery 10;
+}
+
+output
+{
+    vtk casePrSpecies.vtu;
+}

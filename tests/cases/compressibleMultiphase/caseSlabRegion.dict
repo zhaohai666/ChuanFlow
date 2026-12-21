@@ -1,0 +1,48 @@
+// 5.555 (COMPMULTI): initial-region mapping, slab kind.
+//
+// Uniform (rho, p, u) air on both sides of the diaphragm, with one `slab`
+// region [0.12, 0.27) whose cells are overridden with helium at the same
+// (rho, p, u). The pressure is uniform and every velocity is zero, so the
+// HLLC mass flux is zero on every face: the discrete state is frozen and the
+// Y_helium field must be exactly the geometric indicator of the slab
+// (cell centres with x0 <= x < x1), the logged species masses exactly
+// n_slab * V_cell * rho and (N - n_slab) * V_cell * rho. The checker also
+// checks the `mixture region` log echo.
+mixture
+{
+    species
+    {
+        air    { type idealGas; gamma 1.4;    molarMass 0.0289644; }
+        helium { type idealGas; gamma 1.6667; molarMass 0.0040026; }
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (0.4 0.01 0.01);
+    cells (40 1 1);
+}
+
+initial
+{
+    diaphragm 0.2;
+    left  { rho 1.0; u 0; p 1.0e5; Y { air 1.0; helium 0.0; } }
+    right { rho 1.0; u 0; p 1.0e5; Y { air 1.0; helium 0.0; } }
+    regions
+    {
+        plug { type slab; x0 0.12; x1 0.27; rho 1.0; p 1.0e5; u 0; Y { air 0.0; helium 1.0; } }
+    }
+}
+
+time
+{
+    dt 2.0e-6;
+    endTime 4.0e-5;
+    reportEvery 5;
+}
+
+output
+{
+    vtk caseSlabRegion.vtu;
+}

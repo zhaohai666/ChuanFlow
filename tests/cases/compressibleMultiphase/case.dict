@@ -1,0 +1,55 @@
+// 5.555 (COMPMULTI): double-gas shock-interface on the opt-in `mixture{}` arm
+// of chflow-3d-compressible.
+//
+// A 1 m pipe (one-cell square section, 400 cells, dx = 2.5e-3) is split at
+// x = 0.5 between a 3 bar air driver and a 1 bar helium driven section. The
+// two sides are DIFFERENT ideal gases (gamma 1.4 / gamma 1.6667, molar masses
+// 0.0289644 / 0.0040026 kg/mol), so the single-gas `fluid{gamma}` closure
+// cannot express the case: `mixture{}` declares two `idealGas` species and the
+// mass fraction Y of each side rides the same HLLC mass flux as the conserved
+// totals. The diaphragm bursts into a left rarefaction, a material contact
+// (where Y jumps from air to helium) and a right shock into the helium.
+//
+// What the checker (tests/check_compressible_multiphase.py) holds this deck
+// to: the independent two-gas exact Riemann solution (star pressure, star
+// velocity, star densities, shock position), exact species/mass/energy
+// conservation in the closed domain, Y in [0, 1] with sum 1 per cell, the
+// closed-form mixture closure re-derived per cell from the written fields
+// (T = e/cv_mix, p = rho R_mix T, c = sqrt(gamma_mix p / rho)), and the
+// per-frame `mixture` log line (T bounds, Y bounds, extensive species masses).
+//
+// Removing `mixture{}` leaves the pre-5.555 single-gas path byte for byte.
+mixture
+{
+    species
+    {
+        air    { type idealGas; gamma 1.4;    molarMass 0.0289644; }
+        helium { type idealGas; gamma 1.6667; molarMass 0.0040026; }
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (400 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 3.4841;  u 0; p 3.0e5; Y { air 1.0; helium 0.0; } }
+    right { rho 0.16046; u 0; p 1.0e5; Y { air 0.0; helium 1.0; } }
+}
+
+time
+{
+    dt 1.0e-6;
+    endTime 2.4e-4;
+    reportEvery 20;
+}
+
+output
+{
+    vtk compressibleMultiphase.vtu;
+}

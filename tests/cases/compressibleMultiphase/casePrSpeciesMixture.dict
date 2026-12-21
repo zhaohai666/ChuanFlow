@@ -1,0 +1,51 @@
+// 5.555 (COMPMULTI): the same CO2 shock tube as casePrSpecies.dict, declared
+// as the single `pengRobinson` species of `mixture{}`.
+//
+// This is not a new discretisation: the HEM closure of one PR species solves
+// v = Y v_k(T, p), e = Y e_k(T, p) with Y = 1, i.e. the same cubic and the
+// same departure energy the pure PR arm uses. The checker compares every VTU
+// cell of the two runs (rho, p, T, c to 1e-7 relative, U to 1e-5 absolute)
+// and checks the `mixture species` echo carries the declared critical point,
+// molar mass and cp coefficients.
+mixture
+{
+    species
+    {
+        carbonDioxide
+        {
+            type pengRobinson;
+            Tc 304.128;
+            Pc 7.3773e6;
+            omega 0.2239;
+            M 0.044010;
+            cpA 22.26;
+            cpB 5.981e-2;
+        }
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (80 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 18.0; u 0; p 1.0e6; Y { carbonDioxide 1.0; } }
+    right { rho 1.8;  u 0; p 1.0e5; Y { carbonDioxide 1.0; } }
+}
+
+time
+{
+    dt 5.0e-6;
+    endTime 2.5e-4;
+    reportEvery 10;
+}
+
+output
+{
+    vtk casePrSpeciesMixture.vtu;
+}

@@ -1,0 +1,63 @@
+// 5.555 (COMPMULTI): homogeneous constant-volume ignition, the one-step
+// reaction source on the rk2 temporal arm.
+//
+// A uniform 8-cell slab of fuel (Y 0.2) + oxidiser (Y 0.8) at rho 0.69758 and
+// p 2e5 (T ~ 1000 K), all three species ideal gases with gamma 1.4 and molar
+// mass 0.029 kg/mol (R = 286.706). The global step fuel + 4 oxidiser ->
+// 5 product has A = 2e5 m^3/(kg s), Ea = 2e4 J/mol, s = 4, q = 8e6 J/kg fuel,
+// with the second-order Arrhenius rate A rho^2 Yf Yo exp(-Ea/(Ru T)) and the
+// heat release q omega into the sensible energy. Nothing moves (uniform state
+// at rest), so every cell stays identical and the logged Tmean is the ODE
+// temperature.
+//
+// The checker integrates the same ODE independently with its own RK4 and
+// holds every reported frame to 1e-5 (T relative, Y absolute), checks that
+// E + q m_fuel and the stoichiometric invariants (m_ox - 4 m_fuel,
+// m_prod - 5 (m_fuel0 - m_fuel)) are conserved to 1e-12, and that halving dt
+// lowers the error against the RK4 reference (rk2 is second order in time).
+mixture
+{
+    species
+    {
+        fuel     { type idealGas; gamma 1.4; molarMass 0.029; }
+        oxidiser { type idealGas; gamma 1.4; molarMass 0.029; }
+        products { type idealGas; gamma 1.4; molarMass 0.029; }
+    }
+    reaction
+    {
+        fuel fuel;
+        oxidiser oxidiser;
+        product products;
+        A 2.0e5;
+        Ea 2.0e4;
+        s 4.0;
+        q 8.0e6;
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (0.08 0.01 0.01);
+    cells (8 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 0.69758; u 0; p 2.0e5; Y { fuel 0.2; oxidiser 0.8; products 0.0; } }
+    right { rho 0.69758; u 0; p 2.0e5; Y { fuel 0.2; oxidiser 0.8; products 0.0; } }
+}
+
+time
+{
+    dt 2.0e-7;
+    endTime 2.0e-4;
+    reportEvery 100;
+    scheme rk2;
+}
+
+output
+{
+    vtk caseIgnition.vtu;
+}

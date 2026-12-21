@@ -1,0 +1,37 @@
+// 5.555 (COMPMULTI): the legacy single-gas ideal-gas path, no mixture block.
+//
+// The standing 80-cell Sod shock tube on `fluid{gamma 1.4}` -- the deck that
+// never declares `mixture{}`. The checker runs it and holds (i) the legacy
+// single-gas log surface (`euler start ... gamma 1.4`, no `mixture` /
+// `reaction` text anywhere) and a VTU that carries only rho/p/U (no T, c or
+// Y_* field), (ii) mass and energy conserved and momentum equal to minus
+// the wall impulse, (iii) the VTU against the checker's own exact single-gas
+// Sod Riemann solution (star pressure/velocity/density, shock and contact
+// positions), as before.
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (80 1 1);
+}
+
+fluid { gamma 1.4; }
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 1.0;   u 0; p 1.0; }
+    right { rho 0.125; u 0; p 0.1; }
+}
+
+time
+{
+    dt 2.0e-3;
+    endTime 0.1;
+    reportEvery 10;
+}
+
+output
+{
+    vtk caseLegacySod.vtu;
+}

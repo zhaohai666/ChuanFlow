@@ -1,0 +1,66 @@
+// 5.555 (COMPMULTI): one-step reaction shock (CJ detonation) on the explicit
+// arm.
+//
+// A 1 m, 400-cell tube: left of x = 0.1 inert products at rho 5, p 5.734e6;
+// right a stoichiometric fuel (Y 0.2) / oxidiser (Y 0.8) mixture at
+// rho 1.1627, p 1e5 (T = 300 K). All three species are ideal gases with
+// gamma 1.4, M = 0.029 (R = 286.706), reaction fuel + 4 oxidiser -> 5 product
+// with A = 1e9 m^3/(kg s), Ea = 1.256e5 J/mol (ignition temperature
+// Ea/Ru = 15100 K: cold gas stays unburnt, post-shock gas ignites in a thin
+// layer), s = 4, q = 8e6 J/kg fuel. The driver launches a detonation that
+// settles on a steady front; the mixing cell carries the reaction zone.
+//
+// The checker solves the exact CJ detonation independently (Rankine-Hugoniot
+// jump + sonic condition u2 = c2 relative to the front) and measures the
+// front from the Y_products = 0.5 crossing at t = 2e-4 and t = 3e-4: the
+// wave speed has to sit within 2% of the independent D_CJ (the driver-
+// supported wave runs about 1.6% above the free CJ value at this mesh). It
+// also holds the ahead state untouched at the declared (T, p, Y, u), the
+// burnt plateau essentially fully reacted, exact mass / momentum-with-
+// impulse / E + q m_fuel conservation and the stoichiometric invariants
+// frame by frame.
+mixture
+{
+    species
+    {
+        fuel     { type idealGas; gamma 1.4; molarMass 0.029; }
+        oxidiser { type idealGas; gamma 1.4; molarMass 0.029; }
+        products { type idealGas; gamma 1.4; molarMass 0.029; }
+    }
+    reaction
+    {
+        fuel fuel;
+        oxidiser oxidiser;
+        product products;
+        A 1.0e9;
+        Ea 1.256e5;
+        s 4.0;
+        q 8.0e6;
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (400 1 1);
+}
+
+initial
+{
+    diaphragm 0.1;
+    left  { rho 5.0;    u 0; p 5.734e6; Y { fuel 0.0; oxidiser 0.0; products 1.0; } }
+    right { rho 1.1627; u 0; p 1.0e5;   Y { fuel 0.2; oxidiser 0.8; products 0.0; } }
+}
+
+time
+{
+    dt 2.0e-7;
+    endTime 3.0e-4;
+    reportEvery 50;
+}
+
+output
+{
+    vtk caseReactionShock.vtu;
+}

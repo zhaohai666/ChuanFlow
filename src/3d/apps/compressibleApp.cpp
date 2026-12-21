@@ -23,6 +23,7 @@
 #include "cf/fvm/Reconstruction.h"
 #include "cf/fvm/VtkWriter.h"
 
+#include "CompositionEos.h"
 #include "RealGasEos.h"
 
 using namespace cf;
@@ -284,6 +285,25 @@ int main(int argc, char* argv[])
         // gamma-free HLLC star region; a pengRobinson case must NOT declare
         // fluid{gamma}, because the EOS prices p and c itself and a second,
         // unconsumed gamma would be a silent contradiction.
+        // 5.555 (COMPMULTI): opt-in composition mixture. `mixture{}` declares
+        // per-species EOS (idealGas or pengRobinson) carried as mass fractions
+        // with an optional one-step reaction; it replaces the single-gas
+        // `fluid{}`/`eos{}` pair and the whole single-gas path stays byte for
+        // byte when the block is absent.
+        const bool mixtureOn = caseDict.has("mixture");
+        compressible::CompositionMixture compMix;
+        if (mixtureOn)
+        {
+            if (caseDict.has("eos"))
+                cfFatal("compressible: mixture{} declares its own per-species"
+                        " EOS -- eos{} would be a second, unconsumed closure");
+            if (caseDict.has("fluid"))
+                cfFatal("compressible: mixture{} replaces fluid{gamma} with its"
+                        " per-species EOS -- drop fluid{}");
+            compMix = compressible::CompositionMixture::fromCase(caseDict);
+        }
+        const std::size_t nSpec = compMix.nSpecies();
+
         std::string eosType = "idealGas";
         if (caseDict.has("eos")) eosType = caseDict.getDict("eos").getWordOr("type", "idealGas");
         if (eosType != "idealGas" && eosType != "pengRobinson"
@@ -295,9 +315,10 @@ int main(int argc, char* argv[])
         const bool mixtureRealGas = eosType == "pengRobinsonMixture";
         const bool realGas = pureRealGas || mixtureRealGas;
         scalar gamma = 0.0;
-        if (!realGas)
+        if (!realGas && !mixtureOn)
             gamma = caseDict.getDict("fluid").getScalar("gamma");
-        else if (caseDict.has("fluid") && caseDict.getDict("fluid").has("gamma"))
+        else if (!mixtureOn && caseDict.has("fluid")
+                 && caseDict.getDict("fluid").has("gamma"))
             cfFatal("compressible: fluid{gamma} is an ideal-gas datum and is"
                     " not consumed by the pengRobinson EOS -- drop it");
 
@@ -322,27 +343,30 @@ int main(int argc, char* argv[])
         const compressible::IdealGasEos* ideal = nullptr;
         const compressible::PengRobinsonEos* pr = nullptr;
         const compressible::PengRobinsonMixtureEos* prMix = nullptr;
-        if (pureRealGas)
+        if (!mixtureOn)
         {
-            auto pe = std::make_unique<compressible::PengRobinsonEos>(
-                compressible::PengRobinsonEos::fromCase(caseDict.getDict("eos")));
-            pr = pe.get();
-            eos = std::move(pe);
-        }
-        else if (mixtureRealGas)
-        {
-            auto me = std::make_unique<compressible::PengRobinsonMixtureEos>(
-                compressible::PengRobinsonMixtureEos::fromCase(caseDict.getDict("eos")));
-            prMix = me.get();
-            eos = std::move(me);
-        }
-        else
-        {
-            auto ig = std::make_unique<compressible::IdealGasEos>(eosReport
-                ? compressible::IdealGasEos::fromCase(caseDict)
-                : compressible::IdealGasEos{gamma, 0.0});
-            ideal = ig.get();
-            eos = std::move(ig);
+            if (pureRealGas)
+            {
+                auto pe = std::make_unique<compressible::PengRobinsonEos>(
+                    compressible::PengRobinsonEos::fromCase(caseDict.getDict("eos")));
+                pr = pe.get();
+                eos = std::move(pe);
+            }
+            else if (mixtureRealGas)
+            {
+                auto me = std::make_unique<compressible::PengRobinsonMixtureEos>(
+                    compressible::PengRobinsonMixtureEos::fromCase(caseDict.getDict("eos")));
+                prMix = me.get();
+                eos = std::move(me);
+            }
+            else
+            {
+                auto ig = std::make_unique<compressible::IdealGasEos>(eosReport
+                    ? compressible::IdealGasEos::fromCase(caseDict)
+                    : compressible::IdealGasEos{gamma, 0.0});
+                ideal = ig.get();
+                eos = std::move(ig);
+            }
         }
         if (rgTransport.declared && !mixtureRealGas)
             cfFatal("compressible: transport{} requires eos{ type"
@@ -360,6 +384,10 @@ int main(int argc, char* argv[])
                     " the declared mixture composition, kij, alpha and cp");
         const bool anyTransport = transport.viscous() || transport.conducting()
                                   || rgTransport.declared;
+        if (mixtureOn && anyTransport)
+            cfFatal("compressible: mixture{} conflicts with viscous{}/heatFlux{}"
+                    "/transport{} -- the mixture arm prices no viscous stress,"
+                    " heat flux or species diffusion");
 
         // 5.553 (STEADY): opt-in pseudo-time steady march (`steady{}` replaces
         // the physical `time{}` block). The steady arm reuses the implicit
@@ -456,6 +484,141 @@ int main(int argc, char* argv[])
         const scalar pRi = iniR.getScalar("p");
         const scalar uRi = iniR.getScalar("u");
 
+        // 5.555 (COMPMULTI): per-side species mass fractions and optional
+        // initial regions (slab / circle overrides of the base left/right
+        // state). Parsed only when the case declares mixture{}; the legacy
+        // single-gas initial block reads none of this.
+        std::vector<scalar> YL, YR;
+        struct MixRegion
+        {
+            std::string name;
+            bool circle = false;
+            scalar x0 = 0, x1 = 0;
+            Vector center = Vector::zero();
+            scalar radius = 0;
+            scalar rho = 0, p = 0;
+            Vector u = Vector::zero();
+            std::vector<scalar> Y;
+        };
+        std::vector<MixRegion> regions;
+        if (mixtureOn)
+        {
+            auto readY = [&](const Dictionary& side, const std::string& where)
+            {
+                std::vector<scalar> Y(nSpec, 0.0);
+                if (!side.has("Y"))
+                    cfFatal(where + ": mixture{} needs a Y{...} block of species"
+                            " mass fractions");
+                const Dictionary& yd = side.getDict("Y");
+                for (const std::string& k : yd.keys())
+                {
+                    bool found = false;
+                    for (std::size_t s = 0; s < nSpec; ++s)
+                        if (compMix.species[s].name == k)
+                        {
+                            Y[s] = yd.getScalar(k);
+                            found = true;
+                            break;
+                        }
+                    if (!found)
+                        cfFatal(where + ": Y{} names unknown species '" + k + "'");
+                }
+                scalar sum = 0.0;
+                for (std::size_t s = 0; s < nSpec; ++s)
+                {
+                    if (!yd.has(compMix.species[s].name))
+                        cfFatal(where + ": Y{} must declare every species (missing '"
+                                + compMix.species[s].name + "')");
+                    if (!std::isfinite(Y[s]) || Y[s] < 0.0)
+                        cfFatal(where + ": Y{} mass fraction for '"
+                                + compMix.species[s].name
+                                + "' must be finite and non-negative");
+                    sum += Y[s];
+                }
+                if (std::abs(sum - 1.0) > 1e-9)
+                    cfFatal(where + ": Y{} mass fractions must sum to 1");
+                return Y;
+            };
+            YL = readY(iniL, "compressible: initial left");
+            YR = readY(iniR, "compressible: initial right");
+            if (ini.has("regions"))
+            {
+                const Dictionary& rgd = ini.getDict("regions");
+                for (const std::string& rn : rgd.keys())
+                {
+                    const std::string where = "compressible: initial region '" + rn + "'";
+                    if (rgd.find(rn).kind != Dictionary::Kind::block)
+                        cfFatal(where + " must be a block");
+                    const Dictionary& rd = rgd.getDict(rn);
+                    MixRegion r;
+                    r.name = rn;
+                    if (!rd.has("type"))
+                        cfFatal(where + " must declare 'type' (slab | circle)");
+                    const std::string ty = rd.getWord("type");
+                    if (ty != "slab" && ty != "circle")
+                        cfFatal(where + " type '" + ty + "' is not implemented"
+                                " (slab | circle)");
+                    r.circle = ty == "circle";
+                    for (const std::string& k : rd.keys())
+                    {
+                        const bool common = k == "type" || k == "rho" || k == "p"
+                                          || k == "u" || k == "Y";
+                        const bool geoKey = r.circle
+                            ? (k == "center" || k == "radius")
+                            : (k == "x0" || k == "x1");
+                        if (!common && !geoKey)
+                            cfFatal(where + ": unknown key '" + k + "' in " + ty
+                                    + " region (allowed: "
+                                    + (r.circle
+                                           ? std::string("type, center, radius, rho, p, u, Y")
+                                           : std::string("type, x0, x1, rho, p, u, Y"))
+                                    + ")");
+                    }
+                    for (const char* k : {"rho", "p", "u"})
+                        if (!rd.has(k))
+                            cfFatal(where + " must declare '" + std::string(k) + "'");
+                    if (r.circle)
+                    {
+                        for (const char* k : {"center", "radius"})
+                            if (!rd.has(k))
+                                cfFatal(where + " must declare '" + std::string(k) + "'");
+                        const auto cl = rd.getScalarList("center");
+                        if (cl.size() != 3)
+                            cfFatal(where + " center needs three components");
+                        r.center = Vector{cl[0], cl[1], cl[2]};
+                        r.radius = rd.getScalar("radius");
+                        if (!std::isfinite(r.radius) || !(r.radius > 0.0))
+                            cfFatal(where + " radius must be finite and positive");
+                        if (!std::isfinite(r.center.x) || !std::isfinite(r.center.y)
+                            || !std::isfinite(r.center.z))
+                            cfFatal(where + " center must be finite");
+                    }
+                    else
+                    {
+                        for (const char* k : {"x0", "x1"})
+                            if (!rd.has(k))
+                                cfFatal(where + " must declare '" + std::string(k) + "'");
+                        r.x0 = rd.getScalar("x0");
+                        r.x1 = rd.getScalar("x1");
+                        if (!std::isfinite(r.x0) || !std::isfinite(r.x1) || !(r.x1 > r.x0))
+                            cfFatal(where + " needs finite x0 < x1");
+                    }
+                    r.rho = rd.getScalar("rho");
+                    r.p = rd.getScalar("p");
+                    const scalar uu = rd.getScalar("u");
+                    if (!std::isfinite(r.rho) || !(r.rho > 0.0))
+                        cfFatal(where + " rho must be finite and positive");
+                    if (!std::isfinite(r.p) || !(r.p > 0.0))
+                        cfFatal(where + " p must be finite and positive");
+                    if (!std::isfinite(uu))
+                        cfFatal(where + " u must be finite");
+                    r.u = Vector{uu, 0.0, 0.0};
+                    r.Y = readY(rd, where);
+                    regions.push_back(r);
+                }
+            }
+        }
+
         // 5.553 (STEADY): steady{} replaces the physical time block; a deck
         // declares either time{} or steady{}, never both.
         if (steadyOn && caseDict.has("time"))
@@ -510,6 +673,15 @@ int main(int argc, char* argv[])
                                    " tolerances to solve to"
                                  : "implicit{} would be left unconsumed by scheme '"
                                        + timeScheme + "'"));
+        // 5.555 (COMPMULTI): the mixture arm carries the species mass
+        // fractions as extra conserved unknowns, which the 5-unknown
+        // backward-Euler Newton kernel does not declare; the explicit time
+        // arms (euler, rk2) are the declared scope.
+        if (mixtureOn && implicitBe)
+            cfFatal("compressible: mixture{} supports the explicit time arms"
+                    " (time{ scheme euler | rk2 }) only -- implicit{}/steady{}"
+                    " would need the species mass fractions inside the Newton"
+                    " unknown");
         implicit::Controls impCtl;
         scalar impMaxCfl = 0.0;
         // 5.488 (IMPPC): the linear-solver preconditioner is an opt-in key.
@@ -654,6 +826,10 @@ int main(int argc, char* argv[])
                 cfFatal("compressible: reconstruction scheme must be none or muscl,"
                         " got '" + sc + "'");
         }
+        if (mixtureOn && muscl)
+            cfFatal("compressible: mixture{} conflicts with reconstruction scheme"
+                    " muscl -- face reconstruction of the species mass fractions"
+                    " is not priced");
         const reconstruction::Limiter limiter = muscl
             ? reconstruction::parseLimiter(
                   caseDict.getDict("reconstruction").getWordOr("limiter", "minmod"))
@@ -679,6 +855,10 @@ int main(int argc, char* argv[])
         std::vector<char> charOn(static_cast<std::size_t>(mesh.nPatches()), 0);
         if (caseDict.has("characteristic"))
         {
+            if (mixtureOn)
+                cfFatal("compressible: characteristic boundaries carry the"
+                        " single-gas Riemann invariants un +- 2c/(gamma-1) --"
+                        " the mixture arm does not price them");
             if (realGas)
                 cfFatal("compressible: characteristic boundaries price the ideal-gas"
                         " Riemann invariants un +- 2c/(gamma-1); the real-gas arm does"
@@ -777,13 +957,54 @@ int main(int argc, char* argv[])
 
         std::vector<scalar> massV(n), energyV(n);
         std::vector<Vector> momV(n);
+        // 5.555 (COMPMULTI): extensive per-species masses mY_k (kg) carried
+        // beside the total mass when mixture{} is declared; empty otherwise.
+        std::vector<std::vector<scalar>> specMass;
+        if (mixtureOn)
+            specMass.assign(nSpec, std::vector<scalar>(static_cast<std::size_t>(n), 0.0));
         for (label i = 0; i < n; ++i)
         {
             const Vector& xc = mesh.cellCentres()[i];
             const bool leftSide = xc.x < xDiaphragm;
-            const scalar rho = leftSide ? rhoLi : rhoRi;
-            const scalar p = leftSide ? pLi : pRi;
-            const Vector u(leftSide ? uLi : uRi, 0.0, 0.0);
+            const scalar rho0 = leftSide ? rhoLi : rhoRi;
+            const scalar p0 = leftSide ? pLi : pRi;
+            const scalar vx0 = leftSide ? uLi : uRi;
+            if (mixtureOn)
+            {
+                scalar rho = rho0, p = p0, vx = vx0;
+                std::vector<scalar> Y = leftSide ? YL : YR;
+                int hit = -1;
+                for (std::size_t r = 0; r < regions.size(); ++r)
+                {
+                    const MixRegion& g = regions[r];
+                    const bool inside = g.circle
+                        ? mag(xc - g.center) <= g.radius
+                        : (xc.x >= g.x0 && xc.x < g.x1);
+                    if (!inside) continue;
+                    if (hit >= 0)
+                        cfFatal("compressible: initial regions '"
+                                + regions[static_cast<std::size_t>(hit)].name
+                                + "' and '" + g.name + "' overlap in cell "
+                                + std::to_string(static_cast<long long>(i)));
+                    hit = static_cast<int>(r);
+                    rho = g.rho;
+                    p = g.p;
+                    vx = g.u.x;
+                    Y = g.Y;
+                }
+                const Vector u(vx, 0.0, 0.0);
+                scalar T0 = 0.0, e0 = 0.0;
+                compMix.seed(rho, p, Y, T0, e0);
+                massV[i] = rho * volEff[i];
+                momV[i] = rho * u * volEff[i];
+                energyV[i] = rho * (e0 + 0.5 * dot(u, u)) * volEff[i];
+                for (std::size_t k = 0; k < nSpec; ++k)
+                    specMass[k][static_cast<std::size_t>(i)] = rho * Y[k] * volEff[i];
+                continue;
+            }
+            const scalar rho = rho0;
+            const scalar p = p0;
+            const Vector u(vx0, 0.0, 0.0);
             massV[i] = rho * volEff[i];
             momV[i] = rho * u * volEff[i];
             energyV[i] = rho * (realGas ? eos->internalEnergy(rho, p)
@@ -801,7 +1022,11 @@ int main(int argc, char* argv[])
 
         const int nSteps = steadyOn ? 0
             : static_cast<int>(std::lround(endTime / dt));
-        if (prMix)
+        if (mixtureOn)
+            log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
+                      " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
+                      " mixture species ", static_cast<int>(nSpec));
+        else if (prMix)
             log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
                       " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
                       " eos pengRobinsonMixture");
@@ -827,6 +1052,50 @@ int main(int argc, char* argv[])
             log::info("compressible transport: viscosity ",
                       rgTransport.hasViscosity ? "lbc" : "none",
                       " conductivity ", rgTransport.conductivityName());
+        // 5.555 (COMPMULTI): echo the declared mixture: species EOS data,
+        // the one-step reaction (when declared) and the initial regions.
+        if (mixtureOn)
+        {
+            log::info("compressible mixture: species ", static_cast<int>(nSpec),
+                      " ideal ", compMix.allIdeal() ? "true" : "false",
+                      " reacting ", compMix.reacting ? "true" : "false");
+            for (std::size_t k = 0; k < nSpec; ++k)
+            {
+                const compressible::CompositionMixture::Species& sp = compMix.species[k];
+                if (!sp.real)
+                    log::info("compressible mixture species: ", sp.name,
+                              " eos idealGas gamma ", num(sp.gamma), " R ",
+                              num(sp.gasConstant), " molarMass ", num(sp.molarMass));
+                else
+                    log::info("compressible mixture species: ", sp.name,
+                              " eos pengRobinson Tc ", num(sp.pr.Tc), " Pc ",
+                              num(sp.pr.Pc), " omega ", num(sp.pr.omega), " M ",
+                              num(sp.pr.molarMass), " cpA ", num(sp.pr.cpA),
+                              " cpB ", num(sp.pr.cpB));
+            }
+            if (compMix.reacting)
+                log::info("compressible reaction: fuel ",
+                          compMix.species[compMix.fuelIndex].name, " oxidiser ",
+                          compMix.species[compMix.oxidiserIndex].name, " product ",
+                          compMix.species[compMix.productIndex].name, " A ",
+                          num(compMix.preExponential), " Ea ",
+                          num(compMix.activationEnergy), " s ",
+                          num(compMix.stoichiometry), " q ",
+                          num(compMix.heatRelease));
+            for (const MixRegion& g : regions)
+            {
+                if (g.circle)
+                    log::info("compressible mixture region: ", g.name,
+                              " circle center (", num(g.center.x), " ",
+                              num(g.center.y), " ", num(g.center.z), ") radius ",
+                              num(g.radius), " rho ", num(g.rho), " p ", num(g.p),
+                              " u ", num(g.u.x));
+                else
+                    log::info("compressible mixture region: ", g.name, " slab x0 ",
+                              num(g.x0), " x1 ", num(g.x1), " rho ", num(g.rho),
+                              " p ", num(g.p), " u ", num(g.u.x));
+            }
+        }
         // 5.554 (REALTRANS): the phFlash route. The declared (p, h) probe is
         // flashed with the case's own mixture through pvt::phFlash (declared
         // cP coefficients, reference temperature and bracket, nothing
@@ -905,6 +1174,9 @@ int main(int argc, char* argv[])
 
         std::vector<scalar> rho(n), p(n), c(n);
         std::vector<Vector> vel(n);
+        // 5.555 (COMPMULTI): cell temperature of the mixture closure (written
+        // by primitives() only when mixture{} is declared).
+        std::vector<scalar> Tcell(static_cast<std::size_t>(n), 0.0);
 
         auto primitives = [&]()
         {
@@ -913,6 +1185,14 @@ int main(int argc, char* argv[])
                 rho[i] = massV[i] / volEff[i];
                 vel[i] = momV[i] / massV[i];
                 const scalar e = energyV[i] / massV[i] - 0.5 * dot(vel[i], vel[i]);
+                if (mixtureOn)
+                {
+                    std::vector<scalar> Y(nSpec);
+                    for (std::size_t k = 0; k < nSpec; ++k)
+                        Y[k] = specMass[k][static_cast<std::size_t>(i)] / massV[i];
+                    compMix.state(rho[i], e, Y, Tcell[i], p[i], c[i]);
+                    continue;
+                }
                 // 5.447: the ideal arm keeps the closed forms with their exact
                 // operation order (bit-identical to the standing checkers); the
                 // PR arm inverts its own conserved state per cell -- once per
@@ -931,6 +1211,8 @@ int main(int argc, char* argv[])
         // loop ran inline, so the first-order arm stays byte for byte. For `rk2` it
         // is called on two stages of the SSP average. Increments dm/dmom/dE are the
         // cell totals dU/dt (no dt applied); wallRaw is sum (p Sf).x (no dt).
+        // 5.555: the optional mY/dmY pair carries the extensive species masses
+        // and their rate through the same operator when mixture{} is declared.
         auto computeRHS = [&](const std::vector<scalar>& m, const std::vector<Vector>& mom,
                               const std::vector<scalar>& e,
                               std::vector<scalar>& rhoT, std::vector<scalar>& pT,
@@ -938,18 +1220,39 @@ int main(int argc, char* argv[])
                               std::vector<scalar>& dm, std::vector<Vector>& dmom,
                               std::vector<scalar>& dE, scalar& wallRaw,
                               scalar& amax, scalar& cflMax, bool enforceCfl,
-                              const std::vector<signed char>* charBranch = nullptr) -> bool
+                              const std::vector<signed char>* charBranch = nullptr,
+                              const std::vector<std::vector<scalar>>* mY = nullptr,
+                              std::vector<std::vector<scalar>>* dmY = nullptr) -> bool
         {
-            for (label i = 0; i < n; ++i)
+            std::vector<scalar> TT;
+            if (mixtureOn)
             {
-                rhoT[i] = m[i] / volEff[i];
-                velT[i] = mom[i] / m[i];
-                const scalar ee = e[i] / m[i] - 0.5 * dot(velT[i], velT[i]);
-                pT[i] = realGas ? eos->pressure(rhoT[i], e[i] / volEff[i],
-                                                mom[i] / volEff[i])
-                                : (gamma - 1.0) * rhoT[i] * ee;
-                cT[i] = realGas ? eos->soundSpeed(rhoT[i], pT[i])
-                                : std::sqrt(gamma * pT[i] / rhoT[i]);
+                TT.assign(static_cast<std::size_t>(n), 0.0);
+                for (label i = 0; i < n; ++i)
+                {
+                    rhoT[i] = m[i] / volEff[i];
+                    velT[i] = mom[i] / m[i];
+                    const scalar ee = e[i] / m[i] - 0.5 * dot(velT[i], velT[i]);
+                    std::vector<scalar> Y(nSpec);
+                    for (std::size_t k = 0; k < nSpec; ++k)
+                        Y[k] = (*mY)[k][static_cast<std::size_t>(i)] / m[i];
+                    compMix.state(rhoT[i], ee, Y, TT[static_cast<std::size_t>(i)],
+                                  pT[i], cT[i]);
+                }
+            }
+            else
+            {
+                for (label i = 0; i < n; ++i)
+                {
+                    rhoT[i] = m[i] / volEff[i];
+                    velT[i] = mom[i] / m[i];
+                    const scalar ee = e[i] / m[i] - 0.5 * dot(velT[i], velT[i]);
+                    pT[i] = realGas ? eos->pressure(rhoT[i], e[i] / volEff[i],
+                                                    mom[i] / volEff[i])
+                                    : (gamma - 1.0) * rhoT[i] * ee;
+                    cT[i] = realGas ? eos->soundSpeed(rhoT[i], pT[i])
+                                    : std::sqrt(gamma * pT[i] / rhoT[i]);
+                }
             }
             amax = 0;
             for (label i = 0; i < n; ++i) amax = std::max(amax, mag(velT[i]) + cT[i]);
@@ -1026,11 +1329,14 @@ int main(int argc, char* argv[])
                 Flux phi;
                 if (!muscl)
                 {
-                    if (realGas)
+                    if (mixtureOn || realGas)
                     {
                         // 5.447: the gamma-free star region consumes each
                         // side's own acoustic data; the library State/Flux
-                        // mirror the app-local ones field for field.
+                        // mirror the app-local ones field for field. 5.555: the
+                        // mixture arm feeds it the per-cell composition sound
+                        // speed and pressure of the HEM closure (Gamma_K =
+                        // rho c^2/p = gamma_mix for an ideal mixture).
                         const compressible::Flux g = compressible::hllcAcoustic(
                             {rhoT[o], rhoT[o] * velT[o], e[o] / volEff[o]}, pT[o], velT[o], cT[o],
                             {rhoT[nn], rhoT[nn] * velT[nn], e[nn] / volEff[nn]}, pT[nn], velT[nn], cT[nn],
@@ -1093,6 +1399,26 @@ int main(int argc, char* argv[])
                 dm[nn] += face.mass;
                 dmom[nn] += face.mom;
                 dE[nn] += face.energy;
+                // 5.555 (COMPMULTI): species mass fractions ride the SAME
+                // HLLC mass flux, upwinded by its sign, so an interface at a
+                // stationary contact carries zero species flux and the phase
+                // masses stay bounded whenever the mass update is.
+                if (mixtureOn && dmY)
+                {
+                    const scalar fm = face.mass;
+                    const label up = fm > 0.0 ? o : (fm < 0.0 ? nn : -1);
+                    if (up >= 0)
+                    {
+                        const scalar mUp = m[up];
+                        for (std::size_t k = 0; k < nSpec; ++k)
+                        {
+                            const scalar fk = fm
+                                * ((*mY)[k][static_cast<std::size_t>(up)] / mUp);
+                            (*dmY)[k][static_cast<std::size_t>(o)] -= fk;
+                            (*dmY)[k][static_cast<std::size_t>(nn)] += fk;
+                        }
+                    }
+                }
             }
             for (label f = nInt; f < mesh.nFaces(); ++f)
             {
@@ -1251,6 +1577,27 @@ int main(int argc, char* argv[])
                         dE[i] += divQ[i] * volEff[i];
                 }
             }
+            // 5.555 (COMPMULTI): one-step reaction source. omega is the kg of
+            // fuel burnt per m^3 per s; the fuel and oxidiser masses fall by
+            // omega V and s omega V, the product rises by (1 + s) omega V and
+            // the sensible energy receives q omega V, so E + q m_fuel and the
+            // total mass are conserved by the source exactly.
+            if (mixtureOn && compMix.reacting && dmY)
+            {
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t ui = static_cast<std::size_t>(i);
+                    const scalar Yf = (*mY)[compMix.fuelIndex][ui] / m[i];
+                    const scalar Yo = (*mY)[compMix.oxidiserIndex][ui] / m[i];
+                    const scalar omega = compMix.rate(rhoT[i], Yf, Yo, TT[ui]);
+                    if (!(omega > 0.0)) continue;
+                    const scalar src = omega * volEff[i];
+                    (*dmY)[compMix.fuelIndex][ui] -= src;
+                    (*dmY)[compMix.oxidiserIndex][ui] -= compMix.stoichiometry * src;
+                    (*dmY)[compMix.productIndex][ui] += (1.0 + compMix.stoichiometry) * src;
+                    dE[i] += compMix.heatRelease * src;
+                }
+            }
             return true;
         };
 
@@ -1288,6 +1635,38 @@ int main(int argc, char* argv[])
                 log::info("euler t ", num(tNow), " mass ", num(mass), " mom ", num(momx),
                           " energy ", num(energy), " impulse ", num(impulseX),
                           " pmin ", num(pmin), " pmax ", num(pmax), " cfl ", num(cfl));
+            // 5.555 (COMPMULTI): per-frame composition line (only when a
+            // mixture is declared): temperature bounds, mass fraction bounds and
+            // the extensive mass of every species (kg), so a checker can grade
+            // phase conservation, boundedness and the reaction stoichiometry
+            // frame by frame.
+            if (mixtureOn)
+            {
+                scalar Tmin = Tcell[0], Tmax = Tcell[0], Tsum = 0.0;
+                scalar Ymin = 1.0, Ymax = 0.0;
+                std::vector<scalar> tot(nSpec, 0.0);
+                for (label i = 0; i < n; ++i)
+                {
+                    Tmin = std::min(Tmin, Tcell[static_cast<std::size_t>(i)]);
+                    Tmax = std::max(Tmax, Tcell[static_cast<std::size_t>(i)]);
+                    Tsum += Tcell[static_cast<std::size_t>(i)];
+                    for (std::size_t k = 0; k < nSpec; ++k)
+                    {
+                        tot[k] += specMass[k][static_cast<std::size_t>(i)];
+                        Ymin = std::min(Ymin, specMass[k][static_cast<std::size_t>(i)]
+                                                  / massV[i]);
+                        Ymax = std::max(Ymax, specMass[k][static_cast<std::size_t>(i)]
+                                                  / massV[i]);
+                    }
+                }
+                std::string line = "mixture t " + num(tNow) + " Tmin " + num(Tmin)
+                    + " Tmax " + num(Tmax) + " Tmean "
+                    + num(Tsum / static_cast<scalar>(n)) + " Ymin " + num(Ymin)
+                    + " Ymax " + num(Ymax) + " mY";
+                for (std::size_t k = 0; k < nSpec; ++k)
+                    line += " " + compMix.species[k].name + " " + num(tot[k]);
+                log::info(line);
+            }
             return std::isfinite(mass) && std::isfinite(energy)
                 && std::isfinite(pmin) && std::isfinite(pmax);
         };
@@ -1320,9 +1699,14 @@ int main(int argc, char* argv[])
         {
             std::vector<scalar> dm(n, 0.0), dE(n, 0.0);
             std::vector<Vector> dmom(n, Vector::zero());
+            // 5.555 (COMPMULTI): species mass increments (empty unless mixture).
+            std::vector<std::vector<scalar>> dmY;
+            if (mixtureOn) dmY.assign(nSpec, std::vector<scalar>(static_cast<std::size_t>(n), 0.0));
             scalar wallRaw = 0, amax = 0, cflMax = 0;
             const bool v1 = computeRHS(massV, momV, energyV, rho, p, c, vel,
-                                       dm, dmom, dE, wallRaw, amax, cflMax, true);
+                                       dm, dmom, dE, wallRaw, amax, cflMax, true, nullptr,
+                                       mixtureOn ? &specMass : nullptr,
+                                       mixtureOn ? &dmY : nullptr);
             if (!v1)
             {
                 if (!std::isfinite(amax) || amax <= 0)
@@ -1344,6 +1728,11 @@ int main(int argc, char* argv[])
                     momV[i] += dt * dmom[i];
                     energyV[i] += dt * dE[i];
                 }
+                if (mixtureOn)
+                    for (std::size_t k = 0; k < nSpec; ++k)
+                        for (label i = 0; i < n; ++i)
+                            specMass[k][static_cast<std::size_t>(i)]
+                                += dt * dmY[k][static_cast<std::size_t>(i)];
                 impulseX += dt * wallRaw;
             }
             else
@@ -1360,11 +1749,24 @@ int main(int argc, char* argv[])
                     mom1[i] = momV[i] + dt * dmom[i];
                     e1[i] = energyV[i] + dt * dE[i];
                 }
+                std::vector<std::vector<scalar>> mY1, dmY2;
+                if (mixtureOn)
+                {
+                    mY1.assign(nSpec, std::vector<scalar>(static_cast<std::size_t>(n), 0.0));
+                    dmY2.assign(nSpec, std::vector<scalar>(static_cast<std::size_t>(n), 0.0));
+                    for (std::size_t k = 0; k < nSpec; ++k)
+                        for (label i = 0; i < n; ++i)
+                            mY1[k][static_cast<std::size_t>(i)]
+                                = specMass[k][static_cast<std::size_t>(i)]
+                                  + dt * dmY[k][static_cast<std::size_t>(i)];
+                }
                 std::vector<scalar> rho2(n), p2(n), c2(n), dm2(n, 0.0), dE2(n, 0.0);
                 std::vector<Vector> vel2(n), dmom2(n, Vector::zero());
                 scalar wallRaw2 = 0, amax2 = 0, cfl2 = 0;
                 if (!computeRHS(m1, mom1, e1, rho2, p2, c2, vel2,
-                                dm2, dmom2, dE2, wallRaw2, amax2, cfl2, true))
+                                dm2, dmom2, dE2, wallRaw2, amax2, cfl2, true, nullptr,
+                                mixtureOn ? &mY1 : nullptr,
+                                mixtureOn ? &dmY2 : nullptr))
                 {
                     log::error("euler: rk2 stage 2 diverged at step ", step);
                     ok = false;
@@ -1378,6 +1780,14 @@ int main(int argc, char* argv[])
                                      0.5 * momV[i].z + 0.5 * (mom1[i].z + dt * dmom2[i].z));
                     energyV[i] = 0.5 * energyV[i] + 0.5 * (e1[i] + dt * dE2[i]);
                 }
+                if (mixtureOn)
+                    for (std::size_t k = 0; k < nSpec; ++k)
+                        for (label i = 0; i < n; ++i)
+                        {
+                            const std::size_t ui = static_cast<std::size_t>(i);
+                            specMass[k][ui] = 0.5 * specMass[k][ui]
+                                + 0.5 * (mY1[k][ui] + dt * dmY2[k][ui]);
+                        }
                 impulseX += 0.5 * dt * (wallRaw + wallRaw2);
             }
             t += dt;
@@ -2206,6 +2616,30 @@ int main(int argc, char* argv[])
                 }
                 if (rgTransport.hasViscosity) w.addCellScalar("mu", muF);
                 if (rgTransport.conducting()) w.addCellScalar("kappa", kapF);
+            }
+            // 5.555 (COMPMULTI): composition fields -- temperature, sound speed
+            // and the species mass fractions Y_<name>. The Y fields are kept in
+            // a reserved vector at this scope so their addresses outlive the
+            // addCellScalar calls until write() (the writer stores pointers).
+            std::vector<Field<scalar>> yFields;
+            if (mixtureOn)
+            {
+                for (label i = 0; i < n; ++i)
+                {
+                    TF[i] = Tcell[static_cast<std::size_t>(i)];
+                    cF[i] = c[i];
+                }
+                w.addCellScalar("T", TF);
+                w.addCellScalar("c", cF);
+                yFields.reserve(nSpec);
+                for (std::size_t k = 0; k < nSpec; ++k)
+                {
+                    yFields.emplace_back(n);
+                    for (label i = 0; i < n; ++i)
+                        yFields[k][static_cast<std::size_t>(i)]
+                            = specMass[k][static_cast<std::size_t>(i)] / massV[i];
+                    w.addCellScalar("Y_" + compMix.species[k].name, yFields[k]);
+                }
             }
             w.write(vtk);
         }

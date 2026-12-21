@@ -6676,3 +6676,29 @@ add_test(
         $<TARGET_FILE:chflow-pvt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/pvtWhitsonMoment/case.dict)
 set_tests_properties(verify.pvtWhitsonMoment PROPERTIES TIMEOUT 300)
+
+# 5.555 (COMPMULTI): opt-in composition mixture (`mixture{}`: per-species
+# idealGas / pengRobinson EOS as conserved mass fractions, optional one-step
+# Arrhenius reaction fuel + s oxidiser -> (1+s) product with heat release q)
+# and the circular/slab initial regions on top of the density-based
+# compressible HLLC kernel. The checker (stdlib, independent arithmetic)
+# solves the exact two-gas Riemann problem, re-derives the all-ideal and
+# PR-HEM closures per cell (its own PR cubic root, departure energy, damped
+# (v,e)->(T,p) Newton and central-difference sound speed), compares the
+# mixture arm against the standing `eos{ pengRobinson }` twin, integrates
+# the ignition ODE with its own RK4 (and checks the rk2 dt-halving order),
+# solves the CJ detonation and measures the reaction-shock front speed,
+# counts the circle/slab geometry for exact initial species masses, holds
+# frame-by-frame mass/momentum-with-impulse/energy/E+q m_fuel/stoichiometric
+# invariants, checks the legacy no-mixture Sod path stays extra-field free
+# against the exact Sod solution, and exercises 41 loud refusals (cross-gates
+# vs eos/fluid/viscous/heatFlux/transport/implicit/steady/muscl/
+# characteristic; mixture/species/reaction keys and bounds; Y{} completeness
+# and sum; region declarations and overlap).
+add_test(
+    NAME verify.compressibleMultiphase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_compressible_multiphase.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleMultiphase/case.dict)
+set_tests_properties(verify.compressibleMultiphase PROPERTIES TIMEOUT 300)

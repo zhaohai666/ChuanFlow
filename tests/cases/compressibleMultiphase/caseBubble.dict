@@ -1,0 +1,65 @@
+// 5.555 (COMPMULTI): 2D shock-bubble interaction (shock into a helium bubble
+// in air): the `circle` initial region.
+//
+// 0.4 x 0.2 m channel (120 x 60 cells, dz = 5e-3), 3 bar air driver left of
+// x = 0.15, 1 bar air on the right, with a helium bubble (rho 0.16046,
+// 1 bar) of radius 0.04 centred at (0.22, 0.1). The shock sweeps over the
+// bubble, refracts into the light gas and accelerates the bubble material to
+// the right while smearing it.
+//
+// The checker holds: the `mixture region` echo, exact discrete initial
+// species masses (the cells whose centre lies inside the circle are counted
+// from the geometry and priced at the declared states), frame-by-frame mass /
+// energy / momentum-with-impulse / species conservation (1e-12), the
+// closed-form mixture closure re-derived per cell from the VTU (T and c to
+// 1e-8), Y in [0, 1] with sum 1, the helium mass centroid shifted right with
+// the rms radius grown, and a non-trivial 2D deformation of the Y_helium
+// field. dt 7e-7 keeps the explicit first-order arm at CFL ~ 0.3 (the
+// mixture closure refuses a negative-T/p state, never clamps it).
+mixture
+{
+    species
+    {
+        air    { type idealGas; gamma 1.4;    molarMass 0.0289644; }
+        helium { type idealGas; gamma 1.6667; molarMass 0.0040026; }
+    }
+}
+
+block
+{
+    min (0 0 0);
+    max (0.4 0.2 0.005);
+    cells (120 60 1);
+}
+
+initial
+{
+    diaphragm 0.15;
+    left  { rho 3.4841; u 0; p 3.0e5; Y { air 1.0; helium 0.0; } }
+    right { rho 1.1614; u 0; p 1.0e5; Y { air 1.0; helium 0.0; } }
+    regions
+    {
+        bubble
+        {
+            type circle;
+            center (0.22 0.1 0.0);
+            radius 0.04;
+            rho 0.16046;
+            p 1.0e5;
+            u 0;
+            Y { air 0.0; helium 1.0; }
+        }
+    }
+}
+
+time
+{
+    dt 7.0e-7;
+    endTime 4.0e-4;
+    reportEvery 50;
+}
+
+output
+{
+    vtk caseBubble.vtu;
+}

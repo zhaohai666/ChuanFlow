@@ -3756,6 +3756,18 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiterImplicit/caseLimiterImplicit.dict)
 
+# 5.547 (P0-1): the limiter reaches the boundary faces and the implicitPV
+# frozen gas-mass upwind side selector fFaceC: explicit-arm boundary replay,
+# implicitPV boundary-off / momentum-boundary-off / first-order-fFaceC
+# negative controls, side-flip count, byte-identical twin.
+add_test(
+    NAME verify.twoFluidSixEqLimiterBoundary
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sixeq_limiter_boundary.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiterBoundary/caseBoundary.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiterBoundary/caseSide.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

@@ -6,19 +6,23 @@ usage: check_two_fluid_sixeq_limiter_implicit.py <exe> <caseLimiterImplicit>
 
 The 5.543 limited slopes now also drive the implicitPV four-row residual:
 with `sixEquation { limiter minmod|vanLeer|MC|superbee; implicitPV true; }`
-the interior holdup faces are rebuilt as
+the holdup faces are rebuilt as
   a_L = clamp(a[j-1] + 0.5 s_a[j-1], 0, 1),  a_R = clamp(a[j] - 0.5 s_a[j], 0, 1)
 with the limited slopes s_a taken from the lagged coefficient state
 Xc = Xold (the same old-time lag every upwind/LF branch of the block-Newton
 scheme already carries) and fed into the Lax-Friedrichs holdup flux; with
 `convection true` the phase-velocity u^2/2 flux uses the reconstructed donor
-states u_L/u_R built from the lagged slopes of uG/uL. The slopes enter the
-residual as constant offsets on the new-time cell values, so the analytic
-Jacobian stays the exact derivative w.r.t. the [uG, uL, alpha, gasMass]
-iterate, and the reported face flux (recomputeImplicitFaceFluxes) carries the
-same limited reconstruction so the conservation budget the Newton closed is
-the one the report re-derives. `limiter none` / deleted key keeps every frame
-byte-identical to the pre-5.544 implicitPV output.
+states u_L/u_R built from the lagged slopes of uG/uL. 5.547 extends the same
+limited reconstruction to the boundary faces (linear-extrapolation ghost at
+the boundary cells; inlet keeps the Dirichlet state, outlet uses the
+extrapolated boundary cell) and to the frozen gas-mass upwind side selector
+fFaceC. The slopes enter the residual as constant offsets on the new-time
+cell values, so the analytic Jacobian stays the exact derivative w.r.t. the
+[uG, uL, alpha, gasMass] iterate, and the reported face flux
+(recomputeImplicitFaceFluxes / the explicit outlet's G = vM - F identity)
+carries the same limited reconstruction so the conservation budget the
+Newton closed is the one the report re-derives. `limiter none` / deleted
+key keeps every frame byte-identical to the pre-5.544 implicitPV output.
 
 Part A: fine-dt replay: the four-row implicit residual is re-derived frame by
         frame from the reported columns with the limited faces (closes at the
@@ -174,13 +178,19 @@ def tvd_phi(lim, r):
     raise ValueError(lim)
 
 
-def limited_slopes(lim, a):
+def limited_slopes(lim, a, boundary=True):
     if lim is None:
         return [0.0] * len(a)
     s = []
-    for i in range(len(a)):
-        aL = a[0] if i == 0 else a[i - 1]
-        aR = a[-1] if i == len(a) - 1 else a[i + 1]
+    n = len(a)
+    for i in range(n):
+        if boundary and n > 1:
+            # 5.547: linear-extrapolation ghost at the boundary cells.
+            aL = 2.0 * a[0] - a[1] if i == 0 else a[i - 1]
+            aR = 2.0 * a[-1] - a[-2] if i == n - 1 else a[i + 1]
+        else:
+            aL = a[0] if i == 0 else a[i - 1]
+            aR = a[-1] if i == n - 1 else a[i + 1]
         s1 = a[i] - aL
         if s1 == 0.0:
             s.append(0.0)
@@ -215,16 +225,20 @@ def conv_implicit_flux(xv, xc, n, dx):
     return g
 
 
-def conv_implicit_flux_limited(xv, xr, sl, n, dx):
+def conv_implicit_flux_limited(xv, xr, sl, n, dx, boundary=True):
     """5.544 limited version: interior faces reconstruct donor states
     x_L = xv[j-1] + 0.5 sl[j-1], x_R = xv[j] - 0.5 sl[j] with the slope
     offsets from the lagged state xr; the donor sign is the face mean of the
-    reconstructed lagged state; boundary faces keep the cell value."""
+    reconstructed lagged state. 5.547: with boundary=True the boundary faces
+    use the limited extrapolation of the boundary cell (val = x[0] - 0.5
+    sl[0] / x[n-1] + 0.5 sl[n-1]); boundary=False keeps the pre-5.547 cell
+    value (negative control)."""
     g = [0.0] * n
     for i in range(n):
         xi = xv[i]
         if i == 0:
-            g[i] -= 0.5 * xi * xi / dx
+            val = xi - 0.5 * sl[0] if boundary else xi
+            g[i] -= 0.5 * val * val / dx
         else:
             meanC = 0.5 * ((xr[i - 1] + 0.5 * sl[i - 1])
                            + (xr[i] - 0.5 * sl[i]))
@@ -235,7 +249,8 @@ def conv_implicit_flux_limited(xv, xr, sl, n, dx):
                 val = xi - 0.5 * sl[i]
                 g[i] -= 0.5 * val * val / dx
         if i == n - 1:
-            g[i] += 0.5 * xi * xi / dx
+            val = xi + 0.5 * sl[n - 1] if boundary else xi
+            g[i] += 0.5 * val * val / dx
         else:
             meanC = 0.5 * ((xr[i] + 0.5 * sl[i])
                            + (xr[i + 1] - 0.5 * sl[i + 1]))
@@ -308,11 +323,14 @@ def state_of(fr, P):
 
 
 def residual(X, Xold, P, limiter=None, conv_flags=True, conv_terms=True,
-             limited=True):
+             limited=True, boundary=True, limSide=True):
     """The converged implicitPV residual R(X; Xold, Xc=Xold), re-derived from
     the published relations. X = (uG, uL, alpha, mG). With limiter set (and
     limited) the holdup and convection faces are the 5.544 reconstructed ones
-    with slopes taken from the lagged state Xold."""
+    with slopes taken from the lagged state Xold; 5.547 extends the same
+    limited reconstruction to the boundary faces (`boundary`) and the frozen
+    gas-mass upwind side selector fFaceC (`limSide`). boundary=False / limSide=False
+    are the pre-5.547 negative controls."""
     n, dx, dt = P["n"], P["dx"], P["dt"]
     D = P["D"]
     rr = P["rough"] / D
@@ -322,9 +340,9 @@ def residual(X, Xold, P, limiter=None, conv_flags=True, conv_terms=True,
     uG0, uL0, a0, m0 = Xold
     uGC, uLC, aC, mC = Xold  # Xc = old iterate (frozen coefficients/donors)
     useLim = limited and limiter is not None
-    slG = limited_slopes(limiter, uGC) if useLim else [0.0] * n
-    slL = limited_slopes(limiter, uLC) if useLim else [0.0] * n
-    slA = limited_slopes(limiter, aC) if useLim else [0.0] * n
+    slG = limited_slopes(limiter, uGC, boundary) if useLim else [0.0] * n
+    slL = limited_slopes(limiter, uLC, boundary) if useLim else [0.0] * n
+    slA = limited_slopes(limiter, aC, boundary) if useLim else [0.0] * n
     kAg, kDeg = 1e-8, 1e-12
     mFloor = 1e-12 * rhoGd
     R = [0.0] * (4 * n)
@@ -389,8 +407,13 @@ def residual(X, Xold, P, limiter=None, conv_flags=True, conv_terms=True,
 
     def face_states(j):
         if j == 0:
-            return P["aIn"], a[0]
+            aR = clamp01(a[0] - 0.5 * slA[0]) if (useLim and boundary) \
+                else a[0]
+            return P["aIn"], aR
         if j == n:
+            if useLim and boundary:
+                aF = clamp01(a[n - 1] + 0.5 * slA[n - 1])
+                return aF, aF
             return a[n - 1], a[n - 1]
         if useLim:
             return (clamp01(a[j - 1] + 0.5 * slA[j - 1]),
@@ -409,11 +432,28 @@ def residual(X, Xold, P, limiter=None, conv_flags=True, conv_terms=True,
     rhoX = [m[i] / (agX[i] * dx) for i in range(n)]
     rhoUp, side = [], []
     for j in range(n + 1):
-        # the frozen side branch stays first-order at Xc (the 5.523 lag)
-        gvC = vMc - lf_flux(
-            qaF[j], qbF[j],
-            P["aIn"] if j == 0 else aC[j - 1],
-            aC[n - 1] if j == n else aC[j])
+        # 5.547: with the limiter the frozen side selector fFaceC uses the
+        # same limited reconstruction (at Xc = aC); limSide=False is the
+        # pre-5.547 first-order selector (negative control).
+        if useLim and limSide:
+            if j == 0:
+                aLc = P["aIn"]
+                aRc = clamp01(aC[0] - 0.5 * slA[0]) if boundary else aC[0]
+            elif j == n:
+                if boundary:
+                    aFc = clamp01(aC[n - 1] + 0.5 * slA[n - 1])
+                    aLc, aRc = aFc, aFc
+                else:
+                    aLc, aRc = aC[n - 1], aC[n - 1]
+            else:
+                aLc = clamp01(aC[j - 1] + 0.5 * slA[j - 1])
+                aRc = clamp01(aC[j] - 0.5 * slA[j])
+            gvC = vMc - lf_flux(qaF[j], qbF[j], aLc, aRc)
+        else:
+            gvC = vMc - lf_flux(
+                qaF[j], qbF[j],
+                P["aIn"] if j == 0 else aC[j - 1],
+                aC[n - 1] if j == n else aC[j])
         if gvC >= 0.0:
             if j == 0:
                 side.append(-1)
@@ -433,8 +473,8 @@ def residual(X, Xold, P, limiter=None, conv_flags=True, conv_terms=True,
     convOn = conv_flags and P["conv"]
     if convOn:
         if useLim:
-            cvG = conv_implicit_flux_limited(uG, uGC, slG, n, dx)
-            cvL = conv_implicit_flux_limited(uL, uLC, slL, n, dx)
+            cvG = conv_implicit_flux_limited(uG, uGC, slG, n, dx, boundary)
+            cvL = conv_implicit_flux_limited(uL, uLC, slL, n, dx, boundary)
         else:
             cvG = conv_implicit_flux(uG, uGC, n, dx)
             cvL = conv_implicit_flux(uL, uLC, n, dx)

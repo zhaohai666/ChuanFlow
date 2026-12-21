@@ -6,15 +6,19 @@ holdup faces and the phase-velocity self-advection flux
 usage: check_two_fluid_sixeq_limiter.py <exe> <caseLimiter>
 
 With `sixEquation { ..., limiter minmod|vanLeer|MC|superbee; }` the explicit
-transport reconstructs the interior holdup faces with the limited slopes
+transport reconstructs the holdup faces with the limited slopes
   slope_i = phi(r_i) (a_i - a_{i-1}),  r_i = (a_{i+1} - a_i)/(a_i - a_{i-1}),
   phi: minmod min(r,1); vanLeer 2r/(1+r); MC min(2r,(1+r)/2,2);
        superbee max(min(2r,1), min(r,2));  phi = 0 for r <= 0,
 and feeds the reconstructed states (clamped to [0,1]) into the same
-godunovQuadratic flux; boundary faces stay first-order. With convection true
+godunovQuadratic flux. 5.547: the boundary cells use the linear-extrapolation
+ghost (2 q_0 - q_1 / 2 q_{n-1} - q_{n-2}), whose limited slope is the
+one-sided cell difference, so the boundary faces are reconstructed as well
+(inlet: exterior stays the Dirichlet state, interior = a[0] - 0.5 s_0;
+outlet: zero-gradient exterior = a[n-1] + 0.5 s_{n-1}). With convection true
 the phase-velocity u^2/2 self-advection flux is reconstructed the same way
-(boundary faces keep the zero-gradient cell value and the sign of the
-face-mean selects the donor). Undeclared / `limiter none` leaves every frame
+(the sign of the face mean selects the donor; boundary faces use the
+extrapolated face velocity). Undeclared / `limiter none` leaves every frame
 byte-identical to the key-deleted deck. 5.544 extends the limiter to the
 implicitPV block-Newton arm (reconstructed faces in its Lax-Friedrichs
 holdup flux and upwind u^2/2 convection flux, slopes frozen per Newton
@@ -109,9 +113,15 @@ def limited_slopes(lim, a):
     if lim is None:
         return [0.0] * len(a)
     s = []
-    for i in range(len(a)):
-        aL = a[0] if i == 0 else a[i - 1]
-        aR = a[-1] if i == len(a) - 1 else a[i + 1]
+    n = len(a)
+    for i in range(n):
+        # 5.547: linear-extrapolation ghost at the boundary cells (r == 1 ->
+        # phi(1) == 1, the one-sided cell difference), so the boundary faces
+        # reconstruct like the interior ones.
+        aL = (2.0 * a[0] - a[1]) if (i == 0 and n > 1) else \
+            (a[0] if i == 0 else a[i - 1])
+        aR = (2.0 * a[-1] - a[-2]) if (i == n - 1 and n > 1) else \
+            (a[-1] if i == n - 1 else a[i + 1])
         s1 = a[i] - aL
         if s1 == 0.0:
             s.append(0.0)
@@ -124,8 +134,9 @@ def limited_slopes(lim, a):
 def conv_gradient(u, lim=None):
     """Upwind conservative flux gradient of u^2/2.
 
-    lim None: donor-cell / first-order (5.522). Otherwise MUSCL states with
-    zero-gradient end ghosts and boundary faces kept at the cell value.
+    lim None: donor-cell / first-order (5.522). Otherwise MUSCL states;
+    5.547: boundary faces use the extrapolated boundary-cell face velocity
+    (u[0] - 0.5 s_0 at j=0, u[-1] + 0.5 s_{n-1} at j=n).
     """
     n = len(u)
     g = []
@@ -142,9 +153,11 @@ def conv_gradient(u, lim=None):
 
     def face_flux(j):
         if j == 0:
-            return 0.5 * u[0] * u[0]
+            v0 = u[0] - 0.5 * slope[0]
+            return 0.5 * v0 * v0
         if j == n:
-            return 0.5 * u[-1] * u[-1]
+            vn = u[-1] + 0.5 * slope[-1]
+            return 0.5 * vn * vn
         uL = u[j - 1] + 0.5 * slope[j - 1]
         uR = u[j] - 0.5 * slope[j]
         donor = uL if 0.5 * (uL + uR) >= 0.0 else uR
@@ -235,7 +248,13 @@ def holdup_step(prev_cells, lim=None, conv=True):
     uG, uL, vm, slip = phase_step(prev_cells, lim, conv)
     slope = limited_slopes(lim, a)
     flux = [0.0] * (N + 1)
-    flux[0] = godunov_quadratic(slip[0], vm - slip[0], 0.0, INLET_ALPHA, a[0])
+    if lim is None:
+        aR0 = a[0]
+        aN = a[-1]
+    else:
+        aR0 = min(max(a[0] - 0.5 * slope[0], 0.0), 1.0)
+        aN = min(max(a[-1] + 0.5 * slope[-1], 0.0), 1.0)
+    flux[0] = godunov_quadratic(slip[0], vm - slip[0], 0.0, INLET_ALPHA, aR0)
     for j in range(1, N):
         if lim is None:
             aL, aR = a[j - 1], a[j]
@@ -245,7 +264,7 @@ def holdup_step(prev_cells, lim=None, conv=True):
         s = 0.5 * (slip[j - 1] + slip[j])
         flux[j] = godunov_quadratic(s, vm - s, 0.0, aL, aR)
     sN = slip[N - 1]
-    flux[N] = sN * a[N - 1] * a[N - 1] + (vm - sN) * a[N - 1]
+    flux[N] = sN * aN * aN + (vm - sN) * aN
     anew = []
     for i in range(N):
         v = a[i] + DT / DX * (flux[i] - flux[i + 1])

@@ -1,0 +1,41 @@
+// 5.547 (P0-1): the frozen gas-mass upwind side selector fFaceC carries the
+// limited face reconstruction. Counter-current phases (uG0 -2.5, uL0 2.1)
+// keep the gas volume flux near zero at the outlet face while the outlet
+// pressure (3.05 MPa vs the 3.0 MPa interior / inlet) gives the outlet ghost
+// a different gas density: the limited and first-order fFaceC then pick
+// opposite upwind sides and the gas-mass row sees a resolved difference.
+fluid { rhoL 900; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+    fills
+    {
+        f0 { from 0; to 1; alpha 0.40; }
+        f1 { from 1; to 2; alpha 0.43; }
+        f2 { from 2; to 3; alpha 0.47; }
+        f3 { from 3; to 4; alpha 0.52; }
+        f4 { from 4; to 5; alpha 0.58; }
+        f5 { from 5; to 6; alpha 0.62; }
+        f6 { from 6; to 7; alpha 0.60; }
+        f7 { from 7; to 8; alpha 0.55; }
+        f8 { from 8; to 9; alpha 0.50; }
+        f9 { from 9; to 10; alpha 0.45; }
+    }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 3.05e6; alpha 0.5; temperature 300; }
+}
+
+sixEquation { uG0 -2.5; uL0 2.1; implicitPV true; convection true; limiter MC; }
+
+time { dt 0.004; endTime 0.1; reportEvery 1; }

@@ -142,8 +142,11 @@ double tvdLimiterPhi(int limiter, double r)
 }
 
 /// Limited cell slope (dimensionless slope * dx) from the cell and its two
-/// neighbours; 0 at the boundary cells (zero-gradient ghost) or where the
-/// gradient reverses sign.
+/// neighbours; 0 where the gradient reverses sign. 5.547 callers pass the
+/// linear-extrapolation ghost (2 q_0 - q_1 / 2 q_{n-1} - q_{n-2}) at the
+/// boundary cells, which makes s1 == s2 (r == 1, phi == 1) there, i.e. the
+/// one-sided cell difference; the pre-5.547 mirror ghost (q_L = q_0) gave a
+/// zero boundary slope and is no longer used on the limiter path.
 double tvdLimitedSlope(int limiter, double aL, double aC, double aR)
 {
     const double s1 = aC - aL;
@@ -3113,21 +3116,36 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
                 return g;
             }
             // 5.543 (P0-1): MUSCL/TVD face reconstruction of the phase
-            // velocity before the upwind u^2/2 flux. Boundary faces keep the
-            // zero-gradient cell value; interior faces take the limited
-            // extrapolated state from the upwind side (the sign of the
-            // face-mean of the two reconstructed states selects the donor).
+            // velocity before the upwind u^2/2 flux. Interior faces take the
+            // limited extrapolated state from the upwind side (the sign of
+            // the face-mean of the two reconstructed states selects the
+            // donor). 5.547: the boundary cells take the linear-extrapolation
+            // ghost (2 q_0 - q_1 / 2 q_{n-1} - q_{n-2}) as their outer
+            // neighbour, so their limited slope is the one-sided difference
+            // and the boundary faces use the extrapolated face velocity
+            // 0.5 (u[0] - 0.5 s_0)^2 / 0.5 (u[n-1] + 0.5 s_{n-1})^2.
             std::vector<double> slope(n_, 0.0);
             for (int i = 0; i < n_; ++i)
             {
-                const double ul = i == 0 ? u[0] : u[i - 1];
-                const double ur = i == n_ - 1 ? u[n_ - 1] : u[i + 1];
+                const double ul = i == 0
+                    ? (n_ > 1 ? 2.0 * u[0] - u[1] : u[0]) : u[i - 1];
+                const double ur = i == n_ - 1
+                    ? (n_ > 1 ? 2.0 * u[n_ - 1] - u[n_ - 2] : u[n_ - 1])
+                    : u[i + 1];
                 slope[i] = tvdLimitedSlope(tvdLim, ul, u[i], ur);
             }
             auto faceFlux = [&](int j) -> double
             {
-                if (j == 0) return 0.5 * u[0] * u[0];
-                if (j == n_) return 0.5 * u[n_ - 1] * u[n_ - 1];
+                if (j == 0)
+                {
+                    const double v0 = u[0] - 0.5 * slope[0];
+                    return 0.5 * v0 * v0;
+                }
+                if (j == n_)
+                {
+                    const double vn = u[n_ - 1] + 0.5 * slope[n_ - 1];
+                    return 0.5 * vn * vn;
+                }
                 const double uL = u[j - 1] + 0.5 * slope[j - 1];
                 const double uR = u[j] - 0.5 * slope[j];
                 const double donor = 0.5 * (uL + uR) >= 0.0 ? uL : uR;
@@ -3356,8 +3374,15 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             std::vector<double> sl(n, 0.0);
             for (int i = 0; i < n; ++i)
             {
-                const double qL = i == 0 ? q[0] : q[i - 1];
-                const double qR = i == n - 1 ? q[n - 1] : q[i + 1];
+                // 5.547: linear-extrapolation ghost at the boundary cells
+                // (r == 1 -> phi(1) == 1 for every limiter, i.e. the
+                // one-sided cell difference) so the boundary faces reconstruct
+                // like the interior ones instead of collapsing to cell values.
+                const double qL = i == 0
+                    ? (n > 1 ? 2.0 * q[0] - q[1] : q[0]) : q[i - 1];
+                const double qR = i == n - 1
+                    ? (n > 1 ? 2.0 * q[n - 1] - q[n - 2] : q[n - 1])
+                    : q[i + 1];
                 sl[i] = tvdLimitedSlope(tvdLim, qL, q[i], qR);
             }
             return sl;
@@ -3436,15 +3461,18 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             // u_L = xv[j-1] + 0.5 s, u_R = xv[j] - 0.5 s; the donor sign is
             // the face mean of the lagged Xrec state, and the flux value is
             // 0.5 u_donor(X)^2 with the offset constant (so d(flux)/dX is
-            // u_donor(X) as written).
+            // u_donor(X) as written). 5.547: the boundary faces use the same
+            // limited extrapolation of the boundary cell (offset -+0.5 sl),
+            // not the zero-gradient cell value.
             for (int i = 0; i < n; ++i)
             {
                 const double dx = dxs_[i];
                 const double xi = xv[i];
                 if (i == 0)
                 {
-                    c[i] -= 0.5 * xi * xi / dx;
-                    ds[i] -= xi / dx;
+                    const double val = xi - 0.5 * sl[0];
+                    c[i] -= 0.5 * val * val / dx;
+                    ds[i] -= val / dx;
                 }
                 else
                 {
@@ -3466,8 +3494,9 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                 }
                 if (i == n - 1)
                 {
-                    c[i] += 0.5 * xi * xi / dx;
-                    ds[i] += xi / dx;
+                    const double val = xi + 0.5 * sl[n - 1];
+                    c[i] += 0.5 * val * val / dx;
+                    ds[i] += val / dx;
                 }
                 else
                 {
@@ -3697,21 +3726,36 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
 
     // F_j and its two state derivatives at the NEW iterate (smooth LF).
     // 5.544: with a limiter the interior faces use the MUSCL/TVD states
-    // reconstructed from the lagged Xc slopes (clamped to [0,1]); the
-    // boundary faces keep their first-order values. The slopes are constants,
-    // so dF/da_L and dF/da_R stay the LF derivatives at the reconstructed
-    // face states attached to cells j-1/j with unit chain rule.
+    // reconstructed from the lagged Xc slopes (clamped to [0,1]). 5.547: the
+    // boundary faces are reconstructed too - the interior side extrapolates
+    // the boundary cell to the face (inlet: aL stays the Dirichlet state and
+    // aR = clamp(a[0] - 0.5 s_0); outlet: aL = aR = clamp(a[n-1] + 0.5
+    // s_{n-1})). The slopes are constants, so dF/da_L and dF/da_R stay the
+    // LF derivatives at the reconstructed face states attached to cells
+    // j-1/j with unit chain rule (the outlet override dFL = fpL, dFR = 0 is
+    // still exact because aL == aR there).
     auto faceAlpha = [&](int j, double& aL, double& aR)
     {
         if (j == 0)
         {
             aL = cfg_.inlet.alpha;
-            aR = aX[0];
+            aR = tvdLim > 0
+                ? std::min(std::max(aX[0] - 0.5 * slA[0], 0.0), 1.0)
+                : aX[0];
         }
         else if (j == n)
         {
-            aL = aX[n - 1];
-            aR = aX[n - 1];
+            if (tvdLim > 0)
+            {
+                aL = std::min(std::max(aX[n - 1] + 0.5 * slA[n - 1], 0.0),
+                              1.0);
+                aR = aL;
+            }
+            else
+            {
+                aL = aX[n - 1];
+                aR = aX[n - 1];
+            }
         }
         else if (tvdLim > 0)
         {
@@ -3759,12 +3803,47 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
     //  face, the complement identity of the explicit transport)
     std::vector<double> gvolF(n + 1), rhoUpF(n + 1);
     std::vector<int> sideF(n + 1); // -1 inlet ghost, -2 outlet ghost
-    // the same LF evaluation at the coefficient state Xc (frozen vMc)
+    // the same LF evaluation at the coefficient state Xc (frozen vMc).
+    // 5.547: with a limiter the frozen side selector uses the same limited
+    // reconstruction as faceAlpha (interior faces from the lagged Xc slopes
+    // slA clamped to [0,1]; inlet/j == n boundary faces extrapolate the
+    // boundary cell to the face), so the gas-mass upwind side is chosen from
+    // the reconstructed face states the new-iterate Ff already carries.
     auto fFaceC = [&](int j) -> double
     {
         const double qa = qaF[j], qb = qbF[j];
-        const double aL = j == 0 ? cfg_.inlet.alpha : aC[j - 1];
-        const double aR = j == n ? aC[n - 1] : aC[j];
+        double aL, aR;
+        if (j == 0)
+        {
+            aL = cfg_.inlet.alpha;
+            aR = tvdLim > 0
+                ? std::min(std::max(aC[0] - 0.5 * slA[0], 0.0), 1.0)
+                : aC[0];
+        }
+        else if (j == n)
+        {
+            if (tvdLim > 0)
+            {
+                aL = std::min(std::max(aC[n - 1] + 0.5 * slA[n - 1], 0.0),
+                              1.0);
+                aR = aL;
+            }
+            else
+            {
+                aL = aC[n - 1];
+                aR = aC[n - 1];
+            }
+        }
+        else if (tvdLim > 0)
+        {
+            aL = std::min(std::max(aC[j - 1] + 0.5 * slA[j - 1], 0.0), 1.0);
+            aR = std::min(std::max(aC[j] - 0.5 * slA[j], 0.0), 1.0);
+        }
+        else
+        {
+            aL = aC[j - 1];
+            aR = aC[j];
+        }
         const double fpL = qb + 2.0 * qa * aL;
         const double fpR = qb + 2.0 * qa * aR;
         const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
@@ -4409,7 +4488,9 @@ void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOl
     std::vector<double> flux(n_ + 1), gvol(n_ + 1);
     // 5.544: with a TVD limiter the reported face flux is the same limited
     // reconstruction the Newton holdup row booked (interior faces rebuilt
-    // from the lagged old-time slopes of aOld, clamped to [0,1]), so the
+    // from the lagged old-time slopes of aOld, clamped to [0,1]). 5.547: the
+    // boundary faces are reconstructed the same way (inlet: aR = clamp(a[0]
+    // - 0.5 s_0); outlet: aL = aR = clamp(a[n-1] + 0.5 s_{n-1})), so the
     // conservation budget the solver closed is the one the report re-derives.
     const int tvdLim = cfg_.sixEquation.limiter;
     std::vector<double> slA;
@@ -4418,8 +4499,11 @@ void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOl
         slA.assign(n_, 0.0);
         for (int i = 0; i < n_; ++i)
         {
-            const double aL = i == 0 ? aOld[0] : aOld[i - 1];
-            const double aR = i == n_ - 1 ? aOld[n_ - 1] : aOld[i + 1];
+            const double aL = i == 0
+                ? (n_ > 1 ? 2.0 * aOld[0] - aOld[1] : aOld[0]) : aOld[i - 1];
+            const double aR = i == n_ - 1
+                ? (n_ > 1 ? 2.0 * aOld[n_ - 1] - aOld[n_ - 2]
+                          : aOld[n_ - 1]) : aOld[i + 1];
             slA[i] = tvdLimitedSlope(tvdLim, aL, aOld[i], aR);
         }
     }
@@ -4437,12 +4521,23 @@ void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOl
         if (j == 0)
         {
             aL = cfg_.inlet.alpha;
-            aR = alpha_[0];
+            aR = tvdLim > 0
+                ? std::min(std::max(alpha_[0] - 0.5 * slA[0], 0.0), 1.0)
+                : alpha_[0];
         }
         else if (j == n_)
         {
-            aL = alpha_[n_ - 1];
-            aR = alpha_[n_ - 1];
+            if (tvdLim > 0)
+            {
+                aL = std::min(std::max(alpha_[n_ - 1] + 0.5 * slA[n_ - 1],
+                                       0.0), 1.0);
+                aR = aL;
+            }
+            else
+            {
+                aL = alpha_[n_ - 1];
+                aR = alpha_[n_ - 1];
+            }
         }
         else if (tvdLim > 0)
         {
@@ -4733,12 +4828,15 @@ void TwoFluidPipe::transportStep(double dt)
 
     const TwoFluidBoundary& in = cfg_.inlet;
     const TwoFluidBoundary& out = cfg_.outlet;
-    // 5.543 (P0-1): opt-in MUSCL/TVD reconstruction of the interior holdup
-    // faces before the Godunov solve. Cell slopes use the limited
-    // neighbour-ratio form; boundary cells keep a zero slope (zero-gradient
-    // ghost) and boundary faces remain untouched. Clamped to [0,1] so a
-    // reconstructed state stays a valid holdup. limiter == 0 leaves the
-    // face states exactly alpha_[j-1]/alpha_[j] (byte-identical path).
+    // 5.543 (P0-1): opt-in MUSCL/TVD reconstruction of the holdup faces
+    // before the Godunov solve. Cell slopes use the limited neighbour-ratio
+    // form; 5.547: boundary cells use the linear-extrapolation ghost
+    // (2 q_0 - q_1 / 2 q_{n-1} - q_{n-2}), so the boundary faces also take
+    // the extrapolated face states (inlet: exterior stays the Dirichlet
+    // alpha, interior a[0] - 0.5 s_0; outlet: a[n-1] + 0.5 s_{n-1}). Clamped
+    // to [0,1] so a reconstructed state stays a valid holdup. limiter == 0
+    // leaves every face state exactly alpha_[j-1]/alpha_[j] (byte-identical
+    // path).
     const int tvdLim = cfg_.sixEquation.limiter;
     std::vector<double> alphaSlope;
     if (tvdLim > 0)
@@ -4746,8 +4844,13 @@ void TwoFluidPipe::transportStep(double dt)
         alphaSlope.assign(n_, 0.0);
         for (int i = 0; i < n_; ++i)
         {
-            const double aL = i == 0 ? alpha_[0] : alpha_[i - 1];
-            const double aR = i == n_ - 1 ? alpha_[n_ - 1] : alpha_[i + 1];
+            const double aL = i == 0
+                ? (n_ > 1 ? 2.0 * alpha_[0] - alpha_[1] : alpha_[0])
+                : alpha_[i - 1];
+            const double aR = i == n_ - 1
+                ? (n_ > 1 ? 2.0 * alpha_[n_ - 1] - alpha_[n_ - 2]
+                          : alpha_[n_ - 1])
+                : alpha_[i + 1];
             alphaSlope[i] = tvdLimitedSlope(tvdLim, aL, alpha_[i], aR);
         }
     }
@@ -4784,21 +4887,29 @@ void TwoFluidPipe::transportStep(double dt)
             if (in.type == TwoFluidBoundary::Type::sealed) flux[0] = 0;
             else if (in.type == TwoFluidBoundary::Type::phaseRates)
                 flux[0] = in.vsl; // injected liquid superficial velocity
-            else if (slipClosure())
-            {
-                const double s = faceSlip(0);
-                flux[0] = godunovQuadratic(s, vM_ - s, 0.0, in.alpha,
-                                           alpha_[0]);
-            }
-            else if (faceLocal)
-            {
-                double fqa, fqb, fqc;
-                liquidCoeffsAt(0, fqa, fqb, fqc);
-                flux[0] = godunovQuadratic(fqa, fqb, fqc, in.alpha,
-                                           alpha_[0]);
-            }
             else
-                flux[0] = godunovQuadratic(qa, qb, qc, in.alpha, alpha_[0]);
+            {
+                // 5.547: interior side of the inlet face is the limited
+                // extrapolation of cell 0 towards the face (the exterior
+                // stays the Dirichlet inlet holdup).
+                const double aR0 = tvdLim > 0
+                    ? std::min(std::max(alpha_[0] - 0.5 * alphaSlope[0], 0.0),
+                               1.0)
+                    : alpha_[0];
+                if (slipClosure())
+                {
+                    const double s = faceSlip(0);
+                    flux[0] = godunovQuadratic(s, vM_ - s, 0.0, in.alpha, aR0);
+                }
+                else if (faceLocal)
+                {
+                    double fqa, fqb, fqc;
+                    liquidCoeffsAt(0, fqa, fqb, fqc);
+                    flux[0] = godunovQuadratic(fqa, fqb, fqc, in.alpha, aR0);
+                }
+                else
+                    flux[0] = godunovQuadratic(qa, qb, qc, in.alpha, aR0);
+            }
         }
         else if (j == n_)
         {
@@ -4807,7 +4918,15 @@ void TwoFluidPipe::transportStep(double dt)
                 flux[n_] = out.vsl; // junction-imposed split (supplied
                                     // branch fed through its outlet)
             else
-                flux[n_] = liquidFlux(alpha_[n_ - 1], faceSlip(n_), n_ - 1);
+            {
+                // 5.547: outlet face uses the limited extrapolation of cell
+                // n-1 (zero-gradient exterior, the same face state).
+                const double aN = tvdLim > 0
+                    ? std::min(std::max(alpha_[n_ - 1]
+                                        + 0.5 * alphaSlope[n_ - 1], 0.0), 1.0)
+                    : alpha_[n_ - 1];
+                flux[n_] = liquidFlux(aN, faceSlip(n_), n_ - 1);
+            }
         }
         else
         {
@@ -5056,8 +5175,14 @@ void TwoFluidPipe::transportStep(double dt)
             gvol[n_] = out.vsg; // junction-imposed split, F + G = vM
         else if (j == n_
                  && out.type != TwoFluidBoundary::Type::sealed)
-            gvol[n_] = gasVolumeFlux(alpha_[n_ - 1], faceSlip(n_),
-                                     n_ - 1); // == vM - F pointwise
+            // 5.547: with a limiter the outlet liquid flux F carries the
+            // reconstructed face holdup, so the gas volume flux must keep the
+            // pointwise identity G = vM - F on that same face (using the
+            // unreconstructed cell value there breaks G = vM - F and feeds
+            // the fixed-pressure outlet back through the holdup).
+            gvol[n_] = tvdLim > 0
+                ? vM_ - flux[n_]
+                : gasVolumeFlux(alpha_[n_ - 1], faceSlip(n_), n_ - 1);
         else
             gvol[j] = vM_ - flux[j]; // interior + fixedPressure inlet
                                      // + sealed faces (vM = 0, F = 0)

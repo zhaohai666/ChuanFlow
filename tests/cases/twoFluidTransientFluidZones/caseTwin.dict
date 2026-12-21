@@ -1,0 +1,35 @@
+// 5.549 (TFLZONE): declaration twin of caseZones without the per-zone
+// coupledFlash override (every zone inherits the case-level lagged closure).
+// Its state report must be byte-identical to caseCompZones, which seeds the
+// same two compositions through composition{ zones{} } (5.516) - proving the
+// PVT-file mapping reduces to the initial-composition zone semantics when the
+// flash route is untouched.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 10; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    eos pengRobinson;
+}
+
+fluidZones
+{
+    Light { from 0;  to 50; file "zoneLight.dict"; }
+    Heavy { from 50; to 100; file "zoneHeavy.dict"; }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 4e6; alpha 0.5; zInlet (0.1 0.3 0.6); }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; }
+}
+
+time { dt 0.02; endTime 0.3; reportEvery 1; }

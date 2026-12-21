@@ -588,6 +588,36 @@ struct TwoFluidZone
     std::vector<double> z; // normalised mole fractions, size = component count
 };
 
+/// 5.549 (TFLZONE): one transient fluid zone loaded from a PVT dictionary file.
+/// `from` / `to` are metres along the pipe with the same cell-centre
+/// convention as composition.zones and initial.fills; `file` is a dictionary
+/// carrying `fluid pvt { compositional { composition { <comp> frac ... } } }`
+/// (the steady fluidZones{} convention), whose composition vector is mapped onto the
+/// case's declared compositionNames (the component sets must be identical;
+/// missing, extra or unknown names, non-scalar or negative fractions, custom
+/// component blocks and sums further than 1e-8 from 1 are refused loudly).
+/// Every section whose centre lies in [from, to] starts with that zone's z
+/// (and, like composition.zones, the zone only sets the INITIAL inventory:
+/// the transported compZ_ advects and mixes it across zone interfaces).
+/// `coupledFlash` optionally overrides the case-level composition.coupledFlash
+/// for the zone's sections (true = coupled fixed point, false = lagged PR
+/// closure, absent = inherit); coupledFlash true requires
+/// composition{ eos pengRobinson; } and every section carries its own route.
+/// Tabulated rho/mu PVT files, blackoil and constant-rho fluid files are
+/// refused: the transient two-fluid flash consumes a composition vector, not a
+/// single-phase table. Zones may leave gaps (unclaimed sections keep the
+/// declared feed compositionZ0 and the case-level flash route). Default (empty)
+/// -> every existing output byte-identical.
+struct TwoFluidFluidZone
+{
+    std::string name;
+    double from = 0;   // m along the pipe (cells whose centre is inside)
+    double to = 0;
+    std::string file;  // declared PVT dictionary path (verbatim, reported)
+    std::vector<double> z; // normalised mole fractions in compositionNames order
+    int coupledFlash = -1; // -1 inherit, 0 lagged, 1 coupled fixed point
+};
+
 /// 5.519 (DISTFEED): one distributed feed source along the transient line.
 /// `from` / `to` are metres along the pipe with the same cell-centre
 /// convention as initial.fills and composition.zones; every section whose
@@ -2315,6 +2345,12 @@ struct TwoFluidCase
     // Empty (the undeclared default) -> every cell starts at compositionZ0
     // and the report stays byte-identical.
     std::vector<TwoFluidZone> compositionZones;
+    // 5.549 (TFLZONE): optional transient fluid zones mapped from PVT files
+    // (fluid pvt compositional composition). Mutually exclusive with
+    // compositionZones (both claim the initial per-section composition); each
+    // zone seeds compZ_ on its covered sections and may override the per-cell
+    // coupled/lagged flash route. Empty -> byte-identical.
+    std::vector<TwoFluidFluidZone> fluidZones;
     // 5.431 (T33): feed the per-cell flash into the equations as the no-slip
     // homogeneous mixture density, exactly the tested steady liveFlash (5.194)
     // recipe. Default off -> the flash stays diagnostic and every existing
@@ -3026,6 +3062,19 @@ public:
         return cfg_.compositionOn && cfg_.compositionRealGas
             && cfg_.compositionCoupledFlash;
     }
+    /// 5.549 (TFLZONE): true when a transient fluidZones{} block was declared.
+    bool fluidZonesOn() const { return !cfg_.fluidZones.empty(); }
+    /// 5.549: the declared transient fluid zones (empty unless declared).
+    const std::vector<TwoFluidFluidZone>& fluidZones() const
+    {
+        return cfg_.fluidZones;
+    }
+    /// 5.549: the per-section coupled-flash route actually in force (the
+    /// zone's override where a zone covers the section, else the case-level
+    /// composition.coupledFlash). False outside composition eos pengRobinson.
+    bool coupledFlashAtCell(int i) const;
+    /// 5.549: true when at least one section runs the coupled flash route.
+    bool compositionCoupledActive() const;
     /// 5.518 (BLACKOIL): true when the transient blackOil{} block was declared.
     bool blackOilOn() const { return cfg_.blackOilOn; }
     /// 5.518: the declared black-oil stream (prices per cell at the cell T).
@@ -4181,6 +4230,9 @@ private:
     // (N - 1) x n_ like compZ_ (last component closes by 1 - sum). Sized and
     // filled only when composition{ eos pengRobinson; } is declared.
     std::vector<std::vector<double>> compY_;
+    // 5.549 (TFLZONE): index of the transient fluid zone covering each cell
+    // (-1 = no zone) from fluidZones{}; sized only when the block is declared.
+    std::vector<int> fluidZoneOf_;
     double flashPRef_ = 0; // fixedPressure boundary pressure used as the
                            // flash pressure where the cell EOS pressure is
                            // unavailable (0 = none declared)

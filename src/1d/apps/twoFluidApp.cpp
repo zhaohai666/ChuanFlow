@@ -103,6 +103,27 @@ void logCompositionZones(const TwoFluidCase& c)
     }
 }
 
+// 5.549 (TFLZONE): one declaration line per transient fluid zone loaded from
+// a PVT dictionary, naming the metric range, the declared file, the
+// coupled/lagged flash route (or "inherit") and the normalised fractions it
+// seeds the covered sections with. Emits nothing when no fluidZones{} block
+// was declared, so standing headers stay byte-identical.
+void logFluidZones(const TwoFluidCase& c)
+{
+    for (const TwoFluidFluidZone& zn : c.fluidZones)
+    {
+        std::string line = "twoFluid fluidZone " + zn.name
+                         + " from " + num(zn.from) + " to " + num(zn.to)
+                         + " file " + zn.file + " coupledFlash ";
+        line += zn.coupledFlash < 0 ? "inherit"
+              : (zn.coupledFlash == 1 ? "true" : "false");
+        for (std::size_t k = 0; k < c.compositionNames.size()
+                                 && k < zn.z.size(); ++k)
+            line += " " + c.compositionNames[k] + " " + num(zn.z[k]);
+        log::info(line);
+    }
+}
+
 // 5.518 (BLACKOIL): the black-oil cell columns: the correlation state the
 // closure prices at the cell's own (T, p) - Bo, solution GOR, liquid density,
 // gas density and the live-oil/gas viscosities. Empty unless blackOil{} is
@@ -193,6 +214,7 @@ int main(int argc, char** argv)
             {
                 log::info(compositionDecl(nc.perPipe)); // G1
                 logCompositionZones(nc.perPipe);        // 5.516
+                logFluidZones(nc.perPipe);              // 5.549
             }
             if (nc.perPipe.blackOilOn) logBlackOil(nc.perPipe); // 5.518
 
@@ -492,6 +514,7 @@ int main(int argc, char** argv)
         {
             log::info(compositionDecl(c)); // G1
             logCompositionZones(c);        // 5.516
+            logFluidZones(c);              // 5.549
         }
         logBlackOil(c); // 5.518
         logDistFeed(c); // 5.519 (DISTFEED)

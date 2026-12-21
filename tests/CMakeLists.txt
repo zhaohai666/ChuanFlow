@@ -3781,6 +3781,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFullyCoupled/caseClosed.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFullyCoupled/caseBigDt.dict)
 
+# 5.549 (TFLZONE): transient fluid zones loaded from compositional PVT
+# dictionary files (fluidZones{}), per-zone coupled/lagged flash routing,
+# upwind zone-interface mixing with the global component ledger, twins with
+# composition{ zones{} } (5.516) and the loud refusals.
+add_test(
+    NAME verify.twoFluidTransientFluidZones
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_transient_fluid_zones.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTransientFluidZones/caseZones.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTransientFluidZones/caseTwin.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTransientFluidZones/caseGlobal.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTransientFluidZones/caseCompZones.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

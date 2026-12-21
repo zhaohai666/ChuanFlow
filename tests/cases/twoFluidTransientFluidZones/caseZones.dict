@@ -1,0 +1,38 @@
+// 5.549 (TFLZONE): transient fluid zones loaded from PVT dictionary files.
+// Light [0, 50] m comes from zoneLight.dict and overrides the flash route to
+// the coupled fixed point (coupledFlash true); Heavy [50, 100] m comes from
+// zoneHeavy.dict and inherits the case-level lagged PR closure. The inlet
+// injects the heavy mixture so the zone interface at 50 m is crossed by a
+// moving front: the transported compZ_ upwinds across the seam, and the
+// global component ledger is checked from the reported frames.
+// verified by tests/check_two_fluid_transient_fluid_zones.py
+// (ctest verify.twoFluidTransientFluidZones).
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 10; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+    eos pengRobinson;
+}
+
+fluidZones
+{
+    Light { from 0;  to 50; file "zoneLight.dict"; coupledFlash true; }
+    Heavy { from 50; to 100; file "zoneHeavy.dict"; }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 4e6; alpha 0.5; zInlet (0.1 0.3 0.6); }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; }
+}
+
+time { dt 0.02; endTime 0.3; reportEvery 1; }

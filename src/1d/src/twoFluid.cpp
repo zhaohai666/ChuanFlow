@@ -841,6 +841,38 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                             + "' covers no section");
             }
         }
+        // 5.549 (TFLZONE): per-section initial composition from the PVT-file
+        // fluidZones{} mapping. Same cell-centre convention and loud
+        // coverage/double-claim rules as composition.zones (mutually
+        // exclusive with it at load); the zone's coupled/lagged route is
+        // resolved per cell by coupledFlashAtCell().
+        if (!cfg_.fluidZones.empty())
+        {
+            fluidZoneOf_.assign(n_, -1);
+            for (std::size_t zi = 0; zi < cfg_.fluidZones.size(); ++zi)
+            {
+                const TwoFluidFluidZone& zn = cfg_.fluidZones[zi];
+                if (static_cast<int>(zn.z.size()) != nc)
+                    cfFatal("twoFluid: fluidZones zone '" + zn.name
+                            + "' needs " + std::to_string(nc) + " fractions");
+                int hit = 0;
+                for (int i = 0; i < n_; ++i)
+                {
+                    if (centers[i] < zn.from || centers[i] > zn.to) continue;
+                    if (fluidZoneOf_[i] >= 0)
+                        cfFatal("twoFluid: fluidZones zones '"
+                                + cfg_.fluidZones[fluidZoneOf_[i]].name
+                                + "' and '" + zn.name
+                                + "' both cover section " + std::to_string(i));
+                    fluidZoneOf_[i] = static_cast<int>(zi);
+                    for (int k = 0; k < nc - 1; ++k) compZ_[k][i] = zn.z[k];
+                    ++hit;
+                }
+                if (hit == 0)
+                    cfFatal("twoFluid: fluidZones zone '" + zn.name
+                            + "' covers no section");
+            }
+        }
         compBeta_.assign(n_, 0.0);
         compRhoL_.assign(n_, 0.0);
         compRhoG_.assign(n_, 0.0);
@@ -1240,9 +1272,10 @@ double TwoFluidPipe::acousticGasSpeed2(int i) const
     const double rhoG = cellGasDensity(i);
     if (!(rhoG > 0.0)) return cfg_.fluid.gasR * T;
     double p = 0.0, dpdrho = 0.0;
-    if (cfg_.compositionCoupledFlash)
+    if (coupledFlashAtCell(i))
     {
         // 5.517 (EOSCPL): the coupled map's total density derivative
+        // (5.549: per-section route, zone override or case switch)
         double dpdm = 0.0, dpda = 0.0;
         coupledRealGasPressureAg(i, gasMass_[i], ag, dpdm, dpda);
         dpdrho = dpdm * ag * dxs_[i];
@@ -1395,7 +1428,7 @@ std::vector<double> TwoFluidPipe::cellPressure() const
         for (int i = 0; i < n_; ++i)
         {
             double dpdm = 0.0, dpda = 0.0;
-            if (cfg_.compositionCoupledFlash)
+            if (coupledFlashAtCell(i))
                 p[i] = coupledRealGasPressureAg(i, gasMass_[i], 1.0 - alpha_[i],
                                                 dpdm, dpda);
             else
@@ -3555,8 +3588,8 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
                 // gasR T (dpdm = dpdrho/(ag dx), dpda = dpdrho rho/ag)
                 // 5.517 (EOSCPL): with coupledFlash the pressure and its
                 // columns are the total derivatives of the coupled map
-                // p_PR(rho, T, y*(rho))
-                if (cfg_.compositionCoupledFlash)
+                // p_PR(rho, T, y*(rho)); 5.549 resolves the route per section
+                if (coupledFlashAtCell(i))
                     pS[i] = coupledRealGasPressureAg(i, mX[i], agX[i],
                                                      dpdm[i], dpda[i]);
                 else
@@ -3590,7 +3623,7 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             if (cfg_.compositionRealGas)
             {
                 double dm0 = 0.0, da0 = 0.0;
-                if (cfg_.compositionCoupledFlash)
+                if (coupledFlashAtCell(i))
                     pS[i] = coupledRealGasPressureAg(i, Xold[4 * i + 3], ag0,
                                                      dm0, da0);
                 else
@@ -6912,14 +6945,21 @@ void TwoFluidPipe::compositionStep(double)
     // Pure diagnostic: the result lands in compBeta_/compRhoL_/compRhoG_
     // for the report and the cellVaporFraction() accessor; the momentum,
     // holdup and density fields never read it.
-    const bool coupled = cfg_.compositionCoupledFlash;
-    const std::vector<double> p = (eosOn() && !coupled)
+    // 5.549 (TFLZONE): the coupled route is resolved per section (a fluidZones
+    // zone override or the case-level composition.coupledFlash). The lagged
+    // pressure field is only needed when at least one section runs the lagged
+    // closure, so an all-coupled deck keeps the pre-5.549 allocation exactly.
+    bool anyLagged = false;
+    for (int i = 0; i < n_; ++i)
+        if (!coupledFlashAtCell(i)) { anyLagged = true; break; }
+    const std::vector<double> p = (eosOn() && anyLagged)
                                       ? cellPressure()
                                       : std::vector<double>();
     const int nc = static_cast<int>(cfg_.compositionZ0.size());
     std::vector<double> z(nc, 0.0);
     for (int i = 0; i < n_; ++i)
     {
+        const bool coupled = coupledFlashAtCell(i);
         double s = 0.0;
         for (int k = 0; k < nc - 1; ++k)
         {
@@ -7193,6 +7233,34 @@ std::vector<double> TwoFluidPipe::cellGasComposition(int k) const
         out[i] = 1.0 - s;
     }
     return out;
+}
+
+// 5.549 (TFLZONE): the coupled-flash route actually in force in section i.
+// A fluidZones{} zone covering the section can override the case-level
+// composition.coupledFlash (true = coupled fixed point, false = lagged PR
+// closure); every other section inherits the declared switch. Outside
+// composition eos pengRobinson no cell runs the coupled route.
+bool TwoFluidPipe::coupledFlashAtCell(int i) const
+{
+    if (!cfg_.compositionOn || !cfg_.compositionRealGas) return false;
+    if (i >= 0 && i < n_
+        && static_cast<int>(fluidZoneOf_.size()) == n_)
+    {
+        const int zi = fluidZoneOf_[i];
+        if (zi >= 0 && zi < static_cast<int>(cfg_.fluidZones.size())
+            && cfg_.fluidZones[zi].coupledFlash >= 0)
+            return cfg_.fluidZones[zi].coupledFlash == 1;
+    }
+    return cfg_.compositionCoupledFlash;
+}
+
+bool TwoFluidPipe::compositionCoupledActive() const
+{
+    if (!cfg_.compositionOn || !cfg_.compositionRealGas) return false;
+    if (cfg_.compositionCoupledFlash) return true;
+    for (const TwoFluidFluidZone& zn : cfg_.fluidZones)
+        if (zn.coupledFlash == 1) return true;
+    return false;
 }
 
 void TwoFluidPipe::waxStep(double dt)
@@ -7968,7 +8036,7 @@ void TwoFluidPipe::step(double dt)
     // frame (p, beta, rhoL, y, rG) is one EOS point at the post-transfer
     // inventory. The next step re-flashes at its own start anyway, so this
     // touches only the reported state, not the trajectory.
-    if (cfg_.compositionCoupledFlash && cfg_.massTransferOn
+    if (compositionCoupledActive() && cfg_.massTransferOn
         && !cfg_.massTransferImplicit)
         compositionStep(dt);
     // 5.518 (BLACKOIL): solution-gas exchange (opt-in blackOil{ relaxation })
@@ -10846,6 +10914,115 @@ TwoFluidBoundary loadTwoFluidBoundary(const Dictionary& d)
     return b;
 }
 
+// 5.549 (TFLZONE): load one transient fluid zone's PVT dictionary and return
+// its composition vector mapped onto the case's declared component order.
+// The file uses the steady fluidZones{} convention: `fluid pvt { compositional
+// { composition { <comp> frac ... } } }`. A tabulated rho/mu table, a blackoil
+// or constant block, a liveFlash table and a component set that does not match
+// the case are refused loudly; the composition fractions are checked for
+// non-negativity, finiteness, completeness, unknown names and a sum within
+// 1e-8 of 1 before normalisation.
+static std::vector<double> loadTwoFluidZoneComposition(
+    const std::string& zoneName, const std::string& path,
+    const TwoFluidCase& c)
+{
+    Dictionary zfile;
+    try
+    {
+        zfile = Dictionary::parseFile(path);
+    }
+    catch (const std::exception& e)
+    {
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "': " + e.what());
+    }
+    if (!zfile.has("fluid"))
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' has no fluid block");
+    const Dictionary& fd = zfile.getDict("fluid");
+    if (fd.has("blackoil"))
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' declares blackoil: a transient zone needs a compositional"
+                " fluid pvt (fluid pvt { compositional { composition {...} } })");
+    if (!fd.has("pvt"))
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' needs a fluid pvt block (fluid pvt { compositional"
+                " { composition {...} } })");
+    const Dictionary& pd = fd.getDict("pvt");
+    if (pd.has("rho") || pd.has("mu"))
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' declares a tabulated rho/mu PVT: the transient two-fluid"
+                " flash needs a compositional fluid pvt (fluid pvt"
+                " { compositional { composition {...} } }); a single-phase"
+                " table cannot price the per-cell flash");
+    if (!pd.has("compositional"))
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' needs a fluid pvt compositional block");
+    const Dictionary& comp = pd.getDict("compositional");
+    for (const std::string& key : comp.keys())
+    {
+        if (key == "composition" || key == "temperature" || key == "phase")
+            continue;
+        if (key == "liveFlash")
+            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
+                    + path + "' declares liveFlash: a zone supplies a"
+                    " composition vector for the transient flash, not a"
+                    " per-station table flash");
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' compositional declares key '" + key + "' (only"
+                " composition, temperature and phase are read for a transient"
+                " zone)");
+    }
+    if (!comp.has("composition"))
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' compositional needs a composition block");
+    const Dictionary& cd = comp.getDict("composition");
+    const std::size_t nc = c.compositionNames.size();
+    std::vector<double> z(nc, 0.0);
+    std::vector<int> seen(nc, 0);
+    double sum = 0.0;
+    for (const std::string& key : cd.keys())
+    {
+        const Dictionary::Node& node = cd.find(key);
+        if (node.kind != Dictionary::Kind::scalar)
+            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
+                    + path + "' composition entry '" + key
+                    + "' must be a mole fraction number");
+        pvt::requireComponent(key);
+        if (!std::isfinite(node.scalar) || !(node.scalar >= 0.0))
+            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
+                    + path + "' entry '" + key
+                    + "' has a negative or non-finite mole fraction");
+        int idx = -1;
+        for (std::size_t k = 0; k < nc; ++k)
+            if (c.compositionNames[k] == key)
+            {
+                idx = static_cast<int>(k);
+                break;
+            }
+        if (idx < 0)
+            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
+                    + path + "' component '" + key
+                    + "' is not one of the case composition components");
+        if (seen[idx])
+            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
+                    + path + "' declares component '" + key + "' twice");
+        z[idx] = node.scalar;
+        seen[idx] = 1;
+        sum += node.scalar;
+    }
+    for (std::size_t k = 0; k < nc; ++k)
+        if (!seen[k])
+            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
+                    + path + "' is missing component '"
+                    + c.compositionNames[k] + "'");
+    if (std::fabs(sum - 1.0) > 1e-8)
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' mole fractions must sum to 1 within 1e-8");
+    for (double& v : z) v /= sum;
+    return z;
+}
+
 // the physics blocks shared by the serial case and the branch network:
 // fluid / closure / initial / thermal / hydrate
 void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
@@ -12060,6 +12237,110 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         else if (!c.compositionWater.empty())
             cfFatal("twoFluid: composition waterComponent is only read with"
                     " threePhase true");
+    }
+
+    // 5.549 (TFLZONE): transient fluid zones mapped from PVT dictionary files.
+    // `fluidZones { <name> { from m; to m; file "zone.dict"; coupledFlash?; } }`
+    // reuses the steady fluidZones{} file convention (fluid pvt compositional
+    // composition): each zone's file supplies the complete, normalised
+    // mole-fraction vector over the case's composition components, and the
+    // zone may override the per-cell coupled/lagged flash route. Loud refusals
+    // here: the block without composition{}, blackOil{} or composition.zones,
+    // an empty / non-block / unknown-keyed / overlapping zone, missing or
+    // non-scalar from/to, reversed or negative range, missing / non-word /
+    // empty file, a file that is unreadable, fluid-less, blackoil, constant,
+    // tabulated, liveFlash or missing/mismatched/unnormalised components, and
+    // coupledFlash true without composition eos pengRobinson. Coverage and
+    // double-claim wait for the constructor where the section centres are known.
+    if (caseDict.has("fluidZones"))
+    {
+        if (!c.compositionOn)
+            cfFatal("twoFluid: fluidZones needs composition{}: a zone file"
+                    " supplies a composition vector for the per-cell flash");
+        if (c.blackOilOn)
+            cfFatal("twoFluid: fluidZones conflicts with blackOil{}: one"
+                    " transient fluid model per deck");
+        if (!c.compositionZones.empty())
+            cfFatal("twoFluid: fluidZones conflicts with composition zones:"
+                    " both claim the initial per-section composition");
+        const Dictionary& fz = caseDict.getDict("fluidZones");
+        if (fz.size() == 0)
+            cfFatal("twoFluid: fluidZones declares no zone");
+        for (const std::string& zname : fz.keys())
+        {
+            if (fz.find(zname).kind != Dictionary::Kind::block)
+                cfFatal("twoFluid: fluidZones entry '" + zname
+                        + "' must be a block (from, to, file, coupledFlash)");
+            const Dictionary& z = fz.getDict(zname);
+            for (const std::string& key : z.keys())
+            {
+                if (key == "from" || key == "to" || key == "file"
+                    || key == "coupledFlash")
+                    continue;
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' declares unknown key '" + key
+                        + "' (from, to, file, coupledFlash)");
+            }
+            if (!z.has("from") || !z.has("to"))
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' needs from and to (metres along the pipe)");
+            if (z.find("from").kind != Dictionary::Kind::scalar
+                || z.find("to").kind != Dictionary::Kind::scalar)
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' from/to must be numbers (metres)");
+            TwoFluidFluidZone zone;
+            zone.name = zname;
+            zone.from = z.getScalar("from");
+            zone.to = z.getScalar("to");
+            if (!std::isfinite(zone.from) || !std::isfinite(zone.to)
+                || zone.from < 0 || zone.to < zone.from)
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' needs 0 <= from <= to (metres)");
+            if (!z.has("file"))
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' needs file (a dictionary carrying fluid pvt"
+                        " compositional)");
+            const Dictionary::Node& fn = z.find("file");
+            if (fn.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' file must be a quoted path");
+            zone.file = fn.word;
+            if (zone.file.empty())
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' file must be a non-empty path");
+            if (z.has("coupledFlash"))
+            {
+                const Dictionary::Node& cn = z.find("coupledFlash");
+                if (cn.kind != Dictionary::Kind::word)
+                    cfFatal("twoFluid: fluidZones zone '" + zname
+                            + "' coupledFlash wants true or false");
+                const std::string w = cn.word;
+                if (w == "true" || w == "on" || w == "yes")
+                    zone.coupledFlash = 1;
+                else if (w == "false" || w == "off" || w == "no")
+                    zone.coupledFlash = 0;
+                else
+                    cfFatal("twoFluid: fluidZones zone '" + zname
+                            + "' coupledFlash wants true or false, got '"
+                            + w + "'");
+            }
+            if (zone.coupledFlash == 1 && !c.compositionRealGas)
+                cfFatal("twoFluid: fluidZones zone '" + zname
+                        + "' coupledFlash true needs composition eos"
+                        " pengRobinson: the fixed point closes the PR pressure"
+                        " against the per-cell flash");
+            zone.z = loadTwoFluidZoneComposition(zname, zone.file, c);
+            c.fluidZones.push_back(zone);
+        }
+        for (std::size_t a = 0; a < c.fluidZones.size(); ++a)
+            for (std::size_t b = a + 1; b < c.fluidZones.size(); ++b)
+            {
+                const TwoFluidFluidZone& za = c.fluidZones[a];
+                const TwoFluidFluidZone& zb = c.fluidZones[b];
+                if (za.from < zb.to && zb.from < za.to)
+                    cfFatal("twoFluid: fluidZones zones '" + za.name
+                            + "' and '" + zb.name + "' overlap");
+            }
     }
 
     // 5.519 (DISTFEED): distributed feed sources along the line.

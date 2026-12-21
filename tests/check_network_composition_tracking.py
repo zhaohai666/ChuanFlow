@@ -716,9 +716,6 @@ refuse("node composition sums to zero",
 refuse("node composition entry is a block, not a number",
        clean.replace("ethane 0.07;", "ethane { fraction 0.07; }"),
        "must be a mole fraction")
-refuse("compositionTracking with a liveFlash fluid",
-       clean.replace("phase stable;", "phase stable; liveFlash true;"),
-       "generated-table path")
 refuse("compositionTracking maxPasses 0",
        clean.replace("maxPasses 60;", "maxPasses 0;"),
        "maxPasses must be at least 1")
@@ -746,4 +743,4 @@ if fails:
         print("  -", f)
     sys.exit(1)
 print(f"PASS {nchecks[0]} checks: network composition tracking base/zone tables + "
-      "rates + mixing + conservation + gate + budget + relaxation + 16 refusals")
+      "rates + mixing + conservation + gate + budget + relaxation + 15 refusals")

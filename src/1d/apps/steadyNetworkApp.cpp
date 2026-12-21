@@ -1501,6 +1501,12 @@ int main(int argc, char** argv)
                       compRep.repriced ? "yes" : "no", " components ",
                       static_cast<int>(compRep.componentNames.size()), " names",
                       names.str());
+            // 5.556 (NETLIVEFLASH): a live-flash base fluid prices every zoned
+            // row by per-station tpFlash instead of a generated table; the line
+            // is absent on the table path so existing traces keep every byte.
+            if (net.pvtFluid.liveFlash)
+                log::info("compositionLiveFlash path tpFlash sigmaFromP ",
+                          net.compositionZoneEngine.sigmaFromP ? "yes" : "no");
             for (std::size_t k = 0; k < net.pipes.size(); ++k)
             {
                 std::ostringstream mole;

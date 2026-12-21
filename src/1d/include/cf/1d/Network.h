@@ -1317,10 +1317,12 @@ struct SteadyStreamTracking
 // MOLAR flow rate, and re-prices every pipe with the EOS fluid its own
 // upstream node leaves with (Peng-Robinson phase density + LBC viscosity
 // regenerated on the declared pressure grid at the mixed composition - the
-// generated-table path; a `liveFlash true` fluid is refused because a zone
-// would re-flash every march station at every Newton iteration). Composition
-// moves rho/mu, rho/mu move dp, dp moves the flows, the flows move the molar
-// weights at the next junction.
+// generated-table path). 5.556 (NETLIVEFLASH): when the base fluid declares
+// `liveFlash true`, each zoned row instead carries its own live-flash state at
+// the mixed composition and runs pvt::tpFlash at every march station (the
+// per-station path the base fluid already walks). Composition moves rho/mu,
+// rho/mu move dp, dp moves the flows, the flows move the molar weights at the
+// next junction.
 //
 // THE LAW. Species conservation is MOLAR: a mixing node conserves each
 // component's molar flow Ndot_c = sum_k Ndot_k x_k,c, where a stream's molar
@@ -1338,8 +1340,7 @@ struct SteadyStreamTracking
 //
 // Refused, loudly (`loadNetworkFromDict` and the solve): a network without a
 // compositional `fluid pvt compositional` (a constant, tabulated or black-oil
-// fluid has no composition to transport), a live-flash fluid (recorded
-// boundary above), a pass budget below 1, a non-positive tolerance or a
+// fluid has no composition to transport), a pass budget below 1, a non-positive tolerance or a
 // relaxation outside (0, 1], a node composition that is not a valid
 // mole-fraction vector over the base mixture's components, and nesting with
 // thermalCoupling / streamTracking / flow assurance / hxTwoPass (each is
@@ -1361,7 +1362,7 @@ struct CompositionZoneEngine
     bool valid = false;
     double temperature = 0.0;      // K, flash / table temperature
     int phase = 0;                 // 0 stable (lowest Gibbs), 1 liquid, 2 vapour
-    bool liveFlash = false;        // per-segment true flash instead of a table
+    bool liveFlash = false;        // 5.556: per-segment true flash instead of a table
     bool sigmaFromP = false;
     std::vector<double> criticalVolumes; // m3/mol, feed order; empty = PR-Zc
     std::vector<double> parachors;       // SI, feed order

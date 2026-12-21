@@ -10466,11 +10466,9 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
             cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"
                     " (fluid pvt compositional): a constant, tabulated or black-oil row"
                     " has no mole-fraction vector to transport");
-        if (net.pvtFluid.liveFlash)
-            cfFatal("steadyNetwork: compositionTracking supports the generated-table"
-                    " path only: a live-flash zone would re-flash every march station of"
-                    " every row at every Newton iteration; drop liveFlash from the fluid"
-                    " instead");
+        // 5.556 (NETLIVEFLASH): a live-flash compositional fluid is supported:
+        // the block keeps the per-station tpFlash path and every zoned row
+        // carries a live-flash PvtFluid at its mixed composition.
         if (net.streamTracking.on)
             cfFatal("steadyNetwork: compositionTracking composes with streamTracking only"
                     " by running two composition fixed points over the same rows; that"
@@ -10861,9 +10859,21 @@ PvtFluid buildCompositionZoneFluid(const PvtFluid& base,
         f.composition = feed;
     }
     if (eng.liveFlash)
-        cfFatal("steadyNetwork: compositionTracking supports the generated-table path"
-                " only: a live-flash zone would re-flash every march station of every"
-                " row at every Newton iteration; drop liveFlash from the fluid instead");
+    {
+        // 5.556 (NETLIVEFLASH): a live-flash zone carries its OWN live-flash
+        // state at the mixed composition instead of a generated rho/mu table;
+        // every march station then runs pvt::tpFlash at (p, T) exactly as the
+        // base live-flash fluid does. The declared pressure grid is kept as
+        // the envelope only (the flash ignores the table).
+        std::shared_ptr<LiveFlashState> lf = std::make_shared<LiveFlashState>();
+        lf->mix = mix;
+        lf->T = T;
+        lf->parachors = eng.parachors;
+        lf->sigmaFromP = eng.sigmaFromP;
+        lf->criticalVolumes = eng.criticalVolumes;
+        f.liveFlash = lf;
+        return f;
+    }
     const std::size_t nc = base.pressure.size();
     f.rho.resize(nc);
     f.mu.resize(nc);
@@ -10929,9 +10939,8 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
     if (!net.compositionZoneEngine.valid)
         cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"
                 " (fluid pvt compositional)");
-    if (net.pvtFluid.liveFlash)
-        cfFatal("steadyNetwork: compositionTracking supports the generated-table path"
-                " only; a live-flash zone is refused");
+    // 5.556 (NETLIVEFLASH): the live-flash base fluid is supported; each row
+    // priced at a mixed composition flashes at every march station.
     if (ct.maxPasses < 1)
         cfFatal("steadyNetwork: compositionTracking maxPasses must be at least 1");
     if (!(ct.tolerance > 0.0))

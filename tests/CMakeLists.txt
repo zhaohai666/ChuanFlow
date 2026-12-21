@@ -3202,6 +3202,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkCompositionTracking/case.dict)
 
+# NETLIVEFLASH (5.556): compositionTracking{} on a liveFlash compositional
+# fluid. Each zoned row carries its own live-flash state at the composition it
+# is priced with and flashes every march station (PR tpFlash + LBC + WK sigma)
+# instead of a regenerated table. The checker re-derives all 48 station
+# properties independently, checks the molar junction mix, the budget-limited
+# 3-pass state, the generated-table twin gate, and 10 refusals.
+add_test(
+    NAME verify.networkCompositionLiveFlash
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_composition_live_flash.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkCompositionLiveFlash/case.dict)
+set_tests_properties(verify.networkCompositionLiveFlash PROPERTIES TIMEOUT 900)
+
 # PVTZONE (5.525): static multi-fluid PVT zones across separate PVT files. The
 # opt-in fluidZones{} block assigns each listed pipe its own file's fluid pvt
 # table (tabulated or generated PR76+LBC); unzoned rows keep the case fluid.

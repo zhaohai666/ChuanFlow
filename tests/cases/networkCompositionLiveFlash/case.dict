@@ -1,0 +1,52 @@
+// 5.556 (NETLIVEFLASH): composition tracking on a live-flash compositional
+// steady network. The base fluid declares `liveFlash true` with per-station
+// WK surface tension; G1 declares a distinct methane / n-butane feed and J1
+// injects the base composition, so J1 mixes by molar flow rate and R2 is
+// priced with its own live-flash state at the mixed composition instead of a
+// regenerated rho/mu table. With maxPasses 3 the run stops one pass before the
+// 1e-12 fixed point (honest converged no); the final row/station state still
+// exercises the per-station tpFlash path on both the feed and mixed rows.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.5e6 3.0e6 4.0e6 6.0e6 9.0e6 );
+
+        compositional
+        {
+            composition { methane 0.50; nButane 0.50; }
+            temperature 320.0;
+            liveFlash true;
+            sigmaFromP true;
+            parachors fromTable;
+        }
+    }
+}
+
+nodes
+{
+    G1 { composition { methane 0.80; nButane 0.20; } }
+    J1 { }
+    E  { pressure 4.0e6; }
+}
+
+pipes
+{
+    R1 { from G1; to J1; length 1000; diameter 0.100; roughness 4.6e-5; }
+    R2 { from J1; to E;  length 1000; diameter 0.100; roughness 4.6e-5; }
+}
+
+sources
+{
+    S1 { node G1; rate 0.004; }
+    S2 { node J1; rate 0.002; }
+}
+
+compositionTracking
+{
+    maxPasses 3;
+    tolerance 1e-12;
+    underRelaxation 1.0;
+}
+
+solve { maxIter 300; tol 1e-11; }

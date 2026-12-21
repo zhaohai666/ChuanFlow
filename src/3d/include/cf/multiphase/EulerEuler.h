@@ -221,6 +221,64 @@ struct HeatTransferModel
     scalar latentHeat = 0;      // J/kg: L (thermal)
 };
 
+/// 5.558 (EESHARP): optional interface compression (Weller-style sharpening)
+/// on the gas-fraction transport. The phase fraction is transported by
+///   d(alpha)/dt + div(phi alpha) + div(phi_c) = 0
+/// with the compensating face flux (internal faces only, zero on every
+/// boundary face, so the global phase volume is conserved identically)
+///   phi_c = U_r (n_f . S_f) alpha_f (1 - alpha_f),
+///   U_r   = min(cAlpha |phi_f|/|S_f|, max_f |phi_f|/|S_f|),
+/// where n_f is the owner-weighted interpolation of the cell unit normals
+/// grad(alpha)/|grad(alpha)| (zero where the gradient vanishes) and alpha_f
+/// the linear face interpolation. The flux is applied explicitly after the
+/// upwind advection step and limited by a cell-wise Zalesak FCT factor
+///   R_out = min(1, (alpha V/dt + N) / P),  R_in = min(1, ((1-alpha) V/dt + P)/N)
+/// (P/N the raw outflow/inflow of phi_c per cell; face limiter
+/// min(R_out(donor), R_in(receiver))), so alpha stays in [0,1] and the
+/// compression never adds or removes phase volume. cAlpha = 0 (or an absent
+/// block) leaves the step bit-identical to the standing kernel.
+struct InterfaceCompression
+{
+    scalar cAlpha = 0; // dimensionless compression factor, >= 0; 0 = off
+};
+
+/// 5.558 (EEGROUP): two bubble-size groups (small / large) with their own
+/// number-density transport and an optional volume-conserving inter-group
+/// transfer.
+///
+/// Each group k owns a number density n_k (1/m^3, the `nSmall`/`nLarge`
+/// fields), carried by the GAS flux `phi_G` (the same flux the phase
+/// fraction uses) with the same upwind backward-Euler operator, so the
+/// group volume fractions alpha_k = n_k v_k (v_k = pi d_k^3/6) stay in
+/// [0,1] and, with a zero transfer coefficient, alpha_k = f_k alpha_G holds
+/// cell by cell at every step (linearity of the shared advection operator).
+///
+/// Inter-group transfer (both terms volume conserving exactly, since
+/// ratio = v_large/v_small and ratio*v_small = v_large):
+///   coalescence  Re_c = Kc n_small^2      [1/(m^3 s)], Kc [m^3/s]:
+///                n_small -= ratio Re_c,   n_large += Re_c
+///   breakup      Re_b = Kb n_large        [1/(m^3 s)], Kb [1/s]:
+///                n_small += ratio Re_b,   n_large -= Re_b
+/// explicit per step with the positivity limiters
+///   lambda_b = min(1, 1/(dt Kb)),  lambda_c = min(1, 1/(dt ratio Kc n_small))
+/// so a step never consumes more bubbles than a cell holds (n >= 0) and
+/// v_small n_small + v_large n_large is invariant to round-off.
+///
+/// The interfacial area concentration of group k is a_i,k = 6 alpha_k/d_k
+/// (m^2/m^3, spheres), so the total a_i = sum_k 6 alpha_k/d_k and the
+/// Schiller-Naumann drag is summed per group (each with its own diameter
+/// and own Reynolds number), reducing exactly to the single-diameter law
+/// when d_small = d_large and n_small v_small + n_large v_large = alpha_G.
+struct SizeGroupModel
+{
+    scalar dSmall = 0;        // m: small-bubble diameter
+    scalar dLarge = 0;        // m: large-bubble diameter (>= dSmall)
+    scalar smallFraction = 0; // gas volume fraction carried by the small
+                              // group at t=0, read per cell from alpha_G(x)
+    scalar coalescence = 0;   // Kc, m^3/s: small+small -> large
+    scalar breakup = 0;       // Kb, 1/s: large -> small
+};
+
 struct Fields
 {
     Fields(const polyMesh& mesh, scalar alphaG0);
@@ -231,6 +289,8 @@ struct Fields
     volScalarField TG;     // 5.494: gas temperature (K), read only when thermal
     volScalarField TL;     // 5.494: liquid temperature (K), same
     volScalarField p;      // shared (cell-centred) pressure
+    volScalarField nSmall; // 5.558: small-group bubble number density (1/m^3)
+    volScalarField nLarge; // 5.558: large-group bubble number density (1/m^3)
 };
 
 struct Controls
@@ -270,10 +330,15 @@ struct StepReport
 };
 
 /// Loud validation of the declared case constants (the loader's gate).
+/// 5.558: `sharp` (interface compression) and `groups` (two size groups) are
+/// validated here when non-null: cAlpha finite and >= 0; 0 < dSmall <= dLarge,
+/// 0 <= smallFraction <= 1, coalescence/breakup finite and >= 0.
 void validateCase(const FluidProps& fluid, const DragModel& drag,
                   const LiftModel& lift, const WallLubricationModel& wallLub,
                   const HeatTransferModel& heat,
-                  scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt);
+                  scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt,
+                  const InterfaceCompression* sharp = nullptr,
+                  const SizeGroupModel* groups = nullptr);
 
 /// 5.494: Ranz & Marshall (1952) sphere Nusselt correlation
 ///   Nu = 2 + 0.6 Re^(1/2) Pr^(1/3),   Re >= 0, Pr > 0
@@ -283,8 +348,14 @@ scalar ranzMarshallNusselt(scalar reynolds, scalar prandtl);
 /// Cell-centred drag coefficient K (kg/m3/s) from the declared closure and
 /// the CURRENT slip. `constant` returns beta everywhere; `schillerNaumann`
 /// returns (3/4) Cd(Re) rhoL alphaG |UG-UL| / dp, zero where the slip is zero.
+/// 5.558: with non-null `groups` the Schiller-Naumann law is summed per size
+/// group, K = sum_k (3/4) Cd(Re_k) rhoL alpha_k |UG-UL| / d_k with
+/// alpha_k = n_k pi d_k^3/6 and Re_k = rhoL |UG-UL| d_k/muL (reduces to the
+/// single-diameter value when d_small = d_large and sum_k alpha_k = alphaG);
+/// `constant` drag is unaffected by the groups.
 Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
-                              const DragModel& drag);
+                              const DragModel& drag,
+                              const SizeGroupModel* groups = nullptr);
 
 /// 5.492: per-volume lift force on the dispersed gas phase at the CURRENT
 /// fields (kg/m2/s2), zero where the model is `none`, the slip or the
@@ -326,6 +397,12 @@ Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
 /// ddtScheme gate as VOF: `schemes { ddt backward; }` with the caller
 /// carrying `alphaOldOld`/`dtPrev` makes the quadratic step, a null history
 /// (or `Euler`) is bit-identical to the pre-BDF2 transport.
+/// 5.558: optional `sharp` (interface compression, see InterfaceCompression)
+/// adds the limited explicit face flux phi_c after the upwind alpha transport,
+/// and optional `groups` (see SizeGroupModel) transports the two group number
+/// densities with the gas flux and applies the volume-conserving inter-group
+/// transfer before the momentum responses (the drag coefficient then sums the
+/// two Schiller-Naumann groups). Both null takes the standing path verbatim.
 StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       const DragModel& drag, const LiftModel& lift,
                       const WallLubricationModel& wallLub,
@@ -334,7 +411,9 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       const Vector& gradPImposed,
                       const Schemes& schemes, const Controls& ctl,
                       const Field<scalar>* alphaOldOld = nullptr,
-                      scalar dtPrev = 0.0);
+                      scalar dtPrev = 0.0,
+                      const InterfaceCompression* sharp = nullptr,
+                      const SizeGroupModel* groups = nullptr);
 
 /// sum(alpha * rho * V) over the cell field.
 scalar phaseMass(const polyMesh& mesh, const Field<scalar>& alpha, scalar rho);

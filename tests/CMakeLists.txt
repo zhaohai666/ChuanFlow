@@ -6375,6 +6375,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerThermal/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerThermal_tmp)
 
+# 5.558 (EESHARP + EGROUP): the Euler-Euler interface compression (Weller /
+# Zalesak explicit sharpening flux cAlpha U_r n_f.S_f alpha_f(1-alpha_f) with
+# the U_r <= max |U| cap and per-cell in/out limiters) and the two bubble-size
+# groups (small/large number densities riding the gas flux, explicit volume-
+# conserving breakup/coalescence with positivity limiters, per-group
+# Schiller-Naumann drag). The checker derives every arm from the two declared
+# cases: tanh band invariant and centroid translation, cAlpha 0 / absent
+# identity, thickness evolution and cap, transfer ODE replay, limiters, drag
+# replay and equal-diameter reduction, group transport invariant and loud
+# refusals.
+add_test(
+    NAME verify.eulerEulerInterface
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_interface.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerSharp/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerGroups/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerInterface_tmp)
+
 # 5.495: the QUICK / NVD / WENO high-order convection family on the implicit
 # Gauss div, assembled as the same deferred correction as the limited family
 # (implicit upwind matrix + explicit anti-diffusive face excess). Proves the

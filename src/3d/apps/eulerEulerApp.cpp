@@ -146,6 +146,114 @@ eulerEuler::HeatTransferModel loadHeatTransfer(const Dictionary& caseDict)
     return m;
 }
 
+/// 5.558: optional smooth initial phase-fraction profile
+///   fields { alphaProfile { plane { point (x y z); normal (nx ny nz); }
+///                           thickness <w>; [low <a0>;] [high <a1>;] } }
+///   alpha(x) = low + (high - low) * 0.5 (1 + tanh(((x - P).n_hat) / w))
+/// which overrides the uniform alphaG0 seed (alphaG0 stays required and is
+/// the uniform fill the profile replaces cell by cell).
+struct AlphaProfile
+{
+    bool on = false;
+    Vector point = Vector::zero();
+    Vector normal = Vector::zero();
+    scalar thickness = 0;
+    scalar low = 0;
+    scalar high = 1;
+};
+
+AlphaProfile loadAlphaProfile(const Dictionary& fd)
+{
+    AlphaProfile p;
+    if (!fd.has("alphaProfile")) return p;
+    const Dictionary& ad = fd.getDict("alphaProfile");
+    for (const std::string& k : ad.keys())
+        if (k != "plane" && k != "thickness" && k != "low" && k != "high")
+            cfFatal("eulerEuler alphaProfile: unknown key '" + k + "'");
+    if (!ad.has("plane"))
+        cfFatal("eulerEuler alphaProfile: missing required block 'plane'");
+    const Dictionary& pd = ad.getDict("plane");
+    for (const std::string& k : pd.keys())
+        if (k != "point" && k != "normal")
+            cfFatal("eulerEuler alphaProfile plane: unknown key '" + k + "'");
+    if (!pd.has("point") || !pd.has("normal"))
+        cfFatal("eulerEuler alphaProfile plane: needs point and normal");
+    p.point = vectorFromList(pd.getScalarList("point"), "alphaProfile plane point");
+    p.normal = vectorFromList(pd.getScalarList("normal"), "alphaProfile plane normal");
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(p.point[i]) || !std::isfinite(p.normal[i]))
+            cfFatal("eulerEuler alphaProfile plane: point/normal must be finite");
+    if (!(mag(p.normal) > 0.0))
+        cfFatal("eulerEuler alphaProfile plane: normal must be non-zero");
+    if (!ad.has("thickness"))
+        cfFatal("eulerEuler alphaProfile: missing required key 'thickness'");
+    p.thickness = ad.getScalar("thickness");
+    p.low = ad.getScalarOr("low", 0.0);
+    p.high = ad.getScalarOr("high", 1.0);
+    if (!(p.thickness > 0.0) || !std::isfinite(p.thickness))
+        cfFatal("eulerEuler alphaProfile thickness must be finite and positive (m)");
+    if (!(p.low >= 0.0) || !(p.high <= 1.0) || !(p.low < p.high)
+        || !std::isfinite(p.low) || !std::isfinite(p.high))
+        cfFatal("eulerEuler alphaProfile low/high must satisfy 0 <= low < high <= 1");
+    p.on = true;
+    return p;
+}
+
+/// 5.558: optional interfaceSharpening{ cAlpha <v>; } block. Present but
+/// cAlpha 0 is accepted (it is the zero-flux twin); unknown or missing keys
+/// are refused loudly.
+struct SharpState
+{
+    bool declared = false;
+    eulerEuler::InterfaceCompression model;
+};
+
+SharpState loadInterfaceSharpening(const Dictionary& caseDict)
+{
+    SharpState s;
+    if (!caseDict.has("interfaceSharpening")) return s;
+    const Dictionary& sd = caseDict.getDict("interfaceSharpening");
+    for (const std::string& k : sd.keys())
+        if (k != "cAlpha")
+            cfFatal("eulerEuler interfaceSharpening: unknown key '" + k + "'");
+    if (!sd.has("cAlpha"))
+        cfFatal("eulerEuler interfaceSharpening: missing required key 'cAlpha'");
+    s.declared = true;
+    s.model.cAlpha = sd.getScalar("cAlpha");
+    return s;
+}
+
+/// 5.558: optional sizeGroups{ smallDiameter; largeDiameter; smallFraction;
+/// [coalescence;] [breakup;] } block (two bubble-size groups). The transfer
+/// coefficients default to 0 (pure area transport).
+struct GroupState
+{
+    bool on = false;
+    eulerEuler::SizeGroupModel model;
+};
+
+GroupState loadSizeGroups(const Dictionary& caseDict)
+{
+    GroupState g;
+    if (!caseDict.has("sizeGroups")) return g;
+    const Dictionary& sd = caseDict.getDict("sizeGroups");
+    for (const std::string& k : sd.keys())
+        if (k != "smallDiameter" && k != "largeDiameter" && k != "smallFraction"
+            && k != "coalescence" && k != "breakup")
+            cfFatal("eulerEuler sizeGroups: unknown key '" + k + "'");
+    if (!sd.has("smallDiameter") || !sd.has("largeDiameter")
+        || !sd.has("smallFraction"))
+        cfFatal("eulerEuler sizeGroups: needs smallDiameter, largeDiameter and"
+                " smallFraction");
+    g.on = true;
+    g.model.dSmall = sd.getScalar("smallDiameter");
+    g.model.dLarge = sd.getScalar("largeDiameter");
+    g.model.smallFraction = sd.getScalar("smallFraction");
+    g.model.coalescence = sd.getScalarOr("coalescence", 0.0);
+    g.model.breakup = sd.getScalarOr("breakup", 0.0);
+    return g;
+}
+
 /// 5.492: optional linear initial velocity seed for the lift verification:
 ///   UGgrad / ULgrad { x (dU/dx dU/dy dU/dz); y (...); z (...); }
 /// adds G . (x - x_min) to the uniform seed already in the field. Every row
@@ -302,9 +410,12 @@ int main(int argc, char** argv)
         const eulerEuler::WallLubricationModel wallLub = loadWallLubrication(caseDict);
         const eulerEuler::HeatTransferModel heat = loadHeatTransfer(caseDict);
         const scalar virtualMass = loadVirtualMass(caseDict);
+        const SharpState sharp = loadInterfaceSharpening(caseDict);
+        const GroupState groups = loadSizeGroups(caseDict);
         if (!caseDict.has("fields")) cfFatal("eulerEuler: case has no fields{} block");
         const Dictionary& fd = caseDict.getDict("fields");
         const scalar alphaG0 = fd.getScalar("alphaG0");
+        const AlphaProfile alphaProfile = loadAlphaProfile(fd);
         // 5.494: initial phase temperatures (K); required when heatTransfer
         // is active, ignored on the standing isothermal path.
         scalar tg0 = 0.0, tl0 = 0.0;
@@ -347,7 +458,9 @@ int main(int argc, char** argv)
         const int reportEvery = std::max(1, static_cast<int>(rd.getScalarOr("reportEvery", 10.0)));
 
         eulerEuler::validateCase(fluid, drag, lift, wallLub, heat, virtualMass,
-                                 alphaG0, steps, dt);
+                                 alphaG0, steps, dt,
+                                 sharp.declared ? &sharp.model : nullptr,
+                                 groups.on ? &groups.model : nullptr);
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.443 (increment 1): the phase-fraction transport accepts the same
@@ -362,6 +475,37 @@ int main(int argc, char** argv)
         f.UL.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uL0);
         addLinearGradient(fd, "UGgrad", f.UG, mesh);
         addLinearGradient(fd, "ULgrad", f.UL, mesh);
+        // 5.558: a smooth plane profile overrides the uniform alphaG0 seed
+        if (alphaProfile.on)
+        {
+            const Vector nhat =
+                alphaProfile.normal * (1.0 / mag(alphaProfile.normal));
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar d =
+                    dot(mesh.cellCentres()[u] - alphaProfile.point, nhat);
+                const scalar t =
+                    0.5 * (1.0 + std::tanh(d / alphaProfile.thickness));
+                f.alphaG.internalField()[u] =
+                    alphaProfile.low + (alphaProfile.high - alphaProfile.low) * t;
+            }
+        }
+        // 5.558: split the local gas fraction into the two size groups
+        if (groups.on)
+        {
+            constexpr scalar kPi = 3.14159265358979323846;
+            const scalar vS = kPi / 6.0 * std::pow(groups.model.dSmall, 3);
+            const scalar vL = kPi / 6.0 * std::pow(groups.model.dLarge, 3);
+            const scalar fS = groups.model.smallFraction;
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar a = f.alphaG.internalField()[u];
+                f.nSmall.internalField()[u] = fS * a / vS;
+                f.nLarge.internalField()[u] = (1.0 - fS) * a / vL;
+            }
+        }
         if (heat.model != "none")
         {
             f.TG.internalField() =
@@ -418,6 +562,23 @@ int main(int argc, char** argv)
         if (heat.phaseChange == "thermal")
             log::info("eulerEuler: thermal phaseChange Tsat ", num(heat.Tsat),
                       " latentHeat ", num(heat.latentHeat));
+        if (sharp.declared)
+            log::info("eulerEuler: interfaceSharpening cAlpha ",
+                      num(sharp.model.cAlpha));
+        if (groups.on)
+            log::info("eulerEuler: sizeGroups dSmall ", num(groups.model.dSmall),
+                      " dLarge ", num(groups.model.dLarge),
+                      " smallFraction ", num(groups.model.smallFraction),
+                      " coalescence ", num(groups.model.coalescence),
+                      " breakup ", num(groups.model.breakup));
+        if (alphaProfile.on)
+            log::info("eulerEuler: alphaProfile plane point (",
+                      num(alphaProfile.point.x), " ", num(alphaProfile.point.y),
+                      " ", num(alphaProfile.point.z), ") normal (",
+                      num(alphaProfile.normal.x), " ", num(alphaProfile.normal.y),
+                      " ", num(alphaProfile.normal.z), ") thickness ",
+                      num(alphaProfile.thickness), " low ", num(alphaProfile.low),
+                      " high ", num(alphaProfile.high));
 
         const auto report = [&](scalar t, const eulerEuler::StepReport& r)
         {
@@ -464,6 +625,46 @@ int main(int argc, char** argv)
                           << " TL " << num(r.TLprobe);
             if (heat.phaseChange == "thermal")
                 std::cout << " mdot " << num(r.massSource);
+            // 5.558: interface sharpening / size-group diagnostics. Printed
+            // only when the corresponding block is declared, so the standing
+            // report line stays byte-identical without them.
+            if (sharp.declared)
+            {
+                scalar sv = 0, sz = 0;
+                const Field<scalar>& vol = mesh.cellVolumes();
+                for (label c = 0; c < mesh.nCells(); ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    const scalar a = f.alphaG.internalField()[u];
+                    const scalar w = a * (1.0 - a) * vol[u];
+                    sv += w;
+                    sz += w * mesh.cellCentres()[u].z;
+                }
+                std::cout << " sharpVol " << num(sv) << " sharpZ "
+                          << num(sv > 0 ? sz / sv : 0.0);
+            }
+            if (groups.on)
+            {
+                constexpr scalar kPi = 3.14159265358979323846;
+                const scalar dS = groups.model.dSmall;
+                const scalar dL = groups.model.dLarge;
+                const scalar vS = kPi / 6.0 * std::pow(dS, 3);
+                const scalar vL = kPi / 6.0 * std::pow(dL, 3);
+                const Field<scalar>& vol = mesh.cellVolumes();
+                scalar nG1 = 0, nG2 = 0, aI1 = 0, aI2 = 0;
+                for (label c = 0; c < mesh.nCells(); ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    const scalar n1 = f.nSmall.internalField()[u];
+                    const scalar n2 = f.nLarge.internalField()[u];
+                    nG1 += n1 * vol[u];
+                    nG2 += n2 * vol[u];
+                    aI1 += 6.0 * (n1 * vS) / dS * vol[u];
+                    aI2 += 6.0 * (n2 * vL) / dL * vol[u];
+                }
+                std::cout << " NG1 " << num(nG1) << " NG2 " << num(nG2)
+                          << " AI1 " << num(aI1) << " AI2 " << num(aI2);
+            }
             std::cout << std::endl;
         };
 
@@ -527,6 +728,13 @@ int main(int argc, char** argv)
                 cfFatal("eulerEuler checkpoint: thermal model mismatch (file '"
                         + cp.metaString("heat") + "'/" + cp.metaString("phaseChange")
                         + "', case '" + heat.model + "'/" + heat.phaseChange + ")");
+            // 5.558: a checkpoint carries the two size-group fields iff the
+            // case does; an old file without the meta entry reads as 'off'.
+            const std::string cpGroups = cp.metaStringOr("sizeGroups", "off");
+            if (groups.on != (cpGroups == "on"))
+                cfFatal("eulerEuler checkpoint: sizeGroups mismatch (file '"
+                        + cpGroups + "', case '" + (groups.on ? "on" : "off")
+                        + "')");
             const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
             const auto scalarFromCp = [&](const char* name) {
                 std::vector<double> v = cp.scalarArray(name);
@@ -552,6 +760,11 @@ int main(int argc, char** argv)
             {
                 f.TG.internalField() = scalarFromCp("TG");
                 f.TL.internalField() = scalarFromCp("TL");
+            }
+            if (groups.on)
+            {
+                f.nSmall.internalField() = scalarFromCp("nSmall");
+                f.nLarge.internalField() = scalarFromCp("nLarge");
             }
             if (schemes.ddt == "backward")
             {
@@ -582,6 +795,7 @@ int main(int argc, char** argv)
             cp.setMeta("ddt", schemes.ddt);
             cp.setMeta("heat", heat.model);
             cp.setMeta("phaseChange", heat.phaseChange);
+            cp.setMeta("sizeGroups", groups.on ? "on" : "off");
             cp.addScalar("alphaG", f.alphaG.internalField());
             cp.addVector("UG", f.UG.internalField());
             cp.addVector("UL", f.UL.internalField());
@@ -590,6 +804,11 @@ int main(int argc, char** argv)
             {
                 cp.addScalar("TG", f.TG.internalField());
                 cp.addScalar("TL", f.TL.internalField());
+            }
+            if (groups.on)
+            {
+                cp.addScalar("nSmall", f.nSmall.internalField());
+                cp.addScalar("nLarge", f.nLarge.internalField());
             }
             if (schemes.ddt == "backward")
             {
@@ -648,7 +867,9 @@ int main(int argc, char** argv)
             const eulerEuler::StepReport r = eulerEuler::advanceStep(
                 mesh, f, fluid, drag, lift, wallLub, heat, virtualMass, gravity,
                 gradPImposed, schemes, ctl, quad ? th.older : nullptr,
-                quad ? th.dtPrev : 0.0);
+                quad ? th.dtPrev : 0.0,
+                sharp.declared ? &sharp.model : nullptr,
+                groups.on ? &groups.model : nullptr);
             if (quad) ++alphaBdf2;
             alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)
@@ -697,7 +918,8 @@ int main(int argc, char** argv)
         {
             Field<scalar> aL(static_cast<std::size_t>(mesh.nCells()));
             for (std::size_t u = 0; u < aL.size(); ++u) aL[u] = 1.0 - f.alphaG.internalField()[u];
-            const Field<scalar> K = eulerEuler::dragCoefficient(f, fluid, drag);
+            const Field<scalar> K = eulerEuler::dragCoefficient(
+                f, fluid, drag, groups.on ? &groups.model : nullptr);
             const bool hasHeat = heat.model != "none";
             const auto addFields = [&](auto& w) {
                 w.addCellScalar("alphaG", f.alphaG.internalField());
@@ -710,6 +932,11 @@ int main(int argc, char** argv)
                 {
                     w.addCellScalar("TG", f.TG.internalField());
                     w.addCellScalar("TL", f.TL.internalField());
+                }
+                if (groups.on)
+                {
+                    w.addCellScalar("nSmall", f.nSmall.internalField());
+                    w.addCellScalar("nLarge", f.nLarge.internalField());
                 }
             };
             if (!vtk.empty())

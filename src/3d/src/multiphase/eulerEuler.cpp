@@ -14,7 +14,8 @@ namespace cf::eulerEuler
 
 Fields::Fields(const polyMesh& mesh, scalar alphaG0)
     : alphaG(mesh, "alphaG", alphaG0), UG(mesh, "UG"), UL(mesh, "UL"),
-      TG(mesh, "TG", 0.0), TL(mesh, "TL", 0.0), p(mesh, "p")
+      TG(mesh, "TG", 0.0), TL(mesh, "TL", 0.0), p(mesh, "p"),
+      nSmall(mesh, "nSmall", 0.0), nLarge(mesh, "nLarge", 0.0)
 {
 }
 
@@ -32,7 +33,9 @@ scalar ranzMarshallNusselt(scalar reynolds, scalar prandtl)
 void validateCase(const FluidProps& fluid, const DragModel& drag,
                   const LiftModel& lift, const WallLubricationModel& wallLub,
                   const HeatTransferModel& heat,
-                  scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt)
+                  scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt,
+                  const InterfaceCompression* sharp,
+                  const SizeGroupModel* groups)
 {
     if (!(fluid.rhoG > 0) || !(fluid.rhoL > 0) || !std::isfinite(fluid.rhoG)
         || !std::isfinite(fluid.rhoL))
@@ -53,7 +56,9 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
     }
     else if (drag.model == "schillerNaumann")
     {
-        if (!(drag.diameter > 0) || !std::isfinite(drag.diameter))
+        // 5.558: with sizeGroups the two group diameters price the drag, so
+        // the single `drag.diameter` is not required (ignored if present).
+        if (!groups && (!(drag.diameter > 0) || !std::isfinite(drag.diameter)))
             cfFatal("eulerEuler: the schillerNaumann drag needs a declared positive"
                     " particle diameter (m)");
     }
@@ -119,10 +124,35 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
             cfFatal("eulerEuler: heatTransfer latentHeat must be finite and"
                     " positive (J/kg) for thermal phase change");
     }
+    // 5.558: interface compression coefficient and the two size groups.
+    if (sharp && (!(sharp->cAlpha >= 0.0) || !std::isfinite(sharp->cAlpha)))
+        cfFatal("eulerEuler: interfaceSharpening cAlpha must be finite and"
+                " non-negative");
+    if (groups)
+    {
+        if (!(groups->dSmall > 0.0) || !std::isfinite(groups->dSmall))
+            cfFatal("eulerEuler: sizeGroups smallDiameter must be finite and"
+                    " positive (m)");
+        if (!(groups->dLarge > 0.0) || !std::isfinite(groups->dLarge))
+            cfFatal("eulerEuler: sizeGroups largeDiameter must be finite and"
+                    " positive (m)");
+        if (groups->dLarge < groups->dSmall)
+            cfFatal("eulerEuler: sizeGroups largeDiameter must not be smaller"
+                    " than smallDiameter");
+        if (!(groups->smallFraction >= 0.0) || !(groups->smallFraction <= 1.0)
+            || !std::isfinite(groups->smallFraction))
+            cfFatal("eulerEuler: sizeGroups smallFraction must lie in [0, 1]");
+        if (!(groups->coalescence >= 0.0) || !std::isfinite(groups->coalescence))
+            cfFatal("eulerEuler: sizeGroups coalescence must be finite and"
+                    " non-negative (m^3/s)");
+        if (!(groups->breakup >= 0.0) || !std::isfinite(groups->breakup))
+            cfFatal("eulerEuler: sizeGroups breakup must be finite and"
+                    " non-negative (1/s)");
+    }
 }
 
 Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
-                              const DragModel& drag)
+                              const DragModel& drag, const SizeGroupModel* groups)
 {
     const polyMesh& mesh = f.alphaG.mesh();
     const label nC = mesh.nCells();
@@ -132,11 +162,46 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
         std::fill(K.begin(), K.end(), drag.beta);
         return K;
     }
+    const Field<Vector>& uG = f.UG.internalField();
+    const Field<Vector>& uL = f.UL.internalField();
+    // 5.558: two-group Schiller-Naumann. Group volume fractions come from
+    // the number densities (alpha_k = n_k pi d_k^3/6), each group priced at
+    // its own diameter and own Reynolds number; negative number densities
+    // (round-off only) contribute nothing.
+    if (groups)
+    {
+        constexpr scalar kPi = 3.14159265358979323846;
+        const scalar dS = groups->dSmall;
+        const scalar dL = groups->dLarge;
+        const scalar vS = kPi / 6.0 * dS * dS * dS;
+        const scalar vL = kPi / 6.0 * dL * dL * dL;
+        const Field<scalar>& nS = f.nSmall.internalField();
+        const Field<scalar>& nL = f.nLarge.internalField();
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            const scalar slip = mag(uG[u] - uL[u]);
+            if (!(slip > 0)) continue;
+            scalar k = 0;
+            const scalar aS = std::max(0.0, nS[u] * vS);
+            if (aS > 0)
+            {
+                const scalar re = fluid.rhoL * slip * dS / fluid.muL;
+                k += 0.75 * sphereDragCoefficient(re) * fluid.rhoL * aS * slip / dS;
+            }
+            const scalar aL = std::max(0.0, nL[u] * vL);
+            if (aL > 0)
+            {
+                const scalar re = fluid.rhoL * slip * dL / fluid.muL;
+                k += 0.75 * sphereDragCoefficient(re) * fluid.rhoL * aL * slip / dL;
+            }
+            K[u] = k;
+        }
+        return K;
+    }
     // Schiller-Naumann bubbles/drops: the published sphere law (Dpm.h) with
     // the number density alphaG/(pi dp^3/6) turns the single-particle force
     // into the per-volume exchange K |s| s, i.e. K = (3/4) Cd rhoL alphaG |s|/dp.
-    const Field<Vector>& uG = f.UG.internalField();
-    const Field<Vector>& uL = f.UL.internalField();
     const Field<scalar>& aG = f.alphaG.internalField();
     for (label c = 0; c < nC; ++c)
     {
@@ -312,6 +377,7 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
                         scalar linearTol, int maxIter, int nonOrth,
                         const Field<Vector>* bodyForce = nullptr)
 {
+    constexpr scalar alphaFloor = 1e-12;
     const label nC = mesh.nCells();
     const Field<scalar>& vol = mesh.cellVolumes();
     const Field<Vector> old = U.internalField();
@@ -320,12 +386,20 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
     eqn.schemes() = schemes;
     eqn.schemes().relaxation = 1.0;
 
+    // 5.558: a cell where the phase is absent (alpha <= alphaFloor) has no
+    // phase mass; its row is the frozen-velocity identity (diagonal rho V/dt,
+    // rhs rho V/dt U_old), the same convention applyDragPair already uses for
+    // an absent phase. Before this, the zero-diagonal row made the solve
+    // unbounded as soon as an interface sharpened to a pure cell.
+    std::vector<char> present(static_cast<std::size_t>(nC), 0);
     // alpha-weighted backward Euler: fvm::ddt is unit-mass, the phase mass
     // alpha_k rho_k rides on it explicitly.
     for (label c = 0; c < nC; ++c)
     {
         const std::size_t u = static_cast<std::size_t>(c);
-        const scalar a = alphaCell[u] * rho * vol[u] / dt;
+        present[u] = alphaCell[u] > alphaFloor ? 1 : 0;
+        const scalar a =
+            present[u] ? alphaCell[u] * rho * vol[u] / dt : rho * vol[u] / dt;
         for (int comp = 0; comp < 3; ++comp)
         {
             eqn.addDiag(c, comp, a);
@@ -333,25 +407,35 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
         }
     }
 
-    // convection by the PHASE flux alpha_k (Uk.Sf)
+    // convection by the PHASE flux alpha_k (Uk.Sf); 5.558: a face touching an
+    // absent-phase cell carries no phase flux (no spurious phase transport
+    // into or out of an empty phase cell)
     surfaceScalarField phiVel(mesh, "phiVel", 0.0);
     updatePhiInternal(mesh, U, phiVel);
     phiVel.correctBoundaryFlux(U);
     Field<scalar> phasePhi(static_cast<std::size_t>(mesh.nFaces()));
+    const Field<label>& owner = mesh.owner();
+    const label nInt = mesh.nInternalFaces();
     for (std::size_t f = 0; f < phasePhi.size(); ++f)
-        phasePhi[f] = alphaFace[f] * phiVel.values()[f];
+    {
+        char ok = present[static_cast<std::size_t>(owner[f])];
+        if (static_cast<label>(f) < nInt)
+            ok = ok && present[static_cast<std::size_t>(mesh.neighbour()[f])];
+        phasePhi[f] = ok ? alphaFace[f] * phiVel.values()[f] : 0.0;
+    }
     fvm::div(eqn, phasePhi, schemes.div);
 
     // diffusion of the phase: grad . (alpha_k mu_k grad Uk)
     Field<scalar> gammaCell(static_cast<std::size_t>(nC));
     for (std::size_t u = 0; u < static_cast<std::size_t>(nC); ++u)
-        gammaCell[u] = alphaCell[u] * mu;
+        gammaCell[u] = present[u] ? alphaCell[u] * mu : 0.0;
     fvm::laplacian(eqn, gammaCell, schemes.laplacian, -1);
 
     // gravity on the phase mass
     for (label c = 0; c < nC; ++c)
     {
         const std::size_t u = static_cast<std::size_t>(c);
+        if (!present[u]) continue;
         const Vector f = alphaCell[u] * rho * vol[u] * gravity;
         for (int comp = 0; comp < 3; ++comp)
             eqn.addRhs(c, comp, f[comp]);
@@ -365,6 +449,7 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
         for (label c = 0; c < nC; ++c)
         {
             const std::size_t u = static_cast<std::size_t>(c);
+            if (!present[u]) continue;
             const Vector f = bf[u] * vol[u];
             for (int comp = 0; comp < 3; ++comp)
                 eqn.addRhs(c, comp, f[comp]);
@@ -461,7 +546,9 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                        scalar virtualMassCoeff, const Vector& gravity,
                        const Vector& gradPImposed,
                        const Schemes& schemes, const Controls& ctl,
-                       const Field<scalar>* alphaOldOld, scalar dtPrev)
+                       const Field<scalar>* alphaOldOld, scalar dtPrev,
+                       const InterfaceCompression* sharp,
+                       const SizeGroupModel* groups)
 {
     if (!(ctl.dt > 0)) cfFatal("eulerEuler: non-positive time step");
     const label nC = mesh.nCells();
@@ -486,6 +573,162 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     bool converged =
         vof::advectAlpha(f.alphaG, phiG.values(), ctl.dt, schemes, vc,
                          alphaOldOld, dtPrev).converged;
+
+    // ---- 1a. 5.558: two size-group number densities (EEGROUP) ------------
+    // Both groups ride the same gas flux as the phase fraction through the
+    // same upwind backward-Euler operator (reused verbatim), so a zero
+    // transfer keeps alpha_k = f_k alpha_G cell by cell. The inter-group
+    // transfer is explicit per cell and volume conserving to round-off.
+    if (groups)
+    {
+        constexpr scalar kPi = 3.14159265358979323846;
+        const scalar dS = groups->dSmall;
+        const scalar dL = groups->dLarge;
+        const scalar vS = kPi / 6.0 * dS * dS * dS;
+        const scalar vL = kPi / 6.0 * dL * dL * dL;
+        const scalar ratio = vL / vS;
+        converged = vof::advectAlpha(f.nSmall, phiG.values(), ctl.dt, schemes,
+                                     vc).converged
+                    && converged;
+        converged = vof::advectAlpha(f.nLarge, phiG.values(), ctl.dt, schemes,
+                                     vc).converged
+                    && converged;
+        const scalar Kc = groups->coalescence;
+        const scalar Kb = groups->breakup;
+        if (Kc > 0.0 || Kb > 0.0)
+        {
+            Field<scalar>& nS = f.nSmall.internalField();
+            Field<scalar>& nL = f.nLarge.internalField();
+            const scalar dts = ctl.dt;
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                scalar n1 = std::max(0.0, nS[u]);
+                scalar n2 = std::max(0.0, nL[u]);
+                // breakup: Kb n2 even (m^-3 s^-1), each event makes `ratio`
+                // small bubbles; lam_b keeps n2' >= 0
+                if (Kb > 0.0 && n2 > 0.0)
+                {
+                    const scalar lb = std::min(1.0, 1.0 / (dts * Kb));
+                    const scalar rb = lb * dts * Kb * n2;
+                    n1 += ratio * rb;
+                    n2 -= rb;
+                }
+                // coalescence: Kc n1^2 pairs (m^-3 s^-1), each consumes
+                // `ratio` small bubbles into one large; lam_c keeps n1' >= 0
+                if (Kc > 0.0 && n1 > 0.0)
+                {
+                    const scalar lc =
+                        std::min(1.0, 1.0 / (dts * ratio * Kc * n1));
+                    const scalar rc = lc * dts * Kc * n1 * n1;
+                    n1 -= ratio * rc;
+                    n2 += rc;
+                }
+                nS[u] = n1;
+                nL[u] = n2;
+            }
+        }
+    }
+
+    // ---- 1b. 5.558: interface compression (EESHARP) -----------------------
+    // Explicit conservative flux phi_c = U_r (n_f.S_f) a_f(1-a_f) on the
+    // post-advection alpha, internal faces only (the sum over cells is
+    // identically zero), limited by the Zalesak factor
+    //   R_out = min(1, a V/dt / P), R_in = min(1, (1-a) V/dt / N)
+    // so alpha stays in [0,1] without clipping and never gains volume.
+    if (sharp && sharp->cAlpha > 0.0)
+    {
+        const label nF = mesh.nFaces();
+        const label nInt = mesh.nInternalFaces();
+        const Field<Vector>& sf = mesh.faceSf();
+        const Field<label>& own = mesh.owner();
+        const Field<label>& nbr = mesh.neighbour();
+        const Field<scalar>& vol = mesh.cellVolumes();
+        const Field<scalar> ow = makeInternalOwnerWeights(mesh);
+        const Field<scalar>& phi = phiG.values();
+        Field<scalar>& a = f.alphaG.internalField();
+
+        // cell unit interface normal grad(alpha)/|grad(alpha)|; zero where
+        // the gradient is numerically absent (half-filled/empty cells carry
+        // no interface normal of their own)
+        const Field<Vector> g = fvc::grad(f.alphaG, schemes.grad);
+        Field<Vector> nCell(static_cast<std::size_t>(nC), Vector::zero());
+        for (std::size_t u = 0; u < nCell.size(); ++u)
+        {
+            const scalar m = mag(g[u]);
+            if (m > 1e-12) nCell[u] = g[u] * (1.0 / m);
+        }
+        // the Weller cap U_r = min(cAlpha |phi|/|S|, max_f |phi|/|S|)
+        scalar maxU = 0.0;
+        for (label fI = 0; fI < nF; ++fI)
+        {
+            const std::size_t u = static_cast<std::size_t>(fI);
+            const scalar am = mag(sf[u]);
+            if (am > 0.0) maxU = std::max(maxU, std::abs(phi[u]) / am);
+        }
+
+        Field<scalar> F(static_cast<std::size_t>(nF), 0.0);
+        for (label fI = 0; fI < nInt; ++fI)
+        {
+            const std::size_t u = static_cast<std::size_t>(fI);
+            const std::size_t o = static_cast<std::size_t>(own[u]);
+            const std::size_t n = static_cast<std::size_t>(nbr[u]);
+            const scalar w = ow[u];
+            const Vector nf = w * nCell[o] + (1.0 - w) * nCell[n];
+            const scalar am = mag(sf[u]);
+            if (!(am > 0.0)) continue;
+            const scalar ur =
+                std::min(sharp->cAlpha * std::abs(phi[u]) / am, maxU);
+            if (!(ur > 0.0)) continue;
+            const scalar af = w * a[o] + (1.0 - w) * a[n];
+            F[u] = ur * dot(nf, sf[u]) * af * (1.0 - af);
+        }
+
+        Field<scalar> P(static_cast<std::size_t>(nC), 0.0);
+        Field<scalar> N(static_cast<std::size_t>(nC), 0.0);
+        for (label fI = 0; fI < nInt; ++fI)
+        {
+            const std::size_t u = static_cast<std::size_t>(fI);
+            const std::size_t o = static_cast<std::size_t>(own[u]);
+            const std::size_t n = static_cast<std::size_t>(nbr[u]);
+            const scalar Ff = F[u];
+            if (Ff > 0.0)
+            {
+                P[o] += Ff;
+                N[n] += Ff;
+            }
+            else if (Ff < 0.0)
+            {
+                P[n] -= Ff;
+                N[o] -= Ff;
+            }
+        }
+        Field<scalar> Rout(static_cast<std::size_t>(nC), 1.0);
+        Field<scalar> Rin(static_cast<std::size_t>(nC), 1.0);
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            if (P[u] > 0.0)
+                Rout[u] = std::max(
+                    0.0, std::min(1.0, a[u] * vol[u] / ctl.dt / P[u]));
+            if (N[u] > 0.0)
+                Rin[u] = std::max(
+                    0.0, std::min(1.0, (1.0 - a[u]) * vol[u] / ctl.dt / N[u]));
+        }
+        for (label fI = 0; fI < nInt; ++fI)
+        {
+            const std::size_t u = static_cast<std::size_t>(fI);
+            const scalar Ff = F[u];
+            if (Ff == 0.0) continue;
+            const std::size_t o = static_cast<std::size_t>(own[u]);
+            const std::size_t n = static_cast<std::size_t>(nbr[u]);
+            const scalar lam = Ff > 0.0 ? std::min(Rout[o], Rin[n])
+                                        : std::min(Rout[n], Rin[o]);
+            const scalar fl = lam * Ff;
+            a[o] -= ctl.dt / vol[o] * fl;
+            a[n] += ctl.dt / vol[n] * fl;
+        }
+    }
 
     // ---- 1b. 5.494: interphase heat transfer / thermal phase change -------
     // Uses the post-advection phase fraction with the step-start velocities
@@ -576,7 +819,7 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         aLFace[u] = 1.0 - aGFace[u];
 
     // ---- 2. pressure-free momentum response of each phase ----------------
-    const Field<scalar> K = dragCoefficient(f, fluid, drag);
+    const Field<scalar> K = dragCoefficient(f, fluid, drag, groups);
     // 5.492/5.493: explicit non-drag interphase forces on the dispersed gas
     // (equal and opposite on the liquid): shear lift and Antal wall
     // lubrication, evaluated at the step-start velocities and the new phase

@@ -15,6 +15,198 @@ namespace cf
 namespace app
 {
 
+/// 5.560 (PROFTIME): the parsed form of a `profile{}` block: a piecewise-linear
+/// spatial table along one coordinate, plus the optional `time{ t (...); factor
+/// (...); }` multiplier table.
+struct ProfileSpec
+{
+    int axis = -1;
+    std::string coord;
+    std::vector<double> pos, cu, cv, cw;
+    bool hasTime = false;
+    std::vector<double> tt, tf;
+};
+
+/// Piecewise-linear table lookup: linear between stations, constant past the
+/// ends. Every caller validates that xs is strictly ascending and finite.
+inline scalar profileTable(const std::vector<double>& xs,
+                           const std::vector<double>& ys, scalar s)
+{
+    if (s <= xs.front()) return ys.front();
+    if (s >= xs.back()) return ys.back();
+    std::size_t hi = 1;
+    while (hi + 1 < xs.size() && xs[hi] < s) ++hi;
+    const double r = (s - xs[hi - 1]) / (xs[hi] - xs[hi - 1]);
+    return ys[hi - 1] + r * (ys[hi] - ys[hi - 1]);
+}
+
+/// The temporal factor at time t: 1 for a profile without a time{} table.
+inline scalar profileTimeFactor(const ProfileSpec& sp, scalar t)
+{
+    return sp.hasTime ? profileTable(sp.tt, sp.tf, static_cast<double>(t)) : 1.0;
+}
+
+/// Parse and validate one `profile{}` block. Shared by the parse-time
+/// application and by the transient per-step re-evaluation, so both read the
+/// same rules and the same messages.
+inline ProfileSpec parseProfileSpec(const std::string& name, const Dictionary& pd)
+{
+    if (!pd.has("profile"))
+        cfFatal("profile inlet '" + name + "' declares UType profile but no"
+                " profile{} block");
+    const Dictionary& pf = pd.getDict("profile");
+    for (const std::string& k : pf.keys())
+    {
+        if (k == "coord" || k == "positions" || k == "u" || k == "v"
+            || k == "w" || k == "time")
+            continue;
+        cfFatal("profile inlet '" + name + "': unknown key '" + k + "'");
+    }
+    ProfileSpec sp;
+    if (!pf.has("coord"))
+        cfFatal("profile inlet '" + name + "' declares no coord (x, y or z)");
+    sp.coord = pf.getWord("coord");
+    if (sp.coord == "x") sp.axis = 0;
+    else if (sp.coord == "y") sp.axis = 1;
+    else if (sp.coord == "z") sp.axis = 2;
+    else
+        cfFatal("profile inlet '" + name + "': coord must be x, y or z, got '"
+                + sp.coord + "'");
+    if (!pf.has("positions"))
+        cfFatal("profile inlet '" + name + "' declares no positions");
+    sp.pos = pf.getScalarList("positions");
+    if (sp.pos.size() < 2)
+        cfFatal("profile inlet '" + name + "': positions needs at least two"
+                " entries");
+    for (std::size_t i = 0; i < sp.pos.size(); ++i)
+    {
+        if (!std::isfinite(sp.pos[i]))
+            cfFatal("profile inlet '" + name + "': positions are not finite");
+        if (i > 0 && !(sp.pos[i] > sp.pos[i - 1]))
+            cfFatal("profile inlet '" + name + "': positions must be"
+                    " strictly ascending (entry " + std::to_string(i) + ")");
+    }
+    auto component = [&](const char* key, bool required) -> std::vector<double>
+    {
+        if (!pf.has(key))
+        {
+            if (required)
+                cfFatal("profile inlet '" + name + "' declares no " +
+                        std::string(key) + " values");
+            return std::vector<double>(sp.pos.size(), 0.0);
+        }
+        const auto vals = pf.getScalarList(key);
+        if (vals.size() != sp.pos.size())
+            cfFatal("profile inlet '" + name + "': key '" + std::string(key)
+                    + "' carries " + std::to_string(vals.size())
+                    + " values for " + std::to_string(sp.pos.size())
+                    + " positions");
+        for (const double v : vals)
+            if (!std::isfinite(v))
+                cfFatal("profile inlet '" + name + "': '" + std::string(key)
+                        + "' is not finite");
+        return vals;
+    };
+    sp.cu = component("u", true);
+    sp.cv = component("v", false);
+    sp.cw = component("w", false);
+    if (pf.has("time"))
+    {
+        // 5.560 (PROFTIME): the optional temporal multiplier. Face velocity is
+        // spatial(tabulated coord) * factor(t); factor is piecewise linear in
+        // t with constant extrapolation past both ends, like the spatial table.
+        const Dictionary& tm = pf.getDict("time");
+        for (const std::string& k : tm.keys())
+        {
+            if (k == "t" || k == "factor") continue;
+            cfFatal("profile inlet '" + name + "': time{} carries unknown key '"
+                    + k + "' (a time table is t (...) and factor (...))");
+        }
+        if (!tm.has("t") || !tm.has("factor"))
+            cfFatal("profile inlet '" + name + "': time{} needs both t (...) and"
+                    " factor (...): the multiplier is a pair of tables");
+        sp.tt = tm.getScalarList("t");
+        sp.tf = tm.getScalarList("factor");
+        if (sp.tt.size() < 2)
+            cfFatal("profile inlet '" + name + "': time.t needs at least two"
+                    " entries");
+        if (sp.tf.size() != sp.tt.size())
+            cfFatal("profile inlet '" + name + "': time.t carries "
+                    + std::to_string(sp.tt.size()) + " entries for "
+                    + std::to_string(sp.tf.size()) + " factors");
+        for (std::size_t i = 0; i < sp.tt.size(); ++i)
+        {
+            if (!std::isfinite(sp.tt[i]) || !std::isfinite(sp.tf[i]))
+                cfFatal("profile inlet '" + name + "': time table is not finite"
+                        " (entry " + std::to_string(i) + ")");
+            if (i > 0 && !(sp.tt[i] > sp.tt[i - 1]))
+                cfFatal("profile inlet '" + name + "': time.t must be strictly"
+                        " ascending (entry " + std::to_string(i) + ")");
+        }
+        sp.hasTime = true;
+    }
+    return sp;
+}
+
+/// Write the patch faces as spatial(coord) * factor: the fixedValue boundary
+/// plus one value per face (the path adoptFaceValuesFrom already carries).
+inline void writeProfileFaces(const polyMesh& mesh, label patch,
+                              const ProfileSpec& sp, volVectorField& U,
+                              scalar factor)
+{
+    U.setPatchValue(patch, "fixedValue", Vector::zero());
+    const auto& centres = mesh.faceCentres();
+    const auto& mp = mesh.patches()[static_cast<std::size_t>(patch)];
+    for (label f = mp.start; f < mp.start + mp.size; ++f)
+    {
+        const double s = centres[static_cast<std::size_t>(f)][sp.axis];
+        U.setFaceValue(f, Vector{profileTable(sp.pos, sp.cu, s) * factor,
+                                 profileTable(sp.pos, sp.cv, s) * factor,
+                                 profileTable(sp.pos, sp.cw, s) * factor});
+    }
+}
+
+/// One patch whose profile carries a time{} multiplier table, kept by the
+/// transient app so it can re-write the faces at the new time level.
+struct TimeProfilePatch
+{
+    label patch = -1;
+    std::string name;
+    ProfileSpec spec;
+};
+
+/// Collect the patches whose `profile{}` declares a time{} table. The whole
+/// profile block is re-validated here (parse time), so an app that cannot
+/// honour time dependence still refuses the declaration loudly.
+inline std::vector<TimeProfilePatch> collectTimeProfiles(const polyMesh& mesh,
+                                                         const Dictionary& caseDict)
+{
+    std::vector<TimeProfilePatch> out;
+    if (!caseDict.has("patches")) return out;
+    const Dictionary& ps = caseDict.getDict("patches");
+    for (const auto& name : ps.keys())
+    {
+        const Dictionary& pd = ps.getDict(name);
+        if (pd.getWordOr("UType", "") != "profile") continue;
+        if (!pd.has("profile")) continue;
+        if (!pd.getDict("profile").has("time")) continue;
+        TimeProfilePatch tp;
+        tp.name = name;
+        tp.patch = mesh.patchIdByName(name);
+        tp.spec = parseProfileSpec(name, pd);
+        out.push_back(tp);
+    }
+    return out;
+}
+
+/// Re-write every collected patch at time t: U_f(t) = spatial(coord_f) * factor(t).
+inline void applyTimeProfiles(const std::vector<TimeProfilePatch>& tps,
+                              const polyMesh& mesh, volVectorField& U, scalar t)
+{
+    for (const TimeProfilePatch& tp : tps)
+        writeProfileFaces(mesh, tp.patch, tp.spec, U, profileTimeFactor(tp.spec, t));
+}
+
 /// 5.540 (BCFAM): opt-in boundary families named by a patch's existing
 /// `UType` key in the case's `patches{}` block. The old vocabulary
 /// (fixedValue / zeroGradient / fixedGradient / totalPressure) is untouched;
@@ -153,86 +345,21 @@ inline bool applyVelocityBoundaryFamily(const polyMesh& mesh, label patch,
             || mpType == "cyclic")
             cfFatal("UType profile on patch '" + name + "' which is a " + mpType
                     + " face: a profile prescribes an open-patch velocity");
-        if (!pd.has("profile"))
-            cfFatal("profile inlet '" + name + "' declares UType profile but no"
-                    " profile{} block");
-        const Dictionary& pf = pd.getDict("profile");
-        for (const std::string& k : pf.keys())
-        {
-            if (k == "coord" || k == "positions" || k == "u" || k == "v"
-                || k == "w")
-                continue;
-            cfFatal("profile inlet '" + name + "': unknown key '" + k + "'");
-        }
-        if (!pf.has("coord"))
-            cfFatal("profile inlet '" + name + "' declares no coord (x, y or z)");
-        const std::string coord = pf.getWord("coord");
-        int axis = -1;
-        if (coord == "x") axis = 0;
-        else if (coord == "y") axis = 1;
-        else if (coord == "z") axis = 2;
-        else
-            cfFatal("profile inlet '" + name + "': coord must be x, y or z, got '"
-                    + coord + "'");
-        if (!pf.has("positions"))
-            cfFatal("profile inlet '" + name + "' declares no positions");
-        const auto pos = pf.getScalarList("positions");
-        if (pos.size() < 2)
-            cfFatal("profile inlet '" + name + "': positions needs at least two"
-                    " entries");
-        for (std::size_t i = 0; i < pos.size(); ++i)
-        {
-            if (!std::isfinite(pos[i]))
-                cfFatal("profile inlet '" + name + "': positions are not finite");
-            if (i > 0 && !(pos[i] > pos[i - 1]))
-                cfFatal("profile inlet '" + name + "': positions must be"
-                        " strictly ascending (entry " + std::to_string(i) + ")");
-        }
-        auto component = [&](const char* key, bool required) -> std::vector<double>
-        {
-            if (!pf.has(key))
-            {
-                if (required)
-                    cfFatal("profile inlet '" + name + "' declares no " +
-                            std::string(key) + " values");
-                return std::vector<double>(pos.size(), 0.0);
-            }
-            const auto vals = pf.getScalarList(key);
-            if (vals.size() != pos.size())
-                cfFatal("profile inlet '" + name + "': key '" + std::string(key)
-                        + "' carries " + std::to_string(vals.size())
-                        + " values for " + std::to_string(pos.size())
-                        + " positions");
-            for (const double v : vals)
-                if (!std::isfinite(v))
-                    cfFatal("profile inlet '" + name + "': '" + std::string(key)
-                            + "' is not finite");
-            return vals;
-        };
-        const std::vector<double> cu = component("u", true);
-        const std::vector<double> cv = component("v", false);
-        const std::vector<double> cw = component("w", false);
-        auto interp = [&](const std::vector<double>& vals, double s) -> double
-        {
-            if (s <= pos.front()) return vals.front();
-            if (s >= pos.back()) return vals.back();
-            std::size_t hi = 1;
-            while (hi + 1 < pos.size() && pos[hi] < s) ++hi;
-            const double t = (s - pos[hi - 1]) / (pos[hi] - pos[hi - 1]);
-            return vals[hi - 1] + t * (vals[hi] - vals[hi - 1]);
-        };
+        // 5.560 (PROFTIME): the block (including an optional time{} table) is
+        // parsed by the same helper the transient app calls every step.
+        const ProfileSpec sp = parseProfileSpec(name, pd);
         // fixedValue patch with a per-face value: the general face-wise
         // prescription the solvers' adoptFaceValuesFrom path already carries.
-        U.setPatchValue(patch, "fixedValue", Vector::zero());
-        const auto& centres = mesh.faceCentres();
-        const auto& mp = mesh.patches()[static_cast<std::size_t>(patch)];
-        for (label f = mp.start; f < mp.start + mp.size; ++f)
-        {
-            const double s = centres[static_cast<std::size_t>(f)][axis];
-            U.setFaceValue(f, Vector{interp(cu, s), interp(cv, s), interp(cw, s)});
-        }
-        log::info("profile inlet ", name, " coord ", coord, " points ", pos.size(),
-                  " faces ", mp.size);
+        // With a time table the boundary starts at factor(t = 0); the
+        // transient app then re-writes it at every new time level.
+        writeProfileFaces(mesh, patch, sp, U, profileTimeFactor(sp, 0.0));
+        const label nFaces = mesh.patches()[static_cast<std::size_t>(patch)].size;
+        log::info("profile inlet ", name, " coord ", sp.coord, " points ",
+                  sp.pos.size(), " faces ", nFaces);
+        if (sp.hasTime)
+            log::info("profile time ", name, " t ", sp.tt.front(), " .. ",
+                      sp.tt.back(), " sample ", sp.tt.size(), " factor0 ",
+                      sp.tf.front());
         return true;
     }
 

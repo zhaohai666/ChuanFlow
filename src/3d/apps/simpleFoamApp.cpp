@@ -181,6 +181,18 @@ int main(int argc, char** argv)
             }
         }
 
+        // 5.560 (PROFTIME): a profile whose factor is a function of time has no
+        // meaning in a steady solve -- nothing advances the clock, so the run
+        // would silently freeze the t = 0 factor. Refused loudly instead.
+        {
+            const auto tp = app::collectTimeProfiles(mesh, caseDict);
+            if (!tp.empty())
+                cfFatal("SIMPLE: profile inlet '" + tp.front().name
+                        + "' declares a time{} factor table: a steady solve has"
+                          " no time to evaluate it at (run the transient piso"
+                          " solver)");
+        }
+
         // initial flux: boundary from inlet velocity BCs, interior zero
         phi.correctBoundaryFlux(U);
         app::seedInitialVelocity(caseDict, mesh, U, phi);

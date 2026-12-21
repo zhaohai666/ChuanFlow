@@ -307,6 +307,14 @@ int main(int argc, char** argv)
             }
         }
 
+        // 5.560 (PROFTIME): profile inlets whose velocity carries a time{}
+        // factor table, re-written on the patch faces at every new time level.
+        // Empty for every case that declares none, so the old path is unchanged.
+        const std::vector<app::TimeProfilePatch> timeProfiles
+            = app::collectTimeProfiles(mesh, caseDict);
+        if (!timeProfiles.empty())
+            log::info("profile time patches ", timeProfiles.size());
+
         // 5.401 (N1): the case's time scheme is honoured instead of being
         // overwritten. Every existing case declares `ddt Euler`, so this is the
         // same solve they always got; `backward` is the new second-order arm and
@@ -540,12 +548,29 @@ int main(int argc, char** argv)
                 stepCtl.cellForce = &wedgeForce;
                 stepCtl.continuitySource = &wedgeCont;
             }
+            // 5.560 (PROFTIME): the new time level's boundary velocity is
+            // spatial(coord) * factor(t + dt), written before the step solves.
+            if (!timeProfiles.empty())
+                app::applyTimeProfiles(timeProfiles, mesh, U, t + dt);
             res = solveTransientIncompressiblePiso(mesh, U, p, phi, nu, schemes, stepCtl,
                                                    turb.get(), energy.model.get());
             levelBeforeOld = levelOld;
             dtPrev = dt;
             t += dt;
             ++step;
+            if (!timeProfiles.empty())
+            {
+                for (const app::TimeProfilePatch& tp : timeProfiles)
+                {
+                    const auto& mp = mesh.patches()[static_cast<std::size_t>(tp.patch)];
+                    scalar flux = 0.0;
+                    for (label f = mp.start; f < mp.start + mp.size; ++f)
+                        flux += phi.values()[static_cast<std::size_t>(f)];
+                    log::info("profile time-step ", tp.name, " t ", num(t),
+                              " factor ", num(app::profileTimeFactor(tp.spec, t)),
+                              " flux ", num(flux));
+                }
+            }
             propsUpdates += res.propsUpdates;
             propsMovedLast = res.propsMoved;
             densityUpdates += res.densityUpdates;

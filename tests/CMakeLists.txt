@@ -6776,3 +6776,22 @@ add_test(
         $<TARGET_FILE:chflow-3d-fwh>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/fwhAcoustics/case.dict)
 set_tests_properties(verify.fwhAcoustics PROPERTIES TIMEOUT 300)
+
+# 5.560 (PROFTIME): time-modulated profile inlet (`UType profile` + `profile{
+# time{ t (...); factor (...); } }`) in `chflow-piso-foam`: U_face(t) =
+# spatial(coord) * factor(t), piecewise linear in t, constant past both ends,
+# re-written on the patch faces at every new time level. The checker pins the
+# logged factor and the closed patch flux against its own interpolation on the
+# registered ramp deck and on an arbitrary non-uniform table under Euler and
+# BDF2, gates the unit-factor and factor-2 runs bit for bit against the static
+# profile / doubled-spatial decks, carries the Poiseuille parabola times the
+# ramp, and 14 loud refusals (malformed time blocks, time{} on the steady
+# SIMPLE solver, time{} hidden under a non-profile UType).
+add_test(
+    NAME verify.profileTime
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_profile_time.py
+        $<TARGET_FILE:chflow-piso-foam>
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/timeProfile/case.dict)
+set_tests_properties(verify.profileTime PROPERTIES TIMEOUT 300)

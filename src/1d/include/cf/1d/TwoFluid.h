@@ -1162,6 +1162,25 @@ struct TwoFluidSixEquation
     /// that scheme; the slopes enter as constant offsets so the Jacobian stays
     /// exact). 0 stays bit-identical.
     int limiter = 0;
+    /// 5.545 (INTERMOM, P0-1): the cross-phase momentum flux of the
+    /// interphase mass transfer (donor-velocity exchange). With
+    /// `sixEquation{ interphaseMomentum true; }` and a massTransfer{} block
+    /// the transferred mass carries the donor phase's momentum:
+    ///   evaporation (Gamma > 0) moves liquid momentum into the gas at uL,
+    ///   condensation (Gamma < 0) moves gas momentum into the liquid at uG,
+    /// gas row -dt Gamma u_donor, liquid row +dt Gamma u_donor (equal and
+    /// opposite, so the mixture momentum is untouched and only the phase
+    /// split responds). Works on both six-equation momentum arms:
+    ///   explicit arm (sixEquationMomentumSolve): old-time Gamma and donor
+    ///     velocity enter the 2x2 phase solve (bG += Gamma uD, bL -= Gamma uD);
+    ///   implicitPV arm (assembleImplicitPV): Gamma at the Newton iterate
+    ///     with exact alpha/mG columns and the frozen donor branch - the
+    ///     same exchange as massTransfer momentum true (declaring both is
+    ///     refused so the source is never priced twice).
+    /// Needs massTransfer{}; with implicitPV also needs massTransfer
+    /// implicit true. Undeclared (false), every existing path is
+    /// byte-identical.
+    bool interphaseMomentum = false;
 };
 
 struct TwoFluidPigEvent

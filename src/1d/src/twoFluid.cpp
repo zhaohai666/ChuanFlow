@@ -3107,6 +3107,17 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
         convG = grad(oldG);
         convL = grad(oldL);
     }
+    // 5.545 (INTERMOM, P0-1): cross-phase momentum flux on the explicit
+    // arm. The interphase mass transfer carries the donor phase's momentum:
+    // evaporation (Gamma > 0) moves liquid momentum into the gas at the old
+    // liquid velocity, condensation (Gamma < 0) moves gas momentum into the
+    // liquid at the old gas velocity. The source is priced at the old-time
+    // state (the same Gamma formula the massTransfer step relaxes) and
+    // enters the 2x2 right-hand side as bG += Gamma uD, bL -= Gamma uD -
+    // equal and opposite, so the mixture momentum is untouched. Degenerate
+    // cells have no interface and carry no exchange.
+    const bool mtMomExp = cfg_.sixEquation.interphaseMomentum
+                       && cfg_.massTransferOn && !cfg_.massTransferImplicit;
     for (int i = 0; i < n_; ++i)
     {
         const double a = alpha_[i];
@@ -3167,6 +3178,16 @@ void TwoFluidPipe::sixEquationMomentumSolve(double dt)
             {
                 bG -= ag * rhoG * accG;
                 bL -= a * rhoL * accL;
+            }
+            if (mtMomExp)
+            {
+                const double m = gasMass_[i];
+                const double gamma
+                    = (compWV_[i] * (m + rhoL * a * dxs_[i]) - m)
+                      / cfg_.massTransferTau;
+                const double uD = gamma > 0.0 ? oldL[i] : oldG[i];
+                bG += gamma * uD;
+                bL -= gamma * uD;
             }
             const double det = mG * mL + K * (mG + mL);
             uG_[i] = ((mL + K) * bG + K * bL) / det;
@@ -3900,8 +3921,12 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         // phase split responds. Columns carry both the Gamma dependence
         // (alpha, m) and the donor-velocity dependence (the donor branch is
         // the one the iterate's Gamma sign selects; a sign flip across zero
-        // is the piecewise boundary of the source).
-        if (mtOn && cfg_.massTransferMomentum)
+        // is the piecewise boundary of the source). 5.545 (INTERMOM): the
+        // same exchange is selected by sixEquation interphaseMomentum too.
+        const bool mtMomSrc = mtOn
+            && (cfg_.massTransferMomentum
+                || cfg_.sixEquation.interphaseMomentum);
+        if (mtMomSrc)
         {
             const bool evap = mtGamma > 0.0;
             const double uD = evap ? uL : uG;
@@ -3985,7 +4010,7 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             J.D(i, 1, 2) += dt * rhoL * cvL[i];
         }
 
-        if (mtOn && cfg_.massTransferMomentum)
+        if (mtMomSrc)
         {
             const bool evap = mtGamma > 0.0;
             const double uD = evap ? uL : uG;
@@ -12282,7 +12307,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         static const char* kSixKeys[] = {
             "enable", "writeBack", "uG0", "uL0",
             "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint",
-            "liveClosures", "convection", "limiter"};
+            "liveClosures", "convection", "limiter", "interphaseMomentum"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -12292,7 +12317,8 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                 cfFatal("twoFluid: sixEquation declares unknown key '" + k
                         + "' (enable, writeBack, uG0, uL0, implicitPV,"
                         + " newtonTol, newtonMaxIter, saddlePoint,"
-                        + " liveClosures, convection, limiter)");
+                        + " liveClosures, convection, limiter,"
+                        + " interphaseMomentum)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -12452,6 +12478,37 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation limiter needs the six-equation"
                     " rows: enable false leaves no holdup or phase flux to"
                     " reconstruct");
+        // 5.545 (INTERMOM, P0-1): cross-phase momentum flux selected at the
+        // six-equation level. Same word parsing as the other switches.
+        c.sixEquation.interphaseMomentum = false;
+        if (sd.has("interphaseMomentum"))
+        {
+            const std::string w = sd.getWord("interphaseMomentum");
+            if (w == "true") c.sixEquation.interphaseMomentum = true;
+            else if (w == "false") c.sixEquation.interphaseMomentum = false;
+            else cfFatal("twoFluid: sixEquation interphaseMomentum must be"
+                         " true or false");
+        }
+        if (!enable && c.sixEquation.interphaseMomentum)
+            cfFatal("twoFluid: sixEquation interphaseMomentum needs the"
+                    " six-equation rows: enable false leaves no phase"
+                    " momenta to exchange momentum between");
+        if (c.sixEquation.interphaseMomentum)
+        {
+            if (!c.massTransferOn)
+                cfFatal("twoFluid: sixEquation interphaseMomentum needs a"
+                        " massTransfer{} block: the exchange carries the"
+                        " momentum of its interphase mass source");
+            if (c.massTransferMomentum)
+                cfFatal("twoFluid: sixEquation interphaseMomentum and"
+                        " massTransfer momentum both true select the same"
+                        " donor-momentum exchange: declare one");
+            if (c.sixEquation.implicitPV && !c.massTransferImplicit)
+                cfFatal("twoFluid: sixEquation interphaseMomentum with"
+                        " implicitPV needs massTransfer implicit true: the"
+                        " block-Newton rows carry the implicit transfer"
+                        " Gamma, the fractional arm has no Newton source");
+        }
         // 5.544 (P0-1): the limiter now also drives the implicitPV arm (the
         // limited slopes are frozen per Newton solve and refreshed in an
         // outer Picard loop); the explicit arm keeps its Godunov transport.

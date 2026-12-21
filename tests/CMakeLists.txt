@@ -4482,6 +4482,20 @@ add_test(
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidMassTransferFull_tmp)
 set_tests_properties(verify.twoFluidMassTransferFull PROPERTIES TIMEOUT 120)
 
+# 5.545 (INTERMOM, P0-1): cross-phase momentum flux of the interphase mass
+# transfer on both six-equation momentum arms: explicit 2x2 row replay with
+# the source (fails without it / with the wrong donor), implicit four-row
+# residual replay with the source (fails without it), trajectory identity
+# with the 5.487 massTransfer momentum key, byte-identical key-off twin and
+# the six loud refusals.
+add_test(
+    NAME verify.twoFluidInterphaseMomentum
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_interphase_momentum.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidInterphaseMomentum/caseExplicit.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidInterphaseMomentum/caseImplicit.dict)
+
 # 5.452 (J4): the transient node network energy equation. The mixing arm's
 # whole temperature trajectory is replayed frame by frame from the reported
 # committed rates (the implicit Euler balance to machine precision), the

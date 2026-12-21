@@ -1,0 +1,30 @@
+// 5.545 (INTERMOM, P0-1): cross-phase momentum flux on the explicit
+// six-equation arm. Ten-cell line, heavy nPentane/nHexane feed (flash all
+// liquid, wV = 0) with a 5.5 MPa gas inventory seeded at rhoG = p/(gasR T):
+// massTransfer relaxes the gas inventory to zero at Gamma = -m/tau, so the
+// condensation donor is the gas phase (gas row -dt Gamma uG, liquid row
+// +dt Gamma uG). The explicit fractional transfer runs at the end of the
+// step; the momentum exchange is priced at the old-time state inside the
+// explicit 2x2 phase solve. interphaseMomentum true opts in; undeclared (or
+// false) stays byte-identical to the pre-5.545 deck.
+fluid { rhoL 800; rhoG 36.666666666666664; muL 0.05; muG 1e-4; gasR 500; }
+
+pipe { length 10; diameter 0.05; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 5.4e6; alpha 0.5; temperature 300; }
+}
+
+composition { nPentane 0.5; nHexane 0.5; }
+
+massTransfer { relaxation 200.0; }
+
+sixEquation { enable true; uG0 0.25; uL0 0.05; interphaseMomentum true; }
+
+time { dt 0.01; endTime 0.05; reportEvery 1; }

@@ -431,6 +431,10 @@ int main(int argc, char** argv)
         // verbatim
         if (c.sixEquationOn && c.sixEquation.liveClosures)
             log::info("twoFluid sixEquation liveClosures: true");
+        // 5.545 (INTERMOM): the cross-phase momentum flux names itself only
+        // when declared, so every standing deck keeps its header verbatim
+        if (c.sixEquationOn && c.sixEquation.interphaseMomentum)
+            log::info("twoFluid sixEquation interphaseMomentum: true");
         // J3 (5.451): the flash -> holdup closure names its own relaxation
         // time, only when declared (standing decks keep the header verbatim)
         if (c.massTransferOn)

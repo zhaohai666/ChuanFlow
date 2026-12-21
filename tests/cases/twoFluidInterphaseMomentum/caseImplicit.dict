@@ -1,0 +1,38 @@
+// 5.545 (INTERMOM, P0-1): cross-phase momentum flux on the implicitPV
+// block-Newton arm. Same line and condensation transfer as caseExplicit but
+// with massTransfer implicit true (Gamma and its exact alpha/mG columns
+// enter the Newton rows) and sixEquation implicitPV + saddlePoint: the new
+// sixEquation interphaseMomentum selects the same donor-momentum exchange as
+// the 5.487 massTransfer momentum key, so the two decks must agree frame for
+// frame (headers aside).
+fluid { rhoL 800; rhoG 36.666666666666664; muL 0.05; muG 1e-4; gasR 500; }
+
+pipe { length 10; diameter 0.05; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5.5e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 5.4e6; alpha 0.5; temperature 300; }
+}
+
+composition { nPentane 0.5; nHexane 0.5; }
+
+massTransfer { relaxation 200.0; implicit true; }
+
+sixEquation
+{
+    enable true;
+    implicitPV true;
+    saddlePoint true;
+    uG0 0.25;
+    uL0 0.05;
+    newtonTol 1e-12;
+    newtonMaxIter 30;
+    interphaseMomentum true;
+}
+
+time { dt 0.02; endTime 0.1; reportEvery 1; }

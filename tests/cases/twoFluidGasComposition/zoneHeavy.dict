@@ -1,0 +1,16 @@
+// 5.549 (TFLZONE): compositional PVT dictionary for the heavy transient zone.
+// Component order deliberately differs from the case declaration to pin the
+// name-based mapping onto compositionNames.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );
+        compositional
+        {
+            composition { nHexane 0.60; methane 0.10; propane 0.30; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}

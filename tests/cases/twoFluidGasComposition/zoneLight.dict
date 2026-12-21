@@ -1,0 +1,18 @@
+// 5.549 (TFLZONE): compositional PVT dictionary for the light transient zone.
+// The transient fluidZones{} loader reads the composition vector (mapped onto
+// the case's declared component order); temperature and phase are accepted for
+// steady fluidZones{} file compatibility and are not read by the transient
+// zone (the cell's own section temperature prices the flash).
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );
+        compositional
+        {
+            composition { methane 0.80; propane 0.15; nHexane 0.05; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}

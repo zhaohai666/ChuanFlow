@@ -2384,6 +2384,22 @@ struct TwoFluidCase
     bool compositionCoupledFlash = false;
     double compositionCoupledTol = 1e-10; // max |y_new - y_old|
     int compositionCoupledMaxIter = 50;
+    // 5.550 (GASCOMP): `composition { gasComposition true; }` - independent
+    // gas-phase composition tracer. The gas phase carries its own component
+    // MASS fractions gasY_ transported upwind on the gas mass flux gmflux
+    // (content mG*Y_k, same rule as the liquid-carried compZ_ but on the gas
+    // phase), bounded in [0, 1] by the upwind convex combination and the
+    // content clamp, seeded from the declared/zone-seeded overall composition
+    // at t = 0 and fed by the boundary zInlet on inflow (mole -> mass).
+    // With composition eos pengRobinson the tracer's mole fractions replace
+    // the last-flash gas composition as the EOS gas composition y (so the PR
+    // pressure prices the advected gas phase, not an equilibrium flash); the
+    // per-cell flash still reports the equilibrium split of the transported
+    // liquid composition compZ_. Refused with coupledFlash (the fixed point
+    // assumes y = flash y), with sixEquation (the gas mass is not moved by
+    // the default transport step there), without the gas EOS and without
+    // composition{}; default off -> every existing output byte-identical.
+    bool compositionGasPhase = false;
     // 5.518 (BLACKOIL): opt-in transient black-oil closure. The top-level
     // `blackOil { gasGravity; oilDensityStd; gorStd; waterCut;
     // waterDensity; waterViscosity; surfaceTension; relaxation?; }` block
@@ -3062,6 +3078,14 @@ public:
         return cfg_.compositionOn && cfg_.compositionRealGas
             && cfg_.compositionCoupledFlash;
     }
+    /// 5.550 (GASCOMP): true when composition{ gasComposition true; } declared.
+    bool compositionGasPhaseOn() const
+    {
+        return cfg_.compositionOn && cfg_.compositionGasPhase;
+    }
+    /// 5.550: the gas-phase component MASS fractions of the cell (all N
+    /// components, the last closing by 1 - sum); empty unless gasComposition.
+    std::vector<double> cellGasMassComposition(int k) const;
     /// 5.549 (TFLZONE): true when a transient fluidZones{} block was declared.
     bool fluidZonesOn() const { return !cfg_.fluidZones.empty(); }
     /// 5.549: the declared transient fluid zones (empty unless declared).
@@ -4230,6 +4254,10 @@ private:
     // (N - 1) x n_ like compZ_ (last component closes by 1 - sum). Sized and
     // filled only when composition{ eos pengRobinson; } is declared.
     std::vector<std::vector<double>> compY_;
+    // 5.550 (GASCOMP): gas-phase component MASS fractions carried by the gas
+    // mass flux, (N - 1) x n_ (last component closes by 1 - sum); sized only
+    // when composition{ gasComposition true; } is declared.
+    std::vector<std::vector<double>> gasY_;
     // 5.549 (TFLZONE): index of the transient fluid zone covering each cell
     // (-1 = no zone) from fluidZones{}; sized only when the block is declared.
     std::vector<int> fluidZoneOf_;

@@ -1,6 +1,6 @@
 # ChuanFlow 剩余 P0 / P1 可执行开发计划
 
-> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）；进展：§5.543 LIMIT / §5.544 LIMITERIMP（限制器两臂齐备）、§5.545 INTERMOM（跨相动量通量两臂）、§5.546 PTHMOM（`phaseThermal` 相变 Γ 的动量耦合）、§5.547 LIMBND（限制器覆盖边界 face 与 `fFaceC` 侧支）、§5.548 FULLCPL（两流体五排全耦合块 Newton `[uG,uL,α,mG,T]`）、§5.549 TFLZONE（瞬态多流体区 `fluidZones{}` PVT 字典组成映射 + 逐区耦合/滞后闪蒸路由）已落，在册测试 509
+> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）；进展：§5.543 LIMIT / §5.544 LIMITERIMP（限制器两臂齐备）、§5.545 INTERMOM（跨相动量通量两臂）、§5.546 PTHMOM（`phaseThermal` 相变 Γ 的动量耦合）、§5.547 LIMBND（限制器覆盖边界 face 与 `fFaceC` 侧支）、§5.548 FULLCPL（两流体五排全耦合块 Newton `[uG,uL,α,mG,T]`）、§5.549 TFLZONE（瞬态多流体区 `fluidZones{}` PVT 字典组成映射 + 逐区耦合/滞后闪蒸路由）、§5.550 GASCOMP（气相独立组成示踪 `composition{ gasComposition true; }`：`gY_k` 质量分数随气相质量通量迎风输运并定价 PR 压力）已落，在册测试 511
 > 依据：[GAP_AUDIT_2026-12-16.md](GAP_AUDIT_2026-12-16.md)、[产品定位符合性排查.md](产品定位符合性排查.md)、[README.md](README.md)
 > 生成日期：2026-12-20
 
@@ -92,7 +92,7 @@
 ### P0-2 瞬态多流体区与全组分热力学
 **目标**：补齐瞬态跨多 PVT 文件的多流体区、逐区闪蒸/相平衡、气相独立组成示踪，以及分布进料的动量/能量源。
 
-**现状**：`fluidZones{}` 稳态跨多 PVT 文件（§5.525），§5.549 起瞬态路径也支持 `fluidZones{}`（PVT 字典组成映射到沿程区间 + 逐区 `coupledFlash` 覆盖路由，区文件只消费组成，tabulated/黑油/常物性拒收）；`composition{ zones{} }` 已有沿程初始流体区（§5.516）；`composition{ coupledFlash true }`（§5.517）；`blackOil{}`（§5.518）；`feed{}` 为显式算子分裂、无动量/能量源（§5.519）。仍缺：区文件 PVT 表驱动相物性、气相独立组成示踪、分布进料动量/能量源。
+**现状**：`fluidZones{}` 稳态跨多 PVT 文件（§5.525），§5.549 起瞬态路径也支持 `fluidZones{}`（PVT 字典组成映射到沿程区间 + 逐区 `coupledFlash` 覆盖路由，区文件只消费组成，tabulated/黑油/常物性拒收）；`composition{ zones{} }` 已有沿程初始流体区（§5.516）；`composition{ coupledFlash true }`（§5.517）；`blackOil{}`（§5.518）；`feed{}` 为显式算子分裂、无动量/能量源（§5.519）。§5.550 起气相也支持独立组成示踪（`composition{ gasComposition true; }`：`gY_k` 质量分数随 `gmflux` 迎风输运，PR 压力按 `massToMole(gY)` 定价）。仍缺：区文件 PVT 表驱动相物性、分布进料动量/能量源。
 
 **代码落点**：`src/1d/src/twoFluid.cpp`、`src/1d/src/transient.cpp`、`src/1d/include/cf/1d/TwoFluid.h`、`src/pvt`（多区 PVT 表/闪蒸接口）、`src/1d/apps/twoFluidApp.cpp`。
 
@@ -102,9 +102,10 @@
 2. 逐区 `liveFlash`/`coupledFlash` 路由：每格按所属区取 PVT，闪蒸结果进入压力/密度/动量（沿用 §5.517 固定点+总导数列）。
    **进展**：§5.549 已交付逐区 `coupledFlash true|false` 覆盖路由（`coupledFlashAtCell` 统一驱动 `compositionStep`/`cellPressure`/`acousticGasSpeed2`/六方程 `implicitPV` 压力列/传质刷新；Light 耦合固定点 8.5e-12、Heavy 滞后关系 6.7e-13、互换覆盖孪生逐字节相同）；区级 PVT 表物性路由仍缺。
 3. 气相独立组成示踪：给气相增加组成/示踪标量输运（迎风、有界、与液相传输一致），补守恒账。
+   **进展**：§5.550 GASCOMP 已交付——`composition{ gasComposition true; }` 的气相组分质量分数 `gY_k` 随气相质量通量 `gmflux` 上风输运（内容 `mG·Y_k` 夹 `[0, mG_new]`、气相组分账与气相质量账闭合），t=0 由区感知初始组成摩尔→质量种子，`compositionStep` 换算回摩尔分数写入 `compY_` 使 `p=PR(rG,T,y_tracer)`；`verify.twoFluidGasComposition` 181 项。
 4. 分布进料源项：在 `feed{}` 现有显式注入外增加可选动量源与能量源（按段长/面积分摊），并校验源项与总质量/能量账一致；默认不加源逐字节不变。
 5. **验收锚（建议 `verify.twoFluidTransientFluidZones`）**：两区不同 PVT/组成瞬态，界面混合后总摩尔/质量守恒；源项开关对照；默认删键逐字节孪生；多组拒收（缺区、重叠区、非法 PVT 路径等）。
-   **进展**：§5.549 已交付 `verify.twoFluidTransientFluidZones` 335 项（A 区映射/迎风混合/组分账/滞后 PR 关系/`composition.zones{}` 孪生；B 逐区耦合/滞后路由与 t=0 17.131 kPa 差异对照；C 反向覆盖逐段等价逐字节；D 36 条拒收）；气相示踪与进料源项待后续增量。
+   **进展**：§5.549 已交付 `verify.twoFluidTransientFluidZones` 335 项（A 区映射/迎风混合/组分账/滞后 PR 关系/`composition.zones{}` 孪生；B 逐区耦合/滞后路由与 t=0 17.131 kPa 差异对照；C 反向覆盖逐段等价逐字节；D 36 条拒收）；§5.550 已交付 `verify.twoFluidGasComposition` 181 项（A 示踪内容递推 2.25e-14、组分账 2.34e-12、`p=PR(rG,T,y)` 2.62e-12 与无示踪孪生压力差 267.9 kPa；B 删键孪生与 5.549 caseTwin 去声明行逐字节相同；C 理想气被动臂；D 6 条拒收）；分布进料动量/能量源待后续增量。
 6. 文档同步。
 
 **风险/边界**：三相瞬态与全组分热力学的边界（现有 `threePhaseConservation` 是三体积守恒而非完整三相闪蒸）需在文档如实区分，避免重复宣称。

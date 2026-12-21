@@ -67,6 +67,15 @@ std::string compositionReport(const TwoFluidPipe& s, int i)
             out += " y" + std::to_string(k) + " "
                  + num17(s.cellGasComposition(k)[i]);
     }
+    // 5.550 (GASCOMP): the independently transported gas-phase component
+    // MASS fractions, appended only when composition{ gasComposition true; }
+    // was declared (the EOS y above then carries their mole conversion).
+    if (s.compositionGasPhaseOn())
+    {
+        for (int k = 0; k < nc; ++k)
+            out += " gY" + std::to_string(k) + " "
+                 + num17(s.cellGasMassComposition(k)[i]);
+    }
     return out;
 }
 
@@ -81,6 +90,8 @@ std::string compositionDecl(const TwoFluidCase& c)
     if (c.compositionRealGas) line += " eos pengRobinson";
     // 5.517 (EOSCPL): the suffix appears only when the coupled loop is declared
     if (c.compositionCoupledFlash) line += " coupledFlash";
+    // 5.550 (GASCOMP): the suffix appears only when the tracer is declared
+    if (c.compositionGasPhase) line += " gasComposition";
     // 5.516 (FLUIDZONE): the suffix appears only when zones are declared
     if (!c.compositionZones.empty())
         line += " zones " + std::to_string(c.compositionZones.size());

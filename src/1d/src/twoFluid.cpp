@@ -184,6 +184,51 @@ double exponentialIntegralE1(double x)
     return expIntegralE1(x);
 }
 
+// 5.550 (GASCOMP): component molar masses in the declared order and the
+// exact mole <-> mass fraction conversions for the gas-phase tracer. Both
+// conversions normalise their input first and preserve the component order.
+static std::vector<double> twoFluidComponentMolarMasses(
+    const std::vector<std::string>& names)
+{
+    std::vector<double> M(names.size(), 0.0);
+    for (std::size_t k = 0; k < names.size(); ++k)
+        M[k] = pvt::requireComponent(names[k]).molarMass;
+    return M;
+}
+
+static void twoFluidMoleToMass(const std::vector<double>& y,
+                               const std::vector<double>& M,
+                               std::vector<double>& Y)
+{
+    const std::size_t nc = M.size();
+    Y.assign(nc, 0.0);
+    double sy = 0.0;
+    for (std::size_t k = 0; k < nc; ++k) sy += y[k];
+    if (!(sy > 0.0)) return;
+    double mbar = 0.0;
+    for (std::size_t k = 0; k < nc; ++k)
+        mbar += (y[k] / sy) * M[k];
+    if (!(mbar > 0.0)) return;
+    for (std::size_t k = 0; k < nc; ++k)
+        Y[k] = (y[k] / sy) * M[k] / mbar;
+}
+
+static void twoFluidMassToMole(const std::vector<double>& Y,
+                               const std::vector<double>& M,
+                               std::vector<double>& y)
+{
+    const std::size_t nc = M.size();
+    y.assign(nc, 0.0);
+    double sy = 0.0;
+    for (std::size_t k = 0; k < nc; ++k) sy += Y[k];
+    if (!(sy > 0.0)) return;
+    double invM = 0.0;
+    for (std::size_t k = 0; k < nc; ++k) invM += (Y[k] / sy) / M[k];
+    if (!(invM > 0.0)) return;
+    for (std::size_t k = 0; k < nc; ++k)
+        y[k] = (Y[k] / sy) / M[k] / invM;
+}
+
 TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
     : cfg_(c)
 {
@@ -884,6 +929,29 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         // compositionStep(0.0) writes the first one
         if (cfg_.compositionRealGas)
             compY_ = compZ_;
+        // 5.550 (GASCOMP): seed the independent gas-phase mass fractions from
+        // the (zone-aware) initial overall composition; every later step
+        // carries them with the gas mass flux instead of overwriting them with
+        // the equilibrium flash.
+        if (cfg_.compositionGasPhase)
+        {
+            const std::vector<double> M
+                = twoFluidComponentMolarMasses(cfg_.compositionNames);
+            gasY_.assign(nc - 1, std::vector<double>(n_, 0.0));
+            std::vector<double> ym(nc, 0.0), Ym;
+            for (int i = 0; i < n_; ++i)
+            {
+                double s = 0.0;
+                for (int k = 0; k < nc - 1; ++k)
+                {
+                    ym[k] = compZ_[k][i];
+                    s += ym[k];
+                }
+                ym[nc - 1] = std::max(0.0, 1.0 - s);
+                twoFluidMoleToMass(ym, M, Ym);
+                for (int k = 0; k < nc - 1; ++k) gasY_[k][i] = Ym[k];
+            }
+        }
         // J3 (5.451): the equilibrium vapour mass fraction rides every flash
         // the mass-transfer closure consumes
         if (cfg_.massTransferOn)
@@ -5992,6 +6060,19 @@ void TwoFluidPipe::transportStep(double dt)
         zflux.assign(compZ_.size(), std::vector<double>(n_ + 1, 0.0));
     std::vector<double> gvol(n_ + 1, 0.0), gmflux(n_ + 1, 0.0);
     std::vector<double> dflux(n_ + 1, 0.0); // entrained droplet content flux
+    // 5.550 (GASCOMP): gas-phase component mass flux mG*Y_k on the faces and
+    // the boundary inflow mass fractions (converted from the boundary zInlet
+    // mole fractions); empty unless the tracer is declared.
+    std::vector<std::vector<double>> gmyflux;
+    std::vector<double> inGasYm, outGasYm;
+    if (cfg_.compositionGasPhase)
+    {
+        gmyflux.assign(gasY_.size(), std::vector<double>(n_ + 1, 0.0));
+        const std::vector<double> M
+            = twoFluidComponentMolarMasses(cfg_.compositionNames);
+        twoFluidMoleToMass(in.zInlet, M, inGasYm);
+        twoFluidMoleToMass(out.zInlet, M, outGasYm);
+    }
 
     for (int j = 0; j <= n_; ++j)
     {
@@ -6424,6 +6505,42 @@ void TwoFluidPipe::transportStep(double dt)
         }
     }
 
+    // 5.550 (GASCOMP): upwind the gas-phase mass fractions on the final gas
+    // mass flux with the same boundary rule the liquid zflux follows (rate
+    // faces impose the boundary zInlet converted to mass fractions; other
+    // faces upwind the gas direction, the outlet non-rate face taking the
+    // outlet-side cell). Zero flux carries zero content.
+    if (cfg_.compositionGasPhase)
+    {
+        for (int j = 0; j <= n_; ++j)
+            for (std::size_t k = 0; k < gmyflux.size(); ++k)
+            {
+                if (gmflux[j] == 0.0) { gmyflux[k][j] = 0.0; continue; }
+                if (j == 0)
+                {
+                    if (in.type == TwoFluidBoundary::Type::phaseRates)
+                        gmyflux[k][0] = inGasYm[k] * gmflux[0];
+                    else
+                        gmyflux[k][0] = (gmflux[0] >= 0 ? inGasYm[k]
+                                                        : gasY_[k][0])
+                                      * gmflux[0];
+                }
+                else if (j == n_)
+                {
+                    if (out.type == TwoFluidBoundary::Type::phaseRates)
+                        gmyflux[k][n_] = outGasYm[k] * gmflux[n_];
+                    else
+                        gmyflux[k][n_] = gasY_[k][n_ - 1] * gmflux[n_];
+                }
+                else
+                {
+                    gmyflux[k][j] = (gmflux[j] >= 0 ? gasY_[k][j - 1]
+                                                    : gasY_[k][j])
+                                  * gmflux[j];
+                }
+            }
+    }
+
     // entrained droplets ride the gas at its velocity: the droplet content
     // flux qd vG (qd = alpha d) upwinds on the GAS direction (droplets go
     // where the gas goes), the film flux F - qd vG completes the liquid
@@ -6629,6 +6746,7 @@ void TwoFluidPipe::transportStep(double dt)
             // rhoG (1 - alpha) dx: the mass-flux divergence changes it
             // directly (no dx factor); upwinding keeps it non-negative
             const double agNew = 1.0 - alpha_[i];
+            const double mGOldT = gasMass_[i]; // 5.550 pre-divergence content
             const double numer
                 = gasMass_[i] - dt * (gmflux[i + 1] - gmflux[i]);
             const double trace = kTol * cfg_.fluid.rhoG * dxs_[i];
@@ -6644,6 +6762,21 @@ void TwoFluidPipe::transportStep(double dt)
                     cfFatal("twoFluid: gas mass went negative - reduce dt");
             }
             gasMass_[i] = std::max(numer, 0.0);
+            // 5.550 (GASCOMP): gas-phase component mass content mG*Y_k moves
+            // with the same gas mass flux divergence, clamped to [0, mG_new]
+            // (bounded by the upwind convex combination of normalised states).
+            if (cfg_.compositionGasPhase)
+            {
+                for (std::size_t k = 0; k < gasY_.size(); ++k)
+                {
+                    double cNew = mGOldT * gasY_[k][i]
+                                + dt * (gmyflux[k][i] - gmyflux[k][i + 1]);
+                    cNew = std::min(std::max(cNew, 0.0), gasMass_[i]);
+                    gasY_[k][i] = gasMass_[i] > kTol
+                                      ? cNew / gasMass_[i]
+                                      : gasY_[k][i];
+                }
+            }
         }
     }
 }
@@ -6940,6 +7073,27 @@ void TwoFluidPipe::sandStep(double dt)
 void TwoFluidPipe::compositionStep(double)
 {
     if (!cfg_.compositionOn) return;
+    // 5.550 (GASCOMP): publish the transported gas-phase mass fractions as the
+    // EOS gas mole fractions y before the pressure closure is priced.
+    if (cfg_.compositionGasPhase && cfg_.compositionRealGas)
+    {
+        const int ncG = static_cast<int>(cfg_.compositionNames.size());
+        const std::vector<double> M
+            = twoFluidComponentMolarMasses(cfg_.compositionNames);
+        std::vector<double> Ym(ncG, 0.0), ym;
+        for (int i = 0; i < n_; ++i)
+        {
+            double s = 0.0;
+            for (int k = 0; k < ncG - 1; ++k)
+            {
+                Ym[k] = gasY_[k][i];
+                s += Ym[k];
+            }
+            Ym[ncG - 1] = std::max(0.0, 1.0 - s);
+            twoFluidMassToMole(Ym, M, ym);
+            for (int k = 0; k < ncG - 1; ++k) compY_[k][i] = ym[k];
+        }
+    }
     // G1: per-cell PR flash of the transported feed at the cell's own
     // (T, p) - the transient counterpart of the steady liveFlash (5.121).
     // Pure diagnostic: the result lands in compBeta_/compRhoL_/compRhoG_
@@ -7108,7 +7262,7 @@ void TwoFluidPipe::compositionStep(double)
         // the next step's cell pressure closure - one EOS lag per step, the
         // same freezing philosophy as the VARDEN 3D closure (single-phase
         // flashes return y = z, the flash's incipient-vapour convention)
-        if (cfg_.compositionRealGas)
+        if (cfg_.compositionRealGas && !cfg_.compositionGasPhase)
             for (int k = 0; k < nc - 1; ++k)
                 compY_[k][i] = fr.vapourComposition[k];
         // J3 (5.451): the same mole->mass reweighting the 5.431 feedback
@@ -7240,6 +7394,23 @@ std::vector<double> TwoFluidPipe::cellGasComposition(int k) const
 // composition.coupledFlash (true = coupled fixed point, false = lagged PR
 // closure); every other section inherits the declared switch. Outside
 // composition eos pengRobinson no cell runs the coupled route.
+std::vector<double> TwoFluidPipe::cellGasMassComposition(int k) const
+{
+    if (!compositionGasPhaseOn()) return {};
+    const int nc = static_cast<int>(cfg_.compositionZ0.size());
+    if (k < 0 || k >= nc)
+        cfFatal("twoFluid: cellGasMassComposition: component index out of range");
+    if (k < nc - 1) return gasY_[k];
+    std::vector<double> out(n_, 0.0); // the closed fraction
+    for (int i = 0; i < n_; ++i)
+    {
+        double s = 0.0;
+        for (int j = 0; j < nc - 1; ++j) s += gasY_[j][i];
+        out[i] = std::max(0.0, 1.0 - s);
+    }
+    return out;
+}
+
 bool TwoFluidPipe::coupledFlashAtCell(int i) const
 {
     if (!cfg_.compositionOn || !cfg_.compositionRealGas) return false;
@@ -12096,13 +12267,30 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             else if (w == "false" || w == "off" || w == "no") c.compositionCoupledFlash = false;
             else cfFatal("twoFluid: composition coupledFlash wants true or false, got '" + w + "'");
         }
+        // 5.550 (GASCOMP): independent gas-phase composition tracer.
+        if (cd.has("gasComposition"))
+        {
+            const Dictionary::Node& gc = cd.find("gasComposition");
+            if (gc.kind != Dictionary::Kind::word)
+                cfFatal("twoFluid: composition gasComposition wants true or false");
+            const std::string w = gc.word;
+            if (w == "true" || w == "on" || w == "yes")
+                c.compositionGasPhase = true;
+            else if (w == "false" || w == "off" || w == "no")
+                c.compositionGasPhase = false;
+            else
+                cfFatal("twoFluid: composition gasComposition wants true or false,"
+                        " got '" + w + "'");
+        }
         double sum = 0;
         for (const std::string& key : cd.keys())
         {
-            // options, not components (5.431 / 5.458 / 5.483 / 5.516 / 5.517)
+            // options, not components (5.431 / 5.458 / 5.483 / 5.516 / 5.517
+            // / 5.550)
             if (key == "flashFeedback" || key == "threePhase"
                 || key == "waterComponent" || key == "eos"
-                || key == "coupledFlash" || key == "zones") continue;
+                || key == "coupledFlash" || key == "zones"
+                || key == "gasComposition") continue;
             const Dictionary::Node& node = cd.find(key);
             if (node.kind != Dictionary::Kind::scalar)
                 cfFatal("twoFluid: composition entry '" + key + "' must be"
@@ -14214,6 +14402,34 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                     " barotropic closure is calibrated on the ideal-gas p-V"
                     " law yet - use the linear acoustics arms (explicit or"
                     " implicit)");
+    }
+
+    // 5.550 (GASCOMP): the independent gas-phase tracer rides the default
+    // transport step's gas mass flux and replaces the flash gas composition
+    // in the PR pressure closure, so it has no gas inventory without the gas
+    // EOS, no fixed point with coupledFlash (case-level or per-zone), and no
+    // transport in the six-equation corrector (gas mass is not moved by the
+    // default transport step there).
+    if (c.compositionGasPhase)
+    {
+        if (!(c.fluid.gasR > 0))
+            cfFatal("twoFluid: composition gasComposition needs the gas EOS"
+                    " (fluid gasR > 0): the gas-phase tracer rides the gas"
+                    " mass flux");
+        if (c.compositionCoupledFlash)
+            cfFatal("twoFluid: composition gasComposition conflicts with"
+                    " coupledFlash: the independent gas composition replaces"
+                    " the flash fixed-point gas composition");
+        for (const TwoFluidFluidZone& zn : c.fluidZones)
+            if (zn.coupledFlash == 1)
+                cfFatal("twoFluid: composition gasComposition conflicts with"
+                        " fluidZones zone '" + zn.name + "' coupledFlash true:"
+                        " the independent gas composition replaces the flash"
+                        " fixed-point gas composition");
+        if (c.sixEquationOn)
+            cfFatal("twoFluid: composition gasComposition conflicts with"
+                    " sixEquation: the gas-phase tracer is transported by the"
+                    " default transport step, not the six-equation corrector");
     }
 
     return c;

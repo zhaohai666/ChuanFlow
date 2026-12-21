@@ -3795,6 +3795,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTransientFluidZones/caseGlobal.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTransientFluidZones/caseCompZones.dict)
 
+# 5.550 (GASCOMP): independent gas-phase composition tracer (gasComposition
+# true): gY mass-fraction upwind transport on the gas mass flux, EOS pressure
+# priced on massToMole(gY), byte-identical key-removed twin, ideal-gas passive
+# arm and the loud refusals.
+add_test(
+    NAME verify.twoFluidGasComposition
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_gas_composition.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasComposition/caseGas.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasComposition/caseNoGas.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasComposition/caseGasIdeal.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

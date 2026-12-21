@@ -4473,6 +4473,1086 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
         }
 }
 
+// 5.548 (FULLCPL, P0-1): the fully-coupled five-row block Newton. The same
+// quasi-Newton structure as assembleImplicitPV - the upwind/LF/limiter
+// branches, the wall/drag secants (or their liveClosures resultants) and the
+// face slip are frozen at Xc, the new-time cell values ride the frozen
+// branches, and the analytic Jacobian is the exact derivative of that
+// frozen residual - extended with the section temperature T as a FIFTH
+// unknown per cell and the energy row R5 alongside R1-R4:
+//   R5_i = cap_i (T_i - T0_i)/dt + kw_i (T_i - tw_i)
+//          + sum_faces k_phase (T_dn - T_up) + L Gamma_i area
+// with cap = area dx (alpha rhoL cL + (1-alpha) rhoG cG), kw the wall
+// conductance per cell, k_phase = area rho_phase c_phase |q_phase| the
+// conservative receive-capacity phase-enthalpy flux on the step's OWN face
+// volume fluxes (q_L = Ff the LF holdup flux, q_G = vM - Ff), the upwind
+// donor frozen at Xc (liquid on the sign of fFaceC, gas on sideF), and the
+// interphase transfer's latent heat L Gamma area. The pressure in the
+// momentum rows is the LIVE ideal gas law p(alpha, mG, T) = mG gasR T /
+// (ag dx): the residual carries its exact dp/dalpha, dp/dmG AND dp/dT
+// columns through the same face-gradient stencil saddlePoint uses, so T
+// feeds back on the pressure gradient inside the solve and the latent heat
+// (through Gamma(alpha, mG)) feeds back on T in the same Newton system.
+// The mixture velocity vM stays the global chain average: it enters as the
+// exact rank-one update (dvR/dvX sized 5n; T does not enter vM).
+void TwoFluidPipe::assembleFullyCoupled(double dt,
+                                        const std::vector<double>& X,
+                                        const std::vector<double>& Xold,
+                                        const std::vector<double>& Xc,
+                                        std::vector<double>& R,
+                                        BlockTridiagonal& J,
+                                        std::vector<double>& dvR,
+                                        std::vector<double>& dvX,
+                                        bool live) const
+{
+    const TwoFluidFluid& f = cfg_.fluid;
+    const int n = n_;
+    R.assign(5 * n, 0.0);
+    J = BlockTridiagonal(n, 5);
+    J.setZero();
+
+    static constexpr double kAgFloor = 1e-8;   // implicit-path gas-share floor
+    static constexpr double kDegFloor = 1e-12; // explicit-path degeneracy floor
+    const double mFloor = 1e-12 * f.rhoG;      // per-unit-area inertia floor
+    const double area = M_PI * diameter_ * diameter_ / 4.0;
+
+    // ---- per-cell state at the new iterate X (regularised) ----
+    std::vector<double> aX(n), agX(n), mX(n), rhoX(n), TX(n);
+    for (int i = 0; i < n; ++i)
+    {
+        aX[i] = X[5 * i + 2];
+        mX[i] = X[5 * i + 3];
+        TX[i] = X[5 * i + 4];
+        agX[i] = std::max(1.0 - aX[i], kAgFloor);
+        rhoX[i] = mX[i] / (agX[i] * dxs_[i]);
+    }
+
+    // 5.544/5.547 limiter on the five-row arm: identical to assembleImplicitPV
+    // (limited slopes from the lagged coefficient state Xc, boundary faces
+    // reconstructed from the linear-extrapolation ghost).
+    const bool convOn = cfg_.sixEquation.convection;
+    const int tvdLim = cfg_.sixEquation.limiter;
+    const std::vector<double>& Xrec = Xc;
+    std::vector<double> recG, recL, recA, slG, slL, slA;
+    if (tvdLim > 0)
+    {
+        recG.resize(n);
+        recL.resize(n);
+        recA.resize(n);
+        for (int i = 0; i < n; ++i)
+        {
+            recG[i] = Xrec[5 * i + 0];
+            recL[i] = Xrec[5 * i + 1];
+            recA[i] = Xrec[5 * i + 2];
+        }
+        auto slopesOf = [&](const std::vector<double>& q)
+        {
+            std::vector<double> sl(n, 0.0);
+            for (int i = 0; i < n; ++i)
+            {
+                const double qL = i == 0
+                    ? (n > 1 ? 2.0 * q[0] - q[1] : q[0]) : q[i - 1];
+                const double qR = i == n - 1
+                    ? (n > 1 ? 2.0 * q[n - 1] - q[n - 2] : q[n - 1])
+                    : q[i + 1];
+                sl[i] = tvdLimitedSlope(tvdLim, qL, q[i], qR);
+            }
+            return sl;
+        };
+        slG = slopesOf(recG);
+        slL = slopesOf(recL);
+        slA = slopesOf(recA);
+    }
+    std::vector<double> cvG, cvGL, cvGS, cvGR, cvL, cvLL, cvLS, cvLR;
+    if (convOn)
+    {
+        std::vector<double> xg(n), xl(n), cg(n), cl(n);
+        for (int i = 0; i < n; ++i)
+        {
+            xg[i] = X[5 * i + 0];
+            xl[i] = X[5 * i + 1];
+            cg[i] = Xc[5 * i + 0];
+            cl[i] = Xc[5 * i + 1];
+        }
+        auto buildConv = [&](const std::vector<double>& xv,
+                             const std::vector<double>& xc,
+                             const std::vector<double>& xr,
+                             const std::vector<double>& sl,
+                             std::vector<double>& c,
+                             std::vector<double>& dl,
+                             std::vector<double>& ds,
+                             std::vector<double>& dr)
+        {
+            c.assign(n, 0.0);
+            dl.assign(n, 0.0);
+            ds.assign(n, 0.0);
+            dr.assign(n, 0.0);
+            if (tvdLim <= 0)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const double dx = dxs_[i];
+                    const double xi = xv[i];
+                    if (i == 0)
+                    {
+                        c[i] -= 0.5 * xi * xi / dx;
+                        ds[i] -= xi / dx;
+                    }
+                    else if (0.5 * (xc[i - 1] + xc[i]) >= 0.0)
+                    {
+                        c[i] -= 0.5 * xv[i - 1] * xv[i - 1] / dx;
+                        dl[i] -= xv[i - 1] / dx;
+                    }
+                    else
+                    {
+                        c[i] -= 0.5 * xi * xi / dx;
+                        ds[i] -= xi / dx;
+                    }
+                    if (i == n - 1)
+                    {
+                        c[i] += 0.5 * xi * xi / dx;
+                        ds[i] += xi / dx;
+                    }
+                    else if (0.5 * (xc[i] + xc[i + 1]) >= 0.0)
+                    {
+                        c[i] += 0.5 * xi * xi / dx;
+                        ds[i] += xi / dx;
+                    }
+                    else
+                    {
+                        c[i] += 0.5 * xv[i + 1] * xv[i + 1] / dx;
+                        dr[i] += xv[i + 1] / dx;
+                    }
+                }
+                return;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                const double dx = dxs_[i];
+                const double xi = xv[i];
+                if (i == 0)
+                {
+                    const double val = xi - 0.5 * sl[0];
+                    c[i] -= 0.5 * val * val / dx;
+                    ds[i] -= val / dx;
+                }
+                else
+                {
+                    const double meanC
+                        = 0.5 * ((xr[i - 1] + 0.5 * sl[i - 1])
+                                 + (xr[i] - 0.5 * sl[i]));
+                    if (meanC >= 0.0)
+                    {
+                        const double val = xv[i - 1] + 0.5 * sl[i - 1];
+                        c[i] -= 0.5 * val * val / dx;
+                        dl[i] -= val / dx;
+                    }
+                    else
+                    {
+                        const double val = xi - 0.5 * sl[i];
+                        c[i] -= 0.5 * val * val / dx;
+                        ds[i] -= val / dx;
+                    }
+                }
+                if (i == n - 1)
+                {
+                    const double val = xi + 0.5 * sl[n - 1];
+                    c[i] += 0.5 * val * val / dx;
+                    ds[i] += val / dx;
+                }
+                else
+                {
+                    const double meanC
+                        = 0.5 * ((xr[i] + 0.5 * sl[i])
+                                 + (xr[i + 1] - 0.5 * sl[i + 1]));
+                    if (meanC >= 0.0)
+                    {
+                        const double val = xi + 0.5 * sl[i];
+                        c[i] += 0.5 * val * val / dx;
+                        ds[i] += val / dx;
+                    }
+                    else
+                    {
+                        const double val = xv[i + 1] - 0.5 * sl[i + 1];
+                        c[i] += 0.5 * val * val / dx;
+                        dr[i] += val / dx;
+                    }
+                }
+            }
+        };
+        buildConv(xg, cg, recG, slG, cvG, cvGL, cvGS, cvGR);
+        buildConv(xl, cl, recL, slL, cvL, cvLL, cvLS, cvLR);
+    }
+
+    // ---- the LIVE EOS pressure p(alpha, mG, T) and its exact columns ----
+    // (the ideal gas law is the only pressure closure this arm prices: the
+    // parser refuses realGas/blackOil before any solve runs; the temperature
+    // enters as the third live column dpdT.)
+    std::vector<double> pS(n), dpda(n, 0.0), dpdm(n, 0.0), dpdT(n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+        pS[i] = mX[i] * f.gasR * TX[i] / (agX[i] * dxs_[i]);
+        if (1.0 - aX[i] > kAgFloor)
+            dpda[i] = mX[i] * f.gasR * TX[i]
+                    / (agX[i] * agX[i] * dxs_[i]);
+        dpdm[i] = f.gasR * TX[i] / (agX[i] * dxs_[i]);
+        dpdT[i] = mX[i] * f.gasR / (agX[i] * dxs_[i]);
+    }
+    std::vector<double> dpdx(n);
+    std::vector<double> Pf(n + 1);
+    for (int j = 0; j <= n; ++j)
+        Pf[j] = j == 0 ? pS[0]
+              : (j == n ? pS[n - 1] : 0.5 * (pS[j - 1] + pS[j]));
+    for (int i = 0; i < n; ++i)
+        dpdx[i] = (Pf[i + 1] - Pf[i]) / dxs_[i];
+    auto dPfA = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpda[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpda[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpda[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpda[j] : 0.0);
+    };
+    auto dPfM = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpdm[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpdm[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpdm[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpdm[j] : 0.0);
+    };
+    auto dPfT = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpdT[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpdT[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpdT[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpdT[j] : 0.0);
+    };
+    auto dpdxA = [&](int i, int k) -> double
+    { return (dPfA(i + 1, k) - dPfA(i, k)) / dxs_[i]; };
+    auto dpdxM = [&](int i, int k) -> double
+    { return (dPfM(i + 1, k) - dPfM(i, k)) / dxs_[i]; };
+    auto dpdxT = [&](int i, int k) -> double
+    { return (dPfT(i + 1, k) - dPfT(i, k)) / dxs_[i]; };
+
+    // ---- frozen coefficients at Xc ----
+    std::vector<double> aC(n), mC(n), uGC(n), uLC(n), TC(n), slipC(n);
+    std::vector<bool> noLiq(n), noGas(n);
+    double mom = 0.0, mass = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        uGC[i] = Xc[5 * i + 0];
+        uLC[i] = Xc[5 * i + 1];
+        aC[i] = Xc[5 * i + 2];
+        mC[i] = Xc[5 * i + 3];
+        TC[i] = Xc[5 * i + 4];
+        slipC[i] = uGC[i] - uLC[i];
+        noLiq[i] = aC[i] <= kDegFloor;
+        noGas[i] = 1.0 - aC[i] <= kDegFloor;
+        const double ag = 1.0 - aC[i];
+        const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
+        const double rlC = compositionLiquidDensity(i);
+        mom += (ag * rg * uGC[i] + aC[i] * rlC * uLC[i]) * dxs_[i];
+        mass += (ag * rg + aC[i] * rlC) * dxs_[i];
+    }
+    const double vMc = mass > 0 ? mom / mass : 0.0;
+
+    double momX = 0.0, massX = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double ag = 1.0 - aX[i];
+        const double rg = ag > kDegFloor ? mX[i] / (ag * dxs_[i]) : f.rhoG;
+        const double rlX = compositionLiquidDensity(i);
+        momX += (ag * rg * X[5 * i + 0] + aX[i] * rlX * X[5 * i + 1])
+              * dxs_[i];
+        massX += (ag * rg + aX[i] * rlX) * dxs_[i];
+    }
+    const double vMtrue = massX > 0 ? momX / massX : 0.0;
+
+    const bool depositFb = depositFeedbackOn();
+    const bool fb = layerFeedbackOn();
+    std::vector<double> Kc(n), cG(n), cL(n);
+    for (int i = 0; i < n; ++i)
+    {
+        const double ag = 1.0 - aC[i];
+        Kc[i] = interfacialDragC(i, std::abs(slipC[i]), ag)
+              * std::abs(slipC[i]);
+        const double d = fb ? dEff_[i] : diameter_;
+        const double rr = depositFb ? depositRoughnessM() / d
+                                    : relrough_[i];
+        const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
+        const double vg = std::abs(uGC[i]);
+        cG[i] = vg == 0 ? 0.0
+              : churchillFriction(rg * vg * d / gasViscosityAt(i), rr)
+                  * 0.5 * rg * vg / d;
+        const double vl = std::abs(uLC[i]);
+        const double rlC = compositionLiquidDensity(i);
+        cL[i] = vl == 0 ? 0.0
+              : churchillFriction(rlC * vl * d / liquidViscosityAt(i), rr)
+                  * 0.5 * rlC * vl / d;
+    }
+
+    auto faceSlipC = [&](int j)
+    {
+        return j == 0 ? slipC[0]
+             : (j == n ? slipC[n - 1]
+                       : 0.5 * (slipC[j - 1] + slipC[j]));
+    };
+    std::vector<double> qaF(n + 1), qbF(n + 1);
+    for (int j = 0; j <= n; ++j)
+    {
+        const double s = faceSlipC(j);
+        qaF[j] = s;
+        qbF[j] = vMc - s;
+    }
+
+    auto faceAlpha = [&](int j, double& aL, double& aR)
+    {
+        if (j == 0)
+        {
+            aL = cfg_.inlet.alpha;
+            aR = tvdLim > 0
+                ? std::min(std::max(aX[0] - 0.5 * slA[0], 0.0), 1.0)
+                : aX[0];
+        }
+        else if (j == n)
+        {
+            if (tvdLim > 0)
+            {
+                aL = std::min(std::max(aX[n - 1] + 0.5 * slA[n - 1], 0.0),
+                              1.0);
+                aR = aL;
+            }
+            else
+            {
+                aL = aX[n - 1];
+                aR = aX[n - 1];
+            }
+        }
+        else if (tvdLim > 0)
+        {
+            aL = std::min(std::max(aX[j - 1] + 0.5 * slA[j - 1], 0.0), 1.0);
+            aR = std::min(std::max(aX[j] - 0.5 * slA[j], 0.0), 1.0);
+        }
+        else
+        {
+            aL = aX[j - 1];
+            aR = aX[j];
+        }
+    };
+    std::vector<double> Ff(n + 1), dFL(n + 1), dFR(n + 1);
+    for (int j = 0; j <= n; ++j)
+    {
+        const double qa = qaF[j];
+        const double qb = vMtrue - qa;
+        double aL, aR;
+        faceAlpha(j, aL, aR);
+        const double fL = aL * (qb + qa * aL);
+        const double fR = aR * (qb + qa * aR);
+        const double fpL = qb + 2.0 * qa * aL;
+        const double fpR = qb + 2.0 * qa * aR;
+        const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+        Ff[j] = 0.5 * (fL + fR) - 0.5 * lam * (aR - aL);
+        dFL[j] = 0.5 * fpL + 0.5 * lam - (qa * fpL / lam) * (aR - aL);
+        dFR[j] = 0.5 * fpR - 0.5 * lam - (qa * fpR / lam) * (aR - aL);
+        if (j == n)
+        {
+            dFL[j] = fpL;
+            dFR[j] = 0.0;
+        }
+        else if (j == 0)
+        {
+            dFL[j] = 0.0;
+        }
+    }
+    // dF_j/dvM at the live iterate's vMtrue (the rank-one carrier column)
+    std::vector<double> dFdvM(n + 1);
+    for (int j = 0; j <= n; ++j)
+    {
+        const double qa = qaF[j];
+        const double qb = vMtrue - qa;
+        double aL, aR;
+        faceAlpha(j, aL, aR);
+        const double fpL = qb + 2.0 * qa * aL;
+        const double fpR = qb + 2.0 * qa * aR;
+        const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+        const double dlam = (fpL + fpR) / lam;
+        dFdvM[j] = 0.5 * (aL + aR) - 0.5 * dlam * (aR - aL);
+    }
+
+    std::vector<double> gvolF(n + 1), rhoUpF(n + 1);
+    std::vector<int> sideF(n + 1);
+    auto fFaceC = [&](int j) -> double
+    {
+        const double qa = qaF[j], qb = qbF[j];
+        double aL, aR;
+        if (j == 0)
+        {
+            aL = cfg_.inlet.alpha;
+            aR = tvdLim > 0
+                ? std::min(std::max(aC[0] - 0.5 * slA[0], 0.0), 1.0)
+                : aC[0];
+        }
+        else if (j == n)
+        {
+            if (tvdLim > 0)
+            {
+                aL = std::min(std::max(aC[n - 1] + 0.5 * slA[n - 1], 0.0),
+                              1.0);
+                aR = aL;
+            }
+            else
+            {
+                aL = aC[n - 1];
+                aR = aC[n - 1];
+            }
+        }
+        else if (tvdLim > 0)
+        {
+            aL = std::min(std::max(aC[j - 1] + 0.5 * slA[j - 1], 0.0), 1.0);
+            aR = std::min(std::max(aC[j] - 0.5 * slA[j], 0.0), 1.0);
+        }
+        else
+        {
+            aL = aC[j - 1];
+            aR = aC[j];
+        }
+        const double fpL = qb + 2.0 * qa * aL;
+        const double fpR = qb + 2.0 * qa * aR;
+        const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
+        return 0.5 * (aL * (qb + qa * aL) + aR * (qb + qa * aR))
+             - 0.5 * lam * (aR - aL);
+    };
+    for (int j = 0; j <= n; ++j)
+    {
+        gvolF[j] = vMtrue - Ff[j];
+        const double gvolC = vMc - fFaceC(j);
+        if (gvolC >= 0)
+        {
+            if (j == 0) { sideF[j] = -1; rhoUpF[j] = ghostGasDensity(cfg_.inlet, 0); }
+            else { sideF[j] = j - 1; rhoUpF[j] = rhoX[j - 1]; }
+        }
+        else
+        {
+            if (j == n) { sideF[j] = -2; rhoUpF[j] = ghostGasDensity(cfg_.outlet, n_ - 1); }
+            else { sideF[j] = j; rhoUpF[j] = rhoX[j]; }
+        }
+    }
+    auto gmFace = [&](int j) { return rhoUpF[j] * gvolF[j]; };
+
+    // ---- 5.548 (FULLCPL): energy-face enthalpy transport coefficients ----
+    // The conservative receive-capacity phase-enthalpy flux on the step's
+    // OWN face volume fluxes: liquid on Ff[j], gas on gvolF[j]. The upwind
+    // donor of each phase is frozen at Xc (liquid on the sign of fFaceC,
+    // gas on sideF); the coefficient k = area rho c |q| and the donor's gas
+    // density ride the live X, with their derivatives written into row 5's
+    // J0 (holding vM fixed: the vM part is the separate dvR column below).
+    const double rhoLE = f.rhoL;
+    const double cLE = f.cL, cGE = f.cG;
+    std::vector<double> kLf(n + 1, 0.0), kGf(n + 1, 0.0);
+    std::vector<double> sgnLf(n + 1, 0.0), sgnGf(n + 1, 0.0);
+    std::vector<double> kLdal(n + 1, 0.0), kLdar(n + 1, 0.0);
+    std::vector<double> kGdal(n + 1, 0.0), kGdar(n + 1, 0.0);
+    std::vector<double> kGdml(n + 1, 0.0), kGdmr(n + 1, 0.0);
+    std::vector<double> kL_dvM(n + 1, 0.0), kG_dvM(n + 1, 0.0);
+    std::vector<bool> sideLleft(n + 1, true), sideGleft(n + 1, true);
+    for (int j = 0; j <= n; ++j)
+    {
+        const double qLC = fFaceC(j);
+        sideLleft[j] = qLC >= 0.0;
+        sideGleft[j] = (sideF[j] == -1)
+                    || (j > 0 && sideF[j] == j - 1);
+        // liquid enthalpy capacity flux
+        const double qL = Ff[j];
+        sgnLf[j] = qL > 0.0 ? 1.0 : (qL < 0.0 ? -1.0 : 0.0);
+        kLf[j] = area * rhoLE * cLE * std::abs(qL);
+        kLdal[j] = area * rhoLE * cLE * sgnLf[j] * dFL[j];
+        kLdar[j] = area * rhoLE * cLE * sgnLf[j] * dFR[j];
+        kL_dvM[j] = area * rhoLE * cLE * sgnLf[j] * dFdvM[j];
+        // gas enthalpy capacity flux (donor density live, upwind side frozen)
+        const double qG = gvolF[j];
+        const int dG = sideF[j];
+        double rhoUp = f.rhoG;
+        double drhoDa = 0.0, drhoDm = 0.0;
+        if (dG == -1) rhoUp = ghostGasDensity(cfg_.inlet, 0);
+        else if (dG == -2) rhoUp = ghostGasDensity(cfg_.outlet, n - 1);
+        else if (dG >= 0 && dG < n)
+        {
+            rhoUp = rhoX[dG];
+            if (1.0 - aX[dG] > kAgFloor) drhoDa = rhoX[dG] / agX[dG];
+            drhoDm = 1.0 / (agX[dG] * dxs_[dG]);
+        }
+        sgnGf[j] = qG > 0.0 ? 1.0 : (qG < 0.0 ? -1.0 : 0.0);
+        kGf[j] = area * cGE * rhoUp * std::abs(qG);
+        const double absQG = std::abs(qG);
+        kGdal[j] = area * cGE
+                 * (rhoUp * sgnGf[j] * (-dFL[j])
+                    + ((dG == j - 1 && j > 0) ? absQG * drhoDa : 0.0));
+        kGdar[j] = area * cGE
+                 * (rhoUp * sgnGf[j] * (-dFR[j])
+                    + ((dG == j && j < n) ? absQG * drhoDa : 0.0));
+        kGdml[j] = (dG == j - 1 && j > 0)
+                 ? area * cGE * absQG * drhoDm : 0.0;
+        kGdmr[j] = (dG == j && j < n)
+                 ? area * cGE * absQG * drhoDm : 0.0;
+        kG_dvM[j] = area * cGE * rhoUp * sgnGf[j] * (1.0 - dFdvM[j]);
+    }
+    std::vector<double> dvR5(n, 0.0);
+
+    // ---- assemble the five rows per cell ----
+    for (int i = 0; i < n; ++i)
+    {
+        const double uG = X[5 * i + 0], uL = X[5 * i + 1];
+        const double a = aX[i], m = mX[i], T = TX[i];
+        const double ag = agX[i], dx = dxs_[i];
+        const double rhoL = compositionLiquidDensity(i);
+        const double uG0 = Xold[5 * i + 0], uL0 = Xold[5 * i + 1];
+        const double a0 = Xold[5 * i + 2], m0 = Xold[5 * i + 3];
+        const double T0 = Xold[5 * i + 4];
+        const double dag = (1.0 - a > kAgFloor) ? -1.0 : 0.0;
+        const double grav = kGravity * sinT_[i];
+        const double mEff = std::max(m, mFloor * dx);
+
+        const bool mtOn = cfg_.massTransferOn && cfg_.massTransferImplicit
+                       && !noGas[i] && !noLiq[i];
+        double mtGamma = 0.0, mtDgda = 0.0, mtDgdm = 0.0;
+        if (mtOn)
+        {
+            const double wV = compWV_[i];
+            const double tau = cfg_.massTransferTau;
+            mtGamma = (wV * (m + rhoL * a * dx) - m) / tau;
+            mtDgda = wV * rhoL * dx / tau;
+            mtDgdm = (wV - 1.0) / tau;
+        }
+
+        double fgLive = 0.0, dfgdu = 0.0, dfgdrho = 0.0;
+        double flLive = 0.0, dfldu = 0.0;
+        double cDrag = 0.0, dDgdu = 0.0, dDgda = 0.0, dDgdm = 0.0;
+        double dRhoDa = 0.0, dRhoDm = 0.0;
+        if (live)
+        {
+            dRhoDa = (1.0 - a > kAgFloor) ? rhoX[i] / ag : 0.0;
+            dRhoDm = 1.0 / (ag * dx);
+            phaseFrictionAndSlopes(i, rhoX[i], gasViscosityAt(i), uG,
+                                   fgLive, dfgdu, dfgdrho);
+            double dflrho = 0.0;
+            phaseFrictionAndSlopes(i, rhoL, liquidViscosityAt(i), uL,
+                                   flLive, dfldu, dflrho);
+            const double s = uG - uL;
+            const double absS = std::abs(s);
+            double dCdS = 0.0, dCdA = 0.0, dCdR = 0.0;
+            cDrag = interfacialDragSlopes(i, absS, ag, rhoX[i],
+                                          dCdS, dCdA, dCdR);
+            dDgdu = 2.0 * cDrag * absS + absS * absS * dCdS;
+            const double dCda = dag * dCdA + dCdR * dRhoDa;
+            const double dCdm = dCdR * dRhoDm;
+            dDgda = dCda * absS * s;
+            dDgdm = dCdm * absS * s;
+        }
+
+        if (noGas[i])
+        {
+            R[5 * i + 0] = uG - uL;
+            J.D(i, 0, 0) = 1.0; J.D(i, 0, 1) = -1.0;
+        }
+        else if (live)
+        {
+            const double s = uG - uL;
+            R[5 * i + 0] = mEff / dx * (uG - uG0)
+                         + dt * (ag * dpdx[i] + mEff / dx * grav
+                                 + ag * fgLive
+                                 + cDrag * std::abs(s) * s);
+            J.D(i, 0, 0) = mEff / dx + dt * (ag * dfgdu + dDgdu);
+            J.D(i, 0, 1) = -dt * dDgdu;
+            J.D(i, 0, 2) = dt * (dag * (dpdx[i] + fgLive)
+                                 + ag * dfgdrho * dRhoDa + dDgda);
+            J.D(i, 0, 3) = (uG - uG0) / dx
+                         + dt * (grav / dx + ag * dfgdrho * dRhoDm + dDgdm);
+            // the live-pressure columns: ag * d dpdx / d state through the
+            // same face stencil (5.548 adds the temperature column dpdT)
+            J.D(i, 0, 2) += dt * ag * dpdxA(i, i);
+            J.D(i, 0, 3) += dt * ag * dpdxM(i, i);
+            J.D(i, 0, 4) += dt * ag * dpdxT(i, i);
+            if (i > 0)
+            {
+                J.L(i, 0, 2) = dt * ag * dpdxA(i, i - 1);
+                J.L(i, 0, 3) = dt * ag * dpdxM(i, i - 1);
+                J.L(i, 0, 4) = dt * ag * dpdxT(i, i - 1);
+            }
+            if (i + 1 < n)
+            {
+                J.U(i, 0, 2) = dt * ag * dpdxA(i, i + 1);
+                J.U(i, 0, 3) = dt * ag * dpdxM(i, i + 1);
+                J.U(i, 0, 4) = dt * ag * dpdxT(i, i + 1);
+            }
+        }
+        else
+        {
+            R[5 * i + 0] = mEff / dx * (uG - uG0)
+                         + dt * (ag * dpdx[i] + mEff / dx * grav
+                                 + ag * cG[i] * uG + Kc[i] * (uG - uL));
+            J.D(i, 0, 0) = mEff / dx + dt * (ag * cG[i] + Kc[i]);
+            J.D(i, 0, 1) = -dt * Kc[i];
+            J.D(i, 0, 2) = dt * dag * (dpdx[i] + cG[i] * uG);
+            J.D(i, 0, 3) = (uG - uG0) / dx + dt * grav / dx;
+            J.D(i, 0, 2) += dt * ag * dpdxA(i, i);
+            J.D(i, 0, 3) += dt * ag * dpdxM(i, i);
+            J.D(i, 0, 4) += dt * ag * dpdxT(i, i);
+            if (i > 0)
+            {
+                J.L(i, 0, 2) = dt * ag * dpdxA(i, i - 1);
+                J.L(i, 0, 3) = dt * ag * dpdxM(i, i - 1);
+                J.L(i, 0, 4) = dt * ag * dpdxT(i, i - 1);
+            }
+            if (i + 1 < n)
+            {
+                J.U(i, 0, 2) = dt * ag * dpdxA(i, i + 1);
+                J.U(i, 0, 3) = dt * ag * dpdxM(i, i + 1);
+                J.U(i, 0, 4) = dt * ag * dpdxT(i, i + 1);
+            }
+        }
+        if (convOn && !noGas[i])
+        {
+            const double mc = mEff / dx;
+            R[5 * i + 0] += dt * mc * cvG[i];
+            J.D(i, 0, 0) += dt * mc * cvGS[i];
+            if (i > 0) J.L(i, 0, 0) += dt * mc * cvGL[i];
+            if (i + 1 < n) J.U(i, 0, 0) += dt * mc * cvGR[i];
+            J.D(i, 0, 3) += dt * cvG[i] / dx;
+        }
+        const bool mtMomSrc = mtOn
+            && (cfg_.massTransferMomentum
+                || cfg_.sixEquation.interphaseMomentum);
+        if (mtMomSrc)
+        {
+            const bool evap = mtGamma > 0.0;
+            const double uD = evap ? uL : uG;
+            const double sG = mtGamma * uD;
+            R[5 * i + 0] -= dt * sG;
+            if (!evap) J.D(i, 0, 0) -= dt * mtGamma;
+            if (evap) J.D(i, 0, 1) -= dt * mtGamma;
+            J.D(i, 0, 2) -= dt * uD * mtDgda;
+            J.D(i, 0, 3) -= dt * uD * mtDgdm;
+        }
+        if (noLiq[i])
+        {
+            R[5 * i + 1] = uL - uG;
+            J.D(i, 1, 0) = -1.0; J.D(i, 1, 1) = 1.0;
+        }
+        else if (live)
+        {
+            const double s = uG - uL;
+            R[5 * i + 1] = a * rhoL * (uL - uL0)
+                         + dt * (a * dpdx[i] + a * rhoL * grav
+                                 + a * flLive
+                                 - cDrag * std::abs(s) * s);
+            J.D(i, 1, 0) = -dt * dDgdu;
+            J.D(i, 1, 1) = a * rhoL + dt * (a * dfldu + dDgdu);
+            J.D(i, 1, 2) = rhoL * (uL - uL0)
+                         + dt * (dpdx[i] + rhoL * grav + flLive - dDgda);
+            J.D(i, 1, 3) = -dt * dDgdm;
+            J.D(i, 1, 2) += dt * a * dpdxA(i, i);
+            J.D(i, 1, 3) += dt * a * dpdxM(i, i);
+            J.D(i, 1, 4) += dt * a * dpdxT(i, i);
+            if (i > 0)
+            {
+                J.L(i, 1, 2) = dt * a * dpdxA(i, i - 1);
+                J.L(i, 1, 3) = dt * a * dpdxM(i, i - 1);
+                J.L(i, 1, 4) = dt * a * dpdxT(i, i - 1);
+            }
+            if (i + 1 < n)
+            {
+                J.U(i, 1, 2) = dt * a * dpdxA(i, i + 1);
+                J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
+                J.U(i, 1, 4) = dt * a * dpdxT(i, i + 1);
+            }
+        }
+        else
+        {
+            R[5 * i + 1] = a * rhoL * (uL - uL0)
+                         + dt * (a * dpdx[i] + a * rhoL * grav
+                                 + a * cL[i] * uL + Kc[i] * (uL - uG));
+            J.D(i, 1, 0) = -dt * Kc[i];
+            J.D(i, 1, 1) = a * rhoL + dt * (a * cL[i] + Kc[i]);
+            J.D(i, 1, 2) = rhoL * (uL - uL0)
+                         + dt * (dpdx[i] + rhoL * grav + cL[i] * uL);
+            J.D(i, 1, 3) = 0.0;
+            J.D(i, 1, 2) += dt * a * dpdxA(i, i);
+            J.D(i, 1, 3) = dt * a * dpdxM(i, i);
+            J.D(i, 1, 4) += dt * a * dpdxT(i, i);
+            if (i > 0)
+            {
+                J.L(i, 1, 2) = dt * a * dpdxA(i, i - 1);
+                J.L(i, 1, 3) = dt * a * dpdxM(i, i - 1);
+                J.L(i, 1, 4) = dt * a * dpdxT(i, i - 1);
+            }
+            if (i + 1 < n)
+            {
+                J.U(i, 1, 2) = dt * a * dpdxA(i, i + 1);
+                J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
+                J.U(i, 1, 4) = dt * a * dpdxT(i, i + 1);
+            }
+        }
+        if (convOn && !noLiq[i])
+        {
+            const double mc = a * rhoL;
+            R[5 * i + 1] += dt * mc * cvL[i];
+            J.D(i, 1, 1) += dt * mc * cvLS[i];
+            if (i > 0) J.L(i, 1, 1) += dt * mc * cvLL[i];
+            if (i + 1 < n) J.U(i, 1, 1) += dt * mc * cvLR[i];
+            J.D(i, 1, 2) += dt * rhoL * cvL[i];
+        }
+        if (mtMomSrc)
+        {
+            const bool evap = mtGamma > 0.0;
+            const double uD = evap ? uL : uG;
+            const double sG = mtGamma * uD;
+            R[5 * i + 1] += dt * sG;
+            if (!evap) J.D(i, 1, 0) += dt * mtGamma;
+            if (evap) J.D(i, 1, 1) += dt * mtGamma;
+            J.D(i, 1, 2) += dt * uD * mtDgda;
+            J.D(i, 1, 3) += dt * uD * mtDgdm;
+        }
+
+        // R3 holdup row
+        R[5 * i + 2] = a - a0 + dt / dx * (Ff[i + 1] - Ff[i]);
+        J.D(i, 2, 2) = 1.0 + dt / dx * (dFL[i + 1] - dFR[i]);
+        if (i > 0) J.L(i, 2, 2) = -dt / dx * dFL[i];
+        if (i + 1 < n) J.U(i, 2, 2) = dt / dx * dFR[i + 1];
+
+        // R4 gas-mass row
+        R[5 * i + 3] = noGas[i] ? m
+                                 : m - m0 + dt * (gmFace(i + 1) - gmFace(i));
+        if (noGas[i])
+        {
+            J.D(i, 3, 3) = 1.0;
+        }
+        else
+        {
+            auto dgmA = [&](int j, int k) -> double
+            {
+                const double dF = (k == j) ? dFR[j]
+                              : (k == j - 1 ? dFL[j] : 0.0);
+                double v = -rhoUpF[j] * dF;
+                if (sideF[j] == k)
+                {
+                    const double dra = (1.0 - aX[k] > kAgFloor)
+                        ? mX[k] / (agX[k] * agX[k] * dxs_[k]) : 0.0;
+                    v += gvolF[j] * dra;
+                }
+                return v;
+            };
+            auto dgmM = [&](int j, int k) -> double
+            {
+                return sideF[j] == k ? gvolF[j] / (agX[k] * dxs_[k]) : 0.0;
+            };
+            J.D(i, 3, 2) = dt * (dgmA(i + 1, i) - dgmA(i, i));
+            J.D(i, 3, 3) = 1.0 + dt * (dgmM(i + 1, i) - dgmM(i, i));
+            if (i > 0)
+            {
+                J.L(i, 3, 2) = dt * (dgmA(i + 1, i - 1) - dgmA(i, i - 1));
+                J.L(i, 3, 3) = dt * (dgmM(i + 1, i - 1) - dgmM(i, i - 1));
+            }
+            if (i + 1 < n)
+            {
+                J.U(i, 3, 2) = dt * (dgmA(i + 1, i + 1) - dgmA(i, i + 1));
+                J.U(i, 3, 3) = dt * (dgmM(i + 1, i + 1) - dgmM(i, i + 1));
+            }
+        }
+        if (mtOn)
+        {
+            R[5 * i + 2] += dt * mtGamma / (rhoL * dx);
+            R[5 * i + 3] -= dt * mtGamma;
+            J.D(i, 2, 2) += dt * mtDgda / (rhoL * dx);
+            J.D(i, 2, 3) += dt * mtDgdm / (rhoL * dx);
+            J.D(i, 3, 2) -= dt * mtDgda;
+            J.D(i, 3, 3) -= dt * mtDgdm;
+        }
+
+        // R5 energy row: capacity storage + wall exchange + latent heat
+        const double agRaw = 1.0 - a;
+        const double rhoGcap = agRaw > kDegFloor ? m / (agRaw * dx) : f.rhoG;
+        const double cap = area * dx
+                         * (a * rhoL * f.cL + agRaw * rhoGcap * f.cG);
+        const double tw = wallTemperatureAt(i, t_ + dt);
+        const double kw = wallConductancePerLength(i) * dx;
+        R[5 * i + 4] = cap / dt * (T - T0) + kw * (T - tw);
+        J.D(i, 4, 4) = cap / dt + kw;
+        if (agRaw > kDegFloor)
+        {
+            J.D(i, 4, 2) = area * dx * rhoL * f.cL / dt * (T - T0);
+            J.D(i, 4, 3) = area * f.cG / dt * (T - T0);
+        }
+        else
+        {
+            J.D(i, 4, 2)
+                = area * dx * (rhoL * f.cL - f.rhoG * f.cG) / dt * (T - T0);
+        }
+        if (mtOn && cfg_.massTransferLatentHeat > 0.0)
+        {
+            const double L = cfg_.massTransferLatentHeat;
+            R[5 * i + 4] += L * mtGamma * area;
+            J.D(i, 4, 2) += L * mtDgda * area;
+            J.D(i, 4, 3) += L * mtDgdm * area;
+        }
+        // receiver-capacity phase enthalpy advection on the two adjacent
+        // faces (only the downstream cell receives; the donor's capacity
+        // loss is its own outflux)
+        auto addEnergyFace = [&](int j, bool gas, double k, double dLeft,
+                                 double dMLeft, double dRight,
+                                 double dMRight, double dvM)
+        {
+            const bool left = gas ? sideGleft[j] : sideLleft[j];
+            const int up = left ? j - 1 : j;
+            const int dn = left ? j : j - 1;
+            if (dn != i) return;
+            const bool upIn = up >= 0 && up < n;
+            const double Tup = upIn
+                ? TX[up]
+                : (up < 0 ? cfg_.inlet.temperature
+                          : cfg_.outlet.temperature);
+            const double dT = T - Tup;
+            R[5 * i + 4] += k * dT;
+            J.D(i, 4, 4) += k;
+            if (upIn && up != i)
+            {
+                if (up == i - 1) J.L(i, 4, 4) -= k;
+                else if (up == i + 1) J.U(i, 4, 4) -= k;
+            }
+            auto addCol = [&](int kc, int col, double val)
+            {
+                if (val == 0.0 || kc < 0 || kc >= n) return;
+                if (kc == i) J.D(i, 4, col) += val;
+                else if (kc == i - 1) J.L(i, 4, col) += val;
+                else if (kc == i + 1) J.U(i, 4, col) += val;
+            };
+            addCol(j - 1, 2, dLeft * dT);
+            addCol(j - 1, 3, dMLeft * dT);
+            addCol(j, 2, dRight * dT);
+            addCol(j, 3, dMRight * dT);
+            dvR5[i] += dvM * dT;
+        };
+        // left face j = i, right face j = i + 1
+        addEnergyFace(i, false, kLf[i], kLdal[i], 0.0, kLdar[i], 0.0,
+                      kL_dvM[i]);
+        addEnergyFace(i, true, kGf[i], kGdal[i], kGdml[i], kGdar[i],
+                      kGdmr[i], kG_dvM[i]);
+        addEnergyFace(i + 1, false, kLf[i + 1], kLdal[i + 1], 0.0,
+                      kLdar[i + 1], 0.0, kL_dvM[i + 1]);
+        addEnergyFace(i + 1, true, kGf[i + 1], kGdal[i + 1], kGdml[i + 1],
+                      kGdar[i + 1], kGdmr[i + 1], kG_dvM[i + 1]);
+    }
+
+    // ---- the rank-one mixture-velocity coupling ----
+    dvR.assign(5 * n, 0.0);
+    dvX.assign(5 * n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+        if (!noGas[i])
+        {
+            dvR[5 * i + 2]
+                = dt / dxs_[i] * (dFdvM[i + 1] - dFdvM[i]);
+            dvR[5 * i + 3]
+                = dt * (rhoUpF[i + 1] * (1.0 - dFdvM[i + 1])
+                       - rhoUpF[i] * (1.0 - dFdvM[i]));
+        }
+        dvR[5 * i + 4] = dvR5[i];
+        if (massX > 0.0)
+        {
+            const double d = dxs_[i];
+            const double rlD = compositionLiquidDensity(i);
+            dvX[5 * i + 0] = mX[i] / massX;
+            dvX[5 * i + 1] = aX[i] * rlD * d / massX;
+            dvX[5 * i + 2] = rlD * d * (X[5 * i + 1] - vMtrue) / massX;
+            dvX[5 * i + 3] = (X[5 * i + 0] - vMtrue) / massX;
+            dvX[5 * i + 4] = 0.0; // vM does not depend on T
+        }
+    }
+}
+
+// 5.548 (FULLCPL, P0-1): the five-row damped block-Newton driver. Same
+// protocol as sixEquationImplicitCorrect (cold start from Xold, frozen
+// coefficients at Xc = Xold, exact Newton on that frozen residual, Armijo
+// backtracking on the scaled residual infinity norm, Sherman-Morrison for
+// the rank-one vM column, loud refusal on singular pivots / stalls /
+// exhausted budget), with the fifth unknown T and its positivity guard on
+// trial points (T clamped to 1e-3 K). On convergence it commits
+// uG_/uL_/alpha_/gasMass_/T_, the slip state, vM_, the step's face fluxes,
+// the transfer delta and the wall-heat report; the split thermalStep is
+// skipped for this deck (the energy row already advanced T).
+void TwoFluidPipe::sixEquationFullyCoupledCorrect(
+    double dt,
+    const std::vector<double>& aOld,
+    const std::vector<double>& mOld,
+    const std::vector<double>& uGOld,
+    const std::vector<double>& uLOld,
+    const std::vector<double>& TOld)
+{
+    const TwoFluidFluid& f = cfg_.fluid;
+    const TwoFluidSixEquation& se = cfg_.sixEquation;
+    const int n = n_;
+
+    std::vector<double> Xold(5 * n), X(5 * n);
+    for (int i = 0; i < n; ++i)
+    {
+        Xold[5 * i + 0] = uGOld[i];
+        Xold[5 * i + 1] = uLOld[i];
+        Xold[5 * i + 2] = aOld[i];
+        Xold[5 * i + 3] = mOld[i];
+        Xold[5 * i + 4] = TOld[i];
+        X[5 * i + 0] = uGOld[i];
+        X[5 * i + 1] = uLOld[i];
+        X[5 * i + 2] = aOld[i];
+        X[5 * i + 3] = mOld[i];
+        X[5 * i + 4] = TOld[i];
+    }
+
+    double su = 1.0, sT = 1.0;
+    for (int i = 0; i < n; ++i)
+    {
+        su = std::max(su, std::abs(X[5 * i + 0]));
+        su = std::max(su, std::abs(X[5 * i + 1]));
+        sT = std::max(sT, std::abs(X[5 * i + 4]));
+    }
+    const double dxMin = *std::min_element(dxs_.begin(), dxs_.end());
+    const double sc[5] = {su, su, 1.0, std::max(1e-30, f.rhoG * dxMin), sT};
+
+    std::vector<double> R, Rt, dX, dvR, dvX, dvRt, dvXt, x0, y;
+    BlockTridiagonal J, Jt;
+    const std::vector<double> Xc = X;
+    const bool live = se.liveClosures;
+    assembleFullyCoupled(dt, X, Xold, Xc, R, J, dvR, dvX, live);
+    double S[5] = {1e-30, 1e-30, 1e-30, 1e-30, 1e-30};
+    for (int i = 0; i < n; ++i)
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 5; ++c)
+                S[r] = std::max(S[r], std::abs(J.D(i, r, c)) * sc[c]);
+    auto normR = [&](const std::vector<double>& Rv)
+    {
+        double v = 0.0;
+        for (int i = 0; i < n; ++i)
+            for (int r = 0; r < 5; ++r)
+                v = std::max(v, std::abs(Rv[5 * i + r]) / S[r]);
+        return v;
+    };
+    bool conv = false;
+    {
+        for (int it = 0; it < se.newtonMaxIter; ++it)
+        {
+            std::vector<double> negR(5 * n);
+            for (int k = 0; k < 5 * n; ++k) negR[k] = -R[k];
+            const SolverReport rep = solveBlockTridiagonal(J, negR, x0);
+            if (!rep.converged)
+                cfFatal("twoFluid: fullyCoupled hit a singular pivot block - "
+                        "reduce dt");
+            if (!(rep.finalResidual <= 1e-6 * (rep.initialResidual + 1.0)))
+                cfFatal("twoFluid: fullyCoupled block solve residual degraded"
+                        " - reduce dt");
+            const SolverReport rep2 = solveBlockTridiagonal(J, dvR, y);
+            if (!rep2.converged)
+                cfFatal("twoFluid: fullyCoupled rank-one column hit a"
+                        " singular pivot block - reduce dt");
+            double cy = 0.0, cx = 0.0;
+            for (int k = 0; k < 5 * n; ++k)
+            {
+                cy += dvX[k] * y[k];
+                cx += dvX[k] * x0[k];
+            }
+            const double denom = 1.0 + cy;
+            if (std::abs(denom) < 1e-14)
+                cfFatal("twoFluid: fullyCoupled rank-one update is singular -"
+                        " reduce dt");
+            dX.resize(5 * n);
+            for (int k = 0; k < 5 * n; ++k)
+                dX[k] = x0[k] - y[k] * cx / denom;
+
+            const double phi0 = normR(R);
+            const double phiFloor = 10.0 * se.newtonTol;
+            if (phi0 <= phiFloor) { conv = true; break; }
+            double lam = 1.0;
+            std::vector<double> Xt(5 * n);
+            for (int ls = 0; ls < 6; ++ls)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    for (int k = 0; k < 5; ++k)
+                        Xt[5 * i + k] = X[5 * i + k] + lam * dX[5 * i + k];
+                    Xt[5 * i + 2] = std::min(std::max(Xt[5 * i + 2], 1e-6),
+                                             1.0 - 1e-6);
+                    Xt[5 * i + 3] = std::max(Xt[5 * i + 3], 0.0);
+                    Xt[5 * i + 4] = std::max(Xt[5 * i + 4], 1e-3);
+                }
+                assembleFullyCoupled(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt,
+                                     live);
+                if (normR(Rt) <= (1.0 - 1e-4 * lam) * phi0
+                    || normR(Rt) <= phiFloor) break;
+                lam *= 0.5;
+                if (ls == 5) lam = 0.0;
+            }
+            if (lam == 0.0)
+                cfFatal("twoFluid: fullyCoupled Newton stalled on the frozen"
+                        " problem - reduce dt");
+            double step = 0.0;
+            for (int i = 0; i < n; ++i)
+                for (int k = 0; k < 5; ++k)
+                    step = std::max(step, std::abs(lam * dX[5 * i + k])
+                                          / sc[k]);
+            X.swap(Xt);
+            assembleFullyCoupled(dt, X, Xold, Xc, R, J, dvR, dvX, live);
+            if (step < se.newtonTol || normR(R) < 10.0 * se.newtonTol)
+            {
+                conv = true;
+                break;
+            }
+        }
+    }
+    if (!conv)
+        cfFatal("twoFluid: fullyCoupled Newton not converged in "
+                + std::to_string(se.newtonMaxIter) + " iterations - reduce dt");
+
+    for (int i = 0; i < n; ++i)
+    {
+        uG_[i] = X[5 * i + 0];
+        uL_[i] = X[5 * i + 1];
+        alpha_[i] = X[5 * i + 2];
+        gasMass_[i] = X[5 * i + 3];
+        T_[i] = X[5 * i + 4];
+        const double sNew = uG_[i] - uL_[i];
+        sDotOld_[i] = (sNew - (uGOld[i] - uLOld[i])) / dt;
+        slip_[i] = sNew;
+    }
+    vM_ = mixtureVelocityFromPhases();
+    std::vector<double> slipOld(n);
+    for (int i = 0; i < n; ++i) slipOld[i] = uGOld[i] - uLOld[i];
+    recomputeImplicitFaceFluxes(slipOld, aOld);
+    if (cfg_.massTransferOn && cfg_.massTransferImplicit)
+        for (int i = 0; i < n; ++i)
+        {
+            const double a0 = aOld[i];
+            const bool deg = a0 <= 1e-12 || 1.0 - a0 <= 1e-12;
+            if (deg)
+            {
+                massTransferDelta_[i] = 0.0;
+                continue;
+            }
+            const double rhoL = compositionLiquidDensity(i);
+            const double wV = compWV_[i];
+            const double m = gasMass_[i];
+            const double a = alpha_[i];
+            const double gamma
+                = (wV * (m + rhoL * a * dxs_[i]) - m) / cfg_.massTransferTau;
+            massTransferDelta_[i] = dt * gamma;
+        }
+    // the wall-heat report thermalStep used to fill, and the ambient wall
+    // temperature stamp (both computed from the committed state)
+    wallHeatRate_ = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double tw = wallTemperatureAt(i, t_ + dt);
+        if (cfg_.ambientScheduleOn) wallTUsed_[i] = tw;
+        wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
+                       * (tw - T_[i]);
+    }
+}
+
 // 5.433 (T35): the committed implicit state's own face fluxes, the same
 // slip-closure template transportStep builds (sixEquation forces the dynamic
 // closure, so F = s a^2 + (vM - s) a Godunov between the neighbour holdups
@@ -6821,7 +7901,8 @@ void TwoFluidPipe::step(double dt)
     // [uG, uL, alpha, gasMass] block-Newton replaces the step's core state;
     // undeclared, the explicit step is byte-identical
     const bool pv = cfg_.sixEquationOn && cfg_.sixEquation.implicitPV;
-    std::vector<double> pvAOld, pvMOld, pvGOld, pvLOld;
+    const bool fcp = pv && cfg_.sixEquation.fullyCoupled;
+    std::vector<double> pvAOld, pvMOld, pvGOld, pvLOld, pvTOld;
     ContentRiders pvRiders;
     if (pv)
     {
@@ -6829,6 +7910,9 @@ void TwoFluidPipe::step(double dt)
         pvMOld = gasMass_;
         pvGOld = uG_;
         pvLOld = uL_;
+        // 5.548 (FULLCPL): the energy unknown starts from the old section
+        // temperature (the same old time level the other four unknowns use)
+        if (fcp) pvTOld = T_;
         // 5.433 (T35 increment C): the content riders restart their implicit
         // transport from the OLD-time content, not the warm-up's
         pvRiders.water = water_;
@@ -6853,7 +7937,11 @@ void TwoFluidPipe::step(double dt)
     transportStep(dt);
     if (pv)
     {
-        sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
+        if (fcp)
+            sixEquationFullyCoupledCorrect(dt, pvAOld, pvMOld, pvGOld,
+                                           pvLOld, pvTOld);
+        else
+            sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
         implicitContentTransport(dt, pvAOld, pvRiders);
     }
     distFeedStep(dt); // 5.519 (DISTFEED): explicit source after the transport
@@ -6885,7 +7973,10 @@ void TwoFluidPipe::step(double dt)
         compositionStep(dt);
     // 5.518 (BLACKOIL): solution-gas exchange (opt-in blackOil{ relaxation })
     blackOilStep(dt);
-    thermalStep(dt);
+    // 5.548 (FULLCPL): the block Newton already committed T (the coupled
+    // energy row replaces the lagged single-temperature thermalStep solve);
+    // the wall-heat report is filled by the driver.
+    if (!fcp) thermalStep(dt);
     emulsionRheologyStep(dt); // 5.531: rides the new T and vM
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
     slugCaptureStep(dt); // 5.533 (SLUGCAP): field-coupled slug capture
@@ -12489,7 +13580,8 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         static const char* kSixKeys[] = {
             "enable", "writeBack", "uG0", "uL0",
             "implicitPV", "newtonTol", "newtonMaxIter", "saddlePoint",
-            "liveClosures", "convection", "limiter", "interphaseMomentum"};
+            "liveClosures", "convection", "limiter", "interphaseMomentum",
+            "fullyCoupled"};
         for (const std::string& k : sd.keys())
         {
             bool known = false;
@@ -12500,7 +13592,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                         + "' (enable, writeBack, uG0, uL0, implicitPV,"
                         + " newtonTol, newtonMaxIter, saddlePoint,"
                         + " liveClosures, convection, limiter,"
-                        + " interphaseMomentum)");
+                        + " interphaseMomentum, fullyCoupled)");
         }
         bool enable = true;
         if (sd.has("enable"))
@@ -12691,6 +13783,63 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                         " block-Newton rows carry the implicit transfer"
                         " Gamma, the fractional arm has no Newton source");
         }
+        // 5.548 (FULLCPL, P0-1): the five-row fully-coupled block Newton
+        // ([uG, uL, alpha, gasMass, T]). Same word parsing as the other
+        // switches; the combinations whose rows this arm does not assemble
+        // are refused loudly (v1 boundary).
+        c.sixEquation.fullyCoupled = false;
+        if (sd.has("fullyCoupled"))
+        {
+            const std::string w = sd.getWord("fullyCoupled");
+            if (w == "true") c.sixEquation.fullyCoupled = true;
+            else if (w == "false") c.sixEquation.fullyCoupled = false;
+            else cfFatal("twoFluid: sixEquation fullyCoupled must be true or"
+                         " false");
+        }
+        if (!enable && c.sixEquation.fullyCoupled)
+            cfFatal("twoFluid: sixEquation fullyCoupled needs the"
+                    " six-equation rows: enable false leaves no phase"
+                    " momenta to couple");
+        if (c.sixEquation.fullyCoupled && !c.sixEquation.implicitPV)
+            cfFatal("twoFluid: sixEquation fullyCoupled needs implicitPV"
+                    " true: the five-row block Newton extends the implicitPV"
+                    " block system");
+        if (c.sixEquation.fullyCoupled && c.sixEquation.saddlePoint)
+            cfFatal("twoFluid: sixEquation fullyCoupled prices the live"
+                    " pressure gradient itself: drop saddlePoint (the"
+                    " fullyCoupled arm always carries the live p(alpha, mG,"
+                    " T) columns)");
+        if (c.sixEquation.fullyCoupled && !c.thermalOn)
+            cfFatal("twoFluid: sixEquation fullyCoupled needs thermal{}:"
+                    " the energy row puts T in the block Newton");
+        if (c.sixEquation.fullyCoupled && c.thermal.phaseThermalOn)
+            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                    " thermal phaseThermal: the two-temperature split owns"
+                    " Tl/Tg outside the block");
+        if (c.sixEquation.fullyCoupled && c.thermal.htcOn)
+            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                    " thermal htc: the flow-regime film coefficient is a"
+                    " post-transport closure not priced in the block yet");
+        if (c.sixEquation.fullyCoupled && c.formationOn)
+            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                    " formation{}: the radial formation march runs inside"
+                    " thermalStep");
+        if (c.sixEquation.fullyCoupled
+            && (c.hydrateOn || c.waxOn || c.freezeoutOn))
+            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                    " hydrate/wax/freezeout: their latent-heat sources ride"
+                    " thermalStep's right-hand side outside the block");
+        if (c.sixEquation.fullyCoupled
+            && (c.compositionRealGas || c.blackOilOn))
+            cfFatal("twoFluid: sixEquation fullyCoupled prices the"
+                    " ideal-gas live pressure p = mG gasR T/(ag dx):"
+                    " real-gas/black-oil pressure closures are not in this"
+                    " block yet");
+        if (c.sixEquation.fullyCoupled && c.massTransferOn
+            && !c.massTransferImplicit)
+            cfFatal("twoFluid: sixEquation fullyCoupled with massTransfer{}"
+                    " needs massTransfer implicit true: the transfer source"
+                    " has to enter the block");
         // 5.544 (P0-1): the limiter now also drives the implicitPV arm (the
         // limited slopes are frozen per Newton solve and refreshed in an
         // outer Picard loop); the explicit arm keeps its Godunov transport.

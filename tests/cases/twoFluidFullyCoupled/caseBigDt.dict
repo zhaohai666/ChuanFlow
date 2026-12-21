@@ -1,0 +1,40 @@
+// 5.548 (FULLCPL, P0-1): the five-row fully-coupled block Newton at a coarse
+// step: dt 0.8 on dx 1 m puts the acoustic CFL dt sqrt(gasR T)/dx at ~310
+// (the §5.449 acoustic-CFL scale) and the holdup/gas convective CFL
+// dt |u|/dx at 4.8 initially and above 16 once the transient moves.
+// Ten uniform cells (alpha 0.5, gas 20) with both phase velocities initialised
+// at uG0 = uL0 = 6 m/s, equal fixedPressure ends at 3.0 MPa, wall heat 120
+// W/(m K) to 310 K and the all-liquid condensation transfer (tau 400 s) with
+// latent heat 2.5e5 J/kg. The live pressure p(alpha, mG, T), the momentum and
+// continuity rows and the energy row are solved together in one Newton block
+// at every step (three steps to t = 2.4 s); the initial uniform flow stays a
+// resolved transient instead of the very-coarse strong-condensation refusal
+// case.
+fluid { cL 4180; cG 2150; rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+}
+
+composition { nPentane 0.5; nHexane 0.5; }
+
+thermal { wallHeatTransfer 120; wallModel constant; wallTemperature 310; }
+
+massTransfer { relaxation 400.0; implicit true; latentHeat 250000.0; }
+
+sixEquation { enable true; implicitPV true; fullyCoupled true; uG0 6.0; uL0 6.0; newtonTol 1e-11; newtonMaxIter 25; }
+
+time { dt 0.8; endTime 2.4; reportEvery 1; }

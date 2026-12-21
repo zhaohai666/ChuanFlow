@@ -435,6 +435,10 @@ int main(int argc, char** argv)
         // when declared, so every standing deck keeps its header verbatim
         if (c.sixEquationOn && c.sixEquation.interphaseMomentum)
             log::info("twoFluid sixEquation interphaseMomentum: true");
+        // 5.548 (FULLCPL, P0-1): the five-row fully-coupled block Newton
+        // names itself only when declared (standing decks keep their header)
+        if (c.sixEquationOn && c.sixEquation.fullyCoupled)
+            log::info("twoFluid sixEquation fullyCoupled: true");
         // J3 (5.451): the flash -> holdup closure names its own relaxation
         // time, only when declared (standing decks keep the header verbatim)
         if (c.massTransferOn)
@@ -846,6 +850,15 @@ int main(int argc, char** argv)
             const std::vector<double> ul
                 = c.sixEquationOn ? s.cellLiquidVelocity()
                                   : std::vector<double>();
+            // 5.548 (FULLCPL): the fully-coupled five-row Newton reports its
+            // state and face fluxes at full precision (17 digits) on extra
+            // `fcp`/`fcpface` lines so an independent checker can replay the
+            // energy row (T ~ 300 K at 12 digits would quantise cap/dt * dT
+            // to ~1e-3 W against a ~1e4 W budget). Absent unless declared, so
+            // every standing deck keeps its columns byte for byte.
+            const bool fcpReport = c.sixEquationOn && c.sixEquation.fullyCoupled;
+            const std::vector<double> gmFcp
+                = fcpReport ? s.cellGasMass() : std::vector<double>();
             // 5.402: the separated water/oil columns ride the cell rows as
             // `wA`/`vW`/`vO`/`wS` keys - absent unless waterPhase{} was
             // declared, so every existing two-fluid report is unchanged.
@@ -905,6 +918,11 @@ int main(int argc, char** argv)
                 for (std::size_t j = 0; j < fl.size(); ++j)
                     log::info("face ", j, " F ", num(fl[j]), " G ",
                               num(fg[j]));
+                if (fcpReport)
+                    for (std::size_t j = 0; j < fl.size(); ++j)
+                        log::info("fcpface ", j, " F ", num17(fl[j]),
+                                  " G ", num17(fg[j]), " vm ",
+                                  num17(s.mixtureVelocity()));
             }
             // 5.530 (THCONS): the three independent phase face volume fluxes of
             // the last transport step, one line per face at 17 digits so an
@@ -1001,6 +1019,10 @@ int main(int argc, char** argv)
                                  + " gam " + num17(phGam[i])),
                           compositionReport(s, i),
                           blackOilReport(s, i));
+                if (fcpReport)
+                    log::info("fcp ", i, " alpha ", num17(a[i]), " m ",
+                              num17(gmFcp[i]), " T ", num17(T[i]),
+                              " uG ", num17(ug[i]), " uL ", num17(ul[i]));
             }
             // 5.195 (G10 fix): the clamp that used to drop sand silently. It
             // prints only when it fired (the cumulative volume the transport

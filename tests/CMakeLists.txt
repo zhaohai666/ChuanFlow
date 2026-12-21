@@ -3768,6 +3768,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiterBoundary/caseBoundary.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiterBoundary/caseSide.dict)
 
+# 5.548 (P0-1): the five-row fully-coupled block Newton [uG, uL, alpha, mG, T]:
+# five-row residual replay + global ledgers on a closed multiphase/heat/
+# transfer deck, coarse acoustic+convective CFL transient, first-order dt
+# convergence, live-pressure step and latent-heat feedback, byte-identical
+# split/explicit twins, and the loud refusal list.
+add_test(
+    NAME verify.twoFluidFullyCoupled
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_fully_coupled.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFullyCoupled/caseClosed.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFullyCoupled/caseBigDt.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

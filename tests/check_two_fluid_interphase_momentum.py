@@ -496,7 +496,8 @@ def main():
             "interphaseMomentum true;", "interphaseMomentum true; bogus 1;"),
             "sixEquation declares unknown key 'bogus' (enable, writeBack,"
             " uG0, uL0, implicitPV, newtonTol, newtonMaxIter, saddlePoint,"
-            " liveClosures, convection, limiter, interphaseMomentum)")
+            " liveClosures, convection, limiter, interphaseMomentum,"
+            " fullyCoupled)")
 
     print()
     print("checks:", checks, "failures:", len(failures))

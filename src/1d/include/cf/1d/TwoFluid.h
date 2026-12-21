@@ -1195,6 +1195,28 @@ struct TwoFluidSixEquation
     /// implicit true. Undeclared (false), every existing path is
     /// byte-identical.
     bool interphaseMomentum = false;
+    /// 5.548 (FULLCPL, P0-1): the fully-coupled block Newton. One block-
+    /// tridiagonal Newton over [uG, uL, alpha, gasMass, T] per cell: the
+    /// energy row (the single-temperature section equation thermalStep
+    /// assembles - conservative receive-capacity phase enthalpy advection on
+    /// the step's own face fluxes, wall exchange, latent heat of the
+    /// interphase transfer) enters the SAME residual/Jacobian as the two
+    /// phase-momentum rows and the holdup/gas-mass transport, the EOS
+    /// pressure is the LIVE ideal gas law p = mG gasR T / (ag dx) with its
+    /// exact dp/dalpha, dp/dmG and dp/dT columns carried into both momentum
+    /// rows (through the same face-gradient stencil as saddlePoint), and the
+    /// mass-transfer source Gamma (with its exact alpha/mG columns and the
+    /// latent-heat term L Gamma area) is priced at the Newton iterate. The
+    /// temperature therefore feeds back on the pressure gradient inside the
+    /// solve, and the transfer's latent heat feeds back on the temperature,
+    /// instead of thermalStep running a lagged split solve afterwards (that
+    /// split step is skipped for the deck when fullyCoupled is on).
+    /// Needs implicitPV true and thermal{} enabled (single-temperature
+    /// thermal block; phaseThermal{}, htc{}, formation{}, hydrate/wax/
+    /// freezeout latent-heat blocks, realGas/blackOil pressure closures and
+    /// saddlePoint are refused loudly, and massTransfer{} must be implicit
+    /// true). Undeclared (false) every existing path is byte-identical.
+    bool fullyCoupled = false;
 };
 
 struct TwoFluidPigEvent
@@ -2676,6 +2698,33 @@ public:
                             std::vector<double>& dvX,
                             bool saddle = false,
                             bool live = false) const;
+    /// 5.548 (FULLCPL, P0-1): the five-row fully-coupled assembly the opt-in
+    /// `sixEquation{ fullyCoupled true; }` arm solves. Same block-tridiagonal
+    /// shape as assembleImplicitPV but with block size 5: per cell
+    /// X[5i..5i+4] = [uG, uL, alpha, gasMass, T] and rows R1/R2 (the two
+    /// phase-momentum rows with the LIVE ideal-gas pressure gradient
+    /// p(alpha, mG, T) and its exact dp/dalpha, dp/dmG, dp/dT columns),
+    /// R3 (holdup), R4 (gas mass) and R5 (the section energy row matching
+    /// thermalStep's conservative receive-capacity form: capacity storage,
+    /// wall exchange kw (T - tw), phase enthalpy advection on the step's
+    /// own face volume fluxes with the upwind donor frozen at Xc, and the
+    /// interphase transfer's latent heat L Gamma area). The mixture
+    /// velocity vM is still the global chain average carried as the exact
+    /// rank-one update (dvR/dvX sized 5n). Every closure branch (limiter,
+    /// convection, liveClosures, interphase momentum, limiter boundary
+    /// reconstruction) mirrors assembleImplicitPV; the only new unknown is T
+    /// (its columns in R1/R2 through dpdx and in R5, and its row couplings
+    /// to alpha/mG through the capacity and the latent source). Called only
+    /// when sixEquation.fullyCoupled is true; no existing path calls it.
+    void assembleFullyCoupled(double dt,
+                              const std::vector<double>& X,
+                              const std::vector<double>& Xold,
+                              const std::vector<double>& Xc,
+                              std::vector<double>& R,
+                              BlockTridiagonal& J,
+                              std::vector<double>& dvR,
+                              std::vector<double>& dvX,
+                              bool live) const;
     /// Hydrate volume fraction of the liquid+hydrate slurry per section;
     /// zeros unless the hydrate{} block is present.
     std::vector<double> cellHydrate() const { return hydrate_; }
@@ -3416,6 +3465,20 @@ private:
                                     const std::vector<double>& mOld,
                                     const std::vector<double>& uGOld,
                                     const std::vector<double>& uLOld);
+    /// 5.548 (FULLCPL, P0-1): the fully-coupled damped block-Newton driver on
+    /// assembleFullyCoupled (block size 5, unknowns [uG, uL, alpha, gasMass,
+    /// T]). Same Armijo/realizability/Sherman-Morrison protocol as
+    /// sixEquationImplicitCorrect, with the temperature positivity guard on
+    /// trial points; commits uG_/uL_/alpha_/gasMass_/T_, the slip state, vM_,
+    /// the step's face fluxes (recomputeImplicitFaceFluxes), the transfer
+    /// delta for the latent rider and the wall-heat report, and the
+    /// ambient-schedule wall temperature stamp.
+    void sixEquationFullyCoupledCorrect(double dt,
+                                        const std::vector<double>& aOld,
+                                        const std::vector<double>& mOld,
+                                        const std::vector<double>& uGOld,
+                                        const std::vector<double>& uLOld,
+                                        const std::vector<double>& TOld);
     /// 5.433 (T35): recompute liquidFaceFlux_/gasFaceFlux_ as the LF drift-
     /// flux the implicit solve actually transported the state with - the
     /// frozen face slip (slipOld = uGOld - uLOld, the qaF the residual froze)

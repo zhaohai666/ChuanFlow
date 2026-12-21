@@ -603,11 +603,23 @@ struct TwoFluidZone
 /// for the zone's sections (true = coupled fixed point, false = lagged PR
 /// closure, absent = inherit); coupledFlash true requires
 /// composition{ eos pengRobinson; } and every section carries its own route.
-/// Tabulated rho/mu PVT files, blackoil and constant-rho fluid files are
-/// refused: the transient two-fluid flash consumes a composition vector, not a
-/// single-phase table. Zones may leave gaps (unclaimed sections keep the
-/// declared feed compositionZ0 and the case-level flash route). Default (empty)
-/// -> every existing output byte-identical.
+/// 5.552 (ZONEPVT): a zone file may instead (or additionally) carry a
+/// tabulated TWO-PHASE PVT table inside fluid pvt:
+///   pressure ( p0 p1 ... ); rhoL ( ... ); rhoG ( ... );
+///   muL ( ... ); muG ( ... );
+/// -- all five lists of equal length (>= 2), pressures positive and strictly
+/// ascending, rho/mu positive finite, rhoG strictly ascending (the density ->
+/// pressure inversion) and rhoL > rhoG at every node. The table prices the
+/// zone's cells at their own pressure: p is inverted from the cell gas
+/// inventory density rhoG(p) = mG/((1-alpha) dx), piecewise linear with the
+/// end nodes clamped (the end segment's slope prices dp/drho); rhoL/muL/muG
+/// are piecewise-linear in p, clamped at the ends. A tabulated zone inherits
+/// the case compositionZ0 when its file carries no compositional block. The
+/// single-phase bare rho/mu table, blackoil and constant-rho files stay
+/// refused. Zones may leave gaps (unclaimed sections keep the declared feed
+/// compositionZ0, the declared fluid constants and the case-level flash
+/// route). Default (tabulated false, empty) -> every existing output
+/// byte-identical.
 struct TwoFluidFluidZone
 {
     std::string name;
@@ -616,6 +628,10 @@ struct TwoFluidFluidZone
     std::string file;  // declared PVT dictionary path (verbatim, reported)
     std::vector<double> z; // normalised mole fractions in compositionNames order
     int coupledFlash = -1; // -1 inherit, 0 lagged, 1 coupled fixed point
+    // 5.552 (ZONEPVT): optional two-phase tabulated phase PVT (empty/false on
+    // every zone file that declares only a compositional block).
+    bool tabulated = false;
+    std::vector<double> tabP, tabRhoL, tabRhoG, tabMuL, tabMuG;
 };
 
 /// 5.519 (DISTFEED): one distributed feed source along the transient line.
@@ -3107,6 +3123,21 @@ public:
     {
         return cfg_.fluidZones;
     }
+    /// 5.552 (ZONEPVT): true when at least one transient fluid zone declares
+    /// a two-phase tabulated PVT table.
+    bool tabulatedFluidZonesOn() const;
+    /// 5.552: the tabulated phase state of a section (false unless the section
+    /// lies in a tabulated zone); priced from the cell's own inventory.
+    struct CellTabulatedPvt
+    {
+        bool on = false;
+        double p = 0.0;     // Pa, inverted from the gas inventory density
+        double rhoG = 0.0;  // kg/m3, table rhoG at p (clamped at the ends)
+        double rhoL = 0.0;  // kg/m3, table rhoL at p
+        double muL = 0.0;   // Pa s, table muL at p
+        double muG = 0.0;   // Pa s, table muG at p
+    };
+    CellTabulatedPvt cellTabulatedPvt(int i) const;
     /// 5.549: the per-section coupled-flash route actually in force (the
     /// zone's override where a zone covers the section, else the case-level
     /// composition.coupledFlash). False outside composition eos pengRobinson.
@@ -4029,6 +4060,25 @@ private:
     std::vector<double> cellWaterLayerHoldup() const;   // alpha * water
     double mixtureRhoCell(int i) const; // with the per-section gas density
     double cellGasDensity(int i) const; // guarded: constant rhoG when sealed
+    // 5.552 (ZONEPVT): per-section tabulated two-phase PVT helpers. Every one
+    // returns the pre-5.552 declared-fluid value when the section is not in a
+    // tabulated zone, so the undeclared path stays bit-identical.
+    bool tableZoneAtCell(int i) const;
+    /// Pa from the cell gas inventory density through the zone table's
+    /// rhoG(p) inversion; 0 when the cell has no gas (ag <= 1e-12 or mG <= 0).
+    double zoneTablePressure(int i) const;
+    /// dp/drho (J/kg) of the zone table's rhoG(p) at the cell's inventory
+    /// density (1 / d rhoG/dp of the segment holding rho).
+    double zoneTableDpDrho(int i) const;
+    double zoneTableRhoLAt(int i) const;
+    double zoneTableMuLAt(int i) const;
+    double zoneTableMuGAt(int i) const;
+    /// Table rhoG(p) at an arbitrary pressure (clamped at the table ends),
+    /// used by the pressure-boundary ghost density.
+    double zoneTableRhoGAtPressure(int i, double p) const;
+    /// The oil/declared liquid density of the section: the zone table rhoL at
+    /// the cell pressure inside a tabulated zone, else cfg_.fluid.rhoL.
+    double zoneLiquidRhoAt(int i) const;
     // 5.429 (T31): the per-cell interfacial drag coefficient C (kg/m4) so the
     // momentum exchange is K = C_i |uG-uL| as before. With no drag law it is the
     // constant `interfacialDrag` (bit-exact); with one it is the Schiller-Naumann

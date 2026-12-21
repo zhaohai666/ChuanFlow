@@ -1,0 +1,15 @@
+// 5.552 (ZONEPVT) twin: the same light-zone composition with the tabulated
+// rhoL/rhoG/muL/muG table deleted (compositional-only legacy zone file).
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 2.0e6 4.0e6 8.0e6 );
+        compositional
+        {
+            composition { methane 0.80; propane 0.15; nHexane 0.05; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}

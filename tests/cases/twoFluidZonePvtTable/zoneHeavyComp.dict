@@ -1,0 +1,15 @@
+// 5.552 (ZONEPVT) twin: the heavy zone with only the inherited case
+// composition (the tabulated table deleted).
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 2.0e6 4.0e6 8.0e6 );
+        compositional
+        {
+            composition { methane 0.50; propane 0.30; nHexane 0.20; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}

@@ -1,0 +1,14 @@
+// 5.552 (ZONEPVT): tabulated two-phase PVT table for the heavy zone; no
+// compositional block, so the zone inherits the case compositionZ0.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 2.0e6 4.0e6 8.0e6 );
+        rhoL ( 900 880 850 800 );
+        rhoG ( 8 20 60 140 );
+        muL ( 0.02 0.015 0.008 0.003 );
+        muG ( 2.0e-5 3.0e-5 4.0e-5 5.0e-5 );
+        temperature 300.0;
+    }
+}

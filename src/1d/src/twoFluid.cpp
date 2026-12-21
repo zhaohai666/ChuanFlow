@@ -25,6 +25,55 @@ namespace
 
 constexpr double kGravity = 9.80665;
 
+// 5.552 (ZONEPVT): piecewise-linear lookup on a strictly ascending pressure
+// grid, clamped at both ends (the steady PvtFluid table convention).
+double twoFluidZoneTableValue(const std::vector<double>& grid,
+                              const std::vector<double>& value, double x)
+{
+    const std::size_t n = grid.size();
+    if (n < 2 || value.size() != n) return 0.0;
+    if (x <= grid[0]) return value[0];
+    if (x >= grid[n - 1]) return value[n - 1];
+    std::size_t lo = 0, hi = n - 1;
+    while (hi - lo > 1)
+    {
+        const std::size_t mid = (lo + hi) / 2;
+        if (grid[mid] <= x) lo = mid;
+        else hi = mid;
+    }
+    const double s = (value[lo + 1] - value[lo]) / (grid[lo + 1] - grid[lo]);
+    return value[lo] + s * (x - grid[lo]);
+}
+
+// 5.552 (ZONEPVT): invert the strictly ascending rhoG(p) table for p(rho),
+// clamped at both ends; dpdrho carries 1 / (d rhoG/dp) of the segment holding
+// the query (the end segment's slope inside the clamps, so the acoustic
+// compliance stays finite and positive outside the table as well).
+double twoFluidZoneTableInvert(const std::vector<double>& grid,
+                               const std::vector<double>& rho,
+                               double rhoQ, double* dpdrho)
+{
+    const std::size_t n = grid.size();
+    if (n < 2 || rho.size() != n) return 0.0;
+    std::size_t lo = 0;
+    if (rhoQ >= rho[n - 1]) lo = n - 2;
+    else if (rhoQ > rho[0])
+    {
+        std::size_t hi = n - 1;
+        while (hi - lo > 1)
+        {
+            const std::size_t mid = (lo + hi) / 2;
+            if (rho[mid] <= rhoQ) lo = mid;
+            else hi = mid;
+        }
+    }
+    const double slope = (rho[lo + 1] - rho[lo]) / (grid[lo + 1] - grid[lo]);
+    if (dpdrho) *dpdrho = slope > 0.0 ? 1.0 / slope : 0.0;
+    if (rhoQ <= rho[0]) return grid[0];
+    if (rhoQ >= rho[n - 1]) return grid[n - 1];
+    return grid[lo] + (rhoQ - rho[lo]) / slope;
+}
+
 double mixtureMu(const TwoFluidFluid& f, double a)
 {
     return a * f.muL + (1.0 - a) * f.muG;
@@ -1315,6 +1364,9 @@ double TwoFluidPipe::compositionLiquidDensity(int i) const
     // 5.518 (BLACKOIL): the black-oil closure prices the liquid density with
     // the volume-weighted live-oil/water density (blackOilLiquid)
     if (cfg_.blackOilOn) return blackOilLiquidDensity(i);
+    // 5.552 (ZONEPVT): a tabulated zone prices the liquid density as the
+    // piecewise-linear table rhoL(p) at the cell's own inventory pressure
+    if (tableZoneAtCell(i)) return zoneTableRhoLAt(i);
     if (!realGasOn()) return cfg_.fluid.rhoL;
     // before the composition block is sized (construction-order calls from the
     // initial momentum/slip seeds) the declared density is the only price
@@ -1350,6 +1402,18 @@ double TwoFluidPipe::acousticGasSpeed2(int i) const
         const double dpdrho = dpdm * ag * dxs_[i];
         if (!(dpdrho > 0.0))
             cfFatal("twoFluid: blackOil: acoustic wave speed is not positive"
+                    " in cell " + std::to_string(i));
+        return dpdrho;
+    }
+    if (tableZoneAtCell(i))
+    {
+        // 5.552 (ZONEPVT): isothermal dp/drho of the zone table's rhoG(p) at
+        // the cell inventory density (end-segment slope inside the clamps)
+        const double ag = 1.0 - alpha_[i];
+        if (!(ag > 1e-12)) return cfg_.fluid.gasR * T;
+        const double dpdrho = zoneTableDpDrho(i);
+        if (!(dpdrho > 0.0))
+            cfFatal("twoFluid: tabulated zone PVT wave speed is not positive"
                     " in cell " + std::to_string(i));
         return dpdrho;
     }
@@ -1526,6 +1590,13 @@ std::vector<double> TwoFluidPipe::cellPressure() const
     }
     for (int i = 0; i < n_; ++i)
     {
+        if (tableZoneAtCell(i))
+        {
+            // 5.552 (ZONEPVT): p is inverted from the zone table's rhoG(p)
+            // at the cell's gas inventory density (clamped at the table ends)
+            p[i] = zoneTablePressure(i);
+            continue;
+        }
         const double ag = 1.0 - alpha_[i];
         // a section with no gas volume has no meaningful pressure
         p[i] = ag > 1e-12 ? gasMass_[i] * cfg_.fluid.gasR
@@ -1991,6 +2062,8 @@ double TwoFluidPipe::blackOilGasViscosity(int i) const
 // so the undeclared path is bit-for-bit the old read.
 double TwoFluidPipe::gasViscosityAt(int i) const
 {
+    // 5.552 (ZONEPVT): the tabulated zone's muG(p) prices the gas viscosity
+    if (tableZoneAtCell(i)) return zoneTableMuGAt(i);
     if (!cfg_.blackOilOn || !cfg_.blackOilViscosityFeedback)
         return cfg_.fluid.muG;
     return blackOilGasViscosity(i);
@@ -2077,6 +2150,103 @@ double TwoFluidPipe::cellGasDensity(int i) const
                                  : cfg_.fluid.rhoG;
 }
 
+// 5.552 (ZONEPVT): per-section tabulated two-phase PVT helpers. The table of
+// the zone covering section i is priced at the section's own gas inventory
+// density: rhoG = mG / ((1 - alpha) dx), p = rhoG^{-1}(rhoG) piecewise linear
+// with the end nodes clamped. Outside a tabulated zone every helper falls back
+// to the declared fluid constants, so an undeclared deck is bit-identical.
+bool TwoFluidPipe::tableZoneAtCell(int i) const
+{
+    if (i < 0 || i >= n_) return false;
+    if (static_cast<int>(fluidZoneOf_.size()) != n_
+        || static_cast<int>(alpha_.size()) != n_
+        || static_cast<int>(gasMass_.size()) != n_
+        || static_cast<int>(dxs_.size()) != n_)
+        return false;
+    const int zi = fluidZoneOf_[i];
+    if (zi < 0 || zi >= static_cast<int>(cfg_.fluidZones.size())) return false;
+    return cfg_.fluidZones[zi].tabulated;
+}
+
+double TwoFluidPipe::zoneTablePressure(int i) const
+{
+    if (!tableZoneAtCell(i)) return 0.0;
+    const double ag = 1.0 - alpha_[i];
+    if (!(ag > 1e-12) || !(gasMass_[i] > 0.0)) return 0.0;
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    const double rho = gasMass_[i] / (ag * dxs_[i]);
+    return twoFluidZoneTableInvert(zn.tabP, zn.tabRhoG, rho, nullptr);
+}
+
+double TwoFluidPipe::zoneTableDpDrho(int i) const
+{
+    if (!tableZoneAtCell(i)) return 0.0;
+    const double ag = 1.0 - alpha_[i];
+    if (!(ag > 1e-12) || !(gasMass_[i] > 0.0)) return 0.0;
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    const double rho = gasMass_[i] / (ag * dxs_[i]);
+    double dpdrho = 0.0;
+    twoFluidZoneTableInvert(zn.tabP, zn.tabRhoG, rho, &dpdrho);
+    return dpdrho;
+}
+
+double TwoFluidPipe::zoneTableRhoLAt(int i) const
+{
+    if (!tableZoneAtCell(i)) return cfg_.fluid.rhoL;
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    return twoFluidZoneTableValue(zn.tabP, zn.tabRhoL,
+                                  zoneTablePressure(i));
+}
+
+double TwoFluidPipe::zoneTableMuLAt(int i) const
+{
+    if (!tableZoneAtCell(i)) return cfg_.fluid.muL;
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    return twoFluidZoneTableValue(zn.tabP, zn.tabMuL,
+                                  zoneTablePressure(i));
+}
+
+double TwoFluidPipe::zoneTableMuGAt(int i) const
+{
+    if (!tableZoneAtCell(i)) return cfg_.fluid.muG;
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    return twoFluidZoneTableValue(zn.tabP, zn.tabMuG,
+                                  zoneTablePressure(i));
+}
+
+double TwoFluidPipe::zoneTableRhoGAtPressure(int i, double p) const
+{
+    if (!tableZoneAtCell(i)) return cfg_.fluid.rhoG;
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    return twoFluidZoneTableValue(zn.tabP, zn.tabRhoG, p);
+}
+
+double TwoFluidPipe::zoneLiquidRhoAt(int i) const
+{
+    return tableZoneAtCell(i) ? zoneTableRhoLAt(i) : cfg_.fluid.rhoL;
+}
+
+bool TwoFluidPipe::tabulatedFluidZonesOn() const
+{
+    for (const TwoFluidFluidZone& zn : cfg_.fluidZones)
+        if (zn.tabulated) return true;
+    return false;
+}
+
+TwoFluidPipe::CellTabulatedPvt TwoFluidPipe::cellTabulatedPvt(int i) const
+{
+    CellTabulatedPvt r;
+    if (!tableZoneAtCell(i)) return r;
+    r.on = true;
+    r.p = zoneTablePressure(i);
+    const TwoFluidFluidZone& zn = cfg_.fluidZones[fluidZoneOf_[i]];
+    r.rhoG = twoFluidZoneTableValue(zn.tabP, zn.tabRhoG, r.p);
+    r.rhoL = twoFluidZoneTableValue(zn.tabP, zn.tabRhoL, r.p);
+    r.muL = twoFluidZoneTableValue(zn.tabP, zn.tabMuL, r.p);
+    r.muG = twoFluidZoneTableValue(zn.tabP, zn.tabMuG, r.p);
+    return r;
+}
+
 // 5.483 (REALEOS): the fixed-pressure boundary ghost density is the PR vapour
 // root at the boundary (p, T, zInlet) instead of p/(gasR T).
 double TwoFluidPipe::realGasDensityAt(const std::vector<double>& y, double T,
@@ -2111,6 +2281,15 @@ double TwoFluidPipe::ghostGasDensity(const TwoFluidBoundary& b, int cell) const
             = pvt::blackOilAtTemperature(cfg_.blackOilFluid, T);
         const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, b.pressure);
         return st.rhoGas > 0.0 ? st.rhoGas : cfg_.fluid.rhoG;
+    }
+    if (tableZoneAtCell(cell))
+    {
+        // 5.552 (ZONEPVT): a pressure-boundary ghost carries the zone table
+        // rhoG(p_boundary) clamped at the table ends; a sealed end declares no
+        // pressure (its face flux is identically zero, so the ghost density
+        // is never weighed) and keeps the adjacent cell's own density
+        if (b.pressure > 0.0) return zoneTableRhoGAtPressure(cell, b.pressure);
+        return cellGasDensity(cell);
     }
     if (realGasOn())
     {
@@ -2180,7 +2359,10 @@ double TwoFluidPipe::liquidViscosityAt(int i) const
     // with the feedback) would have modified.
     if (cfg_.blackOilOn && cfg_.blackOilViscosityFeedback)
         return blackOilLiquidViscosity(i);
-    if (!cfg_.emulsionOn) return f.muL;
+    // 5.552 (ZONEPVT): the tabulated zone's muL(p) is the oil viscosity the
+    // wall law and the emulsion base law read (the declared muL otherwise)
+    const double muL0 = tableZoneAtCell(i) ? zoneTableMuLAt(i) : f.muL;
+    if (!cfg_.emulsionOn) return muL0;
     const double phi = std::min(std::max(water_[i], 0.0), 1.0);
     // 5.526 (EMULINV): continuous/dispersed phase assignment. Without
     // inversion (or below its declared water cut) oil is continuous and water
@@ -2188,11 +2370,11 @@ double TwoFluidPipe::liquidViscosityAt(int i) const
     // inversion declared this is exactly mu_c = muL, mu_d = muWater,
     // phi_d = phi - the pre-5.526 path bit for bit.
     const TwoFluidEmulsion& em = cfg_.emulsion;
-    double muC = f.muL, muD = em.muWater, phiD = phi;
+    double muC = muL0, muD = em.muWater, phiD = phi;
     if (em.inversion && phi >= em.inversionWaterCut)
     {
         muC = em.muWater;
-        muD = f.muL;
+        muD = muL0;
         phiD = 1.0 - phi;
     }
     // 5.531 (EMULRHEO): precipitated solids join the dispersed fraction
@@ -2602,7 +2784,7 @@ double TwoFluidPipe::restResidualPa(double dt, double dpDrive) const
     {
         rhoBar += mixtureRhoCell(i);
         slipInertia += alpha_[i] * (1.0 - alpha_[i])
-                     * (cellGasDensity(i) - cfg_.fluid.rhoL) * sDotOld_[i]
+                     * (cellGasDensity(i) - zoneLiquidRhoAt(i)) * sDotOld_[i]
                      * dxs_[i];
     }
     rhoBar /= n_;
@@ -2657,7 +2839,7 @@ double TwoFluidPipe::momentumResidual(double dt, double u,
     {
         gravSum += mixtureRhoCell(i) * kGravity * sinT_[i] * dxs_[i];
         slipInertia += alpha_[i] * (1.0 - alpha_[i])
-                     * (cellGasDensity(i) - cfg_.fluid.rhoL) * sDotOld_[i]
+                     * (cellGasDensity(i) - zoneLiquidRhoAt(i)) * sDotOld_[i]
                      * dxs_[i];
     }
     double fr = 0;
@@ -2798,10 +2980,10 @@ double TwoFluidPipe::interfacialDragC(int i, double absSlip, double alphaGas) co
 {
     const TwoFluidClosure& cl = cfg_.closure;
     if (cl.dragLawModel == 0) return cl.interfacialDrag;
-    const TwoFluidFluid& f = cfg_.fluid;
     const bool gasDisperse = cl.dragDispersePhase == 0;
     const double rhoC = cl.dragRefDensity > 0.0
-        ? cl.dragRefDensity : (gasDisperse ? f.rhoL : cellGasDensity(i));
+        ? cl.dragRefDensity
+        : (gasDisperse ? zoneLiquidRhoAt(i) : cellGasDensity(i));
     const double muC = cl.dragRefViscosity > 0.0
         ? cl.dragRefViscosity
         : (gasDisperse ? liquidViscosityAt(i) : gasViscosityAt(i));
@@ -2897,11 +3079,10 @@ double TwoFluidPipe::interfacialDragSlopes(int i, double absSlip,
     dCdrhoGas = 0.0;
     const TwoFluidClosure& cl = cfg_.closure;
     if (cl.dragLawModel == 0) return cl.interfacialDrag;
-    const TwoFluidFluid& f = cfg_.fluid;
     const bool gasDisperse = cl.dragDispersePhase == 0;
     const bool refRho = cl.dragRefDensity > 0.0;
     const double rhoC = refRho ? cl.dragRefDensity
-                               : (gasDisperse ? f.rhoL : rhoGas);
+                               : (gasDisperse ? zoneLiquidRhoAt(i) : rhoGas);
     const double muC = cl.dragRefViscosity > 0.0
         ? cl.dragRefViscosity
         : (gasDisperse ? liquidViscosityAt(i) : gasViscosityAt(i));
@@ -3084,11 +3265,13 @@ void TwoFluidPipe::waterSlipStep(double dt)
 {
     if (!cfg_.waterPhaseOn) return;
     const double rhoW = cfg_.waterPhase.rhoWater;
-    const double rhoO = cfg_.fluid.rhoL; // the declared liquid is the oil
     const double aM = (vM_ - vMOld_) / dt;
     std::vector<double> old = waterSlip_;
     for (int i = 0; i < n_; ++i)
     {
+        // 5.552 (ZONEPVT): the oil density is the zone table rhoL at the cell
+        // pressure inside a tabulated zone, the declared fluid.rhoL elsewhere
+        const double rhoO = zoneLiquidRhoAt(i);
         const double a = alpha_[i];
         const double fw = std::min(std::max(water_[i], 0.0), 1.0);
         const double ao = a * (1.0 - fw);
@@ -6781,7 +6964,9 @@ void TwoFluidPipe::transportStep(double dt)
             const double mGOldT = gasMass_[i]; // 5.550 pre-divergence content
             const double numer
                 = gasMass_[i] - dt * (gmflux[i + 1] - gmflux[i]);
-            const double trace = kTol * cfg_.fluid.rhoG * dxs_[i];
+            const double trace = kTol
+                * (tableZoneAtCell(i) ? cellGasDensity(i)
+                                        : cfg_.fluid.rhoG) * dxs_[i];
             // 5.433 (T35): under implicitPV the warm-up may drive the gas
             // inventory through the realizability bounds (the same CFL it is
             // allowed to cross); the values ride to the Newton start and the
@@ -7033,7 +7218,9 @@ void TwoFluidPipe::hydrateStep(double dt)
                  / (1.0 / dt + hy.growthRate * dT);
             // gas availability: gasContent kg per m3 of hydrate off the EOS
             // inventory, capped so the mass stays non-negative
-            const double trace = kTol * cfg_.fluid.rhoG * dxs_[i];
+            const double trace = kTol
+                * (tableZoneAtCell(i) ? cellGasDensity(i)
+                                        : cfg_.fluid.rhoG) * dxs_[i];
             const double dhMax = (gasMass_[i] - trace)
                                / (hy.gasContent * alpha_[i] * dxs_[i]);
             hNew = std::min(hNew, hOld + std::max(dhMax, 0.0));
@@ -8801,7 +8988,23 @@ void TwoFluidPipe::thermalStep(double dt)
     // on the liquid flux direction (the declared rhoL when realGas is off)
     auto liqRho = [&](int j) -> double
     {
-        if (!realGasOn()) return f.rhoL;
+        if (!realGasOn())
+        {
+            // 5.552 (ZONEPVT): a deck with tabulated zones upwinds each
+            // section's tabulated rhoL on the liquid flux direction
+            if (!tabulatedFluidZonesOn()) return f.rhoL;
+            const double q = liquidFaceFlux_[j];
+            if (q > 0)
+            {
+                if (j == 0) return zoneLiquidRhoAt(0);
+                return j == n_ ? zoneLiquidRhoAt(n_ - 1)
+                               : zoneLiquidRhoAt(j - 1);
+            }
+            if (q < 0)
+                return j == n_ ? zoneLiquidRhoAt(n_ - 1)
+                               : zoneLiquidRhoAt(j);
+            return f.rhoL;
+        }
         const double q = liquidFaceFlux_[j];
         if (q > 0)
         {
@@ -11126,18 +11329,30 @@ TwoFluidBoundary loadTwoFluidBoundary(const Dictionary& d)
     return b;
 }
 
-// 5.549 (TFLZONE): load one transient fluid zone's PVT dictionary and return
-// its composition vector mapped onto the case's declared component order.
-// The file uses the steady fluidZones{} convention: `fluid pvt { compositional
-// { composition { <comp> frac ... } } }`. A tabulated rho/mu table, a blackoil
-// or constant block, a liveFlash table and a component set that does not match
-// the case are refused loudly; the composition fractions are checked for
-// non-negativity, finiteness, completeness, unknown names and a sum within
-// 1e-8 of 1 before normalisation.
-static std::vector<double> loadTwoFluidZoneComposition(
-    const std::string& zoneName, const std::string& path,
-    const TwoFluidCase& c)
+// 5.549 (TFLZONE): load one transient fluid zone's PVT dictionary: its
+// composition vector mapped onto the case's declared component order and, as
+// of 5.552 (ZONEPVT), an optional two-phase tabulated PVT table:
+//   fluid pvt { pressure ( p0 p1 ... ); rhoL ( ... ); rhoG ( ... );
+//               muL ( ... ); muG ( ... ); compositional? { ... } }
+// The compositional block is the pre-5.552 path (a complete, normalised
+// mole-fraction vector; tabulated/blackoil/constant/liveFlash refused loudly).
+// The two-phase table prices the zone's cells at their own inventory pressure
+// (p inverted from rhoG(p), rhoL/muL/muG looked up at p): all five lists are
+// required together, of equal length >= 2, pressures positive and strictly
+// ascending, rho/mu positive finite, rhoG strictly ascending and rhoL > rhoG
+// at every node. A tabulated zone without a compositional block inherits the
+// case's declared compositionZ0 (the composition tracer still exists; the
+// table replaces the phase properties and the pressure closure).
+static void loadTwoFluidZoneFile(const std::string& zoneName,
+                                 const std::string& path,
+                                 const TwoFluidCase& c,
+                                 TwoFluidFluidZone& zone)
 {
+    auto bad = [&](const std::string& what) -> void
+    {
+        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
+                + "' " + what);
+    };
     Dictionary zfile;
     try
     {
@@ -11148,46 +11363,119 @@ static std::vector<double> loadTwoFluidZoneComposition(
         cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
                 + "': " + e.what());
     }
-    if (!zfile.has("fluid"))
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' has no fluid block");
+    if (!zfile.has("fluid")) bad("has no fluid block");
     const Dictionary& fd = zfile.getDict("fluid");
     if (fd.has("blackoil"))
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' declares blackoil: a transient zone needs a compositional"
-                " fluid pvt (fluid pvt { compositional { composition {...} } })");
+        bad("declares blackoil: a transient zone needs a compositional or a"
+            " two-phase tabulated fluid pvt");
     if (!fd.has("pvt"))
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' needs a fluid pvt block (fluid pvt { compositional"
-                " { composition {...} } })");
+        bad("needs a fluid pvt block (fluid pvt { compositional { composition"
+            " {...} } } or fluid pvt { pressure; rhoL; rhoG; muL; muG; })");
     const Dictionary& pd = fd.getDict("pvt");
     if (pd.has("rho") || pd.has("mu"))
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' declares a tabulated rho/mu PVT: the transient two-fluid"
-                " flash needs a compositional fluid pvt (fluid pvt"
-                " { compositional { composition {...} } }); a single-phase"
-                " table cannot price the per-cell flash");
-    if (!pd.has("compositional"))
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' needs a fluid pvt compositional block");
+        bad("declares a tabulated rho/mu PVT: the transient two-fluid flash"
+            " needs a compositional or a two-phase tabulated fluid pvt; a"
+            " single-phase table cannot price the per-cell flash");
+    for (const std::string& key : pd.keys())
+        if (key != "pressure" && key != "temperature" && key != "compositional"
+            && key != "rhoL" && key != "rhoG" && key != "muL" && key != "muG")
+            bad("fluid pvt declares key '" + key
+                + "' (only pressure, temperature, compositional, rhoL, rhoG,"
+                  " muL and muG are read for a transient zone)");
+
+    const bool hasRL = pd.has("rhoL"), hasRG = pd.has("rhoG");
+    const bool hasML = pd.has("muL"), hasMG = pd.has("muG");
+    if (hasRL || hasRG || hasML || hasMG)
+    {
+        if (!(hasRL && hasRG && hasML && hasMG))
+            bad("declares a partial two-phase PVT table: rhoL, rhoG, muL and"
+                " muG are required together (with pressure)");
+        auto readList = [&](const char* key) -> std::vector<double>
+        {
+            const Dictionary::Node& node = pd.find(key);
+            if (node.kind != Dictionary::Kind::list)
+                bad(std::string(key) + " must be a numeric list");
+            return pd.getScalarList(key);
+        };
+        if (!pd.has("pressure")) bad("a two-phase PVT table needs pressure");
+        if (pd.find("pressure").kind != Dictionary::Kind::list)
+            bad("pressure must be a numeric list");
+        zone.tabP = pd.getScalarList("pressure");
+        zone.tabRhoL = readList("rhoL");
+        zone.tabRhoG = readList("rhoG");
+        zone.tabMuL = readList("muL");
+        zone.tabMuG = readList("muG");
+        const std::size_t np = zone.tabP.size();
+        if (np < 2) bad("a two-phase PVT table needs at least two pressure"
+                        " nodes");
+        auto sameLen = [&](const std::vector<double>& v, const char* key)
+        {
+            if (v.size() != np)
+                bad(std::string(key) + " needs one value per pressure node");
+        };
+        sameLen(zone.tabRhoL, "rhoL");
+        sameLen(zone.tabRhoG, "rhoG");
+        sameLen(zone.tabMuL, "muL");
+        sameLen(zone.tabMuG, "muG");
+        for (std::size_t i = 0; i < np; ++i)
+        {
+            const double p = zone.tabP[i];
+            if (!std::isfinite(p) || !(p > 0.0))
+                bad("two-phase PVT table pressures must be positive and"
+                    " finite");
+            if (i > 0 && !(p > zone.tabP[i - 1]))
+                bad("two-phase PVT table pressures must strictly ascend");
+        }
+        auto positive = [&](const std::vector<double>& v, const char* key)
+        {
+            for (const double x : v)
+                if (!std::isfinite(x) || !(x > 0.0))
+                    bad(std::string(key) + " values must be positive and"
+                        " finite");
+        };
+        positive(zone.tabRhoL, "rhoL");
+        positive(zone.tabRhoG, "rhoG");
+        positive(zone.tabMuL, "muL");
+        positive(zone.tabMuG, "muG");
+        for (std::size_t i = 1; i < np; ++i)
+            if (!(zone.tabRhoG[i] > zone.tabRhoG[i - 1]))
+                bad("two-phase PVT table rhoG must strictly ascend with"
+                    " pressure (the density-to-pressure inversion)");
+        for (std::size_t i = 0; i < np; ++i)
+            if (!(zone.tabRhoL[i] > zone.tabRhoG[i]))
+                bad("two-phase PVT table rhoL must exceed rhoG at every"
+                    " pressure node");
+        zone.tabulated = true;
+        if (c.compositionRealGas)
+            bad("declares a tabulated two-phase PVT table together with case"
+                " composition eos pengRobinson: one pressure closure per cell");
+    }
+
+    const bool hasComp = pd.has("compositional");
+    if (!hasComp)
+    {
+        if (zone.tabulated)
+        {
+            // a tabulated zone prices the phase properties and pressure; the
+            // composition tracer inherits the case-level feed composition
+            zone.z = c.compositionZ0;
+            return;
+        }
+        bad("needs a fluid pvt compositional block");
+    }
     const Dictionary& comp = pd.getDict("compositional");
     for (const std::string& key : comp.keys())
     {
         if (key == "composition" || key == "temperature" || key == "phase")
             continue;
         if (key == "liveFlash")
-            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
-                    + path + "' declares liveFlash: a zone supplies a"
-                    " composition vector for the transient flash, not a"
-                    " per-station table flash");
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' compositional declares key '" + key + "' (only"
-                " composition, temperature and phase are read for a transient"
-                " zone)");
+            bad("declares liveFlash: a zone supplies a composition vector for"
+                " the transient flash, not a per-station table flash");
+        bad("compositional declares key '" + key + "' (only composition,"
+            " temperature and phase are read for a transient zone)");
     }
     if (!comp.has("composition"))
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' compositional needs a composition block");
+        bad("compositional needs a composition block");
     const Dictionary& cd = comp.getDict("composition");
     const std::size_t nc = c.compositionNames.size();
     std::vector<double> z(nc, 0.0);
@@ -11197,14 +11485,12 @@ static std::vector<double> loadTwoFluidZoneComposition(
     {
         const Dictionary::Node& node = cd.find(key);
         if (node.kind != Dictionary::Kind::scalar)
-            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
-                    + path + "' composition entry '" + key
-                    + "' must be a mole fraction number");
+            bad("composition entry '" + key
+                + "' must be a mole fraction number");
         pvt::requireComponent(key);
         if (!std::isfinite(node.scalar) || !(node.scalar >= 0.0))
-            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
-                    + path + "' entry '" + key
-                    + "' has a negative or non-finite mole fraction");
+            bad("entry '" + key
+                + "' has a negative or non-finite mole fraction");
         int idx = -1;
         for (std::size_t k = 0; k < nc; ++k)
             if (c.compositionNames[k] == key)
@@ -11213,26 +11499,21 @@ static std::vector<double> loadTwoFluidZoneComposition(
                 break;
             }
         if (idx < 0)
-            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
-                    + path + "' component '" + key
-                    + "' is not one of the case composition components");
+            bad("component '" + key
+                + "' is not one of the case composition components");
         if (seen[idx])
-            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
-                    + path + "' declares component '" + key + "' twice");
+            bad("declares component '" + key + "' twice");
         z[idx] = node.scalar;
         seen[idx] = 1;
         sum += node.scalar;
     }
     for (std::size_t k = 0; k < nc; ++k)
         if (!seen[k])
-            cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '"
-                    + path + "' is missing component '"
-                    + c.compositionNames[k] + "'");
+            bad("is missing component '" + c.compositionNames[k] + "'");
     if (std::fabs(sum - 1.0) > 1e-8)
-        cfFatal("twoFluid: fluidZones zone '" + zoneName + "' file '" + path
-                + "' mole fractions must sum to 1 within 1e-8");
+        bad("mole fractions must sum to 1 within 1e-8");
     for (double& v : z) v /= sum;
-    return z;
+    zone.z = z;
 }
 
 // the physics blocks shared by the serial case and the branch network:
@@ -12558,7 +12839,7 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                         + "' coupledFlash true needs composition eos"
                         " pengRobinson: the fixed point closes the PR pressure"
                         " against the per-cell flash");
-            zone.z = loadTwoFluidZoneComposition(zname, zone.file, c);
+            loadTwoFluidZoneFile(zname, zone.file, c, zone);
             c.fluidZones.push_back(zone);
         }
         for (std::size_t a = 0; a < c.fluidZones.size(); ++a)
@@ -14552,6 +14833,56 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                               " (fixedPressure): the sealed/rate momentum row"
                               " imposes vM");
             }
+        }
+
+        // 5.552 (ZONEPVT): cross gates for a zone that carries a tabulated
+        // two-phase PVT table. The table prices the default transport /
+        // momentum / thermal closures (pressure from rhoG(p), phase
+        // densities/viscosities from p); the clauses below either price a
+        // different closure or read the declared constants directly, so they
+        // are refused loudly rather than silently bypassing the table.
+        bool anyTabulatedZone = false;
+        for (const TwoFluidFluidZone& zn : c.fluidZones)
+            if (zn.tabulated) { anyTabulatedZone = true; break; }
+        if (anyTabulatedZone)
+        {
+            if (!(c.fluid.gasR > 0))
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT needs"
+                        " the gas EOS switch (fluid gasR > 0): the transient"
+                        " gas inventory closure rides it");
+            if (c.sixEquationOn)
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT"
+                        " conflicts with sixEquation{}: the six-equation"
+                        " pressure columns are not wired to a zone table");
+            if (c.acousticsOn)
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT"
+                        " conflicts with acoustics{}: the acoustic layer is"
+                        " anchored on the declared gas constant");
+            if (c.slugTrackingOn)
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT"
+                        " conflicts with slugTracking{}: the slug closures"
+                        " price the declared densities");
+            if (c.terrainOn)
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT"
+                        " conflicts with terrain{}: the terrain slug closures"
+                        " price the declared densities");
+            if (c.purgeWaveOn)
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT"
+                        " conflicts with purgeWave{}: the purge closure prices"
+                        " the declared densities");
+            if (c.compositionFlashFeedback)
+                cfFatal("twoFluid: a tabulated fluidZones two-phase PVT"
+                        " conflicts with composition flashFeedback true: the"
+                        " flash mixture density would replace the table"
+                        " mixture density");
+            if (c.distFeedOn)
+                for (const TwoFluidDistFeed& fd : c.distFeeds)
+                    if (fd.liquidVelocityDeclared || fd.gasVelocityDeclared
+                        || fd.temperatureDeclared)
+                        cfFatal("twoFluid: feed source '" + fd.name
+                                + "' momentum/energy source conflicts with a"
+                                  " tabulated fluidZones two-phase PVT: the"
+                                  " feed weights read the declared densities");
         }
 
     return c;

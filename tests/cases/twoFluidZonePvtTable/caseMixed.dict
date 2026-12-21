@@ -1,0 +1,35 @@
+// 5.552 (ZONEPVT): two transient fluid zones with tabulated two-phase PVT
+// tables: Light [0,50] m (table + its own composition) and Heavy [50,100] m
+// (table + inherited case compositionZ0). The declared fluid rhoG 20 seeds
+// the initial gas inventory density: Light inverts to 2.3333e6 Pa, Heavy to
+// exactly 2e6 Pa, so the same cell state is priced differently in the two
+// zones from t=0. verified by tests/check_two_fluid_zone_pvt_table.py
+// (ctest verify.twoFluidZonePvtTable).
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 10; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+}
+
+fluidZones
+{
+    Light { from 0;  to 50; file "zoneLight.dict"; }
+    Heavy { from 50; to 100; file "zoneHeavy.dict"; }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 4e6; alpha 0.5; zInlet (0.1 0.3 0.6); }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; }
+}
+
+time { dt 0.02; endTime 0.2; reportEvery 1; }

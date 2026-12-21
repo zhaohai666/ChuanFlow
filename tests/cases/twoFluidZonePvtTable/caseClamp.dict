@@ -1,0 +1,42 @@
+// 5.552 (ZONEPVT): table-end clamping. One full-length tabulated zone; the
+// fill blocks seed three inventory densities: 5 (below rhoG(1e6) = 10 ->
+// p clamps at 1e6), 20 (inside the second segment -> p = 2.3333e6) and 200
+// (above rhoG(8e6) = 120 -> p clamps at 8e6). The sealed column keeps the
+// state static so t=0 and the last frame report the same table values.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 100; diameter 0.05; roughness 0; angleDeg 0; sections 10; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 300;
+    fills
+    {
+        lo { from 0;  to 10; alpha 0.5; gas 5; }
+        hi { from 50; to 60; alpha 0.5; gas 200; }
+    }
+}
+
+composition
+{
+    methane 0.5;
+    propane 0.3;
+    nHexane 0.2;
+}
+
+fluidZones
+{
+    Clamp { from 0; to 100; file "zoneClamp.dict"; }
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+time { dt 0.02; endTime 0.1; reportEvery 1; }

@@ -131,6 +131,9 @@ void logFluidZones(const TwoFluidCase& c)
         for (std::size_t k = 0; k < c.compositionNames.size()
                                  && k < zn.z.size(); ++k)
             line += " " + c.compositionNames[k] + " " + num(zn.z[k]);
+        // 5.552 (ZONEPVT): the suffix appears only when the zone file carries
+        // a two-phase tabulated PVT table, so existing headers are unchanged
+        if (zn.tabulated) line += " tabulated true";
         log::info(line);
     }
 }
@@ -973,6 +976,28 @@ int main(int argc, char** argv)
                               num17(fw[j]), " Fg ", num17(fg[j]),
                               " vm ", num17(s.mixtureVelocity()));
             }
+            // 5.552 (ZONEPVT): opt-in 17-digit columns of the tabulated zone
+            // phase state (holdup, gas inventory, inverted pressure, table
+            // rhoG/rhoL/muL/muG at that pressure). Absent unless a fluidZones
+            // zone carries a two-phase PVT table; non-table sections in a
+            // mixed deck emit nothing, so every standing report is unchanged.
+            const bool tabPvtReport = s.tabulatedFluidZonesOn();
+            std::vector<double> gmTab, aTab;
+            if (tabPvtReport)
+            {
+                gmTab = s.cellGasMass();
+                aTab = s.cellAlpha();
+            }
+            auto tabPvtCols = [&](int i) -> std::string
+            {
+                if (!tabPvtReport) return std::string();
+                const TwoFluidPipe::CellTabulatedPvt tp = s.cellTabulatedPvt(i);
+                if (!tp.on) return std::string();
+                return " aPvt " + num17(aTab[i]) + " mG " + num17(gmTab[i])
+                     + " pPvt " + num17(tp.p) + " rGt " + num17(tp.rhoG)
+                     + " rLt " + num17(tp.rhoL) + " muLt " + num17(tp.muL)
+                     + " muGt " + num17(tp.muG);
+            };
             for (int i = 0; i < s.sections(); ++i)
             {
                 log::info("cell ", i, " alpha ", num(a[i]), " water ",
@@ -1052,7 +1077,7 @@ int main(int argc, char** argv)
                                  + " qpc " + num17(phQpc[i])
                                  + " gam " + num17(phGam[i])),
                           compositionReport(s, i),
-                          blackOilReport(s, i));
+                          blackOilReport(s, i), tabPvtCols(i));
                 if (fcpReport)
                     log::info("fcp ", i, " alpha ", num17(a[i]), " m ",
                               num17(gmFcp[i]), " T ", num17(T[i]),

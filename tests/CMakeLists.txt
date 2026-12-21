@@ -3821,6 +3821,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFeedSource/caseGasMom.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFeedSource/caseHeat.dict)
 
+# 5.552 (ZONEPVT): transient fluid zones with tabulated two-phase PVT tables:
+# table inversion/interpolation at t=0, step-by-step alpha/mG/pressure and
+# momentum replay on the reported frames, end-node clamping on a sealed line,
+# the compositional-only twin without tables and the loud refusals.
+add_test(
+    NAME verify.twoFluidZonePvtTable
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_zone_pvt_table.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidZonePvtTable/caseMixed.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidZonePvtTable/caseClamp.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidZonePvtTable/caseAllComp.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

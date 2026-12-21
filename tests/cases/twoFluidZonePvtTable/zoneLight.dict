@@ -1,0 +1,20 @@
+// 5.552 (ZONEPVT): tabulated two-phase PVT table for the light zone, with a
+// compositional block carrying the zone's own initial composition vector.
+fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 2.0e6 4.0e6 8.0e6 );
+        rhoL ( 820 810 795 760 );
+        rhoG ( 10 16 40 120 );
+        muL ( 0.006 0.005 0.004 0.002 );
+        muG ( 1.0e-5 1.1e-5 1.3e-5 1.9e-5 );
+        temperature 300.0;
+        compositional
+        {
+            composition { methane 0.80; propane 0.15; nHexane 0.05; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}

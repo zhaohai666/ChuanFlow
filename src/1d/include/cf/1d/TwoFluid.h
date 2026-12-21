@@ -642,6 +642,20 @@ struct TwoFluidDistFeed
     double gasRate = 0;       // kg/s, total across the covered sections
     double waterFraction = 0; // water cut of the injected liquid [0, 1]
     std::vector<double> z;    // normalised mole fractions, size = component count
+    // 5.551 (FEEDSRC): optional distributed momentum and energy sources. The
+    // injected liquid/gas mass carries the declared axial velocities into the
+    // lumped mixture momentum row (per-area momentum source rhoL sL dx uL_inj
+    // + sG uG_inj, Pa, summed over the covered sections - the pressure-drive
+    // convention, positive along +x), and, when `temperature` is declared, the
+    // injected mass enters the thermal solve as a conductance to the injection
+    // temperature (W/K weight rhoL cL area dx sL + cG area sG). Default zero /
+    // absent -> no source and byte-identical output.
+    double liquidVelocity = 0; // m/s, axial momentum per injected liquid mass
+    double gasVelocity = 0;    // m/s, axial momentum per injected gas mass
+    double temperature = 0;    // K, injection temperature of the fed mass
+    bool liquidVelocityDeclared = false;
+    bool gasVelocityDeclared = false;
+    bool temperatureDeclared = false;
 };
 
 /// 5.527 (GLTRANS): transient gas lift on a serial two-fluid wellbore. One
@@ -4112,6 +4126,12 @@ private:
     // when no feed{} is declared, so the step is a no-op.
     std::vector<double> feedLiquid_, feedGas_, feedWater_;
     std::vector<std::vector<double>> feedZ_;
+    // 5.551 (FEEDSRC): feed momentum source (Pa, the same pressure-drive sign
+    // convention as dpDrive: the residual subtracts it) and per-cell energy
+    // source weights (feedHeatK_ W/K, feedHeatW_ W = K*T_inj); the weights
+    // stay zero unless a feed declares `temperature`.
+    double feedMomentumSource_ = 0.0;
+    std::vector<double> feedHeatK_, feedHeatW_;
     // 5.520 (BLACKVISC): per-cell black-oil viscosity cache used by the
     // friction/drag closures, keyed on the cell's (alpha, gasMass) state
     // signature so a stale value is never read; allocated only on the

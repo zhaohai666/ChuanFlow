@@ -378,6 +378,9 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         feedLiquid_.assign(n_, 0.0);
         feedGas_.assign(n_, 0.0);
         feedWater_.assign(n_, 0.0);
+        feedHeatK_.assign(n_, 0.0);
+        feedHeatW_.assign(n_, 0.0);
+        feedMomentumSource_ = 0.0;
         if (cfg_.compositionOn)
             feedZ_.assign(cfg_.compositionNames.size() - 1,
                           std::vector<double>(n_, 0.0));
@@ -410,6 +413,22 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                 if (cfg_.compositionOn)
                     for (std::size_t k = 0; k + 1 < fd.z.size(); ++k)
                         feedZ_[k][i] = fd.z[k];
+                // 5.551 (FEEDSRC): axial momentum per unit area carried by the
+                // injected liquid and gas masses (Pa, same sign convention as
+                // the boundary pressure drive) and the energy-source weights
+                // (W/K) of the injected mass at the declared temperature.
+                if (fd.liquidVelocityDeclared || fd.gasVelocityDeclared)
+                    feedMomentumSource_ += cfg_.fluid.rhoL * sL * dxs_[i]
+                                              * fd.liquidVelocity
+                                         + feedGas_[i] * fd.gasVelocity;
+                if (fd.temperatureDeclared)
+                {
+                    const double k = area
+                        * (cfg_.fluid.cL * cfg_.fluid.rhoL * dxs_[i] * sL
+                           + cfg_.fluid.cG * feedGas_[i]);
+                    feedHeatK_[i] += k;
+                    feedHeatW_[i] += k * fd.temperature;
+                }
             }
         }
     }
@@ -2657,8 +2676,14 @@ double TwoFluidPipe::momentumResidual(double dt, double u,
         for (int i = 0; i < n_; ++i)
             fr += (u >= 0 ? cellFriction(i, u) : -cellFriction(i, u));
     }
-    return inertia * (u - vMOld_) / dt - slipInertia + fr + gravSum
-         - dpDrive;
+    double res = inertia * (u - vMOld_) / dt - slipInertia + fr + gravSum
+               - dpDrive;
+    // 5.551 (FEEDSRC): the distributed feed momentum enters as an extra
+    // driving pressure (same sign convention as dpDrive), evaluated from the
+    // declared feed rates and velocities (state independent).
+    if (cfg_.distFeedOn && feedMomentumSource_ != 0.0)
+        res -= feedMomentumSource_;
+    return res;
 }
 
 void TwoFluidPipe::momentumSolve(double dt)
@@ -2692,12 +2717,19 @@ void TwoFluidPipe::momentumSolve(double dt)
     }
 
     const double dpDrive = in.pressure - out.pressure;
+    // 5.551 (FEEDSRC): the distributed feed momentum adds to the driving
+    // pressure seen by the static-hold latch, the crossing witness and the
+    // Newton scale; momentumResidual subtracts the same source term. Without
+    // a declared feed momentum source drive == dpDrive bit for bit.
+    double feedDrive = 0.0;
+    if (cfg_.distFeedOn) feedDrive = feedMomentumSource_;
+    const double drive = dpDrive + feedDrive;
     // 5.77: latch the held set once from the step's starting state. The
     // held row is `u = 0`, NOT an inversion of the moving-wall law: at
     // u -> 0+ that law tends to the threshold from above, so a
     // sub-threshold drive would otherwise be answered by an equal reverse
     // flow (the exact error 5.49 refused in the lumped row).
-    latchStaticHold(dpDrive);
+    latchStaticHold(drive);
     if (held_)
     {
         vM_ = 0.0;
@@ -2707,7 +2739,7 @@ void TwoFluidPipe::momentumSolve(double dt)
     // Newton whose central difference would straddle the threshold jump
     // (5.49's frictionSlope note). Otherwise the iterate oscillates just
     // above rest forever instead of parking.
-    if (yieldCrossing(dt, vMOld_, dpDrive))
+    if (yieldCrossing(dt, vMOld_, drive))
     {
         vM_ = 0.0;
         return;
@@ -2718,7 +2750,7 @@ void TwoFluidPipe::momentumSolve(double dt)
     };
 
     double u = vMOld_;
-    const double scale = momentumScale(dt) + std::abs(dpDrive);
+    const double scale = momentumScale(dt) + std::abs(drive);
     for (int it = 0; it < 60; ++it)
     {
         const double r = residual(u);
@@ -8698,6 +8730,15 @@ void TwoFluidPipe::thermalStep(double dt)
             rhs[i] -= cfg_.massTransferLatentHeat * massTransferDelta_[i]
                     * area / dt;
         }
+        if (cfg_.distFeedOn && !feedHeatK_.empty() && feedHeatK_[i] > 0.0)
+        {
+            // 5.551 (FEEDSRC): the injected feed mass arrives at the declared
+            // feed temperature - a conductance feedHeatK_ (W/K) to that
+            // reservoir on the cell's capacity row (rhs = K*T_inj), so the
+            // implicit update keeps T_new between old/wall/feed temperatures.
+            mat[i][i] += feedHeatK_[i];
+            rhs[i] += feedHeatW_[i];
+        }
     }
 
     // rate-type faces inject the boundary's gas density: the fluid
@@ -12556,7 +12597,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             {
                 bool known = key == "from" || key == "to"
                           || key == "liquidRate" || key == "gasRate"
-                          || key == "waterFraction";
+                          || key == "waterFraction" || key == "liquidVelocity"
+                          || key == "gasVelocity" || key == "temperature";
                 if (c.compositionOn)
                     for (const std::string& cn : c.compositionNames)
                         if (cn == key) { known = true; break; }
@@ -12564,7 +12606,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     cfFatal("twoFluid: feed source '" + fname
                             + "' declares unknown key '" + key
                             + "' (from, to, liquidRate, gasRate,"
-                              " waterFraction or a declared component)");
+                              " waterFraction, liquidVelocity, gasVelocity,"
+                              " temperature or a declared component)");
             }
             if (!f.has("from") || !f.has("to"))
                 cfFatal("twoFluid: feed source '" + fname
@@ -12607,6 +12650,56 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     cfFatal("twoFluid: feed source '" + fname
                             + "' waterFraction must lie in [0, 1]");
                 src.waterFraction = n.scalar;
+            }
+            // 5.551 (FEEDSRC): optional distributed momentum/energy sources.
+            // liquidVelocity/gasVelocity are the axial velocities (m/s) the
+            // injected liquid/gas mass carries into the lumped mixture
+            // momentum row; temperature (K) is the injection temperature of
+            // the fed mass entering the thermal solve.
+            auto velOf = [&](const char* key, double& out, bool& decl) {
+                if (!f.has(key)) return;
+                const Dictionary::Node& n = f.find(key);
+                if (n.kind != Dictionary::Kind::scalar)
+                    cfFatal("twoFluid: feed source '" + fname + "' " + key
+                            + " must be a number (m/s)");
+                if (!std::isfinite(n.scalar))
+                    cfFatal("twoFluid: feed source '" + fname + "' " + key
+                            + " must be finite");
+                out = n.scalar;
+                decl = true;
+            };
+            velOf("liquidVelocity", src.liquidVelocity,
+                  src.liquidVelocityDeclared);
+            velOf("gasVelocity", src.gasVelocity, src.gasVelocityDeclared);
+            if (src.liquidVelocity != 0.0 && !(src.liquidRate > 0.0))
+                cfFatal("twoFluid: feed source '" + fname
+                        + "' liquidVelocity needs a positive liquidRate");
+            if (src.gasVelocity != 0.0 && !(src.gasRate > 0.0))
+                cfFatal("twoFluid: feed source '" + fname
+                        + "' gasVelocity needs a positive gasRate");
+            if (f.has("temperature"))
+            {
+                const Dictionary::Node& n = f.find("temperature");
+                if (n.kind != Dictionary::Kind::scalar)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' temperature must be a number (K)");
+                if (!std::isfinite(n.scalar) || !(n.scalar > 0.0))
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' temperature must be positive and finite (K)");
+                src.temperature = n.scalar;
+                src.temperatureDeclared = true;
+            }
+            if (src.temperatureDeclared)
+            {
+                if (!c.thermalOn)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' temperature needs thermal{}: the injected"
+                              " mass enters the thermal solve");
+                if (c.thermal.phaseThermalOn)
+                    cfFatal("twoFluid: feed source '" + fname
+                            + "' temperature conflicts with thermal"
+                              " phaseThermal: the two-temperature solve has"
+                              " no feed source row");
             }
             if (src.gasRate > 0 && !(c.fluid.gasR > 0))
                 cfFatal("twoFluid: feed source '" + fname + "' gasRate needs"
@@ -14431,6 +14524,35 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                     " sixEquation: the gas-phase tracer is transported by the"
                     " default transport step, not the six-equation corrector");
     }
+
+    // 5.551 (FEEDSRC): the feed sources live on the default momentum/thermal
+    // rows: the six-equation distributed phase rows and the fully-coupled
+    // block energy row carry no feed source, and the sealed/rate inlet rows
+    // impose vM directly and never read the lumped feed momentum.
+    if (c.distFeedOn)
+        for (const TwoFluidDistFeed& fd : c.distFeeds)
+        {
+            if (fd.temperatureDeclared && c.sixEquationOn
+                && c.sixEquation.fullyCoupled)
+                cfFatal("twoFluid: feed source '" + fd.name
+                        + "' temperature conflicts with sixEquation"
+                          " fullyCoupled: the block energy row has no feed"
+                          " source term");
+            if (fd.liquidVelocityDeclared || fd.gasVelocityDeclared)
+            {
+                if (c.sixEquationOn)
+                    cfFatal("twoFluid: feed source '" + fd.name
+                            + "' momentum source conflicts with sixEquation:"
+                              " the distributed phase rows do not read the"
+                              " lumped feed momentum");
+                if (c.inlet.type == TwoFluidBoundary::Type::sealed
+                    || c.inlet.type == TwoFluidBoundary::Type::phaseRates)
+                    cfFatal("twoFluid: feed source '" + fd.name
+                            + "' momentum source needs a pressure-driven inlet"
+                              " (fixedPressure): the sealed/rate momentum row"
+                              " imposes vM");
+            }
+        }
 
     return c;
 }

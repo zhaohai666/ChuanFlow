@@ -1,0 +1,30 @@
+// 5.551 (FEEDSRC): gas and liquid feed momentum sources on a one-section
+// compressible (ideal-gas) line. Both fed masses carry their declared axial
+// injection velocities into the lumped row, so the reported vm trajectory
+// closes the exact momentum residual (inertia + Churchill wall friction
+// - drive - Fmom = 0). Gas mass and liquid holdup are fed at the same time.
+fluid { rhoL 800; rhoG 20; muL 0.01; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.05; roughness 0; angleDeg 0; sections 1; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+feed
+{
+    inj
+    {
+        from 0; to 10;
+        liquidRate 0.002; gasRate 0.01;
+        liquidVelocity 1.5; gasVelocity 20;
+    }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 5e6; alpha 0.5; }
+    outlet { type fixedPressure; p 4.5e6; alpha 0.5; }
+}
+
+time { dt 0.01; endTime 0.05; reportEvery 1; }

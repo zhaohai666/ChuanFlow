@@ -1,0 +1,41 @@
+// 5.551 (FEEDSRC): feed energy source on a sealed thermal line. The fed
+// liquid and gas masses arrive at the declared feed temperature; each
+// section's implicit temperature update adds the conductance
+// kFeed = area (cL rhoL dx sL + cG sG) to the diagonal and kFeed*T_inj to
+// the right-hand side alongside the wall exchange, so the reported T closes
+// the exact closed form T_new = (cap/dt T_old + kw Tw + kFeed T_inj) /
+// (cap/dt + kw + kFeed) with cap from the post-feed alpha and gas density.
+// The feed window [0, 10] m covers only section 0 (centres 5/15 m), so
+// section 1 sees the wall exchange alone: the source is localised by cell.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; cL 4180; cG 2150; gasR 500; }
+
+pipe { length 20; diameter 0.05; roughness 0; angleDeg 0; sections 2; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+feed
+{
+    inj
+    {
+        from 0; to 10;
+        liquidRate 0.002; gasRate 0.01;
+        temperature 350;
+    }
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+thermal
+{
+    wallHeatTransfer 5;
+    wallModel constant;
+    wallTemperature 280;
+}
+
+time { dt 0.5; endTime 2.0; reportEvery 1; }

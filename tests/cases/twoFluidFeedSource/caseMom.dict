@@ -1,0 +1,32 @@
+// 5.551 (FEEDSRC): liquid feed momentum source on an incompressible
+// (gasR 0) pressure-driven line. The whole-chain liquid feed carries an
+// axial injection velocity liquidVelocity; the lumped momentum row sees the
+// per-area source Fmom = rhoL (liquidRate/area) uL, so this run is twin to
+// the same feed without liquidVelocity and with the inlet pressure raised by
+// Fmom (same residual, same trajectory). A zero-velocity declaration is a
+// numeric no-op (byte-identical to the key removed).
+fluid { rhoL 800; rhoG 20; muL 0.01; muG 1e-5; }
+
+pipe { length 20; diameter 0.05; roughness 0; angleDeg 0; sections 2; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0; temperature 300; }
+
+feed
+{
+    inj
+    {
+        from 0; to 20;
+        liquidRate 0.001;
+        liquidVelocity 0.5;
+    }
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 400000; alpha 0.5; }
+    outlet { type fixedPressure; p 300000; alpha 0.5; }
+}
+
+time { dt 0.02; endTime 0.1; reportEvery 1; }

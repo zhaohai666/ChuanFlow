@@ -3808,6 +3808,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasComposition/caseNoGas.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidGasComposition/caseGasIdeal.dict)
 
+# 5.551 (FEEDSRC): opt-in distributed feed momentum/energy sources: pressure-
+# shift equivalence of the liquid momentum source, momentum residual replay
+# on the gasR>0 fed line, closed-form feed-temperature update on the sealed
+# thermal line and the loud refusals.
+add_test(
+    NAME verify.twoFluidFeedSource
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_feed_source.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFeedSource/caseMom.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFeedSource/caseGasMom.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFeedSource/caseHeat.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

@@ -15,9 +15,11 @@ godunovQuadratic flux; boundary faces stay first-order. With convection true
 the phase-velocity u^2/2 self-advection flux is reconstructed the same way
 (boundary faces keep the zero-gradient cell value and the sign of the
 face-mean selects the donor). Undeclared / `limiter none` leaves every frame
-byte-identical to the key-deleted deck. The limiter applies to the explicit
-godunov transport; implicitPV true is refused (its block-Newton arm carries
-the smooth Lax-Friedrichs flux, not a TVD reconstruction).
+byte-identical to the key-deleted deck. 5.544 extends the limiter to the
+implicitPV block-Newton arm (reconstructed faces in its Lax-Friedrichs
+holdup flux and upwind u^2/2 convection flux, slopes frozen per Newton
+solve and refreshed in an outer Picard loop); this checker stays on the
+explicit arm and only asserts that the combination now runs.
 
 Part A: base deck (smooth ten-cell bump) replays under the first-order branch
         and each of the four limiters replays under its own branch, frame by
@@ -449,10 +451,17 @@ refuses(must_replace(TEXT, ON, ON.replace(
             "convection true;", "convection false; limiter minmod;"),
         "E_disabled"),
         "sixEquation limiter needs the six-equation rows", "E_disabled")
-refuses(must_replace(TEXT, ON, ON.replace(
-            "convection true;", "convection true; implicitPV true; limiter MC;"),
-        "E_pv"),
-        "cannot combine with limiter", "E_pv")
+# 5.544: implicitPV true now accepts the limiter (frozen-slope block
+# Newton + outer Picard refresh); the run must succeed and move the output
+out_pv0, _, _ = run(must_replace(TEXT, ON, ON.replace(
+            "convection true;", "convection true; implicitPV true;"),
+        "E_pv0"), "limpv0")
+out_pv1, _, _ = run(must_replace(TEXT, ON, ON.replace(
+            "convection true;",
+            "convection true; implicitPV true; limiter MC;"), "E_pv1"),
+        "limpv1")
+check(out_pv1 != out_pv0,
+      "E: implicitPV true accepts limiter MC and changes the output")
 # `mc` spelling is accepted and identical to `MC`
 txt_mc = must_replace(TEXT, ON, with_limiter("mc"), "E_mc")
 out_mc, _, _ = run(txt_mc, "limmc")

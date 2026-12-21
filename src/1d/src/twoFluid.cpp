@@ -3274,6 +3274,44 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
     // nothing). Undeclared, the arrays stay empty and every row below keeps
     // its pre-5.523 form verbatim.
     const bool convOn = cfg_.sixEquation.convection;
+    // 5.544 (P0-1): the TVD limiter on the implicitPV arm. The limited slopes
+    // are reconstructed from the lagged coefficient state Xc = Xold (the same
+    // old-time lag every upwind/LF branch of the block-Newton scheme already
+    // carries) and enter the residual as constant face offsets, so every row
+    // stays smooth in X and the analytic Jacobian is its exact derivative
+    // w.r.t. X. The new-time cell values still ride the reconstructed faces
+    // (face = X_cell +- 0.5*slope(Xc)), so the high-order face states are
+    // consistent with the implicit update. tvdLim == 0 keeps every line below
+    // on its pre-5.544 path byte for byte.
+    const int tvdLim = cfg_.sixEquation.limiter;
+    const std::vector<double>& Xrec = Xc;
+    std::vector<double> recG, recL, recA, slG, slL, slA;
+    if (tvdLim > 0)
+    {
+        recG.resize(n);
+        recL.resize(n);
+        recA.resize(n);
+        for (int i = 0; i < n; ++i)
+        {
+            recG[i] = Xrec[4 * i + 0];
+            recL[i] = Xrec[4 * i + 1];
+            recA[i] = Xrec[4 * i + 2];
+        }
+        auto slopesOf = [&](const std::vector<double>& q)
+        {
+            std::vector<double> sl(n, 0.0);
+            for (int i = 0; i < n; ++i)
+            {
+                const double qL = i == 0 ? q[0] : q[i - 1];
+                const double qR = i == n - 1 ? q[n - 1] : q[i + 1];
+                sl[i] = tvdLimitedSlope(tvdLim, qL, q[i], qR);
+            }
+            return sl;
+        };
+        slG = slopesOf(recG);
+        slL = slopesOf(recL);
+        slA = slopesOf(recA);
+    }
     std::vector<double> cvG, cvGL, cvGS, cvGR, cvL, cvLL, cvLS, cvLR;
     if (convOn)
     {
@@ -3287,6 +3325,8 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         }
         auto buildConv = [&](const std::vector<double>& xv,
                              const std::vector<double>& xc,
+                             const std::vector<double>& xr,
+                             const std::vector<double>& sl,
                              std::vector<double>& c,
                              std::vector<double>& dl,
                              std::vector<double>& ds,
@@ -3296,46 +3336,107 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
             dl.assign(n, 0.0);
             ds.assign(n, 0.0);
             dr.assign(n, 0.0);
+            if (tvdLim <= 0)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const double dx = dxs_[i];
+                    const double xi = xv[i];
+                    // left face: ghost at i = 0 (donor is the cell itself)
+                    if (i == 0)
+                    {
+                        c[i] -= 0.5 * xi * xi / dx;
+                        ds[i] -= xi / dx;
+                    }
+                    else if (0.5 * (xc[i - 1] + xc[i]) >= 0.0)
+                    {
+                        c[i] -= 0.5 * xv[i - 1] * xv[i - 1] / dx;
+                        dl[i] -= xv[i - 1] / dx;
+                    }
+                    else
+                    {
+                        c[i] -= 0.5 * xi * xi / dx;
+                        ds[i] -= xi / dx;
+                    }
+                    // right face: ghost at i = n-1 (donor is the cell itself)
+                    if (i == n - 1)
+                    {
+                        c[i] += 0.5 * xi * xi / dx;
+                        ds[i] += xi / dx;
+                    }
+                    else if (0.5 * (xc[i] + xc[i + 1]) >= 0.0)
+                    {
+                        c[i] += 0.5 * xi * xi / dx;
+                        ds[i] += xi / dx;
+                    }
+                    else
+                    {
+                        c[i] += 0.5 * xv[i + 1] * xv[i + 1] / dx;
+                        dr[i] += xv[i + 1] / dx;
+                    }
+                }
+                return;
+            }
+            // 5.544: MUSCL/TVD face states with the slopes lagged at Xrec
+            // (= Xc = Xold). Interior face j between cells j-1 and j:
+            // u_L = xv[j-1] + 0.5 s, u_R = xv[j] - 0.5 s; the donor sign is
+            // the face mean of the lagged Xrec state, and the flux value is
+            // 0.5 u_donor(X)^2 with the offset constant (so d(flux)/dX is
+            // u_donor(X) as written).
             for (int i = 0; i < n; ++i)
             {
                 const double dx = dxs_[i];
                 const double xi = xv[i];
-                // left face: ghost at i = 0 (donor is the cell itself)
                 if (i == 0)
                 {
                     c[i] -= 0.5 * xi * xi / dx;
                     ds[i] -= xi / dx;
                 }
-                else if (0.5 * (xc[i - 1] + xc[i]) >= 0.0)
-                {
-                    c[i] -= 0.5 * xv[i - 1] * xv[i - 1] / dx;
-                    dl[i] -= xv[i - 1] / dx;
-                }
                 else
                 {
-                    c[i] -= 0.5 * xi * xi / dx;
-                    ds[i] -= xi / dx;
+                    const double meanC
+                        = 0.5 * ((xr[i - 1] + 0.5 * sl[i - 1])
+                                 + (xr[i] - 0.5 * sl[i]));
+                    if (meanC >= 0.0)
+                    {
+                        const double val = xv[i - 1] + 0.5 * sl[i - 1];
+                        c[i] -= 0.5 * val * val / dx;
+                        dl[i] -= val / dx;
+                    }
+                    else
+                    {
+                        const double val = xi - 0.5 * sl[i];
+                        c[i] -= 0.5 * val * val / dx;
+                        ds[i] -= val / dx;
+                    }
                 }
-                // right face: ghost at i = n-1 (donor is the cell itself)
                 if (i == n - 1)
                 {
                     c[i] += 0.5 * xi * xi / dx;
                     ds[i] += xi / dx;
                 }
-                else if (0.5 * (xc[i] + xc[i + 1]) >= 0.0)
-                {
-                    c[i] += 0.5 * xi * xi / dx;
-                    ds[i] += xi / dx;
-                }
                 else
                 {
-                    c[i] += 0.5 * xv[i + 1] * xv[i + 1] / dx;
-                    dr[i] += xv[i + 1] / dx;
+                    const double meanC
+                        = 0.5 * ((xr[i] + 0.5 * sl[i])
+                                 + (xr[i + 1] - 0.5 * sl[i + 1]));
+                    if (meanC >= 0.0)
+                    {
+                        const double val = xi + 0.5 * sl[i];
+                        c[i] += 0.5 * val * val / dx;
+                        ds[i] += val / dx;
+                    }
+                    else
+                    {
+                        const double val = xv[i + 1] - 0.5 * sl[i + 1];
+                        c[i] += 0.5 * val * val / dx;
+                        dr[i] += val / dx;
+                    }
                 }
             }
         };
-        buildConv(xg, cg, cvG, cvGL, cvGS, cvGR);
-        buildConv(xl, cl, cvL, cvLL, cvLS, cvLR);
+        buildConv(xg, cg, recG, slG, cvG, cvGL, cvGS, cvGR);
+        buildConv(xl, cl, recL, slL, cvL, cvLL, cvLS, cvLR);
     }
 
     // ---- the pressure gradient: LAGGED (old-time) or LIVE (saddle point) ----
@@ -3540,14 +3641,42 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         qbF[j] = vMc - s;
     }
 
-    // F_j and its two state derivatives at the NEW iterate (smooth LF)
+    // F_j and its two state derivatives at the NEW iterate (smooth LF).
+    // 5.544: with a limiter the interior faces use the MUSCL/TVD states
+    // reconstructed from the lagged Xc slopes (clamped to [0,1]); the
+    // boundary faces keep their first-order values. The slopes are constants,
+    // so dF/da_L and dF/da_R stay the LF derivatives at the reconstructed
+    // face states attached to cells j-1/j with unit chain rule.
+    auto faceAlpha = [&](int j, double& aL, double& aR)
+    {
+        if (j == 0)
+        {
+            aL = cfg_.inlet.alpha;
+            aR = aX[0];
+        }
+        else if (j == n)
+        {
+            aL = aX[n - 1];
+            aR = aX[n - 1];
+        }
+        else if (tvdLim > 0)
+        {
+            aL = std::min(std::max(aX[j - 1] + 0.5 * slA[j - 1], 0.0), 1.0);
+            aR = std::min(std::max(aX[j] - 0.5 * slA[j], 0.0), 1.0);
+        }
+        else
+        {
+            aL = aX[j - 1];
+            aR = aX[j];
+        }
+    };
     std::vector<double> Ff(n + 1), dFL(n + 1), dFR(n + 1);
     for (int j = 0; j <= n; ++j)
     {
         const double qa = qaF[j];
         const double qb = vMtrue - qa;
-        const double aL = j == 0 ? cfg_.inlet.alpha : aX[j - 1];
-        const double aR = j == n ? aX[n - 1] : aX[j];
+        double aL, aR;
+        faceAlpha(j, aL, aR);
         const double fL = aL * (qb + qa * aL);
         const double fR = aR * (qb + qa * aR);
         const double fpL = qb + 2.0 * qa * aL;
@@ -3945,8 +4074,8 @@ void TwoFluidPipe::assembleImplicitPV(double dt,
         {
             const double qa = qaF[j];
             const double qb = vMtrue - qa;
-            const double aL = j == 0 ? cfg_.inlet.alpha : aX[j - 1];
-            const double aR = j == n ? aX[n - 1] : aX[j];
+            double aL, aR;
+            faceAlpha(j, aL, aR);
             const double fpL = qb + 2.0 * qa * aL;
             const double fpR = qb + 2.0 * qa * aR;
             const double lam = std::sqrt(fpL * fpL + fpR * fpR + 1e-30);
@@ -4182,7 +4311,7 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
     vM_ = mixtureVelocityFromPhases();
     std::vector<double> slipOld(n);
     for (int i = 0; i < n; ++i) slipOld[i] = uGOld[i] - uLOld[i];
-    recomputeImplicitFaceFluxes(slipOld);
+    recomputeImplicitFaceFluxes(slipOld, aOld);
     // 5.487 (MTFULL): the transfer the converged step actually booked (the
     // same Gamma the Newton residual carried, evaluated at the committed
     // state; zero in the degenerate single-phase cells the source skipped),
@@ -4216,9 +4345,26 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
 // flux on the committed fields - the conservation budget the Newton closed is
 // then exactly the one the report re-derives, and the F + G = vM identity
 // holds on the corrected fields, not the warm-up ones.
-void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOld)
+void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOld,
+                                               const std::vector<double>& aOld)
 {
     std::vector<double> flux(n_ + 1), gvol(n_ + 1);
+    // 5.544: with a TVD limiter the reported face flux is the same limited
+    // reconstruction the Newton holdup row booked (interior faces rebuilt
+    // from the lagged old-time slopes of aOld, clamped to [0,1]), so the
+    // conservation budget the solver closed is the one the report re-derives.
+    const int tvdLim = cfg_.sixEquation.limiter;
+    std::vector<double> slA;
+    if (tvdLim > 0)
+    {
+        slA.assign(n_, 0.0);
+        for (int i = 0; i < n_; ++i)
+        {
+            const double aL = i == 0 ? aOld[0] : aOld[i - 1];
+            const double aR = i == n_ - 1 ? aOld[n_ - 1] : aOld[i + 1];
+            slA[i] = tvdLimitedSlope(tvdLim, aL, aOld[i], aR);
+        }
+    }
     auto faceSlip = [&](int j)
     {
         return j == 0 ? slipOld[0]
@@ -4229,8 +4375,27 @@ void TwoFluidPipe::recomputeImplicitFaceFluxes(const std::vector<double>& slipOl
     {
         const double qa = faceSlip(j);
         const double qb = vM_ - qa;
-        const double aL = j == 0 ? cfg_.inlet.alpha : alpha_[j - 1];
-        const double aR = j == n_ ? alpha_[n_ - 1] : alpha_[j];
+        double aL, aR;
+        if (j == 0)
+        {
+            aL = cfg_.inlet.alpha;
+            aR = alpha_[0];
+        }
+        else if (j == n_)
+        {
+            aL = alpha_[n_ - 1];
+            aR = alpha_[n_ - 1];
+        }
+        else if (tvdLim > 0)
+        {
+            aL = std::min(std::max(alpha_[j - 1] + 0.5 * slA[j - 1], 0.0), 1.0);
+            aR = std::min(std::max(alpha_[j] - 0.5 * slA[j], 0.0), 1.0);
+        }
+        else
+        {
+            aL = alpha_[j - 1];
+            aR = alpha_[j];
+        }
         const double fL = aL * (qb + qa * aL);
         const double fR = aR * (qb + qa * aR);
         const double fpL = qb + 2.0 * qa * aL;
@@ -12287,12 +12452,9 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation limiter needs the six-equation"
                     " rows: enable false leaves no holdup or phase flux to"
                     " reconstruct");
-        if (c.sixEquation.limiter != 0 && c.sixEquation.implicitPV)
-            cfFatal("twoFluid: sixEquation limiter applies to the explicit"
-                    " Godunov holdup transport and phase-velocity convection;"
-                    " implicitPV true owns the step with the smooth"
-                    " Lax-Friedrichs block-Newton flux and cannot combine"
-                    " with limiter");
+        // 5.544 (P0-1): the limiter now also drives the implicitPV arm (the
+        // limited slopes are frozen per Newton solve and refreshed in an
+        // outer Picard loop); the explicit arm keeps its Godunov transport.
         if (enable)
         {
             // the phase rows drive on the cell's own pressure gradient:

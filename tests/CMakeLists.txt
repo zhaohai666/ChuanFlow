@@ -3745,6 +3745,17 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiter/caseLimiter.dict)
 
+# 5.544 (P0-1): the same MUSCL/TVD limiter on the implicitPV block-Newton arm:
+# per-frame limited four-row residual replay, each limiter branch, byte-identical
+# limiter-none twin, saddle arm, coarse CFL-free arm with conservation and the
+# loud refusals.
+add_test(
+    NAME verify.twoFluidSixEqLimiterImplicit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_sixeq_limiter_implicit.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEqLimiterImplicit/caseLimiterImplicit.dict)
+
 # temperature equation: lumped-capacity relaxation onto the discrete closed
 # form, the steady heat-exchanger recurrence + wall/stream enthalpy identity,
 # and a shut-in well relaxing onto the geothermal line

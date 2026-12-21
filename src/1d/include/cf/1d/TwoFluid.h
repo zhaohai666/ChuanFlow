@@ -1154,8 +1154,13 @@ struct TwoFluidSixEquation
     ///     reconstruction in src/3d/src/discrete/reconstruction.cpp).
     /// Applied to the interior holdup faces in transportStep and, when
     /// convection true, to the phase-velocity u^2/2 flux in
-    /// sixEquationMomentumSolve. The implicitPV block-Newton arm carries the
-    /// smooth Lax-Friedrichs holdup flux and is refused with a limiter (v1).
+    /// sixEquationMomentumSolve. 5.544 (P0-1) extends the same limited slopes
+    /// to the implicitPV block-Newton arm: the reconstructed faces enter its
+    /// Lax-Friedrichs holdup flux (clamped to [0,1]) and its upwind u^2/2
+    /// convection flux, with the slopes taken from the lagged coefficient
+    /// state Xc = Xold (the same old-time lag as every upwind/LF branch of
+    /// that scheme; the slopes enter as constant offsets so the Jacobian stays
+    /// exact). 0 stays bit-identical.
     int limiter = 0;
 };
 
@@ -3385,7 +3390,8 @@ private:
     /// holdup/gas-mass conservation budget the Newton closed is exactly the
     /// one the report re-derives, and F + G = vM still holds on the corrected
     /// fields.
-    void recomputeImplicitFaceFluxes(const std::vector<double>& slipOld);
+    void recomputeImplicitFaceFluxes(const std::vector<double>& slipOld,
+                                     const std::vector<double>& aOld);
     /// 5.433 (T35 increment C): the content riders of the step (water cut,
     /// hydrate, deposited wax, entrained droplets, inhibitor, suspended sand,
     /// composition) re-transported on the COMMITTED implicit state. The

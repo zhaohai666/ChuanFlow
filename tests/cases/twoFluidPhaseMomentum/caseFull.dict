@@ -1,0 +1,36 @@
+// 5.546 (PTHMOM): phase-change momentum coupling on the full gas-momentum
+// closure (closure model full). Same imposed phase rates (vM = 1 m/s), hot
+// wall 400 K > Tsat 373.15 K boiling as caseDynamic.dict: with
+// `phaseThermal momentum true` the previous step's gam enters the vM-fixed
+// full gas-momentum slip row as the damping |gam|/(dx a ag rho_recv)
+// (rho_recv = rhoG for boiling, rhoL for condensation); false and the
+// deleted key keep the old slip row byte for byte.
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; cL 4180; cG 2100; }
+pipe { length 5; diameter 0.1; roughness 0; angleDeg 30; sections 5; }
+closure { model full; interfacialDrag 50; }
+initial { alpha 0.5; water 0; temperature 373.15; }
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.4; vsg 0.6; temperature 373.15; }
+    outlet { type fixedPressure; p 0; temperature 373.15; }
+}
+thermal
+{
+    wallHeatTransfer 2;
+    wallModel constant;
+    wallTemperature 400;
+    phaseThermal
+    {
+        enable true;
+        momentum true;
+        saturationTemperature 373.15;
+        latentHeat 2260000;
+        boilingHtc 500000;
+        condensationHtc 3000;
+        interphaseHtc 200;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 360;
+        initialGasTemperature 380;
+    }
+}
+time { dt 0.02; endTime 0.4; reportEvery 1; }

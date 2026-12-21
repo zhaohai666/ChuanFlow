@@ -502,6 +502,20 @@ struct TwoFluidThermal
     double interfacialDiameter = 0;   // m
     double initialLiquidTemperature = 0; // K, 0 = initial temperature
     double initialGasTemperature = 0;    // K, 0 = initial temperature
+    // 5.546 (PTHMOM): opt-in phase-change momentum coupling of the
+    // phaseThermal wall boiling/condensation mass flux gam. The mass crossing
+    // the wall-driven phase interface carries the donor phase's momentum:
+    // boiling (gam > 0) delivers liquid momentum to the gas, condensation
+    // (gam < 0) gas momentum to the liquid - equal and opposite, so the
+    // mixture momentum row is untouched and the two-fluid slip closure (model
+    // dynamic or full, the only closures with an evolved slip momentum row)
+    // receives the receiving phase's acceleration as a semi-implicit damping
+    // |gam|/(dx * m_recv) (dynamic: m_recv = alpha_g rhoG or alpha_l rhoL;
+    // full: |gam|/(dx * alpha_l alpha_g rho_recv)) on the slip. gam is the
+    // previous step's phaseThermalStep output (phaseGain_), one-step lagged
+    // like every other source riding the step's final flash. The algebraic
+    // wallis/zuber closures have no slip momentum row and are refused loudly.
+    bool phaseThermalMomentum = false;
 };
 
 /// Radial formation conduction grid (D3). Without it the wall is an infinite

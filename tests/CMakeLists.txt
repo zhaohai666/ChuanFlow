@@ -4496,6 +4496,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidInterphaseMomentum/caseExplicit.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidInterphaseMomentum/caseImplicit.dict)
 
+# 5.546 (PTHMOM, P0-1): phaseThermal wall boiling/condensation mass flux gam
+# coupled to the two-fluid slip closure (dynamic reduced slip ODE and full
+# vM-fixed gas-momentum arm): frame-by-frame independent slip-row replay from
+# the reported superficial velocities, source-removed / wrong-receiver /
+# swapped-density controls, one-step lag pinned to frame 1, slip damping,
+# false/deleted-key byte-identical twins, a condensation variant (gam < 0) and
+# the loud refusals.
+add_test(
+    NAME verify.twoFluidPhaseMomentum
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_phase_momentum.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseMomentum/caseDynamic.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseMomentum/caseFull.dict)
+
 # 5.452 (J4): the transient node network energy equation. The mixing arm's
 # whole temperature trajectory is replayed frame by frame from the reported
 # committed rates (the implicit Euler balance to machine precision), the

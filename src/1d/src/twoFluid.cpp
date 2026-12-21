@@ -2805,6 +2805,13 @@ double TwoFluidPipe::interfacialDragSlopes(int i, double absSlip,
 
 void TwoFluidPipe::slipStep(double dt)
 {
+    // 5.546 (PTHMOM): the phaseThermal wall boiling/condensation mass flux
+    // (phaseGain_, the previous step's gam) carries the donor phase's
+    // momentum into the slip row. Undeclared / false keeps ptMom false and
+    // every expression below on its pre-5.546 path byte for byte.
+    const bool ptMom = cfg_.thermalOn && cfg_.thermal.phaseThermalOn
+                    && cfg_.thermal.phaseThermalMomentum
+                    && static_cast<int>(phaseGain_.size()) == n_;
     if (cfg_.closure.model == 3)
     {
         // full gas momentum per section (the distributed pressure momentum
@@ -2852,8 +2859,21 @@ void TwoFluidPipe::slipStep(double dt)
             const double r = (mixtureRhoCell(i) - rhoG)
                            * (kGravity * sinT_[i] + aM)
                            - rhoG * conv;
-            const double rate = interfacialDragC(i, std::abs(old[i]), ag)
-                              * std::abs(old[i]) / (ag * a * rhoG);
+            double rate = interfacialDragC(i, std::abs(old[i]), ag)
+                        * std::abs(old[i]) / (ag * a * rhoG);
+            // 5.546 (PTHMOM): the wall phase-change source in the vM-fixed
+            // full gas-momentum arm. Evaporation (gam > 0) delivers liquid
+            // momentum to the gas, condensation (gam < 0) gas momentum to
+            // the liquid; the receiving phase's acceleration rewrites on the
+            // slip (vG = vM + a s, vL = vM - ag s) as the damping
+            // |gam|/(dx a ag rho_recv) in the origin-secant denominator.
+            const double gam = ptMom ? phaseGain_[i] : 0.0;
+            if (gam != 0.0)
+            {
+                const double rhoRecv = gam > 0.0 ? rhoG
+                                                 : compositionLiquidDensity(i);
+                rate += std::abs(gam) / (dxs_[i] * a * ag * rhoRecv);
+            }
             slip_[i] = (old[i] / dt + r / (a * rhoG))
                      / (1.0 / dt + rate);
             sDotOld_[i] = (slip_[i] - old[i]) / dt;
@@ -2893,8 +2913,21 @@ void TwoFluidPipe::slipStep(double dt)
         const double drive = invRhoDiff
                            * (mixtureRhoCell(i) * aM + loss / dxs_[i]);
         const double d = 1.0 / (rhoLiq * a) + 1.0 / (rhoG * ag);
-        const double rate = interfacialDragC(i, std::abs(old[i]), ag)
-                          * std::abs(old[i]) * d / ks;
+        double rate = interfacialDragC(i, std::abs(old[i]), ag)
+                    * std::abs(old[i]) * d / ks;
+        // 5.546 (PTHMOM): the wall phase-change source in the reduced
+        // two-momentum slip ODE. Evaporation (gam > 0) carries liquid
+        // momentum into the gas (receiving mass ag rhoG), condensation
+        // (gam < 0) gas momentum into the liquid (receiving mass a rhoL);
+        // the recipient acceleration -|gam| s/(dx m_recv) enters the
+        // implicit slip row as the damping |gam|/(dx m_recv), leaving the
+        // mixture momentum row untouched (the two phase sources cancel).
+        const double gam = ptMom ? phaseGain_[i] : 0.0;
+        if (gam != 0.0)
+        {
+            const double mRecv = gam > 0.0 ? ag * rhoG : a * rhoLiq;
+            rate += std::abs(gam) / (dxs_[i] * mRecv);
+        }
         slip_[i] = (old[i] / dt + drive / ks) / (1.0 / dt + rate);
         sDotOld_[i] = (slip_[i] - old[i]) / dt;
     }
@@ -9876,7 +9909,7 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 "enable", "saturationTemperature", "latentHeat",
                 "boilingHtc", "condensationHtc", "interphaseHtc",
                 "interfacialDiameter", "initialLiquidTemperature",
-                "initialGasTemperature"};
+                "initialGasTemperature", "momentum"};
             for (const std::string& k : pd.keys())
             {
                 bool known = false;
@@ -9940,6 +9973,30 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     cfFatal("twoFluid: phaseThermal initialGasTemperature"
                             " must be positive");
             }
+            // 5.546 (PTHMOM): phase-change momentum coupling of the wall
+            // boiling/condensation mass flux on the two-fluid slip closure.
+            // Same word parsing as the other switches; enable false leaves
+            // nothing to carry, and the algebraic closures have no slip
+            // momentum row to receive the donor-momentum exchange.
+            c.thermal.phaseThermalMomentum = false;
+            if (pd.has("momentum"))
+            {
+                const std::string w = pd.getWord("momentum");
+                if (w == "true") c.thermal.phaseThermalMomentum = true;
+                else if (w == "false")
+                    c.thermal.phaseThermalMomentum = false;
+                else cfFatal("twoFluid: phaseThermal momentum must be true"
+                             " or false");
+            }
+            if (c.thermal.phaseThermalMomentum && !c.thermal.phaseThermalOn)
+                cfFatal("twoFluid: phaseThermal momentum needs enable true:"
+                        " the phase-change mass flux it couples is only"
+                        " produced by the enabled wall boiling/condensation");
+            if (c.thermal.phaseThermalMomentum
+                && !(c.closure.model == 2 || c.closure.model == 3))
+                cfFatal("twoFluid: phaseThermal momentum needs closure model"
+                        " dynamic or full: the wallis/zuber slip is"
+                        " algebraic and carries no slip momentum row");
         }
     }
 

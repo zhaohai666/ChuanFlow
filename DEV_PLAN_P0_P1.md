@@ -1,6 +1,6 @@
 # ChuanFlow 剩余 P0 / P1 可执行开发计划
 
-> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）；进展：§5.543 LIMIT / §5.544 LIMITERIMP（限制器两臂齐备）、§5.545 INTERMOM（跨相动量通量两臂）已落，在册测试 506
+> 基线：`main` @ `5d7490c`（§5.542 PVTWINV，在册测试 503）；进展：§5.543 LIMIT / §5.544 LIMITERIMP（限制器两臂齐备）、§5.545 INTERMOM（跨相动量通量两臂）、§5.546 PTHMOM（`phaseThermal` 相变 Γ 的动量耦合）已落，在册测试 507
 > 依据：[GAP_AUDIT_2026-12-16.md](GAP_AUDIT_2026-12-16.md)、[产品定位符合性排查.md](产品定位符合性排查.md)、[README.md](README.md)
 > 生成日期：2026-12-20
 
@@ -64,7 +64,7 @@
 ### P0-1 两流体完整耦合瞬态求解器
 **目标**：把声学、相动量、能量、传质从「分块/显式/滞后」升级为可选的完整耦合块 Newton/Newton–Krylov；补齐高精度限制器与跨相动量通量。
 
-**现状**：`sixEquation{ implicitPV true }` 已有 `[uG,uL,α,mG]` 块 Newton（§5.522/§5.523）；`acoustics{ nonlinear true; implicit true; }` 已有 2×2 块三对角隐式中点（§5.524）；`thermal{ phaseThermal{} }` 已有双温度+壁面沸腾/冷凝（§5.534）；`waterPhase{ waterMomentum/threePhaseConservation }` 与乳液本构已落地（§5.530–§5.532）。§5.543/§5.544 已补 MUSCL/TVD 限制器到显式臂与 `implicitPV` 隐式臂（α 与相速度面重构，`limiter none`/删键逐字节不变；隐式臂斜率滞后 `Xc=Xold`，`fFaceC` 支与边界仍一阶）；§5.545 已补跨相动量通量（`sixEquation{ interphaseMomentum true; }`，显式臂旧态 Γ/供体速度进 2×2 右端，隐式PV 臂复用 5.487 Newton 迭代点 Γ/精确 α/m 列，仅随 massTransfer 闪蒸 Γ 计价，phaseThermal 相变动量耦合未含）。缺：各子系统不在同一状态向量/残差中；限制器未覆盖隐式气相质量侧支与边界 face；全耦合统一块 Newton 未落。
+**现状**：`sixEquation{ implicitPV true }` 已有 `[uG,uL,α,mG]` 块 Newton（§5.522/§5.523）；`acoustics{ nonlinear true; implicit true; }` 已有 2×2 块三对角隐式中点（§5.524）；`thermal{ phaseThermal{} }` 已有双温度+壁面沸腾/冷凝（§5.534）；`waterPhase{ waterMomentum/threePhaseConservation }` 与乳液本构已落地（§5.530–§5.532）。§5.543/§5.544 已补 MUSCL/TVD 限制器到显式臂与 `implicitPV` 隐式臂（α 与相速度面重构，`limiter none`/删键逐字节不变；隐式臂斜率滞后 `Xc=Xold`，`fFaceC` 支与边界仍一阶）；§5.545 已补跨相动量通量（`sixEquation{ interphaseMomentum true; }`，显式臂旧态 Γ/供体速度进 2×2 右端，隐式PV 臂复用 5.487 Newton 迭代点 Γ/精确 α/m 列，仅随 massTransfer 闪蒸 Γ 计价）；§5.546 已补 `phaseThermal` 壁面沸腾/冷凝 Γ 的动量耦合（`phaseThermal{ momentum true; }`，dynamic 约化滑移与 full 的 vM 固定气相动量行两支；sixEquation 与 phaseThermal 仍互斥）。缺：各子系统不在同一状态向量/残差中；限制器未覆盖隐式气相质量侧支（`fFaceC`）与边界 face；全耦合统一块 Newton 未落。
 
 **代码落点**：
 - `src/1d/include/cf/1d/TwoFluid.h`、`src/1d/src/twoFluid.cpp`（状态向量、残差/雅可比装配、高阶重构、限制器、跨相通量）
@@ -73,7 +73,7 @@
 
 **执行步骤**：
 1. **盘点挂接点**：在 `twoFluid.cpp` 标出当前 `assembleImplicitPV`、声学块、`phaseThermal`、传质/相变、三相守恒的残差与雅可比装配函数，画一张「状态变量—残差行—当前归属」表，确定统一未知量顺序与门控键。
-2. **限制器与跨相动量通量（显式臂先行）**：给 α 与逐相速度加 MUSCL/TVD 重构（minmod/vanLeer/MC/superbee，参考 3D §5.427/§5.495 词表）；增加跨相动量通量（界面质量交换携带相速度）项，默认关关闭时逐位走旧路。**进展**：§5.543 显式臂限制器（`verify.twoFluidSixEqLimiter`）、§5.544 `implicitPV` 臂限制器（`verify.twoFluidSixEqLimiterImplicit`）、§5.545 跨相动量通量显式/隐式PV 两臂（`verify.twoFluidInterphaseMomentum`）已落；`phaseThermal` 相变动量耦合待做。
+2. **限制器与跨相动量通量（显式臂先行）**：给 α 与逐相速度加 MUSCL/TVD 重构（minmod/vanLeer/MC/superbee，参考 3D §5.427/§5.495 词表）；增加跨相动量通量（界面质量交换携带相速度）项，默认关关闭时逐位走旧路。**进展**：§5.543 显式臂限制器（`verify.twoFluidSixEqLimiter`）、§5.544 `implicitPV` 臂限制器（`verify.twoFluidSixEqLimiterImplicit`）、§5.545 跨相动量通量显式/隐式PV 两臂（`verify.twoFluidInterphaseMomentum`）、§5.546 `phaseThermal` 相变 Γ 动量耦合（`verify.twoFluidPhaseMomentum`，dynamic/full 滑移两臂）已落；`sixEquation` 全耦合块 Newton 与限制器 `fFaceC`/边界覆盖待做。
 3. **全耦合隐式**：新增 opt-in（建议 `sixEquation{ fullyCoupled true; }` 或 `implicitPV{ coupled { ... } }`），把 `[uG,uL,uW,α,p,ρ,T]`（按声明裁剪）并入一个块 Newton，雅可比块三对角 + 邻接列；压力取 EOS 活态、温度/传质耦合项进同一残差；全局化用 Armijo 阻尼，线性求解复用块三对角或 Newton–Krylov。
 4. **解耦/退化守卫**：未声明新键、`implicitPV false`、单相/等温/无相变时走既有路径并逐字节一致；对未支持的组合（如 `fullyCoupled` + 未知闭合、与 `flashFeedback` 冲突等）响亮拒收。
 5. **验收锚（建议 `verify.twoFluidFullyCoupled`）**：

@@ -121,6 +121,104 @@ void prAlphaDerivative(const Component& c, scalar T,
     dAlphaDT = -kappa * f / std::sqrt(T * c.Tc);
 }
 
+void prAlphaSecondDerivative(const Component& c, scalar T,
+                             scalar& alpha, scalar& dAlphaDT,
+                             scalar& d2AlphaDT2)
+{
+    if (!(T > 0.0) || !(c.Tc > 0.0))
+        cfFatal("pvt: alpha function needs positive T and Tc");
+    if (c.twuAlpha.size() == 3)
+    {
+        // Twu (1995): reuse twuAlpha1995 for alpha/dalpha so the first two
+        // outputs are bit-identical to the single source, then close alpha''.
+        twuAlpha1995(c, T, alpha, dAlphaDT);
+        const scalar Tr = T / c.Tc;
+        const scalar L = c.twuAlpha[0], M = c.twuAlpha[1], K = c.twuAlpha[2];
+        const scalar Fp = -(L + Tr * (2.0 * M + 3.0 * K * Tr)) / c.Tc;
+        const scalar Fpp = -(2.0 * M + 6.0 * K * Tr) / (c.Tc * c.Tc);
+        d2AlphaDT2 = alpha * (Fpp + Fp * Fp);
+        return;
+    }
+    const scalar sqrtTr = std::sqrt(T / c.Tc);
+    if (c.mcAlpha.size() == 3)
+    {
+        if (sqrtTr > 1.0)
+        {
+            alpha = 1.0;
+            dAlphaDT = 0.0;
+            d2AlphaDT2 = 0.0;
+            return;
+        }
+        const scalar u = 1.0 - sqrtTr;
+        const scalar c1 = c.mcAlpha[0], c2 = c.mcAlpha[1], c3 = c.mcAlpha[2];
+        const scalar f = 1.0 + u * (c1 + u * (c2 + u * c3));
+        alpha = f * f;
+        const scalar rootTTc = std::sqrt(T * c.Tc);
+        const scalar dudT = -1.0 / (2.0 * rootTTc);
+        const scalar d2udT2 = 1.0 / (4.0 * T * rootTTc);
+        const scalar fu = c1 + u * (2.0 * c2 + 3.0 * u * c3);
+        const scalar fuu = 2.0 * c2 + 6.0 * c3 * u;
+        dAlphaDT = 2.0 * f * fu * dudT;
+        d2AlphaDT2 = 2.0 * (fu * fu * dudT * dudT
+                            + f * (fuu * dudT * dudT + fu * d2udT2));
+        return;
+    }
+    // Historical PR76/PR78 kappa branch, same operation order as
+    // prAlphaDerivative; alpha'' closes cv through the same f.
+    const scalar kappa = prKappa(c.acentric);
+    const scalar f = 1.0 + kappa * (1.0 - sqrtTr);
+    alpha = f * f;
+    const scalar rootTTc = std::sqrt(T * c.Tc);
+    dAlphaDT = -kappa * f / rootTTc;
+    d2AlphaDT2 = kappa * kappa / (2.0 * T * c.Tc)
+               + kappa * f / (2.0 * T * rootTTc);
+}
+
+PrMixtureATemperature mixtureATemperatureDerivatives(const Mixture& mix, scalar T)
+{
+    if (mix.size() == 0) cfFatal("pvt: empty mixture");
+    if (!(T > 0.0)) cfFatal("pvt: temperature must be positive");
+    const auto& comps = mix.components();
+    const auto& x = mix.fractions();
+    const std::size_t n = comps.size();
+    if (x.size() != n) cfFatal("pvt: mixture fractions/components mismatch");
+
+    PrMixtureATemperature out;
+    std::vector<scalar> a(n), da(n), d2a(n);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const scalar Rtc = kGasConstant * comps[i].Tc;
+        const scalar aC = kOmegaA * Rtc * Rtc / comps[i].Pc;
+        scalar alpha = 0.0, dAlphaDT = 0.0, d2AlphaDT2 = 0.0;
+        prAlphaSecondDerivative(comps[i], T, alpha, dAlphaDT, d2AlphaDT2);
+        a[i] = aC * alpha;
+        da[i] = aC * dAlphaDT;
+        d2a[i] = aC * d2AlphaDT2;
+        out.bMix += x[i] * (kOmegaB * Rtc / comps[i].Pc);
+    }
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            const scalar kij = mix.binaryInteractionAt(i, j, T);
+            const scalar dkijDT = mix.binaryInteractionSlope(i, j);
+            const scalar s = std::sqrt(a[i] * a[j]);
+            const scalar li = da[i] / a[i], lj = da[j] / a[j];
+            const scalar sp = 0.5 * s * (li + lj);
+            const scalar lpi = d2a[i] / a[i] - li * li;
+            const scalar lpj = d2a[j] / a[j] - lj * lj;
+            const scalar spp = s * (0.5 * (lpi + lpj)
+                                   + 0.25 * (li + lj) * (li + lj));
+            const scalar xx = x[i] * x[j];
+            out.aMix += xx * (s * (1.0 - kij));
+            out.daMixDT += xx * (sp * (1.0 - kij) - s * dkijDT);
+            out.d2aMixDT2 += xx * (spp * (1.0 - kij) - 2.0 * sp * dkijDT);
+        }
+    }
+    return out;
+}
+
 PengRobinsonParams mixtureParameters(const Mixture& mix, scalar T, scalar p)
 {
     if (mix.size() == 0) cfFatal("pvt: empty mixture");

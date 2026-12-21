@@ -116,6 +116,18 @@ Field<Vector> viscousStressDivergence(const polyMesh& mesh,
                                       const Field<Vector>* gradU,
                                       scalar mu);
 
+/// 5.554 (REALTRANS): per-cell coefficient overloads. Each face reads its
+/// OWNER cell's value -- the same owner-side stencil the scalar versions use --
+/// so a cell field mu(x) / kappa(x) (the LBC / Eucken closures of
+/// RealGasEos.h) prices every face with its owner's state. A non-finite or
+/// non-positive entry anywhere in the field is refused loudly rather than
+/// silently switching a cell's transport off.
+Vector viscousStressFaceFlux(const polyMesh& mesh, const Field<Vector>* gradU,
+                             const Field<scalar>& mu, label face);
+Field<Vector> viscousStressDivergence(const polyMesh& mesh,
+                                      const Field<Vector>* gradU,
+                                      const Field<scalar>& mu);
+
 /// Fourier heat flux through an internal face, q . Sf = -kappa (gradT . Sf).
 /// gradT is the cell-centred Gauss gradient; the face value is the bounded
 /// owner-weight interpolation used everywhere else in the FVM layer.
@@ -126,6 +138,14 @@ scalar heatFluxFace(const polyMesh& mesh, const Field<Vector>& gradT,
 Field<scalar> heatFluxDivergence(const polyMesh& mesh,
                                  const Field<Vector>& gradT,
                                  scalar kappa);
+
+/// 5.554 (REALTRANS): per-cell conductivity overloads (owner-side coefficient,
+/// non-finite / non-positive entries refused).
+scalar heatFluxFace(const polyMesh& mesh, const Field<Vector>& gradT,
+                    const Field<scalar>& kappa, label face);
+Field<scalar> heatFluxDivergence(const polyMesh& mesh,
+                                 const Field<Vector>& gradT,
+                                 const Field<scalar>& kappa);
 
 /// Per-component gradient of a cell field using the FVM Gauss scheme.
 Field<Vector> cellGradient(const polyMesh& mesh, const Field<scalar>& data,

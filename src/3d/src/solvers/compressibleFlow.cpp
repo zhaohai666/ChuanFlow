@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
 
 #include "cf/common/Error.h"
 #include "cf/fvm/CompressibleFlow.h"
@@ -349,6 +350,109 @@ Field<scalar> heatFluxDivergence(const polyMesh& mesh,
 {
     Field<scalar> out(static_cast<std::size_t>(mesh.nCells()), 0.0);
     if (kappa <= 0.0) return out;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f)
+    {
+        const scalar flux = heatFluxFace(mesh, gradT, kappa, f);
+        out[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(f)])] += flux;
+        out[static_cast<std::size_t>(mesh.neighbour()[static_cast<std::size_t>(f)])] -= flux;
+    }
+    for (label c = 0; c < mesh.nCells(); ++c)
+        out[static_cast<std::size_t>(c)] /= mesh.cellVolumes()[static_cast<std::size_t>(c)];
+    return out;
+}
+
+// ---------------- 5.554 (REALTRANS): per-cell coefficient kernels ----------------
+//
+// Same stencils as the scalar versions above -- the owner cell's gradient and
+// the owner cell's coefficient price each internal face -- only the
+// coefficient is now read from a cell field, so a temperature/pressure
+// dependent closure (LBC viscosity, Eucken/Prandtl/Stiel-Thodos conductivity)
+// enters without freezing a reference value. Non-finite or non-positive
+// entries are refused loudly: a broken thermodynamic state is not a cell with
+// transport switched off.
+namespace
+{
+
+scalar checkedCoefficient(const Field<scalar>& field, std::size_t cell,
+                          const char* what)
+{
+    const scalar v = field[cell];
+    if (!std::isfinite(v) || !(v > 0.0))
+        cfFatal(std::string("compressible: per-cell ") + what + " transport"
+                " coefficient is non-positive or non-finite at cell "
+                + std::to_string(cell));
+    return v;
+}
+
+void checkCoefficientField(const polyMesh& mesh, const Field<scalar>& field,
+                           const char* what)
+{
+    if (field.size() != static_cast<std::size_t>(mesh.nCells()))
+        cfFatal(std::string("compressible: per-cell ") + what + " coefficient"
+                " field does not match the mesh cell count");
+    for (label c = 0; c < mesh.nCells(); ++c)
+        checkedCoefficient(field, static_cast<std::size_t>(c), what);
+}
+
+} // namespace
+
+Vector viscousStressFaceFlux(const polyMesh& mesh, const Field<Vector>* gradU,
+                             const Field<scalar>& mu, label face)
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    const label o = mesh.owner()[u];
+    const std::size_t oc = static_cast<std::size_t>(o);
+    const scalar muO = checkedCoefficient(mu, oc, "viscosity");
+    const Vector& Sf = mesh.faceSf()[u];
+    scalar divU = 0;
+    for (int i = 0; i < 3; ++i) divU += gradU[i][oc][i];
+    const Vector tauSf(
+        muO * (gradU[0][oc].x * Sf.x + gradU[0][oc].y * Sf.y + gradU[0][oc].z * Sf.z)
+          + muO * (gradU[0][oc].x * Sf.x + gradU[1][oc].x * Sf.y + gradU[2][oc].x * Sf.z)
+          - (2.0 / 3.0) * muO * divU * Sf.x,
+        muO * (gradU[1][oc].x * Sf.x + gradU[1][oc].y * Sf.y + gradU[1][oc].z * Sf.z)
+          + muO * (gradU[0][oc].y * Sf.x + gradU[1][oc].y * Sf.y + gradU[2][oc].y * Sf.z)
+          - (2.0 / 3.0) * muO * divU * Sf.y,
+        muO * (gradU[2][oc].x * Sf.x + gradU[2][oc].y * Sf.y + gradU[2][oc].z * Sf.z)
+          + muO * (gradU[0][oc].z * Sf.x + gradU[1][oc].z * Sf.y + gradU[2][oc].z * Sf.z)
+          - (2.0 / 3.0) * muO * divU * Sf.z);
+    return tauSf;
+}
+
+Field<Vector> viscousStressDivergence(const polyMesh& mesh,
+                                      const Field<Vector>* gradU,
+                                      const Field<scalar>& mu)
+{
+    checkCoefficientField(mesh, mu, "viscosity");
+    const label n = mesh.nCells();
+    Field<Vector> out(static_cast<std::size_t>(n), Vector::zero());
+    for (label f = 0; f < mesh.nInternalFaces(); ++f)
+    {
+        const Vector flux = viscousStressFaceFlux(mesh, gradU, mu, f);
+        out[static_cast<std::size_t>(mesh.owner()[static_cast<std::size_t>(f)])] += flux;
+        out[static_cast<std::size_t>(mesh.neighbour()[static_cast<std::size_t>(f)])] -= flux;
+    }
+    for (label c = 0; c < n; ++c)
+        out[static_cast<std::size_t>(c)] =
+            out[static_cast<std::size_t>(c)] / mesh.cellVolumes()[static_cast<std::size_t>(c)];
+    return out;
+}
+
+scalar heatFluxFace(const polyMesh& mesh, const Field<Vector>& gradT,
+                    const Field<scalar>& kappa, label face)
+{
+    const std::size_t u = static_cast<std::size_t>(face);
+    const std::size_t oc = static_cast<std::size_t>(mesh.owner()[u]);
+    const scalar kO = checkedCoefficient(kappa, oc, "thermal conductivity");
+    return -kO * dot(gradT[oc], mesh.faceSf()[u]);
+}
+
+Field<scalar> heatFluxDivergence(const polyMesh& mesh,
+                                 const Field<Vector>& gradT,
+                                 const Field<scalar>& kappa)
+{
+    checkCoefficientField(mesh, kappa, "thermal conductivity");
+    Field<scalar> out(static_cast<std::size_t>(mesh.nCells()), 0.0);
     for (label f = 0; f < mesh.nInternalFaces(); ++f)
     {
         const scalar flux = heatFluxFace(mesh, gradT, kappa, f);

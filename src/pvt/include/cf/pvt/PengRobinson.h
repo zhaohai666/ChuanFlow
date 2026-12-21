@@ -93,6 +93,49 @@ void prAlphaDerivative(const Component& c, scalar T,
 bool twuAlpha1995(const Component& c, scalar T, scalar& alpha,
                   scalar& dAlphaDT);
 
+/// 5.554 (REALTRANS): analytical SECOND temperature derivative of the SAME
+/// alpha(T) branch prAlphaDerivative prices -- Twu (1995) ->
+/// Mathias-Copeman (1983) -> PR76/PR78 kappa. The first two outputs are
+/// computed with the exact expressions (operation order included) of
+/// prAlphaDerivative, so alpha and dAlphaDT stay bit-identical to that single
+/// source; d2AlphaDT2 closes the cv departure
+///   cv = cp_ig - R + T a''(T) L / (2 sqrt2 b),   a(T) = aC alpha(T)
+/// in closed form for all three arms (never finite-differenced):
+///   PR kappa : alpha'' = kappa^2/(2 T Tc) + kappa f/(2 T sqrt(T Tc))
+///   MC (Tr<=1): alpha = f(u)^2, u = 1 - sqrt(Tr),
+///               u' = -1/(2 sqrt(T Tc)), u'' = 1/(4 T sqrt(T Tc)),
+///               alpha'' = 2 [ (f_u u')^2 + f (f_uu u'^2 + f_u u'') ]
+///               Tr > 1: the published alpha = 1 arm, both derivatives 0.
+///   Twu (1995): alpha = exp(F), alpha'' = alpha (F'^2 + F''),
+///               F' = -(L + 2 M Tr + 3 K Tr^2)/Tc,
+///               F'' = -(2 M + 6 K Tr)/Tc^2.
+void prAlphaSecondDerivative(const Component& c, scalar T,
+                             scalar& alpha, scalar& dAlphaDT,
+                             scalar& d2AlphaDT2);
+
+/// 5.554 (REALTRANS): the temperature dependence of the PR mixture cubic in
+/// one call, aMix(T) and its first two temperature derivatives plus bMix.
+/// Derived from the same single-source alpha (prAlphaSecondDerivative) on the
+/// van der Waals one-fluid rule with the declared kij (constant, or the 5.471
+/// Stryjek linear slope kij(T) = kij0 + kT (T - 273.15)):
+///   aMix = sum_ij x_i x_j s_ij (1 - kij(T)),   s_ij = sqrt(a_i a_j)
+///   s'   = s/2 (ai'/ai + aj'/aj)
+///   s''  = s [ 1/2 (ai''/ai - (ai'/ai)^2 + aj''/aj - (aj'/aj)^2)
+///              + 1/4 (ai'/ai + aj'/aj)^2 ]
+///   a_ij'  = s' (1 - k) - s kT
+///   a_ij'' = s'' (1 - k) - 2 s' kT
+/// bMix = sum_i x_i b_i. The i-j accumulation runs in the same order as
+/// mixtureParameters, and the constant-kij arm evaluates the same
+/// s_ij * (1 - kij) product, so aMix agrees to round-off.
+struct PrMixtureATemperature
+{
+    scalar aMix = 0;        // Pa m6 / mol2
+    scalar daMixDT = 0;     // Pa m6 / (mol2 K)
+    scalar d2aMixDT2 = 0;   // Pa m6 / (mol2 K^2)
+    scalar bMix = 0;        // m3 / mol
+};
+PrMixtureATemperature mixtureATemperatureDerivatives(const Mixture& mix, scalar T);
+
 /// a_i(T), b_i and the mixture parameters for mix.components()/fractions().
 PengRobinsonParams mixtureParameters(const Mixture& mix, scalar T, scalar p);
 

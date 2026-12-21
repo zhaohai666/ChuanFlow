@@ -1,0 +1,88 @@
+// 5.554 (REALTRANS): multi-component Peng-Robinson real gas with declared kij
+// and per-component alpha overrides, plus temperature/pressure-dependent
+// transport (LBC viscosity + Eucken conductivity) and a (p, h) phFlash probe.
+//
+// eos{ type pengRobinsonMixture; } prices the 3D compressible real-gas arm
+// with the pvt built-in component table (declared here by NAME), declared mole
+// fractions, a declared constant binary interaction kij and per-component
+// ideal-gas cp(T) = cpA + cpB T (J/mol/K, mole basis). The alpha arms are test
+// declarations (not published fits for these fluids): methane uses the Twu
+// (1995) triple L/M/K and carbonDioxide the Mathias-Copeman (1983) triple
+// c1/c2/c3, both closed in second derivative by pvt::prAlphaSecondDerivative.
+//
+// transport{} opts into per-cell coefficients evaluated at each cell's own
+// (rho, p) state: LBC viscosity (pvt::lbcViscosity at the EOS molar volume)
+// and Eucken conductivity (pvt::euckenThermalConductivity, mass-basis cp).
+// The legacy viscous{}/heatFlux{} constant blocks are untouched and mutually
+// exclusive with transport{}.
+//
+// thermoProbe{} routes the declared mixture through pvt::phFlash at p = 2 bar
+// for h = 4145 J/mol (relative to referenceT), the vapour-enthalpy value at
+// T = 400 K; the logged flash temperature must solve back to that enthalpy.
+//
+// Removing transport{} and thermoProbe{} leaves the mixture EOS alone: no
+// mu/kappa VTU fields, no transport/probe log lines, same march.
+eos
+{
+    type pengRobinsonMixture;
+    composition
+    {
+        methane       0.7;
+        carbonDioxide 0.3;
+    }
+    kij
+    {
+        methane.carbonDioxide 0.0919;   // declared constant pair parameter
+    }
+    cp
+    {
+        methane       { cpA 35.69; cpB 0.0120; }
+        carbonDioxide { cpA 22.26; cpB 0.0598; }
+    }
+    alpha
+    {
+        methane       { model twu;            L  0.25; M 0.35; K 0.12; }
+        carbonDioxide { model mathiasCopeman; c1 0.45; c2 0.12; c3 0.07; }
+    }
+}
+
+transport
+{
+    viscosity    { model lbc; }
+    conductivity { model eucken; }
+}
+
+thermoProbe
+{
+    p          2.0e5;
+    h          4145.0;    // J/mol, vapour enthalpy at ~400 K, 2 bar
+    Tmin       250.0;
+    Tmax       600.0;
+    referenceT 298.15;
+}
+
+block
+{
+    min (0 0 0);
+    max (1 0.01 0.01);
+    cells (60 1 1);
+}
+
+initial
+{
+    diaphragm 0.5;
+    left  { rho 4.0;  u 0; p 4.0e5; }
+    right { rho 1.05; u 0; p 1.0e5; }
+}
+
+time
+{
+    dt 1.0e-5;
+    endTime 5.0e-4;
+    reportEvery 10;
+}
+
+output
+{
+    vtk realGasTransport.vtu;
+}

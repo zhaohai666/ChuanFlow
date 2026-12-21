@@ -252,6 +252,24 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/realGasShockTube/case.dict)
 set_tests_properties(verify.realGasShockTube PROPERTIES TIMEOUT 600)
 
+# 5.554 (REALTRANS): multi-component PR real gas (declared composition, kij,
+# per-component cp and Mathias-Copeman/Twu alpha arms) with temperature/
+# pressure-dependent transport (LBC mu + Prandtl/Eucken/modified-Eucken/
+# Stiel-Thodos kappa on per-cell kernels) and the pvt::phFlash (p, h) probe.
+# The checker restates the mixture with its own PR arithmetic and finite-
+# difference-checks the closed-form alpha second derivative, grades every VTU
+# cell's T/c/mu/kappa, holds conservation exact, proves the gated EOS-only twin
+# is inviscid with no new fields, exercises pure alpha arms on both MC
+# branches, verifies the phFlash probe against its own enthalpy bisection, and
+# checks the refusal list.
+add_test(
+    NAME verify.realGasTransport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_real_gas_transport.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/realGasTransport/case.dict)
+set_tests_properties(verify.realGasTransport PROPERTIES TIMEOUT 600)
+
 # 5.445: the total-pressure inlet end to end. A free-slip channel with p0 on
 # the inlet and p = 0 on the outlet has the exact plug-flow answer mdot =
 # A sqrt(2 p0); the arms witness its value, its sqrt scaling, the backflow

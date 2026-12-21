@@ -286,11 +286,14 @@ int main(int argc, char* argv[])
         // unconsumed gamma would be a silent contradiction.
         std::string eosType = "idealGas";
         if (caseDict.has("eos")) eosType = caseDict.getDict("eos").getWordOr("type", "idealGas");
-        if (eosType != "idealGas" && eosType != "pengRobinson")
+        if (eosType != "idealGas" && eosType != "pengRobinson"
+            && eosType != "pengRobinsonMixture")
             cfFatal("compressible: eos type '" + eosType + "' is not implemented"
-                    " (idealGas | pengRobinson) -- the case would run on a"
-                      " closure it never declared");
-        const bool realGas = eosType == "pengRobinson";
+                    " (idealGas | pengRobinson | pengRobinsonMixture) -- the case"
+                    " would run on a closure it never declared");
+        const bool pureRealGas = eosType == "pengRobinson";
+        const bool mixtureRealGas = eosType == "pengRobinsonMixture";
+        const bool realGas = pureRealGas || mixtureRealGas;
         scalar gamma = 0.0;
         if (!realGas)
             gamma = caseDict.getDict("fluid").getScalar("gamma");
@@ -304,16 +307,34 @@ int main(int argc, char* argv[])
         // report lines / fields when a specific gas constant R is declared.
         const compressible::TransportConfig transport =
             compressible::TransportConfig::fromCase(caseDict);
+        // 5.554 (REALTRANS): opt-in temperature/pressure-dependent transport
+        // declared in a top-level transport{} block (LBC viscosity; Prandtl /
+        // Eucken / modified-Eucken / Stiel-Thodos conductivity). Parsed on the
+        // application side of gate F: the kernel only receives cell fields.
+        const compressible::MixtureTransportModel rgTransport =
+            compressible::MixtureTransportModel::fromCase(caseDict);
+        if (rgTransport.declared
+            && (caseDict.has("viscous") || caseDict.has("heatFlux")))
+            cfFatal("compressible: transport{} conflicts with viscous{}/heatFlux{}"
+                    " -- declare one transport model set, not both");
         const bool eosReport = caseDict.has("eos");
         std::unique_ptr<compressible::EosModel> eos;
         const compressible::IdealGasEos* ideal = nullptr;
         const compressible::PengRobinsonEos* pr = nullptr;
-        if (realGas)
+        const compressible::PengRobinsonMixtureEos* prMix = nullptr;
+        if (pureRealGas)
         {
             auto pe = std::make_unique<compressible::PengRobinsonEos>(
                 compressible::PengRobinsonEos::fromCase(caseDict.getDict("eos")));
             pr = pe.get();
             eos = std::move(pe);
+        }
+        else if (mixtureRealGas)
+        {
+            auto me = std::make_unique<compressible::PengRobinsonMixtureEos>(
+                compressible::PengRobinsonMixtureEos::fromCase(caseDict.getDict("eos")));
+            prMix = me.get();
+            eos = std::move(me);
         }
         else
         {
@@ -323,13 +344,29 @@ int main(int argc, char* argv[])
             ideal = ig.get();
             eos = std::move(ig);
         }
+        if (rgTransport.declared && !mixtureRealGas)
+            cfFatal("compressible: transport{} requires eos{ type"
+                    " pengRobinsonMixture; ... } -- the declared property"
+                    " closures (LBC / Eucken) consume the mixture composition,"
+                    " its cp and its EOS molar volume");
+        // 5.554 (REALTRANS): optional (p, h) flash probe routed through
+        // pvt::phFlash with the case's own declared mixture (the phFlash
+        // route of the real-gas arm; diagnostic only, it never drives the
+        // march -- the 3D arm remains the single-phase gas branch).
+        const bool probeOn = caseDict.has("thermoProbe");
+        if (probeOn && !mixtureRealGas)
+            cfFatal("compressible: thermoProbe{} requires eos{ type"
+                    " pengRobinsonMixture; ... } -- the phFlash route consumes"
+                    " the declared mixture composition, kij, alpha and cp");
+        const bool anyTransport = transport.viscous() || transport.conducting()
+                                  || rgTransport.declared;
 
         // 5.553 (STEADY): opt-in pseudo-time steady march (`steady{}` replaces
         // the physical `time{}` block). The steady arm reuses the implicit
         // backward-Euler Newton-GMRES kernel with a per-cell pseudo time step
         // and an adaptive CFL schedule.
         const bool steadyOn = caseDict.has("steady");
-        if (steadyOn && (transport.viscous() || transport.conducting()))
+        if (steadyOn && anyTransport)
             cfFatal("compressible: steady{} conflicts with viscous/heatFlux"
                     " transport: the steady pseudo-time arm prices the inviscid"
                     " operator only");
@@ -345,7 +382,7 @@ int main(int argc, char* argv[])
                 cfFatal("compressible: nozzle{} requires steady{}: the quasi-1D"
                         " area weighting is wired into the pseudo-time steady"
                         " arm only");
-            if (transport.viscous() || transport.conducting())
+            if (anyTransport)
                 cfFatal("compressible: nozzle{} conflicts with viscous/heatFlux"
                         " transport: the quasi-1D area weighting does not price"
                         " the stress or heat flux");
@@ -764,17 +801,79 @@ int main(int argc, char* argv[])
 
         const int nSteps = steadyOn ? 0
             : static_cast<int>(std::lround(endTime / dt));
-        log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
-                  " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
-                  realGas ? " eos pengRobinson" : " gamma ", realGas ? "" : num(gamma));
+        if (prMix)
+            log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
+                      " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
+                      " eos pengRobinsonMixture");
+        else
+            log::info("euler start: cells ", n, " mass ", num(mass0), " mom ", num(mom0x),
+                      " energy ", num(energy0), " dt ", num(dt), " endTime ", num(endTime),
+                      realGas ? " eos pengRobinson" : " gamma ", realGas ? "" : num(gamma));
         if (eosReport && !realGas)
             log::info("compressible eos: gamma ", num(ideal->gamma), " R ", num(ideal->R),
                       " transport mu ", num(transport.mu), " kappa ", num(transport.kappa));
-        if (realGas)
+        if (pureRealGas)
             log::info("compressible eos: pengRobinson Tc ", num(pr->Tc),
                       " Pc ", num(pr->Pc), " omega ", num(pr->omega),
                       " M ", num(pr->molarMass),
                       " transport mu ", num(transport.mu), " kappa ", num(transport.kappa));
+        if (prMix)
+            log::info("compressible eos: pengRobinsonMixture components ",
+                      static_cast<int>(prMix->mix.size()),
+                      " molarMass ", num(prMix->molarMass), " bMix ", num(prMix->bMix),
+                      " cpA ", num(prMix->cpA), " cpB ", num(prMix->cpB),
+                      " transport mu ", num(transport.mu), " kappa ", num(transport.kappa));
+        if (rgTransport.declared)
+            log::info("compressible transport: viscosity ",
+                      rgTransport.hasViscosity ? "lbc" : "none",
+                      " conductivity ", rgTransport.conductivityName());
+        // 5.554 (REALTRANS): the phFlash route. The declared (p, h) probe is
+        // flashed with the case's own mixture through pvt::phFlash (declared
+        // cP coefficients, reference temperature and bracket, nothing
+        // defaulted) and logged before the march; a non-converged flash is a
+        // fatal error, never a silent fallback.
+        if (probeOn)
+        {
+            const Dictionary& pd = caseDict.getDict("thermoProbe");
+            for (const std::string& k : pd.keys())
+                if (k != "p" && k != "h" && k != "Tmin" && k != "Tmax"
+                    && k != "referenceT")
+                    cfFatal("compressible: unknown key '" + k + "' in thermoProbe{}");
+            for (const char* k : {"p", "h", "Tmin", "Tmax", "referenceT"})
+                if (!pd.has(k))
+                    cfFatal(std::string("compressible: thermoProbe{} must declare '")
+                            + k + "' -- no flash control is defaulted");
+            const scalar probeP = pd.getScalar("p");
+            const scalar probeH = pd.getScalar("h");
+            const scalar probeTmin = pd.getScalar("Tmin");
+            const scalar probeTmax = pd.getScalar("Tmax");
+            const scalar probeRefT = pd.getScalar("referenceT");
+            if (!std::isfinite(probeP) || !(probeP > 0.0))
+                cfFatal("compressible: thermoProbe p must be finite and positive");
+            if (!std::isfinite(probeH))
+                cfFatal("compressible: thermoProbe h must be finite");
+            if (!std::isfinite(probeTmin) || !(probeTmin > 0.0)
+                || !std::isfinite(probeTmax) || !(probeTmax > probeTmin))
+                cfFatal("compressible: thermoProbe needs finite 0 < Tmin < Tmax");
+            if (!std::isfinite(probeRefT) || !(probeRefT > 0.0))
+                cfFatal("compressible: thermoProbe referenceT must be finite and"
+                        " positive");
+            pvt::EnthalpyModel em;
+            em.referenceT = probeRefT;
+            em.cpA = prMix->componentCpA;
+            em.cpB = prMix->componentCpB;
+            const pvt::PhResult ph = pvt::phFlash(prMix->mix, probeP, probeH, em,
+                                                  probeTmin, probeTmax);
+            if (!ph.converged)
+                cfFatal("compressible: thermoProbe phFlash did not converge: "
+                        + ph.message);
+            log::info("compressible thermoProbe: phFlash T ", num(ph.T), " p ",
+                      num(probeP), " hTarget ", num(probeH), " enthalpy ",
+                      num(ph.enthalpy), " residual ", num(ph.residual),
+                      " iterations ", ph.iterations, " vaporFraction ",
+                      num(ph.flash.vaporFraction), " singlePhase ",
+                      ph.flash.singlePhase ? "true" : "false");
+        }
         if (implicitBe)
             log::info("implicit: scheme backwardEuler newtonTol ", num(impCtl.newtonTol),
                       " maxNewton ", impCtl.maxNewton, " gmresTol ", num(impCtl.gmresTol),
@@ -1106,6 +1205,48 @@ int main(int argc, char* argv[])
                     const Field<Vector> gradT = compressible::cellGradient(mesh, T, "corrected");
                     const Field<scalar> divQ =
                         compressible::heatFluxDivergence(mesh, gradT, transport.kappa);
+                    for (label i = 0; i < n; ++i)
+                        dE[i] += divQ[i] * volEff[i];
+                }
+            }
+            // 5.554 (REALTRANS): temperature/pressure-dependent transport.
+            // Every cell's mu and kappa come from the declared transport{}
+            // model at that cell's own (rho, p) state; the field kernels read
+            // the owner cell's coefficient on each internal face.
+            if (rgTransport.declared)
+            {
+                Field<scalar> muF(static_cast<std::size_t>(n), 0.0);
+                Field<scalar> kF(static_cast<std::size_t>(n), 0.0);
+                for (label i = 0; i < n; ++i)
+                {
+                    scalar mu = 0.0, kap = 0.0;
+                    prMix->transportAt(rhoT[i], pT[i], rgTransport, mu, kap);
+                    muF[static_cast<std::size_t>(i)] = mu;
+                    kF[static_cast<std::size_t>(i)] = kap;
+                }
+                if (rgTransport.hasViscosity)
+                {
+                    Field<Vector> velField(static_cast<std::size_t>(n));
+                    for (label i = 0; i < n; ++i)
+                        velField[static_cast<std::size_t>(i)] = velT[i];
+                    Field<Vector> gradU[3];
+                    compressible::velocityGradients(mesh, velField, "corrected", gradU);
+                    const Field<Vector> divTau =
+                        compressible::viscousStressDivergence(mesh, gradU, muF);
+                    for (label i = 0; i < n; ++i)
+                    {
+                        dmom[i] += divTau[i] * volEff[i];
+                        dE[i] += dot(velT[i], divTau[i]) * volEff[i];
+                    }
+                }
+                if (rgTransport.conducting())
+                {
+                    Field<scalar> T(static_cast<std::size_t>(n));
+                    for (label i = 0; i < n; ++i)
+                        T[static_cast<std::size_t>(i)] = eos->temperature(pT[i], rhoT[i]);
+                    const Field<Vector> gradT = compressible::cellGradient(mesh, T, "corrected");
+                    const Field<scalar> divQ =
+                        compressible::heatFluxDivergence(mesh, gradT, kF);
                     for (label i = 0; i < n; ++i)
                         dE[i] += divQ[i] * volEff[i];
                 }
@@ -2026,7 +2167,7 @@ int main(int argc, char* argv[])
 
         if (ok && !vtk.empty())
         {
-            Field<scalar> rhoF(n), pF(n), TF(n), cF(n);
+            Field<scalar> rhoF(n), pF(n), TF(n), cF(n), muF(n), kapF(n);
             Field<Vector> uF(n);
             primitives();
             for (label i = 0; i < n; ++i)
@@ -2048,6 +2189,23 @@ int main(int argc, char* argv[])
                 }
                 w.addCellScalar("T", TF);
                 w.addCellScalar("c", cF);
+            }
+            // 5.554 (REALTRANS): the cell-field transport coefficients are
+            // written when (and only when) transport{} declares them, so a
+            // checker can re-derive each cell's LBC mu and conductivity from
+            // (rho, p) and grade the closure end to end. Absent transport{}
+            // the VTU keeps exactly the pre-5.554 field set.
+            if (rgTransport.declared)
+            {
+                for (label i = 0; i < n; ++i)
+                {
+                    scalar mu = 0.0, kap = 0.0;
+                    prMix->transportAt(rho[i], p[i], rgTransport, mu, kap);
+                    muF[i] = mu;
+                    kapF[i] = kap;
+                }
+                if (rgTransport.hasViscosity) w.addCellScalar("mu", muF);
+                if (rgTransport.conducting()) w.addCellScalar("kappa", kapF);
             }
             w.write(vtk);
         }

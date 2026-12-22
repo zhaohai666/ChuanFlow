@@ -2105,6 +2105,24 @@ dpm { ... wallInteraction { restitution 0.5; criticalVelocity 0.1;
 - 13 拒收：restitution −0.1/1.1/nan、缺 restitution、criticalVelocity −0.1、wallInteraction 未知键、erosion coefficient −1、exponent 0/nan、缺 coefficient/exponent、erosion 未知键、erosion 写在 `wallInteraction{}` 外。
 - 回归：`verify.dpmChannel/dpmTwoWay/dpmHeat/dpmRadiation/dpmWall` 5/5 绿；主构建在册 517→**518**。
 
+### 5.574 EETURB：Euler-Euler 湍流扩散力（`turbulentDispersion{}` 梯度扩散）
+
+**动机**（P1-11 EE 湍流扩散子项）：既有 Euler-Euler 两流体只有曳力、升力、壁面润滑、虚拟质量与相间换热/相变，分散相没有湍流脉动驱动的扩散输运。本包补一个 opt-in 的梯度扩散相间力：分散气相沿空隙率梯度从高持气向低持气扩散，液相受等大反向反作用，混合动量不因该力改变；缺省无 `turbulentDispersion{}` 的 deck 输出逐字节不变。
+
+**接口**：
+```
+turbulentDispersion { model diffusion; turbulentViscosity 1e-3;
+                      schmidtNumber 2.0; coefficient 1.5; }
+```
+- 只允许 `model`（`none|diffusion`，缺省 `none`）、`turbulentViscosity`（m²/s，有限正）、`schmidtNumber`（有限正）与 `coefficient`（无量纲，有限 ≥0）；`model diffusion` 时三键必填，缺键/未知键/未知模型/非正或 nan 均 `cfFatal`；`model none` 与整块缺省输出逐字节相同。
+- 力（单位体积，N/m³）：`F_G = −C_TD·ρ_L·(ν_t/σ_t)·∇α_G`、`F_L = −F_G`，在每步动量响应前按步初速度与新 `alphaG` 场定价一次；`∇α_G` 用内核同一 `fvc::grad`（Gauss corrected）与 `alphaG` 自带边界表；`coefficient=0` 时力为零但保留探针后缀/配置日志。
+
+**实测**（`verify.eulerEulerTurbDisp`，纯 stdlib `tests/check_3d_euler_euler_turb.py`，75 项/12 拒收，0.18 s）：
+- `tests/cases/3dEulerEulerTurbDisp/case.dict`：5×2×2 盒（0.2×0.1×0.1 m）、等密度 `rhoG=rhoL=1000`、`beta=1200`、`alphaProfile` 沿 x 的 tanh 带（low 0.1 / high 0.5 / thickness 0.03 / plane x=0.1）、`nu_t=1e-3`、`σ_t=2`、`C_TD=1.5`、2 步 `dt=1e-3`。t=0 与解析格心空隙率逐位一致（αmin 0.10192190115486383 / αmax 0.49807809884513621）。首步探针（α=0.3，中央差分 `dα/dx=4.350308308713361`）闭式重推 `UGx=−1.0813976619670998e-5`、`ULx=4.634561408430428e-6`；app 实测 `UGx=−1.0788091799908906e-5`、`ULx=4.6604438050648792e-6`（相对差 0.24%/0.56%，来自面混合通量压力投影余量，checker 容差 1%，探针混合动量残差 0.8%）。`dpdz≈0`、`massG=0.6000000000000002`、`massL=1.4000000000000006` 守恒，首步 alpha 未动；第 2 步 `alphaGmax 0.49807809884513621→0.49807807764715861`、`alphaGmin 0.10192190115486383→0.10192192205101279`（扩散使空隙率剖面变平），质心 `alphaCent=0.05` 不动，`UGx→−2.1489298433700668e-5`、`ULx→9.3199891195160546e-6`。
+- 线性孪生：`coefficient 1.5→3.0`、`nu_t 1e-3→2e-3`、`sigma_t 2→1` 三臂均使 `UGx/ULx` 精确 ×2（首步与末步，相对容差 1e-6）；反转空隙率剖面法向 `normal (1 0 0)→(-1 0 0)` 使 `UGx/ULx` 反号且幅值镜像（3% 内）。
+- `coefficient=0` 孪生：力与速度恒零、保留后缀，EE 核心列（alphaGmax/min、massG/L、dpdz、alphaCent、cont）与无块孪生一致到 1e-14；`model none` 与整块删除 stdout 逐字节相同且无 `eulerEuler: turbulentDispersion` 行/探针后缀。
+- 12 拒收：未知模型 `frank`、缺 turbulentViscosity/schmidtNumber/coefficient、nu_t=0/−1e-3/nan、sigma_t=0/−1、coefficient=−1/nan、未知键 `bounce`。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

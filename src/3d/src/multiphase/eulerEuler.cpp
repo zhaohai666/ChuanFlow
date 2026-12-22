@@ -35,7 +35,8 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                   const HeatTransferModel& heat,
                   scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt,
                   const InterfaceCompression* sharp,
-                  const SizeGroupModel* groups)
+                  const SizeGroupModel* groups,
+                  const TurbulentDispersionModel* turbDisp)
 {
     if (!(fluid.rhoG > 0) || !(fluid.rhoL > 0) || !std::isfinite(fluid.rhoG)
         || !std::isfinite(fluid.rhoL))
@@ -128,6 +129,25 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
     if (sharp && (!(sharp->cAlpha >= 0.0) || !std::isfinite(sharp->cAlpha)))
         cfFatal("eulerEuler: interfaceSharpening cAlpha must be finite and"
                 " non-negative");
+    // 5.574: optional turbulent dispersion closure (gradient diffusion).
+    if (turbDisp && turbDisp->model != "none")
+    {
+        if (turbDisp->model != "diffusion")
+            cfFatal("eulerEuler: turbulentDispersion model '" + turbDisp->model
+                    + "' is unknown; the kernel owns 'none' and 'diffusion'");
+        if (!(turbDisp->turbulentViscosity > 0.0)
+            || !std::isfinite(turbDisp->turbulentViscosity))
+            cfFatal("eulerEuler: turbulentDispersion turbulentViscosity must be"
+                    " finite and positive (m^2/s)");
+        if (!(turbDisp->schmidtNumber > 0.0)
+            || !std::isfinite(turbDisp->schmidtNumber))
+            cfFatal("eulerEuler: turbulentDispersion schmidtNumber must be finite"
+                    " and positive");
+        if (!(turbDisp->coefficient >= 0.0)
+            || !std::isfinite(turbDisp->coefficient))
+            cfFatal("eulerEuler: turbulentDispersion coefficient must be finite"
+                    " and non-negative");
+    }
     if (groups)
     {
         if (!(groups->dSmall > 0.0) || !std::isfinite(groups->dSmall))
@@ -213,6 +233,27 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
         K[u] = 0.75 * cd * fluid.rhoL * aG[u] * slip / drag.diameter;
     }
     return K;
+}
+
+Field<Vector> turbulentDispersionForce(Fields& f, const FluidProps& fluid,
+                                        const TurbulentDispersionModel& turbDisp,
+                                        const Schemes& schemes)
+{
+    const polyMesh& mesh = f.alphaG.mesh();
+    const label nC = mesh.nCells();
+    Field<Vector> force(static_cast<std::size_t>(nC), Vector::zero());
+    if (turbDisp.model != "diffusion" || !(turbDisp.coefficient > 0.0))
+        return force;
+    const Field<Vector> gradA = fvc::grad(f.alphaG, schemes.grad);
+    const scalar prefactor = turbDisp.coefficient * fluid.rhoL
+                             * turbDisp.turbulentViscosity
+                             / turbDisp.schmidtNumber;
+    for (label c = 0; c < nC; ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        force[u] = gradA[u] * (-prefactor);
+    }
+    return force;
 }
 
 Field<Vector> liftForce(Fields& f, const FluidProps& fluid,
@@ -548,7 +589,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                        const Schemes& schemes, const Controls& ctl,
                        const Field<scalar>* alphaOldOld, scalar dtPrev,
                        const InterfaceCompression* sharp,
-                       const SizeGroupModel* groups)
+                       const SizeGroupModel* groups,
+                       const TurbulentDispersionModel* turbDisp)
 {
     if (!(ctl.dt > 0)) cfFatal("eulerEuler: non-positive time step");
     const label nC = mesh.nCells();
@@ -830,7 +872,9 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     const Field<Vector>* interphaseLiq = nullptr;
     const bool haveLift = lift.model != "none";
     const bool haveWall = wallLub.model != "none";
-    if (haveLift || haveWall)
+    const bool haveTurb = turbDisp && turbDisp->model != "none"
+                          && turbDisp->coefficient > 0.0;
+    if (haveLift || haveWall || haveTurb)
     {
         gasForce.assign(static_cast<std::size_t>(nC), Vector::zero());
         if (haveLift)
@@ -843,6 +887,12 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             const Field<Vector> wf =
                 wallLubricationForce(f, fluid, wallLub, ctl.wallPatches);
             for (std::size_t u = 0; u < gasForce.size(); ++u) gasForce[u] += wf[u];
+        }
+        if (haveTurb)
+        {
+            const Field<Vector> tf =
+                turbulentDispersionForce(f, fluid, *turbDisp, schemes);
+            for (std::size_t u = 0; u < gasForce.size(); ++u) gasForce[u] += tf[u];
         }
         liqForce.assign(static_cast<std::size_t>(nC), Vector::zero());
         for (std::size_t u = 0; u < liqForce.size(); ++u) liqForce[u] = -gasForce[u];

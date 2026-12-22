@@ -126,6 +126,31 @@ eulerEuler::WallLubricationModel loadWallLubrication(const Dictionary& caseDict)
     return m;
 }
 
+/// 5.574: optional turbulentDispersion{ model diffusion; turbulentViscosity;
+/// schmidtNumber; coefficient; } block; absent is the standing kernel (none).
+/// Every key is required when the model is active (no silent defaults).
+eulerEuler::TurbulentDispersionModel loadTurbulentDispersion(
+    const Dictionary& caseDict)
+{
+    eulerEuler::TurbulentDispersionModel m;
+    if (!caseDict.has("turbulentDispersion")) return m;
+    const Dictionary& td = caseDict.getDict("turbulentDispersion");
+    for (const std::string& k : td.keys())
+        if (k != "model" && k != "turbulentViscosity" && k != "schmidtNumber"
+            && k != "coefficient")
+            cfFatal("eulerEuler turbulentDispersion: unknown key '" + k + "'");
+    m.model = td.getWordOr("model", "none");
+    if (m.model == "none") return m;
+    if (!td.has("turbulentViscosity") || !td.has("schmidtNumber")
+        || !td.has("coefficient"))
+        cfFatal("eulerEuler turbulentDispersion: needs turbulentViscosity,"
+                " schmidtNumber and coefficient");
+    m.turbulentViscosity = td.getScalar("turbulentViscosity");
+    m.schmidtNumber = td.getScalar("schmidtNumber");
+    m.coefficient = td.getScalar("coefficient");
+    return m;
+}
+
 /// 5.494: optional heatTransfer{ model ranzMarshall; diameter; cpG; cpL;
 /// kG; kL; phaseChange none|thermal; Tsat; latentHeat; } block; absent is
 /// the standing isothermal kernel (`none`).
@@ -409,6 +434,8 @@ int main(int argc, char** argv)
         const eulerEuler::LiftModel lift = loadLift(caseDict);
         const eulerEuler::WallLubricationModel wallLub = loadWallLubrication(caseDict);
         const eulerEuler::HeatTransferModel heat = loadHeatTransfer(caseDict);
+        const eulerEuler::TurbulentDispersionModel turbDisp =
+            loadTurbulentDispersion(caseDict);
         const scalar virtualMass = loadVirtualMass(caseDict);
         const SharpState sharp = loadInterfaceSharpening(caseDict);
         const GroupState groups = loadSizeGroups(caseDict);
@@ -460,7 +487,8 @@ int main(int argc, char** argv)
         eulerEuler::validateCase(fluid, drag, lift, wallLub, heat, virtualMass,
                                  alphaG0, steps, dt,
                                  sharp.declared ? &sharp.model : nullptr,
-                                 groups.on ? &groups.model : nullptr);
+                                 groups.on ? &groups.model : nullptr,
+                                 &turbDisp);
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.443 (increment 1): the phase-fraction transport accepts the same
@@ -545,6 +573,11 @@ int main(int argc, char** argv)
                   drag.model == "constant" ? " beta " + num(drag.beta)
                                            : " diameter " + num(drag.diameter),
                   " alphaG0 ", num(alphaG0), " dt ", num(dt), " steps ", steps);
+        if (turbDisp.model != "none")
+            log::info("eulerEuler: turbulentDispersion ", turbDisp.model,
+                      " turbulentViscosity ", num(turbDisp.turbulentViscosity),
+                      " schmidtNumber ", num(turbDisp.schmidtNumber),
+                      " coefficient ", num(turbDisp.coefficient));
         if (lift.model != "none")
             log::info("eulerEuler: lift ", lift.model, " diameter ",
                       num(lift.diameter));
@@ -613,7 +646,8 @@ int main(int argc, char** argv)
             // transverse velocity components are published too (the shear-
             // lift and wall-lubrication arms move UGy/ULy or UGx/ULx); with
             // both none the line stays byte-identical.
-            if (lift.model != "none" || wallLub.model != "none")
+            if (lift.model != "none" || wallLub.model != "none"
+                || turbDisp.model != "none")
                 std::cout << " UGx " << num(r.UGprobe.x)
                           << " UGy " << num(r.UGprobe.y)
                           << " ULx " << num(r.ULprobe.x)
@@ -869,7 +903,8 @@ int main(int argc, char** argv)
                 gradPImposed, schemes, ctl, quad ? th.older : nullptr,
                 quad ? th.dtPrev : 0.0,
                 sharp.declared ? &sharp.model : nullptr,
-                groups.on ? &groups.model : nullptr);
+                groups.on ? &groups.model : nullptr,
+                &turbDisp);
             if (quad) ++alphaBdf2;
             alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)

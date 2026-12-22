@@ -279,6 +279,24 @@ struct SizeGroupModel
     scalar breakup = 0;       // Kb, 1/s: large -> small
 };
 
+/// 5.574 (EETURB): optional turbulent dispersion closure on the dispersed
+/// gas phase. A gradient-diffusion (eddy-diffusivity) force
+///   F_G = - C_TD * rhoL * (nu_t / sigma_t) * grad(alphaG)
+///   F_L = -F_G
+/// with the declared turbulent viscosity nu_t (m^2/s), turbulent Schmidt
+/// number sigma_t and coefficient C_TD. The force is per unit mixture volume
+/// (kg/(m^2 s^2)); it points down the gas-fraction gradient, i.e. from high
+/// to low gas holdup, and is applied equal-and-opposite to the liquid so the
+/// mixture momentum is unchanged. `none` (absent block / model none) leaves
+/// the standing kernel byte-identical.
+struct TurbulentDispersionModel
+{
+    std::string model = "none"; // none | diffusion
+    scalar turbulentViscosity = 0; // m^2/s: nu_t
+    scalar schmidtNumber = 0;      // dimensionless: sigma_t
+    scalar coefficient = 0;        // C_TD, dimensionless, >= 0
+};
+
 struct Fields
 {
     Fields(const polyMesh& mesh, scalar alphaG0);
@@ -338,7 +356,8 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                   const HeatTransferModel& heat,
                   scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt,
                   const InterfaceCompression* sharp = nullptr,
-                  const SizeGroupModel* groups = nullptr);
+                  const SizeGroupModel* groups = nullptr,
+                  const TurbulentDispersionModel* turbDisp = nullptr);
 
 /// 5.494: Ranz & Marshall (1952) sphere Nusselt correlation
 ///   Nu = 2 + 0.6 Re^(1/2) Pr^(1/3),   Re >= 0, Pr > 0
@@ -371,6 +390,13 @@ Field<Vector> liftForce(Fields& f, const FluidProps& fluid, const LiftModel& lif
 Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
                                    const WallLubricationModel& wallLub,
                                    const std::vector<label>& wallPatches);
+
+/// 5.574: per-volume turbulent dispersion force on the dispersed gas phase
+/// at the CURRENT fields (kg/(m2 s2)), -C_TD rhoL nu_t/sigma_t grad(alphaG),
+/// zero for model none or coefficient zero.
+Field<Vector> turbulentDispersionForce(Fields& f, const FluidProps& fluid,
+                                        const TurbulentDispersionModel& turbDisp,
+                                        const Schemes& schemes);
 
 /// One Euler step: advect alphaG with the gas flux, build each phase's
 /// pressure-free momentum response, then `ctl.correctors` times the coupled
@@ -413,7 +439,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       const Field<scalar>* alphaOldOld = nullptr,
                       scalar dtPrev = 0.0,
                       const InterfaceCompression* sharp = nullptr,
-                      const SizeGroupModel* groups = nullptr);
+                      const SizeGroupModel* groups = nullptr,
+                      const TurbulentDispersionModel* turbDisp = nullptr);
 
 /// sum(alpha * rho * V) over the cell field.
 scalar phaseMass(const polyMesh& mesh, const Field<scalar>& alpha, scalar rho);

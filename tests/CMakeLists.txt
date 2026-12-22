@@ -7000,3 +7000,20 @@ add_test(
         $<TARGET_FILE:chflow-3d-dpm>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmWall/case.dict)
 set_tests_properties(verify.dpmWall PROPERTIES TIMEOUT 120)
+
+# 5.574 (EETURB): opt-in Euler-Euler turbulent dispersion
+# `turbulentDispersion { model diffusion; turbulentViscosity nu_t;
+#                        schmidtNumber sigma_t; coefficient C_TD; }`.
+# Gradient-diffusion force F_G = -C_TD rhoL (nu_t/sigma_t) grad(alphaG),
+# equal-and-opposite on the liquid. Checker replays the analytic tanh alpha
+# profile, central gradient and drag-pair response; checks dispersion
+# smoothing, coefficient/nu/sigma linearity twins, reversed-gradient sign
+# flip, zero/absent byte twins and 12 malformed declarations.
+add_test(
+    NAME verify.eulerEulerTurbDisp
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_turb.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTurbDisp/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerTurbDisp_tmp)
+set_tests_properties(verify.eulerEulerTurbDisp PROPERTIES TIMEOUT 120)

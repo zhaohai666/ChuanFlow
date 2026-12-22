@@ -1979,6 +1979,32 @@ thermal { htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03;
 - 拒收 10 条：未知词 `flowMap`、缺 `surfaceTension`、`σ=0`、`σ<0`、`map` 带 `latentHeat`/`wallSuperheat`/`subcooling`/`contactCoefficient`/`prandtlExponent`、`mixed` 带 `surfaceTension`。
 - 边界：只做 Mukherjee-Brill 单张倾斜管图（不新增 Taitel-Dukler/Barnea 切换键）；流型判据只选膜律，不改 `phaseThermal`/沸腾冷凝/`entrainment` 状态；流型转换滞后/段塞统计不在本包。
 
+### 5.568 PHASEFLASH：`phaseThermal` 的 `saturationFlash true`——多组分相变阈值走 §5.517 PR 闪蒸
+
+**动机**（P1-2 ⑥）：`phaseThermal` 原来的相变温度只有单组分三选一（`saturationTemperature` / `saturationCurve` / `saturationEos`），且构造门把 `composition{}` 拒之门外。本包补多组分壁面相变路线：用 §5.517 的 Peng-Robinson TP 闪蒸按格按步求泡点/露点温度。
+
+**用法**：
+```
+composition { methane 0.5; propane 0.5; eos pengRobinson; }
+thermal { phaseThermal { enable true; saturationFlash true; latentHeat 3e5; ... } }
+```
+- `saturationFlash true` 必填，且**只能**与 `composition{ eos pengRobinson; }` + 至少一个 `fixedPressure` 边界同用；与 `saturationTemperature/saturationCurve/saturationEos` 互斥；`false` 时与旧三选一路径逐字节等价。
+- 每步每格取 `nodePressure()` 的格心压力 `p=(p_i+p_{i+1})/2` 和输运的液载组成 `compZ_`（末组分取闭合 1−Σ），在 `T` 上二分 `cf::pvt::tpFlash` 的单相标签：
+  - `T_bubble`：固定压力下闪蒸离开单相液相区的首个温度（β 从 0 进入两相）；
+  - `T_dew`：进入单相气相区的首个温度（β 到 1）。
+  初值括号取各组分在 `p` 下的 PR 纯组分饱和温度 `[0.5·min Tsat, 1.5·max Tsat]`，并检查单相标签后按需扩展；二分收敛 `1e-7 K`。`p ≥ Pc_i` 或无法括号时运行期 `cfFatal`。
+- 壁面分支：`Tw > T_bubble` 且 α>0 → 沸腾（`q=boilingHtc·πD dx·α·(Tw−T_bubble)`）；否则 `Tw < T_dew` 且 α<1 → 冷凝（`q=condensationHtc·πD dx·(1−α)·(T_dew−Tw)`）；`gam`/`qpc`/`alpha` 更新式与单组分完全相同（仍走原容量上限与 `phaseThermalMomentum`/`volumeSource`）。
+- app：解析日志新增 `twoFluid phaseThermal saturationFlash: bubble/dew from the composition flash`；每帧每格新增 `satFlash <i> bubble <t> dew <t>`（仅启用时输出）。
+- 边界：相变仍只改 `alpha_`（与原 `phaseThermal` 同口径），不做组分在气液间的重新分配/闪蒸焓平衡；`compBeta/rhoG` 的刷新仍在下一步 `compositionStep`，报告帧可能滞后一帧；`saturationFlash false` 与未写该键等价。
+
+**实测**（`verify.twoFluidPhaseFlash` 184 项/8 拒收，`tests/check_two_fluid_phase_flash.py` 纯 stdlib 内含 PR TP 闪蒸镜像；case：`tests/cases/twoFluidPhaseFlash/case{Boil,Cond}.dict`——水平 4 段 4 m、D 0.2、甲烷/丙烷 0.5/0.5、p=2 MPa（节点全 2e6）、α=0.5、yieldStress 500 静止、ρL 800/ρG 20、dt 0.05 s、3 步 4 帧、L 3e5 J/kg、hb 3000/hc 2000 W/m²K）：
+- 每格每帧 `satFlash` 由 checker 独立复算：`T_bubble = 186.69632076 K`、`T_dew = 294.63596367 K`（与 C++ 最大差 2.6e-9 / 3.8e-8 K；α 0.5 → 两相区在 2 MPa 的 50/50 甲烷/丙烷闪蒸）。
+- 沸腾臂（`caseBoil`，壁 360 K）：`gam = +17.3303679242 → +17.2553638397`，`qpc = +163334.869664 → +162627.972822 W/m`，末帧 α `0.496757590189`；逐格逐帧重放 `gam/qpc/alpha` 相对误差 <1e-8。
+- 冷凝臂（`caseCond`，壁 120 K）：`gam = −11.6423975778 → −11.608…`，`qpc = −109727.012101 → …`，末帧 α `0.502179774`；重放 <1e-8。
+- 固定 `saturationTemperature 250` 无组分孪生（去 `composition{}`/`gasR`）：`gam` 与闪蒸阈值不同、与闭式 250 K 值 <1e-8；`saturationFlash false` 与该孪生逐字节相同。
+- 8 拒收：`saturationFlash` 与 `saturationTemperature`/`saturationCurve`/`saturationEos` 同写 3 条、非词 `1`、未知词 `maybe`、缺 `composition{}`、`composition eos ideal`、两端 `sealed` 无压力锚。
+- 在册测试 513→**514**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

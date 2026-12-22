@@ -633,7 +633,12 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
             if (cfg_.sixEquationOn)
                 cfFatal("twoFluid: thermal phaseThermal cannot be combined"
                         " with sixEquation{}");
-            if (cfg_.fluid.gasR > 0 || cfg_.compositionOn
+            // 5.568 (PHASEFLASH): the composition flash saturation route is
+            // the one opt-in exception to the incompressible-only gate.
+            const bool flashSat = th.phaseThermalSaturationFlash
+                                  && cfg_.compositionOn;
+            if ((cfg_.fluid.gasR > 0 && !flashSat)
+                || (cfg_.compositionOn && !th.phaseThermalSaturationFlash)
                 || cfg_.blackOilOn || cfg_.massTransferOn)
                 cfFatal("twoFluid: thermal phaseThermal needs the"
                         " incompressible two-fluid closure (no EOS,"
@@ -654,6 +659,8 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
             Tg_.assign(n_, th.initialGasTemperature);
             phaseGain_.assign(n_, 0.0);
             phaseHeat_.assign(n_, 0.0);
+            phaseTsatB_.assign(n_, th.saturationTemperature);
+            phaseTsatD_.assign(n_, th.saturationTemperature);
             for (int i = 0; i < n_; ++i)
             {
                 const double cl = alpha_[i] * f.rhoL * f.cL;
@@ -8835,6 +8842,97 @@ double prSaturationTemperature(double p, double Tc, double Pc, double omega,
     return 0.5 * (lo + hi);
 }
 
+// 5.568 (PHASEFLASH): bubble and dew temperatures of a multicomponent feed
+// at pressure p from the 5.517 PVT flash (cf::pvt::tpFlash). At fixed p the
+// flash leaves the single-phase liquid region at the bubble point (beta = 0)
+// and enters the single-phase vapour region at the dew point (beta = 1); the
+// two boundaries bracket the phase-change interval. The T bracket comes from
+// the pure-component PR saturation temperatures of the declared components
+// (bubble and dew lie inside the smallest/largest pure Tsat for a mixture),
+// widened and checked against the flash's single-phase labels.
+struct FlashSaturationT
+{
+    double bubble = 0.0; // K
+    double dew = 0.0;    // K
+};
+
+FlashSaturationT flashSaturationTemperatures(
+    const std::vector<std::string>& names,
+    const std::vector<double>& z, double p, int cell)
+{
+    if (!(p > 0.0) || !std::isfinite(p))
+        cfFatal("twoFluid: phaseThermal saturationFlash needs a positive"
+                " finite cell pressure (cell " + std::to_string(cell) + ")");
+    pvt::Mixture feed;
+    for (std::size_t k = 0; k < names.size(); ++k)
+        feed.add(pvt::requireComponent(names[k]), z[k]);
+    double tmin = 1.0e300, tmax = 0.0;
+    for (const std::string& nm : names)
+    {
+        const pvt::Component c = pvt::requireComponent(nm);
+        if (!(p < c.Pc))
+            cfFatal("twoFluid: phaseThermal saturationFlash cell pressure "
+                    + std::to_string(p) + " Pa is not below criticalPressure"
+                    " of component '" + nm + "' (cell "
+                    + std::to_string(cell) + ")");
+        auto psat = [&](double T) { return pvt::pureVaporPressure(c, T); };
+        double hi = c.Tc * (1.0 - 1.0e-8);
+        double lo = 0.5 * c.Tc;
+        int guard = 0;
+        while (psat(lo) > p && guard++ < 24) lo *= 0.5;
+        if (psat(lo) > p)
+            cfFatal("twoFluid: phaseThermal saturationFlash cell pressure "
+                    + std::to_string(p) + " Pa is below the PR saturation"
+                    " curve of component '" + nm + "' (cell "
+                    + std::to_string(cell) + ")");
+        for (int it = 0; it < 100; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            if (psat(mid) > p) hi = mid;
+            else lo = mid;
+            if (hi - lo <= 1.0e-11 * c.Tc) break;
+        }
+        const double ts = 0.5 * (lo + hi);
+        tmin = std::min(tmin, ts);
+        tmax = std::max(tmax, ts);
+    }
+    auto flashAt = [&](double T) { return pvt::tpFlash(feed, T, p); };
+    auto isLiq = [&](const pvt::FlashResult& fr)
+    { return fr.singlePhase && fr.vaporFraction < 0.5; };
+    auto isVap = [&](const pvt::FlashResult& fr)
+    { return fr.singlePhase && fr.vaporFraction > 0.5; };
+    const double lo0 = 0.5 * tmin;
+    const double hi0 = 1.5 * tmax;
+    double loB = lo0, hiB = hi0;
+    for (int k = 0; k < 30 && !isLiq(flashAt(loB)); ++k) loB *= 0.7;
+    for (int k = 0; k < 30 && isLiq(flashAt(hiB)); ++k) hiB *= 1.3;
+    if (!isLiq(flashAt(loB)) || isLiq(flashAt(hiB)))
+        cfFatal("twoFluid: phaseThermal saturationFlash cannot bracket the"
+                " bubble point (cell " + std::to_string(cell) + ")");
+    for (int it = 0; it < 80 && hiB - loB > 1.0e-7; ++it)
+    {
+        const double mid = 0.5 * (loB + hiB);
+        if (isLiq(flashAt(mid))) loB = mid;
+        else hiB = mid;
+    }
+    double loD = lo0, hiD = hi0;
+    for (int k = 0; k < 30 && isVap(flashAt(loD)); ++k) loD *= 0.7;
+    for (int k = 0; k < 30 && !isVap(flashAt(hiD)); ++k) hiD *= 1.3;
+    if (isVap(flashAt(loD)) || !isVap(flashAt(hiD)))
+        cfFatal("twoFluid: phaseThermal saturationFlash cannot bracket the"
+                " dew point (cell " + std::to_string(cell) + ")");
+    for (int it = 0; it < 80 && hiD - loD > 1.0e-7; ++it)
+    {
+        const double mid = 0.5 * (loD + hiD);
+        if (isVap(flashAt(mid))) hiD = mid;
+        else loD = mid;
+    }
+    FlashSaturationT out;
+    out.bubble = 0.5 * (loB + hiB);
+    out.dew = 0.5 * (loD + hiD);
+    return out;
+}
+
 // 5.534 (THPHASE): phase thermal non-equilibrium + wall boiling/condensation.
 // See TwoFluidThermal for the declared model. The step runs in three stages:
 //   1. wall phase change on the current holdup state: boiling/condensation
@@ -8860,6 +8958,7 @@ void TwoFluidPipe::phaseThermalStep(double dt)
     // 5.563 (TSATPRES): the saturation temperature is either the declared
     // constant or the piecewise-linear saturationCurve at the cell pressure.
     std::vector<double> tsatCell(n_, th.saturationTemperature);
+    std::vector<double> tsatCellD(n_, th.saturationTemperature);
     if (th.saturationCurveOn)
     {
         const std::vector<double> pn = nodePressure();
@@ -8868,12 +8967,15 @@ void TwoFluidPipe::phaseThermalStep(double dt)
         for (int i = 0; i < n_; ++i)
         {
             const double x = 0.5 * (pn[i] + pn[i + 1]);
-            if (!(x > cp.front())) { tsatCell[i] = ct.front(); continue; }
-            if (x >= cp.back()) { tsatCell[i] = ct.back(); continue; }
+            if (!(x > cp.front()))
+            { tsatCell[i] = ct.front(); tsatCellD[i] = ct.front(); continue; }
+            if (x >= cp.back())
+            { tsatCell[i] = ct.back(); tsatCellD[i] = ct.back(); continue; }
             std::size_t k = 1;
             while (k + 1 < cp.size() && cp[k] < x) ++k;
             const double w = (x - cp[k - 1]) / (cp[k] - cp[k - 1]);
             tsatCell[i] = ct[k - 1] + w * (ct[k] - ct[k - 1]);
+            tsatCellD[i] = tsatCell[i];
         }
     }
     else if (th.saturationEosOn)
@@ -8884,6 +8986,37 @@ void TwoFluidPipe::phaseThermalStep(double dt)
             const double x = 0.5 * (pn[i] + pn[i + 1]);
             tsatCell[i] = prSaturationTemperature(x, th.satEosTc,
                                                   th.satEosPc, th.satEosOmega, i);
+            tsatCellD[i] = tsatCell[i];
+        }
+    }
+    else if (th.phaseThermalSaturationFlash)
+    {
+        // 5.568 (PHASEFLASH): bubble and dew temperatures from the 5.517
+        // per-cell flash of the transported liquid-carried composition at
+        // the cell pressure.
+        if (static_cast<int>(phaseTsatB_.size()) != n_)
+            phaseTsatB_.assign(n_, 0.0);
+        if (static_cast<int>(phaseTsatD_.size()) != n_)
+            phaseTsatD_.assign(n_, 0.0);
+        const std::vector<double> pn = nodePressure();
+        const int nc = static_cast<int>(cfg_.compositionNames.size());
+        std::vector<double> z(nc, 0.0);
+        for (int i = 0; i < n_; ++i)
+        {
+            double s = 0.0;
+            for (int k = 0; k < nc - 1; ++k)
+            {
+                z[k] = k < static_cast<int>(compZ_.size()) ? compZ_[k][i] : 0.0;
+                s += z[k];
+            }
+            z[nc - 1] = std::max(0.0, 1.0 - s);
+            const double x = 0.5 * (pn[i] + pn[i + 1]);
+            const FlashSaturationT ts = flashSaturationTemperatures(
+                cfg_.compositionNames, z, x, i);
+            phaseTsatB_[i] = ts.bubble;
+            phaseTsatD_[i] = ts.dew;
+            tsatCell[i] = ts.bubble;
+            tsatCellD[i] = ts.dew;
         }
     }
     std::vector<double> tw(n_, 0.0);
@@ -8895,20 +9028,21 @@ void TwoFluidPipe::phaseThermalStep(double dt)
         if (cfg_.ambientScheduleOn) wallTUsed_[i] = w;
         const double rhoL = compositionLiquidDensity(i);
         const double a = alpha_[i];
-        const double tsat = tsatCell[i];
+        const double tsatB = tsatCell[i];
+        const double tsatD = tsatCellD[i];
         double gam = 0.0;
-        if (w > tsat && a > 0.0)
+        if (w > tsatB && a > 0.0)
         {
             const double q = th.boilingHtc * wallPerLen * dxs_[i] * a
-                           * (w - tsat);
+                           * (w - tsatB);
             gam = q / (th.latentHeat * area);
             const double cap = rhoL * a * dxs_[i] / dt;
             if (gam > cap) gam = cap;
         }
-        else if (w < tsat && a < 1.0)
+        else if (w < tsatD && a < 1.0)
         {
             const double q = th.condensationHtc * wallPerLen * dxs_[i]
-                           * (1.0 - a) * (tsat - w);
+                           * (1.0 - a) * (tsatD - w);
             gam = -q / (th.latentHeat * area);
             const double rhoG = cellGasDensity(i);
             const double cap = rhoG * (1.0 - a) * dxs_[i] / dt;
@@ -12098,7 +12232,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 "latentHeat",
                 "boilingHtc", "condensationHtc", "interphaseHtc",
                 "interfacialDiameter", "initialLiquidTemperature",
-                "initialGasTemperature", "momentum", "volumeSource"};
+                "initialGasTemperature", "momentum", "volumeSource",
+                "saturationFlash"};
             for (const std::string& k : pd.keys())
             {
                 bool known = false;
@@ -12125,9 +12260,28 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 // 5.563 (TSATPRES) + 5.566 (TSATEOS): constant Tsat, the
                 // saturationCurve table or the PR saturationEos -- exactly
                 // one of the three.
+                if (pd.has("saturationFlash"))
+                {
+                    const Dictionary::Node& fn = pd.find("saturationFlash");
+                    if (fn.kind != Dictionary::Kind::word)
+                        cfFatal("twoFluid: phaseThermal saturationFlash must"
+                                " be true or false");
+                    const std::string w = fn.word;
+                    if (w == "true" || w == "on" || w == "yes")
+                        c.thermal.phaseThermalSaturationFlash = true;
+                    else if (w == "false" || w == "off" || w == "no")
+                        c.thermal.phaseThermalSaturationFlash = false;
+                    else cfFatal("twoFluid: phaseThermal saturationFlash must"
+                                 " be true or false, got '" + w + "'");
+                }
                 const bool hasConst = pd.has("saturationTemperature");
                 const bool hasCurve = pd.has("saturationCurve");
                 const bool hasEos = pd.has("saturationEos");
+                if (c.thermal.phaseThermalSaturationFlash
+                    && (hasConst || hasCurve || hasEos))
+                    cfFatal("twoFluid: phaseThermal declares saturationFlash"
+                            " together with saturationTemperature,"
+                            " saturationCurve or saturationEos: declare one");
                 if (hasConst && hasCurve)
                     cfFatal("twoFluid: phaseThermal declares both"
                             " saturationTemperature and saturationCurve:"
@@ -12136,7 +12290,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     cfFatal("twoFluid: phaseThermal declares saturationEos"
                             " together with saturationTemperature or"
                             " saturationCurve: declare one");
-                if (!hasConst && !hasCurve && !hasEos)
+                if (!hasConst && !hasCurve && !hasEos
+                    && !c.thermal.phaseThermalSaturationFlash)
                     cfFatal("twoFluid: phaseThermal needs saturationTemperature"
                             " or saturationCurve (or saturationEos)");
                 if (hasCurve)
@@ -12219,7 +12374,7 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     c.thermal.satEosOmega = om;
                     c.thermal.saturationTemperature = tc;
                 }
-                else
+                else if (!c.thermal.phaseThermalSaturationFlash)
                 {
                     c.thermal.saturationTemperature
                         = need("saturationTemperature");
@@ -12229,7 +12384,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 c.thermal.condensationHtc = need("condensationHtc");
                 c.thermal.interphaseHtc = need("interphaseHtc");
                 c.thermal.interfacialDiameter = need("interfacialDiameter");
-                if (!(c.thermal.saturationTemperature > 0.0))
+                if (!c.thermal.phaseThermalSaturationFlash
+                    && !(c.thermal.saturationTemperature > 0.0))
                     cfFatal("twoFluid: phaseThermal saturationTemperature"
                             " must be positive");
                 if (!(c.thermal.latentHeat > 0.0))
@@ -14900,6 +15056,28 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         cfFatal("twoFluid: boundaries{} needs inlet{} and outlet{}");
     c.inlet = loadTwoFluidBoundary(bd.getDict("inlet"));
     c.outlet = loadTwoFluidBoundary(bd.getDict("outlet"));
+
+    // 5.568 (PHASEFLASH): the multicomponent saturation route reads the
+    // transported composition and the cell pressure profile, so it needs a
+    // composition deck on the Peng-Robinson flash route and a fixedPressure
+    // anchor.
+    if (c.thermalOn && c.thermal.phaseThermalOn
+        && c.thermal.phaseThermalSaturationFlash)
+    {
+        if (!c.compositionOn)
+            cfFatal("twoFluid: thermal phaseThermal saturationFlash needs"
+                    " composition{}: the bubble/dew temperatures come from"
+                    " the per-cell flash");
+        if (!c.compositionRealGas)
+            cfFatal("twoFluid: thermal phaseThermal saturationFlash needs"
+                    " composition{ eos pengRobinson; }: the bubble/dew"
+                    " temperatures come from the 5.517 flash route");
+        if (c.inlet.type != TwoFluidBoundary::Type::fixedPressure
+            && c.outlet.type != TwoFluidBoundary::Type::fixedPressure)
+            cfFatal("twoFluid: phaseThermal saturationFlash reads the cell"
+                    " pressure profile: declare a fixedPressure inlet or"
+                    " outlet");
+    }
 
     if (c.outlet.schedule.size() > 0)
         cfFatal("twoFluid: rate schedules are only supported on the inlet");

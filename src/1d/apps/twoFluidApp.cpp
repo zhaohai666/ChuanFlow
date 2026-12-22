@@ -541,6 +541,9 @@ int main(int argc, char** argv)
                           num(c.thermal.saturationCurveT.back()));
             if (c.thermal.phaseThermalMomentum)
                 log::info("twoFluid phaseThermal momentum: true");
+            if (c.thermal.phaseThermalSaturationFlash)
+                log::info("twoFluid phaseThermal saturationFlash: bubble/dew"
+                          " from the composition flash");
         if (c.compositionOn)
         {
             log::info(compositionDecl(c)); // G1
@@ -1015,6 +1018,13 @@ int main(int argc, char** argv)
                      + " rLt " + num17(tp.rhoL) + " muLt " + num17(tp.muL)
                      + " muGt " + num17(tp.muG);
             };
+            // 5.568 (PHASEFLASH): gated per-cell bubble/dew temperatures
+            const bool satFlashOn = c.thermalOn && c.thermal.phaseThermalOn
+                                    && c.thermal.phaseThermalSaturationFlash;
+            const std::vector<double> tbub
+                = satFlashOn ? s.cellBubbleTemperature() : std::vector<double>();
+            const std::vector<double> tdew
+                = satFlashOn ? s.cellDewTemperature() : std::vector<double>();
             // 5.567 (HTCREG): gated per-cell map verdicts
             const bool htcMapOn = c.thermalOn && c.thermal.htcOn
                                   && c.thermal.htcPattern == 5;
@@ -1105,6 +1115,9 @@ int main(int argc, char** argv)
                 if (!hmReg.empty())
                     log::info("htcMap ", i, " regime ", hmReg[i],
                               " pattern ", hmPat[i]);
+                if (!tbub.empty())
+                    log::info("satFlash ", i, " bubble ", num17(tbub[i]),
+                              " dew ", num17(tdew[i]));
                 if (fcpReport)
                     log::info("fcp ", i, " alpha ", num17(a[i]), " m ",
                               num17(gmFcp[i]), " T ", num17(T[i]),

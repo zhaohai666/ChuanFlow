@@ -1,0 +1,33 @@
+// 5.568 (PHASEFLASH): multicomponent phase-change threshold from the 5.517
+// flash (saturationFlash true). Horizontal line at 2 MPa, 50/50 methane /
+// propane on the Peng-Robinson route; the cell bubble/dew temperatures are
+// solved per step from cf::pvt::tpFlash; wall 360 K boils above T_bubble.
+fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; cL 2500; cG 2100; gasR 500; yieldStress 500; }
+pipe { length 4; diameter 0.2; roughness 0; angleDeg 0; sections 4; }
+closure { stratified off; model wallis; slipVelocity 0; }
+initial { alpha 0.5; water 0; temperature 300; }
+boundaries
+{
+    inlet  { type fixedPressure; p 2e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 2e6; temperature 300; }
+}
+composition { methane 0.5; propane 0.5; eos pengRobinson; }
+thermal
+{
+    wallHeatTransfer 2;
+    wallModel constant;
+    wallTemperature 360;
+    phaseThermal
+    {
+        enable true;
+        saturationFlash true;
+        latentHeat 300000;
+        boilingHtc 3000;
+        condensationHtc 2000;
+        interphaseHtc 100;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 300;
+        initialGasTemperature 300;
+    }
+}
+time { dt 0.05; endTime 0.15; reportEvery 1; }

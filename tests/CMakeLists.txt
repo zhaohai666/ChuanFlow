@@ -6918,3 +6918,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcMap/caseAnn.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcMap/caseBubble.dict)
 set_tests_properties(verify.twoFluidHtcMap PROPERTIES TIMEOUT 180)
+
+# 5.568 (PHASEFLASH): multicomponent wall phase-change thresholds from the
+# 5.517 PR flash route -- thermal phaseThermal{ saturationFlash true; }
+# requires composition{ eos pengRobinson; } and a fixedPressure anchor; per
+# cell/step the checker re-solves T_bubble/T_dew from cf::pvt::tpFlash and
+# replays boiling/condensation gam/qpc/alpha to 1e-8; constant-Tsat twin
+# differs, saturationFlash false inert, 8 malformed declarations refused.
+add_test(
+    NAME verify.twoFluidPhaseFlash
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_phase_flash.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseFlash/caseBoil.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseFlash/caseCond.dict)
+set_tests_properties(verify.twoFluidPhaseFlash PROPERTIES TIMEOUT 180)

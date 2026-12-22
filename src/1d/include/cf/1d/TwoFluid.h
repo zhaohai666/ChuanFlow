@@ -553,6 +553,22 @@ struct TwoFluidThermal
     double satEosTc = 0;    // K
     double satEosPc = 0;    // Pa
     double satEosOmega = 0; // -
+    // 5.568 (PHASEFLASH): fourth phase-change threshold option -- the
+    // multicomponent saturation route. `saturationFlash true;` inside
+    // phaseThermal requires composition{} with eos pengRobinson and a
+    // fixedPressure anchor: per cell and step the declared component set and
+    // the transported liquid-carried composition compZ_ are flashed by the
+    // 5.517 PVT route (cf::pvt::tpFlash) at the cell pressure of
+    // nodePressure(); the bubble point (first T at fixed p where the flash
+    // leaves single-phase liquid) and dew point (first T where it becomes
+    // single-phase vapour) bracket the phase-change interval:
+    //   wall boiling when Tw > T_bubble  (liquid present),
+    //   wall condensation when Tw < T_dew (gas present),
+    // so a wall temperature between T_bubble and T_dew exchanges sensible
+    // heat only. Mutually exclusive with saturationTemperature,
+    // saturationCurve and saturationEos. Default false keeps every existing
+    // phaseThermal path byte-identical.
+    bool phaseThermalSaturationFlash = false;
     double saturationTemperature = 0; // K, declared Tsat (or curve[0])
     double latentHeat = 0;            // J/kg
     double boilingHtc = 0;            // W/(m2 K)
@@ -2971,6 +2987,20 @@ public:
     std::vector<double> cellGasTemperature() const { return Tg_; }
     std::vector<double> cellPhaseGain() const { return phaseGain_; }
     std::vector<double> cellPhaseWallHeat() const { return phaseHeat_; }
+    /// 5.568 (PHASEFLASH): per-cell bubble and dew temperatures (K) of the
+    /// last phaseThermal step when `saturationFlash true`; empty otherwise.
+    std::vector<double> cellBubbleTemperature() const
+    {
+        return (cfg_.thermalOn && cfg_.thermal.phaseThermalOn
+                && cfg_.thermal.phaseThermalSaturationFlash)
+                   ? phaseTsatB_ : std::vector<double>();
+    }
+    std::vector<double> cellDewTemperature() const
+    {
+        return (cfg_.thermalOn && cfg_.thermal.phaseThermalOn
+                && cfg_.thermal.phaseThermalSaturationFlash)
+                   ? phaseTsatD_ : std::vector<double>();
+    }
     double phaseHeatRate() const { return phaseHeatRate_; }
     /// 5.272: hydrate kinetics deposition layer thickness per section, m
     /// (hydrateDeposit on); zeros unless the block is declared. The bore
@@ -4461,6 +4491,9 @@ private:
     // heat W and its sum; allocated only when phaseThermal is enabled.
     std::vector<double> Tl_, Tg_;
     std::vector<double> phaseGain_, phaseHeat_;
+    // 5.568 (PHASEFLASH): bubble/dew temperatures of the flash saturation
+    // route, one per section; sized only when saturationFlash is enabled.
+    std::vector<double> phaseTsatB_, phaseTsatD_;
     double phaseHeatRate_ = 0;
     // radial formation grid (formationOn): node radii shared across sections,
     // per-section face conductances / node capacities / node temperatures

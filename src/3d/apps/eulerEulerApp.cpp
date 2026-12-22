@@ -188,7 +188,9 @@ eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
     for (const std::string& k : td.keys())
         if (k != "model" && k != "Cmu" && k != "C1" && k != "C2"
             && k != "k0" && k != "eps0" && k != "bubbleInduced"
-            && k != "transport" && k != "sigmaK" && k != "sigmaEps")
+            && k != "transport" && k != "sigmaK" && k != "sigmaEps"
+            && k != "wallFunction" && k != "kappa" && k != "E"
+            && k != "yPlusLam")
             cfFatal("eulerEuler turbulence: unknown key '" + k + "'");
     if (!td.has("model"))
         cfFatal("eulerEuler turbulence: needs model");
@@ -212,6 +214,21 @@ eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
         cfFatal("eulerEuler turbulence: sigmaK/sigmaEps need transport true");
     m.sigmaK = td.getScalarOr("sigmaK", 1.0);
     m.sigmaEps = td.getScalarOr("sigmaEps", 1.3);
+    if (td.has("wallFunction"))
+    {
+        const std::string w = td.getWordOr("wallFunction", "false");
+        if (w != "true" && w != "false")
+            cfFatal("eulerEuler turbulence: wallFunction must be true or"
+                    " false");
+        m.wallFunction = (w == "true");
+    }
+    if (!m.wallFunction
+        && (td.has("kappa") || td.has("E") || td.has("yPlusLam")))
+        cfFatal("eulerEuler turbulence: kappa/E/yPlusLam need wallFunction"
+                " true");
+    m.kappa = td.getScalarOr("kappa", 0.41);
+    m.E = td.getScalarOr("E", 9.0);
+    m.yPlusLam = td.getScalarOr("yPlusLam", 11.225);
     if (td.has("bubbleInduced"))
     {
         const Dictionary& bd = td.getDict("bubbleInduced");
@@ -754,6 +771,19 @@ int main(int argc, char** argv)
             for (const std::string& name : bounds.walls)
                 ctl.wallPatches.push_back(mesh.patchIdByName(name));
         }
+        if (turb.enabled && turb.wallFunction)
+        {
+            if (bounds.walls.empty())
+                cfFatal("eulerEuler: turbulence wallFunction needs at least"
+                        " one declared wall patch");
+            for (const std::string& name : bounds.walls)
+            {
+                const label pid = mesh.patchIdByName(name);
+                if (std::find(ctl.wallPatches.begin(), ctl.wallPatches.end(),
+                              pid) == ctl.wallPatches.end())
+                    ctl.wallPatches.push_back(pid);
+            }
+        }
 
         log::info("eulerEuler: rhoG ", num(fluid.rhoG), " rhoL ", num(fluid.rhoL),
                   " muG ", num(fluid.muG), " muL ", num(fluid.muL),
@@ -777,6 +807,10 @@ int main(int argc, char** argv)
         if (turb.enabled && turb.transport)
             log::info("eulerEuler: turbulence transport true sigmaK ",
                       num(turb.sigmaK), " sigmaEps ", num(turb.sigmaEps));
+        if (turb.enabled && turb.wallFunction)
+            log::info("eulerEuler: turbulence wallFunction true kappa ",
+                      num(turb.kappa), " E ", num(turb.E),
+                      " yPlusLam ", num(turb.yPlusLam));
         if (kProfile.on)
             log::info("eulerEuler: fields kProfile thickness ",
                       num(kProfile.thickness), " low ", num(kProfile.low),
@@ -1008,6 +1042,12 @@ int main(int argc, char** argv)
                 cfFatal("eulerEuler checkpoint: turbulenceTransport mismatch"
                         " (file '" + cpTurbTrans + "', case '"
                         + (turb.transport ? "on" : "off") + "')");
+            const std::string cpTurbWall =
+                cp.metaStringOr("turbulenceWallFunction", "off");
+            if (turb.wallFunction != (cpTurbWall == "on"))
+                cfFatal("eulerEuler checkpoint: turbulenceWallFunction"
+                        " mismatch (file '" + cpTurbWall + "', case '"
+                        + (turb.wallFunction ? "on" : "off") + "')");
             const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
             const auto scalarFromCp = [&](const char* name) {
                 std::vector<double> v = cp.scalarArray(name);
@@ -1076,6 +1116,8 @@ int main(int argc, char** argv)
             cp.setMeta("sizeGroups", groups.on ? "on" : "off");
             cp.setMeta("turbulence", turb.enabled ? "on" : "off");
             cp.setMeta("turbulenceTransport", turb.transport ? "on" : "off");
+            cp.setMeta("turbulenceWallFunction",
+                       turb.wallFunction ? "on" : "off");
             cp.addScalar("alphaG", f.alphaG.internalField());
             cp.addVector("UG", f.UG.internalField());
             cp.addVector("UL", f.UL.internalField());

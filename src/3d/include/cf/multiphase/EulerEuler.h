@@ -351,6 +351,16 @@ struct EeTurbulenceModel
     bool transport = false;
     scalar sigmaK = 1.0;
     scalar sigmaEps = 1.3;
+    // 5.580 (EEWALLFUNC): algebraic equilibrium k-epsilon wall function on
+    // the owner cells of boundary faces on ctl.wallPatches. Tangential
+    // mixture velocity U_t sets u_tau through the linear sublayer law
+    // u_tau=sqrt(U_t nu/y) when U_t <= uLogMin, else through the log law
+    // U_t=(u_tau/kappa) ln(E y u_tau/nu); the wall cell receives
+    // k=u_tau^2/sqrt(Cmu), eps=u_tau^3/(kappa y), P=eps (zero U_t -> floors).
+    bool wallFunction = false;
+    scalar kappa = 0.41;
+    scalar E = 9.0;
+    scalar yPlusLam = 11.225;
 };
 
 struct Fields

@@ -2246,6 +2246,30 @@ fields { ...;
 - 孪生：零速度纯扩散探针 `k=0.0174153749`、`ε=0.156507672117`（与含对流 base 显著不同）；`sigmaK=0.5` 使 `k` 探针 `0.0123899420`；`sigmaEps=0.65` 使 `ε` 探针 `0.111311091473`；`UG=2 m/s`（CFL=2）使 `k` 探针 `0.00990985987`、`ε=0.0889687669`；`transport false` 仅做局部源（第 5 格 `k=0.0175039892`），与删 `transport` 键的报告/VTK 逐位一致且无 transport 日志；删 `kProfile/epsProfile` 的均匀初值各格 `k/ε` 一致（输运恒等）；连续 2 步与 `cp_000001.chk` 重启 t=0.02 帧逐项一致，重启改为 `transport false` 报 `turbulenceTransport mismatch`。
 - 回归：`verify.eulerEulerTurbulence/TurbDisp/Pbm` 与新增项 4/4 绿；主构建在册 523→**524**。
 
+
+### 5.580 EEWALLFUNC：Euler-Euler k-ε 代数平衡壁面函数
+
+**动机**（P1-11 EE 多相湍流耦合子项）：5.579 已能把 k、ε 沿气相通量对流扩散，但壁面邻近单元仍按无剪切/滑移源汇自由演化，缺少壁面边界层约束。本包给 `turbulence{}` 增 `wallFunction true;`（缺省 `false`），在声明壁面 patch 的 owner 单元上施加标准代数平衡 k-ε 壁面律；`wallFunction false`/删键路径与 5.579 逐位一致。
+
+**接口**：
+```
+turbulence { model mixtureKEpsilon; ...;
+             wallFunction true|false; [kappa 0.41; E 9.0; yPlusLam 11.225;] }
+bounds { walls { patches (...); ... } }
+```
+- 壁面识别：`bounds.walls` 非空且补入 `ctl.wallPatches`；遍历这些 patch 的边界面，取 owner 格内法向平面距离最小的壁面（`y=dot(c−cf,n_in)`）与该壁面法向；无壁面 patch 即响亮拒收。
+- 壁面律：取质量加权混合物速度 `U_m=(α ρG UG+(1−α)ρL UL)/ρ_m`、切向速度 `U_t=|U_m−n(n·U_m)|`、混合物运动黏度 `ν=μ_m/ρ_m`（`ρ_m=αρG+(1−α)ρL`、`μ_m=αμG+(1−α)μL`）；令
+  `uLogMin=(yPlusLam·ν/y)/κ·ln(E·yPlusLam)`，
+  `U_t ≤ uLogMin` 走线性黏性底层 `u_τ=√(U_t ν/y)`，否则解对数律 `U_t=(u_τ/κ)ln(E y u_τ/ν)`（二分 100 次）。
+  壁面单元直接赋平衡壁面状态：`k_w=u_τ²/√Cμ`、`ε_w=u_τ³/(κ y)`、`P_w=ε_w`；`U_t=0` 时 `k=ε=1e-30、P=0`。壁面状态的 Dirichlet 覆盖发生在局部源汇步处，非壁面单元仍走 5.579 源汇更新。
+- 日志/checkpoint：增日志 `eulerEuler: turbulence wallFunction true kappa ... E ... yPlusLam ...`；checkpoint 元数据增 `turbulenceWallFunction on|off`，重启不匹配报 `turbulenceWallFunction mismatch`。
+- 边界：仅代数平衡壁面律（owner 格 Dirichlet 覆盖），不做壁面动量剪切/粗糙度/传热壁面函数，不改变动量方程；壁面 `U_m` 取步初速度。
+
+**实测**（`verify.eulerEulerWallFunction`，纯 stdlib `tests/check_3d_euler_euler_wallfunc.py`，150 项/7 拒收，0.17 s）：
+- `tests/cases/3dEulerEulerWallFunc/case.dict`：1×1×1 盒，底面 `y=0` 壁面、格心 `y=0.01 m`，`αG=0.4`、`ρG=1.2`、`ρL=1000`、`μG=1.8e-5`、`μL=1e-3`、`UG=UL=(10,0,0)`、`transport true`、`wallFunction true`。`ν=1.01119104716e-6`、`uLogMin=0.01277738687` → 对数律 `u_τ=0.39197403934`，输出 t=1：`k=0.512145491722`、`ε=14.6888588136`、`nut=0.00160709356129`、`turbProd=14.6888588136`（检查器独立二分重放并核对报告/VTK t=0 与 t=1）。
+- 孪生：`kappa=0.5` → `u_τ=0.469874212`、`k=0.735939250435`、`ε=20.7479325240`；`E=10` → `u_τ=0.388401703`、`k=0.502852943175`、`ε=14.2908980141`；`yPlusLam=5000` 切到黏性底层 → `u_τ=0.0317992303`、`k=0.00337063682`、`ε=0.00784270658`；低速 `U=(0.01,0,0)` → 黏性底层 `u_τ=0.00100557996`、`k=3.37063682387e-6`、`ε=2.48008158131e-7`；零速 → `k=ε=1e-30`、`turbProd=0`；`wallFunction false`（删 `kappa/E/yPlusLam`）只剩局部源汇 `k=0.00999`、`ε=0.099808`，与删全部壁面键的报告/VTK 逐位一致；1×2×1 盒中底层壁格取壁面值、上层非壁格保持局部源汇，二者可分辨；连续 2 步壁面值保持且 `cp_000001.chk` 重启 t=0.0002 逐项一致，重启关壁面函数报 `turbulenceWallFunction mismatch`。
+- 回归：`verify.eulerEulerTurbulence/Trans/TurbDisp/Pbm` 与新增项 5/5 绿；主构建在册 524→**525**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

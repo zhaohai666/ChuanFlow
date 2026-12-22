@@ -166,6 +166,18 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                 cfFatal("eulerEuler: turbulence sigmaEps must be finite and"
                         " positive");
         }
+        if (turb->wallFunction)
+        {
+            if (!(turb->kappa > 0.0) || !std::isfinite(turb->kappa))
+                cfFatal("eulerEuler: turbulence kappa must be finite and"
+                        " positive");
+            if (!(turb->E > 0.0) || !std::isfinite(turb->E))
+                cfFatal("eulerEuler: turbulence E must be finite and"
+                        " positive");
+            if (!(turb->yPlusLam > 0.0) || !std::isfinite(turb->yPlusLam))
+                cfFatal("eulerEuler: turbulence yPlusLam must be finite and"
+                        " positive");
+        }
     }
     if (turbDisp && turbDisp->model == "none" && turbDisp->fromTurbulence)
         cfFatal("eulerEuler: turbulentDispersion fromTurbulence needs model"
@@ -1158,6 +1170,108 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             diffuse(epsBase, turb->sigmaEps);
         }
         const Field<scalar>& aGNow = f.alphaG.internalField();
+        // 5.580 (EEWALLFUNC): algebraic equilibrium wall states for owner
+        // cells of declared wall faces. The nearest wall face (smallest
+        // positive plane distance) sets y and the wall normal.
+        Field<scalar> wallK(static_cast<std::size_t>(nC), 1e-30);
+        Field<scalar> wallEps(static_cast<std::size_t>(nC), 1e-30);
+        Field<scalar> wallProd(static_cast<std::size_t>(nC), 0.0);
+        Field<scalar> wallDist(static_cast<std::size_t>(nC),
+                               std::numeric_limits<scalar>::max());
+        std::vector<char> wallFlag(static_cast<std::size_t>(nC), 0);
+        if (turb->wallFunction)
+        {
+            std::vector<char> isWall(mesh.patches().size(), 0);
+            for (label pid : ctl.wallPatches)
+                if (pid >= 0 && pid < static_cast<label>(isWall.size()))
+                    isWall[static_cast<std::size_t>(pid)] = 1;
+            const Field<label>& patchOfFace = mesh.facePatchMap();
+            const Field<Vector>& faceC = mesh.faceCentres();
+            const Field<Vector>& faceS = mesh.faceSf();
+            const Field<Vector>& cc = mesh.cellCentres();
+            const Field<label>& own = mesh.owner();
+            std::vector<Vector> wallNormal(static_cast<std::size_t>(nC),
+                                           Vector::zero());
+            for (label fI = mesh.nInternalFaces(); fI < mesh.nFaces(); ++fI)
+            {
+                const std::size_t f = static_cast<std::size_t>(fI);
+                const label pid = patchOfFace[f];
+                if (pid < 0 || pid >= static_cast<label>(isWall.size())
+                    || !isWall[static_cast<std::size_t>(pid)])
+                    continue;
+                const scalar am = mag(faceS[f]);
+                if (!(am > 0.0)) continue;
+                const Vector inward = faceS[f] * (-1.0 / am);
+                const std::size_t o = static_cast<std::size_t>(own[f]);
+                const scalar d = dot(cc[o] - faceC[f], inward);
+                if (d > 0.0 && d < wallDist[o])
+                {
+                    wallDist[o] = d;
+                    wallNormal[o] = inward;
+                    wallFlag[o] = 1;
+                }
+            }
+            const scalar sqrtCmu = std::sqrt(turb->Cmu);
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                if (!wallFlag[u]) continue;
+                const scalar a = std::min(1.0, std::max(0.0, aGNow[u]));
+                const scalar rhoMix = a * fluid.rhoG + (1.0 - a) * fluid.rhoL;
+                const scalar muMix = a * fluid.muG + (1.0 - a) * fluid.muL;
+                if (!(rhoMix > 0.0) || !(muMix > 0.0)) continue;
+                const scalar nu = muMix / rhoMix;
+                const Vector uMix = (a * fluid.rhoG * UGstep[u]
+                                     + (1.0 - a) * fluid.rhoL * ULstep[u])
+                                    / rhoMix;
+                const Vector& nW = wallNormal[u];
+                const Vector uTan = uMix - nW * dot(uMix, nW);
+                const scalar Ut = mag(uTan);
+                const scalar y = wallDist[u];
+                scalar uTau = 0.0;
+                if (Ut > 0.0 && y > 0.0 && nu > 0.0)
+                {
+                    const scalar uLam = turb->yPlusLam * nu / y;
+                    const scalar uLogMin =
+                        (uLam / turb->kappa)
+                        * std::log(turb->E * turb->yPlusLam);
+                    if (Ut <= uLogMin)
+                    {
+                        // viscous (linear) sublayer branch
+                        uTau = std::sqrt(Ut * nu / y);
+                    }
+                    else
+                    {
+                        // log law: g(u)=u/kappa*ln(E y u/nu) - Ut = 0
+                        auto gLog = [&](scalar uu) {
+                            return (uu / turb->kappa)
+                                       * std::log(turb->E * y * uu / nu) - Ut;
+                        };
+                        scalar lo = uLam;
+                        scalar hi = std::max(2.0 * lo,
+                                             std::sqrt(Ut * nu / y));
+                        while (gLog(hi) <= 0.0 && hi < 1e12) hi *= 2.0;
+                        for (int it = 0; it < 100; ++it)
+                        {
+                            const scalar mid = 0.5 * (lo + hi);
+                            if (gLog(mid) > 0.0) hi = mid; else lo = mid;
+                        }
+                        uTau = 0.5 * (lo + hi);
+                    }
+                    const scalar kw = uTau * uTau / sqrtCmu;
+                    const scalar ew = uTau * uTau * uTau / (turb->kappa * y);
+                    wallK[u] = std::max(kw, 1e-30);
+                    wallEps[u] = std::max(ew, 1e-30);
+                    wallProd[u] = std::max(ew, 0.0);
+                }
+                else
+                {
+                    wallK[u] = 1e-30;
+                    wallEps[u] = 1e-30;
+                    wallProd[u] = 0.0;
+                }
+            }
+        }
         for (label c = 0; c < nC; ++c)
         {
             const std::size_t u = static_cast<std::size_t>(c);
@@ -1185,15 +1299,27 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                 Pb = turb->bubbleCoefficient * a * (1.0 - a)
                      * slip * slip * slip / turb->bubbleDiameter;
             }
-            turbProdCell[u] = P;
-            turbBubbleCell[u] = Pb;
-            const scalar Ptot = P + Pb;
-            const scalar kNew = kOld + ctl.dt * (Ptot - epsOld);
-            const scalar epsNew = epsOld
-                + ctl.dt * (turb->C1 * epsOld / kOld * Ptot
-                            - turb->C2 * epsOld * epsOld / kOld);
-            turbKNext[u] = std::max(kNew, 1e-30);
-            turbEpsNext[u] = std::max(epsNew, 1e-30);
+            if (turb->wallFunction && wallFlag[u])
+            {
+                // 5.580: algebraic wall-function Dirichlet state overrides
+                // the local source update in wall-adjacent owner cells.
+                turbProdCell[u] = wallProd[u];
+                turbBubbleCell[u] = Pb;
+                turbKNext[u] = wallK[u];
+                turbEpsNext[u] = wallEps[u];
+            }
+            else
+            {
+                turbProdCell[u] = P;
+                turbBubbleCell[u] = Pb;
+                const scalar Ptot = P + Pb;
+                const scalar kNew = kOld + ctl.dt * (Ptot - epsOld);
+                const scalar epsNew = epsOld
+                    + ctl.dt * (turb->C1 * epsOld / kOld * Ptot
+                                - turb->C2 * epsOld * epsOld / kOld);
+                turbKNext[u] = std::max(kNew, 1e-30);
+                turbEpsNext[u] = std::max(epsNew, 1e-30);
+            }
         }
     }
 

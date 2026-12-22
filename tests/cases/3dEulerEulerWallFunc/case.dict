@@ -1,0 +1,92 @@
+// 5.580 (EEWALLFUNC): algebraic equilibrium k-epsilon wall function on the
+// single cell of a 1x1x1 box. The bottom wall is y=0, the cell centre sits at
+// y=0.01 m; uniform equal phase velocity UG=UL=(10,0,0) gives tangential
+// mixture speed U_t=10 m/s, which is far above the log-layer threshold
+// uLogMin=(yPlusLam*nu/y)/kappa*ln(E*yPlusLam), so the log law sets u_tau.
+// With transport true on one cell the advection/diffusion step is the
+// identity and the wall-function Dirichlet state overrides the local source.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.02 0.02);
+    cells (1 1 1);
+
+    xmin  { name west;   type outlet; }
+    xmax  { name east;   type outlet; }
+    ymin  { name bottom; type wall;   }
+    ymax  { name north;  type outlet; }
+    zmin  { name front;  type outlet; }
+    zmax  { name back;   type outlet; }
+}
+
+fluid
+{
+    rhoG 1.2;
+    rhoL 1000.0;
+    muG  1.8e-5;
+    muL  1.0e-3;
+}
+
+drag
+{
+    model constant;
+    beta  1200.0;
+}
+
+turbulence
+{
+    model mixtureKEpsilon;
+    Cmu   0.09;
+    C1    1.44;
+    C2    1.92;
+    k0    0.01;
+    eps0  0.1;
+    transport true;
+    wallFunction true;
+    kappa  0.41;
+    E      9.0;
+    yPlusLam 11.225;
+}
+
+fields
+{
+    alphaG0 0.4;
+    UG (10 0 0);
+    UL (10 0 0);
+    gravity (0 0 0);
+    dpdz 0;
+}
+
+bounds
+{
+    inlet  { patches (); }
+    outlet { patches (west east north front back); p 0; }
+    walls  { patches (bottom); p 0; pOn bottom; }
+}
+
+run
+{
+    steps 1;
+    dt 0.0001;
+    reportEvery 1;
+}
+
+schemes
+{
+    ddt Euler;
+    div upwind;
+    laplacian corrected;
+    grad corrected;
+}
+
+solver
+{
+    linearTol 1e-14;
+    maxIter 8000;
+    correctors 2;
+}
+
+output
+{
+    vtk "out_euler_wallfunc.vtu";
+}

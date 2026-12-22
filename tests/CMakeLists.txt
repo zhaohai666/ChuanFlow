@@ -7096,3 +7096,21 @@ add_test(
         $<TARGET_FILE:chflow-3d-euler-euler>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTrans/case.dict)
 set_tests_properties(verify.eulerEulerTrans PROPERTIES TIMEOUT 120)
+
+# 5.580 (EEWALLFUNC): algebraic equilibrium k-epsilon wall function
+# `turbulence { wallFunction true|false; [kappa 0.41; E 9.0; yPlusLam 11.225;] }`
+# on owner cells of boundary faces on declared bounds walls. Tangential mixture
+# speed U_t sets u_tau through the linear sublayer law (U_t <= uLogMin) or the
+# log law U_t=(u_tau/kappa)ln(E y u_tau/nu); wall cells receive
+# k=u_tau^2/sqrt(Cmu), eps=u_tau^3/(kappa y), P=eps (zero U_t -> 1e-30 floors),
+# overriding the local source; non-wall cells keep the normal source update.
+# Checker replays report/VTK plus kappa/E/yPlusLam/velocity/branch twins,
+# wallFunction false/absent equality, 1x2x1 non-wall cell, 2-step checkpoint
+# restart and 7 malformed declarations.
+add_test(
+    NAME verify.eulerEulerWallFunction
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_wallfunc.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWallFunc/case.dict)
+set_tests_properties(verify.eulerEulerWallFunction PROPERTIES TIMEOUT 120)

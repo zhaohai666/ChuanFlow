@@ -2222,6 +2222,30 @@ dpm { wallInteraction { restitution ...; criticalVelocity ...;
 - 孪生：硬度 `120→240` 使 `eroded=5.6237849479e-11`（比 `2^−0.59=0.664342907`）；形状系数 `0.2→0.53` 使 `eroded=2.24327376026e-10`（比 `2.65`）；显式 `C=4.34e-7, n=2.0` 使 `eroded=6.53393129589e-11`；掠射 `(10,−0.1,0)` 得 `θ=0.00999966668667`、`V_p=10.0004999875`、`eroded=3.9676930843e-12`（为基准的 0.0469），正碰 `(0,−10,0)` 得 `θ=π/2`、`V_p=10`、`eroded=7.04656422563e-11`（基准的 0.832），角函数非单调可分辨；legacy `normal` 孪生（`C=0.005, n=2.0`）无配置行/`angle`/`speed`，`eroded=5.65486677645e-5` 且不与 5.573 旧量冲突。
 - 回归：`verify.dpmWall`、`verify.dpmRadiation` 与新增项全绿；主构建在册 522→**523**。
 
+
+### 5.579 EETRANS：Euler-Euler k-ε 对流扩散输运与初始标量剖面
+
+**动机**（P1-11 EE 多相湍流耦合子项）：5.577 的 `turbulence{}` 只有局部源汇 ODE，k、ε 为均匀初值且不随流场迁移。本包给 `turbulence{}` 增 `transport true;`（缺省 `false`），按算子分裂把 k、ε 先随气相体积通量 `phiG` 做隐式迎风对流，再做显式守恒扩散，最后进入 5.577 的局部源汇步；`transport false`/删键路径与原 5.577 逐位一致。
+
+**接口**：
+```
+turbulence { model mixtureKEpsilon; ...;
+             transport true|false; [sigmaK 1.0; sigmaEps 1.3;] }
+fields { ...;
+         kProfile   { plane { point (...); normal (...); } thickness w; low a; high b; }
+         epsProfile { plane { point (...); normal (...); } thickness w; low a; high b; } }
+```
+- 对流：用 `phiG` 在既有隐式迎风 M 矩阵中推进 k、ε（与 alpha 同一 `vof::advectAlpha`，零梯度边界），满足 M 矩阵正性；`transport` 仅支持 `schemes.ddt Euler`，`backward` 响亮拒收。
+- 扩散：以对流后 k/ε 逐格算 `ν_t=Cμk²/ε`，内部面取 `0.5(ν_t,o+ν_t,n)/σ`（k 用 `sigmaK`，ε 用 `sigmaEps`），显式保守通量 `rate=D_f A/d (s_n−s_o)` 并限幅 `≥1e-30`；随后局部源项用输运后的 `kB,εB` 计算 `P=ν_t S²`、`P_b` 及 5.577 的 `k/ε` ODE。
+- 初值：`fields.kProfile/epsProfile` 用与 `alphaProfile` 相同的 `low+(high−low)·½(1+tanh(d/w))`；须启用 `turbulence{}`，要求 `thickness>0`、`low/high>0` 且不相等，未知键/缺键拒收。
+- 日志/checkpoint：`transport true` 增日志 `eulerEuler: turbulence transport true sigmaK ... sigmaEps ...`；k/ε 仍沿用既有 VTK `k/epsilon`、报告后缀与 checkpoint 数组，checkpoint 元数据新增 `turbulenceTransport on|off`，重启不匹配报 `turbulenceTransport mismatch`。
+- 边界：一阶迎风对流 + 显式扩散（受扩散稳定步长约束），仅湍流自身输运、不改动量；无 k/ε 壁面函数/粗糙度/可压变密度修正，扩散系数取格心算术平均。
+
+**实测**（`verify.eulerEulerTrans`，纯 stdlib `tests/check_3d_euler_euler_trans.py`，357 项/16 拒收，0.22 s）：
+- `tests/cases/3dEulerEulerTrans/case.dict`：10×1×1 柱（`dx=0.01 m`），均匀同速 `UG=UL=(1,0,0)`（无剪切/滑移，`P=P_b=0`），`dt=0.01`（CFL=1），tanh 平面初值 `k∈[0.004,0.02]`、`ε∈[0.04,0.2]`。检查器按“隐式迎风三对角 → 以对流场 ν_t 显式扩散 → 局部源步”逐格重放，VTK 10 格 `k/ε` 与报告探针逐项一致；t=1 探针（第 5 格）`k=0.0124030558655`、`ε=0.111373236916`，`k` 分布 `[0.00360002449, …, 0.01764343768]`。
+- 孪生：零速度纯扩散探针 `k=0.0174153749`、`ε=0.156507672117`（与含对流 base 显著不同）；`sigmaK=0.5` 使 `k` 探针 `0.0123899420`；`sigmaEps=0.65` 使 `ε` 探针 `0.111311091473`；`UG=2 m/s`（CFL=2）使 `k` 探针 `0.00990985987`、`ε=0.0889687669`；`transport false` 仅做局部源（第 5 格 `k=0.0175039892`），与删 `transport` 键的报告/VTK 逐位一致且无 transport 日志；删 `kProfile/epsProfile` 的均匀初值各格 `k/ε` 一致（输运恒等）；连续 2 步与 `cp_000001.chk` 重启 t=0.02 帧逐项一致，重启改为 `transport false` 报 `turbulenceTransport mismatch`。
+- 回归：`verify.eulerEulerTurbulence/TurbDisp/Pbm` 与新增项 4/4 绿；主构建在册 523→**524**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

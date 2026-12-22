@@ -345,6 +345,12 @@ struct EeTurbulenceModel
     bool bubbleInduced = false;
     scalar bubbleCoefficient = 0; // Cb, dimensionless
     scalar bubbleDiameter = 0;    // db, m
+    // 5.579 (EETRANS): optional advection/diffusion of k and epsilon.
+    // Advected with the gas volumetric flux (same upwind M-matrix as alpha),
+    // then explicit conservative diffusion with nu_t/sigmaK, nu_t/sigmaEps.
+    bool transport = false;
+    scalar sigmaK = 1.0;
+    scalar sigmaEps = 1.3;
 };
 
 struct Fields

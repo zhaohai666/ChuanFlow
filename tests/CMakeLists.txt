@@ -7079,3 +7079,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTurb/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTurbDisp/case.dict)
 set_tests_properties(verify.eulerEulerTurbulence PROPERTIES TIMEOUT 120)
+
+# 5.579 (EETRANS): opt-in k/epsilon advection + explicit diffusion transport
+# `turbulence { transport true|false; [sigmaK; sigmaEps;] }` plus optional
+# `fields { kProfile/epsProfile { plane{point;normal;} thickness; low; high; } }`.
+# Advection uses the gas flux in the same implicit upwind M-matrix as alpha,
+# then conservative explicit diffusion with 0.5(nu_t,o+nu_t,n)/sigma and
+# nu_t=Cmu k^2/eps from the advected fields, then the local source step.
+# Checker replays every cell on the 10-cell column and 2-step restart; twins
+# cover zero velocity, sigmaK/sigmaEps, CFL=2, transport false/absent, uniform
+# seeds; 16 malformed declarations refused.
+add_test(
+    NAME verify.eulerEulerTrans
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_trans.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTrans/case.dict)
+set_tests_properties(verify.eulerEulerTrans PROPERTIES TIMEOUT 120)

@@ -1,0 +1,104 @@
+// 5.579 (EETRANS): k/epsilon advection + explicit diffusion transport.
+// A 10-cell 1D column (dx=0.1, dy=dz=0.1) with uniform equal phase velocity
+// UG=UL=(1,0,0) m/s: the gas flux is uniform and divergence-free, and with
+// equal velocities there is no shear/slip production (P=Pb=0). The initial
+// k and epsilon profiles are smooth tanh planes in x; with CFL=u dt/dx=1 the
+// implicit upwind advection is an exact one-cell shift (cell 0 held by the
+// zeroGradient inflow). Explicit turbulent diffusion then mixes the shifted
+// profiles with nu_t = Cmu k^2/eps from the advected fields and
+// nu_t/sigmaK, nu_t/sigmaEps, before the local source step decays k and eps.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.1);
+    cells (10 1 1);
+
+    xmin  { name west;   type outlet; }
+    xmax  { name east;   type outlet; }
+    ymin  { name south;  type outlet; }
+    ymax  { name north;  type outlet; }
+    zmin  { name bottom; type outlet; }
+    zmax  { name top;    type outlet; }
+}
+
+fluid
+{
+    rhoG 1000.0;
+    rhoL 1000.0;
+    muG  1.8e-5;
+    muL  1.0e-3;
+}
+
+drag
+{
+    model constant;
+    beta  1200.0;
+}
+
+turbulence
+{
+    model mixtureKEpsilon;
+    Cmu   0.09;
+    C1    1.44;
+    C2    1.92;
+    k0    0.01;
+    eps0  0.1;
+    transport true;
+}
+
+fields
+{
+    alphaG0 0.4;
+    UG (1 0 0);
+    UL (1 0 0);
+    gravity (0 0 0);
+    dpdz 0;
+    kProfile
+    {
+        plane { point (0.045 0.05 0.05); normal (1 0 0); }
+        thickness 0.006;
+        low  0.004;
+        high 0.02;
+    }
+    epsProfile
+    {
+        plane { point (0.045 0.05 0.05); normal (1 0 0); }
+        thickness 0.006;
+        low  0.04;
+        high 0.2;
+    }
+}
+
+bounds
+{
+    inlet  { patches (); }
+    outlet { patches (west east south north bottom top); p 0; }
+    walls  { patches (); }
+}
+
+run
+{
+    steps 1;
+    dt 0.01;
+    reportEvery 1;
+}
+
+schemes
+{
+    ddt Euler;
+    div upwind;
+    laplacian corrected;
+    grad corrected;
+}
+
+solver
+{
+    linearTol 1e-14;
+    maxIter 8000;
+    correctors 2;
+}
+
+output
+{
+    vtk "out_euler_trans.vtu";
+}

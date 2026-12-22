@@ -187,7 +187,8 @@ eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
     const Dictionary& td = caseDict.getDict("turbulence");
     for (const std::string& k : td.keys())
         if (k != "model" && k != "Cmu" && k != "C1" && k != "C2"
-            && k != "k0" && k != "eps0" && k != "bubbleInduced")
+            && k != "k0" && k != "eps0" && k != "bubbleInduced"
+            && k != "transport" && k != "sigmaK" && k != "sigmaEps")
             cfFatal("eulerEuler turbulence: unknown key '" + k + "'");
     if (!td.has("model"))
         cfFatal("eulerEuler turbulence: needs model");
@@ -200,6 +201,17 @@ eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
     m.Cmu = td.getScalarOr("Cmu", 0.09);
     m.C1 = td.getScalarOr("C1", 1.44);
     m.C2 = td.getScalarOr("C2", 1.92);
+    if (td.has("transport"))
+    {
+        const std::string w = td.getWordOr("transport", "false");
+        if (w != "true" && w != "false")
+            cfFatal("eulerEuler turbulence: transport must be true or false");
+        m.transport = (w == "true");
+    }
+    if (!m.transport && (td.has("sigmaK") || td.has("sigmaEps")))
+        cfFatal("eulerEuler turbulence: sigmaK/sigmaEps need transport true");
+    m.sigmaK = td.getScalarOr("sigmaK", 1.0);
+    m.sigmaEps = td.getScalarOr("sigmaEps", 1.3);
     if (td.has("bubbleInduced"))
     {
         const Dictionary& bd = td.getDict("bubbleInduced");
@@ -252,6 +264,59 @@ struct AlphaProfile
     scalar low = 0;
     scalar high = 1;
 };
+
+/// 5.579: optional smooth positive scalar seeds for k and epsilon
+///   fields { kProfile { plane { point; normal; } thickness; low; high; } }
+/// with the same tanh plane shape as alphaProfile.
+struct ScalarProfile
+{
+    bool on = false;
+    Vector point = Vector::zero();
+    Vector normal = Vector::zero();
+    scalar thickness = 0;
+    scalar low = 0;
+    scalar high = 0;
+};
+
+ScalarProfile loadScalarProfile(const Dictionary& fd, const std::string& key)
+{
+    ScalarProfile p;
+    if (!fd.has(key)) return p;
+    const Dictionary& sd = fd.getDict(key);
+    const std::string pre = "eulerEuler " + key;
+    for (const std::string& k : sd.keys())
+        if (k != "plane" && k != "thickness" && k != "low" && k != "high")
+            cfFatal(pre + ": unknown key '" + k + "'");
+    if (!sd.has("plane"))
+        cfFatal(pre + ": missing required block 'plane'");
+    const Dictionary& pd = sd.getDict("plane");
+    for (const std::string& k : pd.keys())
+        if (k != "point" && k != "normal")
+            cfFatal(pre + " plane: unknown key '" + k + "'");
+    if (!pd.has("point") || !pd.has("normal"))
+        cfFatal(pre + " plane: needs point and normal");
+    p.point = vectorFromList(pd.getScalarList("point"), key + " plane point");
+    p.normal = vectorFromList(pd.getScalarList("normal"), key + " plane normal");
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(p.point[i]) || !std::isfinite(p.normal[i]))
+            cfFatal(pre + " plane: point/normal must be finite");
+    if (!(mag(p.normal) > 0.0))
+        cfFatal(pre + " plane: normal must be non-zero");
+    if (!sd.has("thickness") || !sd.has("low") || !sd.has("high"))
+        cfFatal(pre + ": needs thickness, low and high");
+    p.thickness = sd.getScalar("thickness");
+    p.low = sd.getScalar("low");
+    p.high = sd.getScalar("high");
+    if (!(p.thickness > 0.0) || !std::isfinite(p.thickness))
+        cfFatal(pre + " thickness must be finite and positive (m)");
+    if (!(p.low > 0.0) || !(p.high > 0.0) || !std::isfinite(p.low)
+        || !std::isfinite(p.high))
+        cfFatal(pre + " low/high must be finite and positive");
+    if (p.low == p.high)
+        cfFatal(pre + " low and high must be distinct");
+    p.on = true;
+    return p;
+}
 
 AlphaProfile loadAlphaProfile(const Dictionary& fd)
 {
@@ -535,6 +600,11 @@ int main(int argc, char** argv)
         const Dictionary& fd = caseDict.getDict("fields");
         const scalar alphaG0 = fd.getScalar("alphaG0");
         const AlphaProfile alphaProfile = loadAlphaProfile(fd);
+        const ScalarProfile kProfile = loadScalarProfile(fd, "kProfile");
+        const ScalarProfile epsProfile = loadScalarProfile(fd, "epsProfile");
+        if ((kProfile.on || epsProfile.on) && !turb.enabled)
+            cfFatal("eulerEuler: fields kProfile/epsProfile needs an enabled"
+                    " turbulence{} block");
         // 5.494: initial phase temperatures (K); required when heatTransfer
         // is active, ignored on the standing isothermal path.
         scalar tg0 = 0.0, tl0 = 0.0;
@@ -583,6 +653,9 @@ int main(int argc, char** argv)
                                  &turbDisp, &turb);
 
         Schemes schemes = loadSchemes(caseDict);
+        if (turb.transport && schemes.ddt != "Euler")
+            cfFatal("eulerEuler: turbulence transport supports schemes ddt"
+                    " Euler only");
         // 5.443 (increment 1): the phase-fraction transport accepts the same
         // Euler | backward pair as every other transient field; the phase
         // momenta are alpha-weighted backward Euler by construction and are
@@ -597,6 +670,22 @@ int main(int argc, char** argv)
                 static_cast<std::size_t>(mesh.nCells()), turb.k0);
             f.epsilon.internalField() = Field<scalar>(
                 static_cast<std::size_t>(mesh.nCells()), turb.eps0);
+            auto applyScalarProfile = [&](const ScalarProfile& sp,
+                                          volScalarField& field) {
+                if (!sp.on) return;
+                const Vector nhat = sp.normal * (1.0 / mag(sp.normal));
+                for (label c = 0; c < mesh.nCells(); ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    const scalar d =
+                        dot(mesh.cellCentres()[u] - sp.point, nhat);
+                    const scalar t =
+                        0.5 * (1.0 + std::tanh(d / sp.thickness));
+                    field.internalField()[u] = sp.low + (sp.high - sp.low) * t;
+                }
+            };
+            applyScalarProfile(kProfile, f.k);
+            applyScalarProfile(epsProfile, f.epsilon);
         }
         f.UG.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uG0);
         f.UL.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uL0);
@@ -685,6 +774,17 @@ int main(int argc, char** argv)
                       " eps0 ", num(turb.eps0),
                       " bubbleCoefficient ", num(turb.bubbleCoefficient),
                       " bubbleDiameter ", num(turb.bubbleDiameter));
+        if (turb.enabled && turb.transport)
+            log::info("eulerEuler: turbulence transport true sigmaK ",
+                      num(turb.sigmaK), " sigmaEps ", num(turb.sigmaEps));
+        if (kProfile.on)
+            log::info("eulerEuler: fields kProfile thickness ",
+                      num(kProfile.thickness), " low ", num(kProfile.low),
+                      " high ", num(kProfile.high));
+        if (epsProfile.on)
+            log::info("eulerEuler: fields epsProfile thickness ",
+                      num(epsProfile.thickness), " low ", num(epsProfile.low),
+                      " high ", num(epsProfile.high));
         if (lift.model != "none")
             log::info("eulerEuler: lift ", lift.model, " diameter ",
                       num(lift.diameter));
@@ -902,6 +1002,12 @@ int main(int argc, char** argv)
                 cfFatal("eulerEuler checkpoint: turbulence mismatch (file '"
                         + cpTurb + "', case '" + (turb.enabled ? "on" : "off")
                         + "')");
+            const std::string cpTurbTrans =
+                cp.metaStringOr("turbulenceTransport", "off");
+            if (turb.transport != (cpTurbTrans == "on"))
+                cfFatal("eulerEuler checkpoint: turbulenceTransport mismatch"
+                        " (file '" + cpTurbTrans + "', case '"
+                        + (turb.transport ? "on" : "off") + "')");
             const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
             const auto scalarFromCp = [&](const char* name) {
                 std::vector<double> v = cp.scalarArray(name);
@@ -969,6 +1075,7 @@ int main(int argc, char** argv)
             cp.setMeta("phaseChange", heat.phaseChange);
             cp.setMeta("sizeGroups", groups.on ? "on" : "off");
             cp.setMeta("turbulence", turb.enabled ? "on" : "off");
+            cp.setMeta("turbulenceTransport", turb.transport ? "on" : "off");
             cp.addScalar("alphaG", f.alphaG.internalField());
             cp.addVector("UG", f.UG.internalField());
             cp.addVector("UL", f.UL.internalField());

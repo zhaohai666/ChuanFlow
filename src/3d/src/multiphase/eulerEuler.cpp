@@ -157,6 +157,15 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                 cfFatal("eulerEuler: turbulence bubbleDiameter must be finite"
                         " and positive");
         }
+        if (turb->transport)
+        {
+            if (!(turb->sigmaK > 0.0) || !std::isfinite(turb->sigmaK))
+                cfFatal("eulerEuler: turbulence sigmaK must be finite and"
+                        " positive");
+            if (!(turb->sigmaEps > 0.0) || !std::isfinite(turb->sigmaEps))
+                cfFatal("eulerEuler: turbulence sigmaEps must be finite and"
+                        " positive");
+        }
     }
     if (turbDisp && turbDisp->model == "none" && turbDisp->fromTurbulence)
         cfFatal("eulerEuler: turbulentDispersion fromTurbulence needs model"
@@ -1086,8 +1095,68 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         turbEpsNext.assign(static_cast<std::size_t>(nC), 0.0);
         turbProdCell.assign(static_cast<std::size_t>(nC), 0.0);
         turbBubbleCell.assign(static_cast<std::size_t>(nC), 0.0);
-        const Field<scalar>& kOldF = f.k.internalField();
-        const Field<scalar>& epsOldF = f.epsilon.internalField();
+        Field<scalar> kBase = f.k.internalField();
+        Field<scalar> epsBase = f.epsilon.internalField();
+        if (turb->transport)
+        {
+            // 5.579: operator-split advection (implicit upwind M-matrix on
+            // the gas flux) followed by explicit conservative diffusion. The
+            // source step below then uses this transported (k, eps) base.
+            if (schemes.ddt != "Euler")
+                cfFatal("eulerEuler: turbulence transport supports schemes"
+                        " ddt Euler only");
+            volScalarField kAdv(mesh, "kAdv", 0.0);
+            volScalarField epsAdv(mesh, "epsAdv", 0.0);
+            kAdv.internalField() = kBase;
+            epsAdv.internalField() = epsBase;
+            vof::Controls vcT;
+            vcT.tol = ctl.linearTol;
+            vcT.maxIter = ctl.maxIter;
+            converged = vof::advectAlpha(kAdv, phiG.values(), ctl.dt,
+                                         schemes, vcT).converged && converged;
+            converged = vof::advectAlpha(epsAdv, phiG.values(), ctl.dt,
+                                         schemes, vcT).converged && converged;
+            kBase = kAdv.internalField();
+            epsBase = epsAdv.internalField();
+            Field<scalar> nutCell(static_cast<std::size_t>(nC), 0.0);
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar kk = std::max(kBase[u], 1e-30);
+                const scalar ee = std::max(epsBase[u], 1e-30);
+                nutCell[u] = turb->Cmu * kk * kk / ee;
+            }
+            const label nInt = mesh.nInternalFaces();
+            const Field<Vector>& cc = mesh.cellCentres();
+            const Field<Vector>& sf = mesh.faceSf();
+            const Field<label>& own = mesh.owner();
+            const Field<label>& nbr = mesh.neighbour();
+            const Field<scalar>& vol = mesh.cellVolumes();
+            auto diffuse = [&](Field<scalar>& s, scalar sigma) {
+                Field<scalar> delta(static_cast<std::size_t>(nC), 0.0);
+                for (label fI = 0; fI < nInt; ++fI)
+                {
+                    const std::size_t f = static_cast<std::size_t>(fI);
+                    const std::size_t o = static_cast<std::size_t>(own[f]);
+                    const std::size_t nb = static_cast<std::size_t>(nbr[f]);
+                    const scalar area = mag(sf[f]);
+                    const scalar dist = mag(cc[nb] - cc[o]);
+                    if (!(area > 0.0) || !(dist > 0.0)) continue;
+                    const scalar dFace = 0.5 * (nutCell[o] + nutCell[nb])
+                                         / sigma;
+                    const scalar rate = dFace * area / dist * (s[nb] - s[o]);
+                    delta[o] += ctl.dt * rate / vol[o];
+                    delta[nb] -= ctl.dt * rate / vol[nb];
+                }
+                for (label c = 0; c < nC; ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    s[u] = std::max(s[u] + delta[u], 1e-30);
+                }
+            };
+            diffuse(kBase, turb->sigmaK);
+            diffuse(epsBase, turb->sigmaEps);
+        }
         const Field<scalar>& aGNow = f.alphaG.internalField();
         for (label c = 0; c < nC; ++c)
         {
@@ -1104,8 +1173,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             const scalar S2 = 2.0 * (g00 * g00 + g11 * g11 + g22 * g22
                                      + 2.0 * (s01 * s01 + s02 * s02
                                               + s12 * s12));
-            const scalar kOld = std::max(kOldF[u], 1e-30);
-            const scalar epsOld = std::max(epsOldF[u], 1e-30);
+            const scalar kOld = std::max(kBase[u], 1e-30);
+            const scalar epsOld = std::max(epsBase[u], 1e-30);
             const scalar nut = turb->Cmu * kOld * kOld / epsOld;
             const scalar P = nut * S2;
             scalar Pb = 0.0;

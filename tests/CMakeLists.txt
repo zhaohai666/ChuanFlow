@@ -6933,3 +6933,17 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseFlash/caseBoil.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseFlash/caseCond.dict)
 set_tests_properties(verify.twoFluidPhaseFlash PROPERTIES TIMEOUT 180)
+
+# 5.569 (CHTCONTACT): CHT solid-fluid interface thermal contact resistance
+# `cht { contactResistance Rc; }` (m2 K/W, finite >= 0). Series resistance
+# Ls/ks + Lf/kf + Rc with a temperature jump Ts - Tf = q Rc; checker rebuilds
+# Ts/Tf/q and both linear profiles for Rc 0.25/0.5, checks flux continuity,
+# keeps Rc 0/absent byte-identical to perfect contact, and refuses negative
+# or non-finite Rc.
+add_test(
+    NAME verify.chtContact
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_cht_contact.py
+        $<TARGET_FILE:chflow-3d-cht>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/chtContact/case.dict)
+set_tests_properties(verify.chtContact PROPERTIES TIMEOUT 120)

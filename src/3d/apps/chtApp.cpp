@@ -65,6 +65,13 @@ int main(int argc, char** argv)
         log::info("cht interface: T ", num(res.interfaceTemperature),
                   " fluxMismatch ", num(res.fluxMismatch),
                   " outerIters ", res.outerIterations);
+        if (cfg.contactResistance > 0.0)
+            log::info("cht contact: resistance ", num(cfg.contactResistance),
+                      " solidT ", num(res.solidInterfaceTemperature),
+                      " fluidT ", num(res.fluidInterfaceTemperature),
+                      " drop ", num(res.solidInterfaceTemperature
+                                    - res.fluidInterfaceTemperature),
+                      " flux ", num(res.solid.interfaceFlux));
         log::info("cht flux: solid outer ", num(res.solid.outerFlux),
                   " solid iface ", num(res.solid.interfaceFlux),
                   " fluid iface ", num(res.fluid.interfaceFlux),

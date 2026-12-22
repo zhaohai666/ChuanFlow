@@ -47,6 +47,14 @@ struct ChtConfig
     scalar interfaceTol = 1e-9;  // relative flux-balance tolerance
     int maxIterations = 50;
     scalar relax = 1.0;          // relaxation of the interface temperature
+    // 5.569 (CHTCONTACT): thermal contact resistance at the solid-fluid
+    // interface [m2 K/W], strictly >= 0 (0 is the perfect-contact default).
+    // The interface carries a temperature jump: q = (T_s - T_f) / Rc, with q
+    // the physical solid->fluid flux, so the total series resistance becomes
+    // L_s/k_s + L_f/k_f + Rc and the two sides keep their own interface
+    // temperatures (T_s = T_i, T_f = T_i - q Rc). Rc = 0 (or absent) takes
+    // the original single-T_i path unchanged.
+    scalar contactResistance = 0.0;
     void validate() const;
 };
 
@@ -66,7 +74,9 @@ struct ChtResult
 {
     RegionResult solid;
     RegionResult fluid;
-    scalar interfaceTemperature = 0;  // converged T_i [K]
+    scalar interfaceTemperature = 0;  // converged T_i [K] (solid-side Ts when Rc > 0)
+    scalar solidInterfaceTemperature = 0; // Ts [K] (== T_i when Rc == 0)
+    scalar fluidInterfaceTemperature = 0; // Tf = Ts - q Rc [K]
     scalar fluxMismatch = 0;          // |q_s - q_f| / scale at convergence
     int outerIterations = 0;
     bool solved = false;

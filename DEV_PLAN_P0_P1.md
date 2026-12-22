@@ -211,6 +211,8 @@
 **落点**：`src/3d/apps/{chtApp,meltingApp,p1App,radiationDoS2sApp}.cpp`、`src/3d/src/solvers/`、`fields/`。
 **步骤**：逐项 opt-in；以解析传导/接触热阻/沸腾曲线为锚；验证能量守恒与默认孪生。
 
+**进展**：§5.569 CHTCONTACT 已交付接触热阻：`cht{ contactResistance Rc; }`（m²·K/W，有限 ≥0）在固-流界面插入 `q=(T_s−T_f)/Rc` 跳跃，串联热阻 `L_s/k_s+L_f/k_f+Rc`，1D 闭式 `Ts=466.666666667 K / Tf=433.333333333 K / q=133.333333333 W/m²`（Rc=0.25，Rc=0.5 单调臂），层内线性剖面逐格闭合、`Rc=0`/删键逐字节不变，app 新增 `cht contact` 行（仅 Rc>0），`verify.chtContact` 129 项/3 拒收，在册 514→515；P1-13 余项（壳导热、沸腾/冷凝 3D、多区辐射、完整相变应力）未动。
+
 ### P1-14 Fluent 网格、BC 与离散残余
 **目标**：CAD 导入/几何修复、边界层 prism 自动生成、原生多面体网格、非共形/映射界面、网格质量修复；非共形映射界面/跨 patch 映射、时间相关剖面、SIMPLE 稳态带回流控制 pressureOutlet。
 **落点**：`src/3d/src/mesh/`、`src/3d/src/io/`、`src/3d/src/solvers/`、`src/3d/apps/{simpleFoamApp,pisoFoamApp,openFoamMeshApp}.cpp`。

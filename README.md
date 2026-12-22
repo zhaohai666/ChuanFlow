@@ -2005,6 +2005,26 @@ thermal { phaseThermal { enable true; saturationFlash true; latentHeat 3e5; ... 
 - 8 拒收：`saturationFlash` 与 `saturationTemperature`/`saturationCurve`/`saturationEos` 同写 3 条、非词 `1`、未知词 `maybe`、缺 `composition{}`、`composition eos ideal`、两端 `sealed` 无压力锚。
 - 在册测试 513→**514**。
 
+### 5.569 CHTCONTACT：CHT 固-流界面接触热阻 `contactResistance`
+
+**动机**（P1-13 固-流接触热阻子项）：`chflow-3d-cht`（§ D8-7）原来的两域界面强制 `T_s = T_f = T_i`、热流连续，没有接触热阻。本包给 `cht{}` 增加 `contactResistance Rc`（m²·K/W，有限且 ≥0），在界面插入温度跳跃：`q = (T_s − T_f)/Rc`，`q` 为固→流物理通量。
+
+**用法**：
+```
+cht { contactResistance 0.25; solid { ... } fluid { ... } }
+```
+- 串联热阻变为 `R_tot = L_s/k_s + L_f/k_f + Rc`；1D 两域闭式：`q=(T_L−T_R)/R_tot`、`T_s=T_L−q L_s/k_s`、`T_f=T_s−q Rc=T_R+q L_f/k_f`，层内仍为线性剖面。
+- 求解仍是对单一未知 `T_i=T_s` 的带括号 secant：每轮先解固域得 `q_s`，令 `T_f=T_i−Rc·q_s` 后解流域，失配 `q_s+q_f` 收敛到 `interfaceTol`（同原判据）。`Rc=0` 或删键走原单 `T_i` 路径，逐字节不变。
+- app：`Rc>0` 时在 `cht interface` 行后新增 `cht contact: resistance .. solidT .. fluidT .. drop .. flux ..`；`Rc=0` 不输出该行。
+- 边界：接触热阻为界面常数（不随温度/压力/间隙变化），仅影响稳态传导界面；壳导热、多区辐射仍在 P1-13 余项未动。
+
+**实测**（`verify.chtContact` 129 项/3 拒收，`tests/check_cht_contact.py` 纯 stdlib；case：`tests/cases/chtContact/case.dict` 由 `chtTwoLayer` 派生，固 `L_s=0.5,k_s=2` 外壁 500 K，流 `L_f=0.5,k_f=0.5` 外壁 300 K，20+20 格，`Rc=0.25`）：
+- `Rc=0.25`：`q = 400/1.5 = 133.333333333 W/m²`，`T_s = 466.666666667 K`，`T_f = 433.333333333 K`，跳跃 `33.333333333 K`；`cht interface` 行给 `T_s`、`cht contact` 行 `solidT/fluidT/drop/flux` 与闭式一致，3 轮收敛，层层剖面逐格 ≤1e-6 K，`|q_s+q_f|/q ≤1e-6`。
+- `Rc=0.5` 臂：`q=200/1.75=114.285714286`，`T_s=471.428571429`、`T_f=414.285714286`；与 `Rc=0.25` 相比 `q↓、T_s↑、T_f↓`。
+- 默认孪生：删键 vs `contactResistance 0` stdout 逐字节相同、无 `cht contact` 行，完美接触原解 `T_i=460 K, q=160 W/m²` 不变。
+- 3 拒收：`Rc<0`、`Rc=1e309`（非有限）、`Rc=nan`，均报 `contactResistance must be finite and nonnegative (m2 K/W)`。
+- 在册测试 514→**515**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

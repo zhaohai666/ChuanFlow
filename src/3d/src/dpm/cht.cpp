@@ -24,6 +24,9 @@ void ChtConfig::validate() const
         cfFatal("cht: maxIterations must be at least 1");
     if (!std::isfinite(relax) || !(relax > 0) || relax > 1)
         cfFatal("cht: relax must be in (0, 1]");
+    if (!std::isfinite(contactResistance) || contactResistance < 0)
+        cfFatal("cht: contactResistance must be finite and nonnegative"
+                " (m2 K/W)");
 }
 
 ChtConfig readChtConfig(const Dictionary& caseDict)
@@ -47,6 +50,7 @@ ChtConfig readChtConfig(const Dictionary& caseDict)
     cfg.interfaceTol = cd.getScalarOr("interfaceTol", 1e-9);
     cfg.maxIterations = static_cast<int>(cd.getScalarOr("maxIterations", 50.0));
     cfg.relax = cd.getScalarOr("relax", 1.0);
+    cfg.contactResistance = cd.getScalarOr("contactResistance", 0.0);
     cfg.validate();
     return cfg;
 }
@@ -126,6 +130,64 @@ ChtResult solveCht(const polyMesh& solidMesh, const polyMesh& fluidMesh,
 {
     cfg.validate();
     ChtResult out;
+    // 5.569 (CHTCONTACT): with a contact resistance the two sides sit at
+    // different interface temperatures linked by the physical flux,
+    // T_f = T_i - Rc * q_s(T_i). The secant still runs on the single unknown
+    // T_i = T_s; Rc = 0 takes the original loop below byte-for-byte.
+    if (cfg.contactResistance > 0.0)
+    {
+        const scalar Rc = cfg.contactResistance;
+        scalar ti = 0.5 * (cfg.solid.outerT + cfg.fluid.outerT);
+        scalar tiPrev = ti;
+        scalar fPrev = std::numeric_limits<scalar>::quiet_NaN();
+        scalar tFluid = ti;
+        for (int it = 1; it <= cfg.maxIterations; ++it)
+        {
+            const RegionResult rs = solveRegion(solidMesh, schemes, cfg.solid.k,
+                                                cfg.solid.outerT, ti,
+                                                solidOuter, solidIface);
+            const scalar qs = rs.interfaceFlux;
+            tFluid = ti - Rc * qs;
+            const RegionResult rf = solveRegion(fluidMesh, schemes, cfg.fluid.k,
+                                                cfg.fluid.outerT, tFluid,
+                                                fluidOuter, fluidIface);
+            const scalar fNow = qs + rf.interfaceFlux;
+            out.solid = rs;
+            out.fluid = rf;
+            out.interfaceTemperature = ti;
+            out.solidInterfaceTemperature = ti;
+            out.fluidInterfaceTemperature = tFluid;
+            out.outerIterations = it;
+            out.fluxMismatch = std::abs(fNow);
+            const scalar scale
+                = std::max(std::abs(rs.outerFlux), std::abs(rf.outerFlux));
+            const scalar rel = out.fluxMismatch / std::max(scale, 1e-30);
+            if (rel <= cfg.interfaceTol && it > 1)
+            {
+                out.solved = true;
+                break;
+            }
+            scalar tiNext;
+            if (it == 1 || !std::isfinite(fPrev)
+                || std::abs(fNow - fPrev) < 1e-30)
+            {
+                const scalar dT
+                    = 0.1 * std::abs(cfg.solid.outerT - cfg.fluid.outerT);
+                tiNext = ti - 0.05 * dT * (fNow >= 0 ? 1.0 : -1.0);
+            }
+            else
+            {
+                tiNext = ti - fNow * (ti - tiPrev) / (fNow - fPrev);
+            }
+            const scalar lo = std::min(cfg.solid.outerT, cfg.fluid.outerT);
+            const scalar hi = std::max(cfg.solid.outerT, cfg.fluid.outerT);
+            tiNext = std::max(lo, std::min(hi, tiNext));
+            tiPrev = ti;
+            fPrev = fNow;
+            ti = ti + cfg.relax * (tiNext - ti);
+        }
+        return out;
+    }
     // Secant on T_i: define F(T_i) = q_s(T_i) - q_f(T_i). q_s increases with
     // T_i (hotter interface reduces solid->interface flux), and q_f decreases
     // with T_i, so F is monotone decreasing -- a bracketed secant is robust.
@@ -149,6 +211,8 @@ ChtResult solveCht(const polyMesh& solidMesh, const polyMesh& fluidMesh,
         out.solid = rs;
         out.fluid = rf;
         out.interfaceTemperature = ti;
+        out.solidInterfaceTemperature = ti;
+        out.fluidInterfaceTemperature = ti;
         out.outerIterations = it;
         out.fluxMismatch = std::abs(fNow);
 

@@ -8549,6 +8549,51 @@ double TwoFluidPipe::cellFilmCoefficient(int i) const
     const double hG = hOf(rhoG, muG, f.cG, th.gasConductivity, uG);
     if (th.htcPattern == 0)
         return a * hL + (1.0 - a) * hG;
+    // 5.562 (HTCPHASE): boiling (Rohsenow) / condensation (Nusselt) films.
+    // Both are priced from the local mixture state with the declared
+    // temperature difference; see TwoFluid.h for the closed forms.
+    if (th.htcPattern == 3)
+    {
+        double hb = 0.0;
+        const double dT = th.htcTempDifference;
+        const double hfg = th.htcLatentHeat;
+        const double sigma = th.htcSurfaceTension;
+        const double Cs = th.htcContactCoefficient;
+        const double n = th.htcPrandtlExponent;
+        const double rhoV = cellGasDensity(i);
+        const double drho = rhoL - rhoV;
+        if (th.liquidConductivity > 0.0 && muL > 0.0 && f.cL > 0.0
+            && rhoL > 0.0 && hfg > 0.0 && sigma > 0.0 && Cs > 0.0
+            && n > 0.0 && dT > 0.0 && drho > 0.0)
+        {
+            const double pr = muL * f.cL / th.liquidConductivity;
+            const double bracket
+                = f.cL * dT / (Cs * hfg * std::pow(pr, n));
+            const double q = muL * hfg * std::sqrt(9.81 * drho / sigma)
+                           * bracket * bracket * bracket;
+            hb = q / dT;
+        }
+        return a * hb + (1.0 - a) * hG;
+    }
+    if (th.htcPattern == 4)
+    {
+        double hc = 0.0;
+        const double dT = th.htcTempDifference;
+        const double hfg = th.htcLatentHeat;
+        const double rhoV = cellGasDensity(i);
+        const double drho = rhoL - rhoV;
+        if (th.liquidConductivity > 0.0 && muL > 0.0 && f.cL > 0.0
+            && rhoL > 0.0 && hfg > 0.0 && dT > 0.0 && drho > 0.0
+            && diameter_ > 0.0)
+        {
+            const double kL = th.liquidConductivity;
+            const double hfgp = hfg + 0.68 * f.cL * dT;
+            hc = 0.729 * std::pow(9.81 * rhoL * drho * hfgp
+                                  * kL * kL * kL
+                                  / (muL * dT * diameter_), 0.25);
+        }
+        return (1.0 - a) * hc + a * hL;
+    }
     // 5.528 (HTFILM): flow-pattern film models (stratified layer / annular
     // film). The geometry is exact for the circular bore and the phase
     // properties are the same ones the mixed law reads.
@@ -8693,6 +8738,25 @@ void TwoFluidPipe::phaseThermalStep(double dt)
 
     // ---- 1. wall boiling / condensation driven by the wall temperature
     phaseHeatRate_ = 0.0;
+    // 5.563 (TSATPRES): the saturation temperature is either the declared
+    // constant or the piecewise-linear saturationCurve at the cell pressure.
+    std::vector<double> tsatCell(n_, th.saturationTemperature);
+    if (th.saturationCurveOn)
+    {
+        const std::vector<double> p = cellPressure();
+        const std::vector<double>& cp = th.saturationCurveP;
+        const std::vector<double>& ct = th.saturationCurveT;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double x = p[i];
+            if (!(x > cp.front())) { tsatCell[i] = ct.front(); continue; }
+            if (x >= cp.back()) { tsatCell[i] = ct.back(); continue; }
+            std::size_t k = 1;
+            while (k + 1 < cp.size() && cp[k] < x) ++k;
+            const double w = (x - cp[k - 1]) / (cp[k] - cp[k - 1]);
+            tsatCell[i] = ct[k - 1] + w * (ct[k] - ct[k - 1]);
+        }
+    }
     std::vector<double> tw(n_, 0.0);
     for (int i = 0; i < n_; ++i)
     {
@@ -8702,19 +8766,20 @@ void TwoFluidPipe::phaseThermalStep(double dt)
         if (cfg_.ambientScheduleOn) wallTUsed_[i] = w;
         const double rhoL = compositionLiquidDensity(i);
         const double a = alpha_[i];
+        const double tsat = tsatCell[i];
         double gam = 0.0;
-        if (w > th.saturationTemperature && a > 0.0)
+        if (w > tsat && a > 0.0)
         {
             const double q = th.boilingHtc * wallPerLen * dxs_[i] * a
-                           * (w - th.saturationTemperature);
+                           * (w - tsat);
             gam = q / (th.latentHeat * area);
             const double cap = rhoL * a * dxs_[i] / dt;
             if (gam > cap) gam = cap;
         }
-        else if (w < th.saturationTemperature && a < 1.0)
+        else if (w < tsat && a < 1.0)
         {
             const double q = th.condensationHtc * wallPerLen * dxs_[i]
-                           * (1.0 - a) * (th.saturationTemperature - w);
+                           * (1.0 - a) * (tsat - w);
             gam = -q / (th.latentHeat * area);
             const double rhoG = cellGasDensity(i);
             const double cap = rhoG * (1.0 - a) * dxs_[i] / dt;
@@ -11757,11 +11822,16 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             const Dictionary& hd = th.getDict("htc");
             for (const std::string& k : hd.keys())
                 if (k != "enabled" && k != "liquidConductivity"
-                    && k != "gasConductivity" && k != "pattern")
+                    && k != "gasConductivity" && k != "pattern"
+                    && k != "latentHeat" && k != "surfaceTension"
+                    && k != "contactCoefficient" && k != "prandtlExponent"
+                    && k != "wallSuperheat" && k != "subcooling")
                     cfFatal("twoFluid: thermal htc declares unknown key '"
                             + k + "': the block is enabled,"
                               " liquidConductivity, gasConductivity,"
-                              " pattern");
+                              " pattern, latentHeat, surfaceTension,"
+                              " contactCoefficient, prandtlExponent,"
+                              " wallSuperheat, subcooling");
             const std::string en = hd.getWordOr("enabled", "yes");
             if (en == "yes") c.thermal.htcOn = true;
             else if (en == "no") c.thermal.htcOn = false;
@@ -11774,8 +11844,64 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 if (pat == "mixed") c.thermal.htcPattern = 0;
                 else if (pat == "stratified") c.thermal.htcPattern = 1;
                 else if (pat == "annular") c.thermal.htcPattern = 2;
+                else if (pat == "boiling") c.thermal.htcPattern = 3;
+                else if (pat == "condensation") c.thermal.htcPattern = 4;
                 else cfFatal("twoFluid: thermal htc pattern must be mixed,"
-                             " stratified or annular (got '" + pat + "')");
+                             " stratified, annular, boiling or condensation"
+                             " (got '" + pat + "')");
+            }
+            // 5.562 (HTCPHASE): keys of the phase-change patterns. The
+            // boiling deck carries latentHeat, surfaceTension,
+            // contactCoefficient, prandtlExponent, wallSuperheat; the
+            // condensation deck latentHeat and subcooling. Each must be
+            // declared on its own pattern only and be positive finite.
+            {
+                auto positiveKey = [&](const char* key) -> double
+                {
+                    if (!hd.has(key))
+                        cfFatal("twoFluid: thermal htc pattern needs '" + std::string(key)
+                                + "'");
+                    const double v = hd.getScalar(key);
+                    if (!(v > 0.0) || !std::isfinite(v))
+                        cfFatal("twoFluid: thermal htc '" + std::string(key)
+                                + "' must be positive and finite");
+                    return v;
+                };
+                if (c.thermal.htcPattern == 3)
+                {
+                    if (hd.has("subcooling"))
+                        cfFatal("twoFluid: thermal htc subcooling belongs to"
+                                " pattern condensation, not boiling (use"
+                                " wallSuperheat)");
+                    c.thermal.htcLatentHeat = positiveKey("latentHeat");
+                    c.thermal.htcSurfaceTension = positiveKey("surfaceTension");
+                    c.thermal.htcContactCoefficient
+                        = positiveKey("contactCoefficient");
+                    c.thermal.htcPrandtlExponent
+                        = positiveKey("prandtlExponent");
+                    c.thermal.htcTempDifference = positiveKey("wallSuperheat");
+                }
+                else if (c.thermal.htcPattern == 4)
+                {
+                    if (hd.has("surfaceTension") || hd.has("contactCoefficient")
+                        || hd.has("prandtlExponent") || hd.has("wallSuperheat"))
+                        cfFatal("twoFluid: thermal htc surfaceTension/"
+                                "contactCoefficient/prandtlExponent/"
+                                "wallSuperheat belong to pattern boiling,"
+                                " not condensation (use subcooling)");
+                    c.thermal.htcLatentHeat = positiveKey("latentHeat");
+                    c.thermal.htcTempDifference = positiveKey("subcooling");
+                }
+                else
+                {
+                    for (const char* key : {"latentHeat", "surfaceTension",
+                                            "contactCoefficient",
+                                            "prandtlExponent",
+                                            "wallSuperheat", "subcooling"})
+                        if (hd.has(key))
+                            cfFatal("twoFluid: thermal htc '" + std::string(key)
+                                    + "' needs pattern boiling or condensation");
+                }
             }
             if (c.thermal.htcOn)
             {
@@ -11792,7 +11918,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         {
             const Dictionary& pd = th.getDict("phaseThermal");
             static const char* kPthKeys[] = {
-                "enable", "saturationTemperature", "latentHeat",
+                "enable", "saturationTemperature", "saturationCurve",
+                "latentHeat",
                 "boilingHtc", "condensationHtc", "interphaseHtc",
                 "interfacialDiameter", "initialLiquidTemperature",
                 "initialGasTemperature", "momentum"};
@@ -11819,8 +11946,67 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                                 std::string(key));
                     return pd.getScalar(key);
                 };
-                c.thermal.saturationTemperature
-                    = need("saturationTemperature");
+                // 5.563 (TSATPRES): constant Tsat or the saturationCurve
+                // table -- exactly one of the two.
+                const bool hasConst = pd.has("saturationTemperature");
+                const bool hasCurve = pd.has("saturationCurve");
+                if (hasConst && hasCurve)
+                    cfFatal("twoFluid: phaseThermal declares both"
+                            " saturationTemperature and saturationCurve:"
+                            " declare one");
+                if (!hasConst && !hasCurve)
+                    cfFatal("twoFluid: phaseThermal needs saturationTemperature"
+                            " or saturationCurve");
+                if (hasCurve)
+                {
+                    const Dictionary& cd = pd.getDict("saturationCurve");
+                    for (const std::string& k : cd.keys())
+                        if (k != "pressure" && k != "temperature")
+                            cfFatal("twoFluid: phaseThermal saturationCurve"
+                                    " declares unknown key '" + k + "'");
+                    if (!cd.has("pressure"))
+                        cfFatal("twoFluid: phaseThermal saturationCurve needs"
+                                " pressure");
+                    if (!cd.has("temperature"))
+                        cfFatal("twoFluid: phaseThermal saturationCurve needs"
+                                " temperature");
+                    std::vector<double> cp = cd.getScalarList("pressure");
+                    std::vector<double> ct = cd.getScalarList("temperature");
+                    if (cp.size() != ct.size())
+                        cfFatal("twoFluid: phaseThermal saturationCurve"
+                                " pressure and temperature need the same"
+                                " number of points (" + std::to_string(cp.size())
+                                + " vs " + std::to_string(ct.size()) + ")");
+                    if (cp.size() < 2)
+                        cfFatal("twoFluid: phaseThermal saturationCurve needs"
+                                " at least two points");
+                    for (std::size_t k = 0; k < cp.size(); ++k)
+                    {
+                        if (!std::isfinite(cp[k]) || !std::isfinite(ct[k]))
+                            cfFatal("twoFluid: phaseThermal saturationCurve"
+                                    " values must be finite");
+                        if (!(ct[k] > 0.0))
+                            cfFatal("twoFluid: phaseThermal saturationCurve"
+                                    " temperature must be positive");
+                        if (k > 0 && !(cp[k] > cp[k - 1]))
+                            cfFatal("twoFluid: phaseThermal saturationCurve"
+                                    " pressure must be strictly increasing"
+                                    " (point " + std::to_string(k) + ")");
+                    }
+                    if (!(c.fluid.gasR > 0.0))
+                        cfFatal("twoFluid: phaseThermal saturationCurve reads"
+                                " the cell pressure: declare fluid gasR so"
+                                " the gas EOS provides it");
+                    c.thermal.saturationCurveOn = true;
+                    c.thermal.saturationCurveP = cp;
+                    c.thermal.saturationCurveT = ct;
+                    c.thermal.saturationTemperature = ct[0];
+                }
+                else
+                {
+                    c.thermal.saturationTemperature
+                        = need("saturationTemperature");
+                }
                 c.thermal.latentHeat = need("latentHeat");
                 c.thermal.boilingHtc = need("boilingHtc");
                 c.thermal.condensationHtc = need("condensationHtc");

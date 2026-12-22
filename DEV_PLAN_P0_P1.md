@@ -150,6 +150,8 @@
 **步骤**：① 流型判据/转换图（Taitel-Dukler/Barnea 等公开图，二源核实）驱动 `htc pattern`；② 界面波/液滴夹带耦合既有 `entrainedFraction` 场；③ Rohsenow（沸腾）/Nusselt（膜状冷凝）HTC 作为 `htc{}` 新枚举，默认 `mixed` 不变；④ 相变体积源写入连续性（压力方程）；⑤ `Tsat(p)` 由饱和曲线/PR 饱和压力求根；⑥ 多组分相变走 §5.517 闪蒸路由。
 **验收**：Nu/Rohsenow 解析锚、压力依赖 Tsat 锚、相变质量/能量守恒、默认孪生与拒收。
 
+**进展**：§5.562 HTCPHASE 已交付 ③ 的膜系数枚举部分——`thermal htc{}` 新增 `pattern boiling`（Rohsenow 核态沸腾，`q''=mu_l h_fg sqrt(g Δρ/σ)[c_l ΔT/(C_sf h_fg Pr^n)]^3`，`h=alpha h_b+(1−alpha) h_G`）与 `pattern condensation`（Nusselt 水平管膜状冷凝，`h_fg'=h_fg+0.68 c_l ΔT`，`h=(1−alpha) h_c+alpha h_L`），ΔT 为声明输入（`wallSuperheat`/`subcooling`）；checker 逐格重推 ≤1.3e-12、温度/qWall 重放 ≤1.0e-11、8→16 K 沸腾部分 ×4.000000、过冷度孪生 0.88–0.93、alpha=0/1 与 mixed 一致、`enabled no` 惰性、17 拒收（`verify.twoFluidHtcPhase` 110 项，在册 507→508）。P1-2 余项（流型图判据驱动 htc、界面波/液滴夹带、相变体积源进连续方程、Tsat(p) 压力依赖、多组分相变路由）未动。
+
 ### P1-3 地面设施与站场容器内件
 **目标**：湿气压缩物性修正、聚结板/叶片式内件与聚结动力学；站场容器内件（分离效率、液滴夹带、闪蒸）。
 **落点**：`src/1d/src/compressor.cpp`、`surfaceFacilities.cpp`、`demister.cpp`、`separator.cpp`、`transient.cpp`（`station{}`）。

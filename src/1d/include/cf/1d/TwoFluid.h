@@ -468,6 +468,30 @@ struct TwoFluidThermal
     //       vanishes (h_mix = hG) and with alpha = 1 the single-phase liquid
     //       film hL is returned.
     int htcPattern = 0;
+    // 5.562 (HTCPHASE): two heat-transfer-with-phase-change film laws as
+    // further htc{} patterns:
+    //   3 = boiling: Rohsenow nucleate boiling on the liquid-wetted wall
+    //       (Incropera & DeWitt ch. 10; Cengel ch. 10):
+    //         q'' = mu_l h_fg sqrt(g (rho_l - rho_v)/sigma)
+    //               [ c_pl dT / (C_sf h_fg Pr_l^n) ]^3,  h_b = q''/dT,
+    //       dT = declared wallSuperheat [K].
+    //       The wall is weighted by holdup: h_mix = alpha h_b + (1-alpha) h_G
+    //       (dry wall carries the gas convective film of 5.521).
+    //   4 = condensation: Nusselt laminar film condensation on the outside
+    //       of a horizontal tube (Incropera & DeWitt ch. 10; Cengel ch. 10):
+    //         h_fg' = h_fg + 0.68 c_pl dT,
+    //         h_c = 0.729 [ g rho_l(rho_l - rho_v) h_fg' k_l^3
+    //                       / (mu_l dT D) ]^{1/4},  dT = declared subcooling,
+    //       h_mix = (1-alpha) h_c + alpha h_L (liquid-covered wall keeps the
+    //       single-phase liquid film).
+    // Both blocks read the local mixture state (holdup, phase densities and
+    // liquid viscosity/conductivity/cp); dT is an input, so h is fixed by the
+    // current holdup only and the wall exchange stays linear in T.
+    double htcLatentHeat = 0;           // J/kg, h_fg
+    double htcSurfaceTension = 0;       // N/m, sigma (boiling)
+    double htcContactCoefficient = 0;   // C_sf (boiling)
+    double htcPrandtlExponent = 0;      // n (boiling)
+    double htcTempDifference = 0;       // K, wall superheat / subcooling
     // 5.534 (THPHASE): opt-in phase thermal non-equilibrium + wall
     // boiling/condensation, declared as thermal{ phaseThermal{ ... } }.
     // Two-temperature model: liquid and gas carry separate temperatures
@@ -494,7 +518,15 @@ struct TwoFluidThermal
     // the sensible wall split. Zero/absent block keeps the 5.521/5.528 path
     // byte for byte.
     bool phaseThermalOn = false;
-    double saturationTemperature = 0; // K, declared Tsat
+    // 5.563 (TSATPRES): optional saturation curve inside phaseThermal:
+    //   saturationCurve { pressure (p1 p2 ...); temperature (t1 t2 ...); }
+    // Tsat(p) is piecewise linear in the cell pressure p_i = cellPressure()
+    // (the gas EOS pressure, so fluid gasR > 0 is required), constant outside
+    // the table. Declare either saturationTemperature or saturationCurve.
+    bool saturationCurveOn = false;
+    std::vector<double> saturationCurveP; // Pa, strictly increasing
+    std::vector<double> saturationCurveT; // K, > 0
+    double saturationTemperature = 0; // K, declared Tsat (or curve[0])
     double latentHeat = 0;            // J/kg
     double boilingHtc = 0;            // W/(m2 K)
     double condensationHtc = 0;       // W/(m2 K)

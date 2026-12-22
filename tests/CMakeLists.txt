@@ -3780,6 +3780,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcFilm/caseAnn.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtc/caseTurb.dict)
 
+# 5.562 (HTCPHASE): phase-change wall films inside thermal htc{}:
+# `pattern boiling` (Rohsenow nucleate boiling, q'' ~ [c_l dT/(C_sf h_fg Pr^n)]^3,
+# holdup-weighted h = alpha h_b + (1-alpha) h_G) and `pattern condensation`
+# (Nusselt laminar film on a horizontal tube, h_fg' = h_fg + 0.68 c_l dT,
+# h = (1-alpha) h_c + alpha h_L). Re-derives htc per cell/frame, replays the
+# implicit energy step and qWall, checks the dT^2 x4 scaling and the subcooling
+# drop, the alpha=0/1 limits, the disabled twin, and the loud refusals.
+add_test(
+    NAME verify.twoFluidHtcPhase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_htc_phase.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcPhase/caseBoil.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcPhase/caseCond.dict)
+set_tests_properties(verify.twoFluidHtcPhase PROPERTIES TIMEOUT 120)
+
 # 5.522 (SIXEQCONV): phase-velocity self-advection in the explicit
 # six-equation momentum rows: frame-by-frame replay of the upwind u^2/2 flux
 # gradient in both flow directions, the byte-identical disabled twin and the

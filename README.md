@@ -1840,6 +1840,30 @@ patches {
 - PISO 侧补漏：`pressureOutlet` 对 `UType profile` 原未拒收（profile 会覆盖 outlet 面值），现在与 SIMPLE 同一条 `cannot also declare UType profile` 拒收；显式 `UType zeroGradient` 允许。
 - 边界/局限：稳态只支持单一 outlet、单一常量回流向量（不支持随时间变化或按面分布）；其他边界与回流率强烈不平衡（例如回流大于入口）的 deck 未做收敛性承诺（预测阶段钳位保证真实守恒，但可能停在 `NOT converged`）。
 
+### 5.562 HTCPHASE：`thermal htc` 新增沸腾（Rohsenow）/ 冷凝（Nusselt 水平管）膜系数 `pattern`
+
+**动机**（P1-2 ③）：5.521/5.528 的 `thermal { htc { pattern mixed|stratified|annular; } }` 只给单相对流膜（Nu 3.66 / Gnielinski）。本包给 `pattern` 加两个相变膜系数枚举，仍是 opt-in、仍由同一 `cellFilmCoefficient` 逐格定价并进报告 `htc` 列与 `U' = 1/(1/(h π D) + 1/wallHeatTransfer)` 串联。
+
+**用法**：
+```
+thermal { htc { enabled yes; liquidConductivity 0.613; gasConductivity 0.03;
+                pattern boiling; latentHeat 2257000; surfaceTension 0.0589;
+                contactCoefficient 0.013; prandtlExponent 1.0; wallSuperheat 8; } }
+thermal { htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03;
+                pattern condensation; latentHeat 2257000; subcooling 8; } }
+```
+- `boiling`（Rohsenow，Incropera & DeWitt / Cengel ch.10）：`Pr_l = mu_l c_l / k_l`，`q'' = mu_l h_fg sqrt(g (rho_l − rho_v)/sigma) [ c_l ΔT / (C_sf h_fg Pr_l^n) ]^3`，`h_b = q''/ΔT`（ΔT=`wallSuperheat`，K）；按持液率加权 `h = alpha h_b + (1−alpha) h_G`（干壁保留 5.521 气体对流膜）。必填 `latentHeat, surfaceTension, contactCoefficient, prandtlExponent, wallSuperheat`。
+- `condensation`（Nusselt 水平管外膜状冷凝，同上两教材）：`h_fg' = h_fg + 0.68 c_l ΔT`，`h_c = 0.729 [ g rho_l (rho_l − rho_v) h_fg' k_l^3 / (mu_l ΔT D) ]^{1/4}`（ΔT=`subcooling`）；`h = (1−alpha) h_c + alpha h_L`（液覆壁保留液相单相膜）。必填 `latentHeat, subcooling`。
+- 两个 ΔT 是声明输入（不是求解出来的壁过热度/过冷度），故 h 只随当前持液率/相态变化、壁面换热对 T 保持线性；局部量取当前混合态（持液率、相密度、液相黏度/导热系数/比热，与 5.521 同源）。
+- 校验：新键只属于对应 pattern（boiling 写 `subcooling` / condensation 写 `surfaceTension|contactCoefficient|prandtlExponent|wallSuperheat` 拒收，`mixed|stratified|annular` 写任一相变键拒收“`needs pattern boiling or condensation`”）；每个键必须存在、有限且 > 0；未知 pattern 词报 `mixed, stratified, annular, boiling or condensation`。
+
+**实测**（`verify.twoFluidHtcPhase` 110 项/17 拒收，`tests/check_two_fluid_htc_phase.py` 纯 stdlib；case：`tests/cases/twoFluidHtcPhase/caseBoil.dict`、`caseCond.dict`，复用 5.521 的 4 格持液前沿线）：
+- boiling 臂：htc 271.9–403.3 W/(m²K)（t=0.25 帧，alpha 0.4→0.7），24 格×5 步逐格对 checker 独立闭式重推 ≤1.3e-12，隐式温度/ qWall 重放 ≤8.5e-12；8 K 时成核膜全线低于同态 mixed 强制对流膜（max ratio < 1）。`wallSuperheat 8→16 K` 孪生：扣掉 `(1−alpha) h_G` 后的沸腾部分逐格乘 4.000000（`h ∝ ΔT²`），16 K 臂重放 ≤1e-8。
+- condensation 臂：htc 4298–5121 W/(m²K)（同一帧），逐格重推 ≤1.1e-12、温度/qWall ≤1.0e-11；`subcooling 8→16 K` 孪生 htc 逐格下降（比值 0.88–0.93，与模型逐格一致：`h_c ∝ ΔT^{−1/4}` 被 h_fg' 增高与 alpha h_L 加权拉回），16 K 臂重放 ≤1e-8。
+- 极限：boiling 在 alpha=0 与 mixed 极限逐位相等（1e-12），condensation 在 alpha=1 与 mixed 相等；`enabled no` 时两个 pattern 的相变键完全惰性，与无 htc 块的 bare deck 逐字节相同；两臂 bare deck 彼此逐字节相同，`pattern mixed` 回到 5.521 law。
+- 拒收 17 条：boiling 缺 5 键各 1、`wallSuperheat 0/-3`、`contactCoefficient 0`、`surfaceTension 0`、boiling 带 `subcooling`；condensation 缺 `latentHeat`/`subcooling`、`subcooling 0`、带 `wallSuperheat`/`surfaceTension`；`pattern mixed` 带 `latentHeat`；`pattern filmwise` 未知词。
+- 边界：Rohsenow 的 `C_sf`/`n` 与 Nusselt 的 0.729 是教材常数（水-水平管系）；没有做流型判据驱动的沸腾/冷凝曲线切换、没有把 ΔT 与求解壁温耦合（`phaseThermal` 的壁相变仍走它自己的 `boilingHtc/condensationHtc` 乘积模型），不做临界热流密度/膜态沸腾。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

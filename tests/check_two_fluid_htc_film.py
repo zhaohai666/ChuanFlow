@@ -434,13 +434,15 @@ print("Part D: refusals")
 refuse = must_replace(textS, STRAT_LINE,
                       "gasConductivity 0.03; pattern wavy;", "badword")
 out_r, rc_r = run_text(refuse, "badword", expect_zero=False)
-check(rc_r != 0 and "thermal htc pattern must be mixed, stratified or"
-      " annular (got 'wavy')" in out_r, "D: unknown pattern word refused")
+check(rc_r != 0 and "thermal htc pattern must be mixed, stratified,"
+      " annular, boiling or condensation (got 'wavy')" in out_r,
+      "D: unknown pattern word refused")
 refuse2 = must_replace(textS, STRAT_LINE,
                        "gasConductivity 0.03; pattern 7;", "badnum")
 out_r2, rc_r2 = run_text(refuse2, "badnum", expect_zero=False)
-check(rc_r2 != 0 and "thermal htc pattern must be mixed, stratified or"
-      " annular (got '7')" in out_r2, "D: numeric pattern token refused")
+check(rc_r2 != 0 and "thermal htc pattern must be mixed, stratified,"
+      " annular, boiling or condensation (got '7')" in out_r2,
+      "D: numeric pattern token refused")
 refuse3 = must_replace(textS, STRAT_LINE, STRAT_LINE + " flavour 1;",
                        "badkey")
 out_r3, rc_r3 = run_text(refuse3, "badkey", expect_zero=False)

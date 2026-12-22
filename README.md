@@ -2123,6 +2123,32 @@ turbulentDispersion { model diffusion; turbulentViscosity 1e-3;
 - `coefficient=0` 孪生：力与速度恒零、保留后缀，EE 核心列（alphaGmax/min、massG/L、dpdz、alphaCent、cont）与无块孪生一致到 1e-14；`model none` 与整块删除 stdout 逐字节相同且无 `eulerEuler: turbulentDispersion` 行/探针后缀。
 - 12 拒收：未知模型 `frank`、缺 turbulentViscosity/schmidtNumber/coefficient、nu_t=0/−1e-3/nan、sigma_t=0/−1、coefficient=−1/nan、未知键 `bounce`。
 
+### 5.575 PBMEE：Euler-Euler 在线 PBM 闭合（`sizeGroups{ pbm{ ... } }`）
+
+**动机**（P1-11 PBM 在线耦合子项）：5.558 的两群 `sizeGroups{}` 只有常量碰并/破碎转移，缺新生（成核）、碰并核函数与群间输运扩散。本包在 `sizeGroups{}` 内加可选 `pbm{}`，把成核、常值/湍流碰并核和保守群扩散直接接入 EE 的逐步群输运；缺省无 `pbm{}` 时 5.558 输出逐字节不变。
+
+**接口**：
+```
+sizeGroups { smallDiameter ...; largeDiameter ...; smallFraction ...;
+             [coalescence ...; breakup ...;]
+             pbm { [nucleationRate J;] [diffusivity D;]
+                   [coalescenceKernel none|constant|turbulent;]
+                   [kernelCoefficient C;] [dissipation eps;] } }
+```
+- `pbm{}` 只认五键，未知键拒；`nucleationRate`/`diffusivity`/`kernelCoefficient` 有限 ≥0；`coalescenceKernel` ∈ `none|constant|turbulent`；`constant` 必填 `kernelCoefficient`，`turbulent` 另必填 `dissipation`（有限 >0）；`dissipation` 非正/nan 拒；`sizeGroups.coalescence>0` 与 `pbm.coalescenceKernel≠none` 同开拒收（避免双计）。
+- 步内顺序在热相变之后、动量/压力之前：① **群扩散** `q_f = D·A_f/d_f·(n_n−n_o)` 显式内面守恒通量（patch 零梯度，总 `NG1/NG2` 只受舍入影响）；② **成核** `dn = dt·J`（受 `(1−α_G)/v_S` 房间限幅）加到 `nSmall`，同步 `α_G += dn·v_S` 与气液质量源 `mDot = ρ_G·dn·v_S/dt`，`mDot(1/ρ_G−1/ρ_L)V` 进压力连续性体积源；`pbmNucRate=Σ(dn/dt)V`、`pbmNucMass=ΣmDot V`；③ **碰并核** 常值 `K_c=C` 或 Kolmogorov 标度 `K_c=C·ε^(1/3)·(d_S+d_L)^(7/3)`，沿用 5.558 体积守恒配对转移与限幅 `λ=min(1,1/(dt·ratio·K_c·n_S))`，`pbmCoal=Σrc V/dt`。日志/报告仅 `pbm{}` 存在时追加配置行与 `pbmNucRate/pbmNucMass/pbmCoal/pbmDiff/pbmN1/pbmN2` 列。
+- 边界：两群离散 PBM，不做到任意多群；核函数只有常值与 Kolmogorov 湍流两种；扩散为显式 Fick 通量（无隐式扩散稳定项）；成核质量按气相质量源记账，液相份额随 `α_L=1−α_G` 减同体积、体积膨胀由压力连续性体积源承载（与既有热相变记账口径一致）；不改动量/速度。
+
+**实测**（`verify.eulerEulerPbm`，纯 stdlib `tests/check_3d_euler_euler_pbm.py`，102 项/12 拒收，0.21 s）：
+- `tests/cases/3dEulerEulerPbm/case.dict`：2×2×10 盒（0.1×0.1×0.5 m）、`rhoG=1.2`、`rhoL=998`、`dS=2 mm`、`dL=6 mm`（体积比 27）、`smallFraction=0.4`、`alphaG0=0.3`、`dt=5e-3`、1 步；初始 `nS=28647889.756541159`、`nL=1591549.4309189531` m⁻³，`NG1=143239.44878270582`、`NG2=7957.7471545947647`。
+- **成核**（`J=1e8`）：`NG1→145739.44878270582`、`nS→29147889.756541159`、`alphaGmin/max→0.30209439510239317`、`pbmNucRate=500000 /s`、`pbmNucMass=0.0025132741228718336 kg/s`、`massG 0.0018→0.0018125663706143598`（增 `dt·pbmNucMass=1.2566370614359e-5`）；`J` 加倍 `alpha` 增量与 `pbmNucMass` 精确 ×2；房间限幅孪生 `J=1e12` 使 `alphaGmin/max=1`、`massG=0.006`、`pbmNucRate=167112690.24649021`。
+- **碰并核**：常值 `C=1e-8` → `NG1=137699.71306706098`、`NG2=8162.9225514705058`、`pbmCoal=41035.079375146815 /s`，`nS·v_S+nL·v_L` 仍 0.3；满限幅 `C=1e4` → `pbmN1=0`、`NG2=13262.91192432461`、`pbmCoal=1061032.953945969`。湍流 `C=1e-3, ε=1e-2`（`K_c=2.7577e-9`）→ `NG1=141711.76893638333`、`pbmCoal=11316.147009795599`，与等价常值 `K_c` 孪生一致、`ε×8` 使 `K_c×2`。
+- **群扩散**：5×2×2 布局 + `alphaProfile`（point 0.04, thickness 0.03, low 0.1, high 0.5）、`D=1e-3` → `pbmDiff=85310.687587853943 /s`、`pbmN1=34739881.405283332`、`pbmN2=1929993.411404629`，`NG1=161022.33239628244`/`NG2=8945.6851331268062` 守恒；`D→2e-3` 使 `pbmDiff` 与探针增量精确 ×2。
+- **组合**（`J=1e8` + 常值 `C=1e-8`，先成核后碰并）：`alpha=0.30209439510239317`、`NG1=140004.65231120432`、`NG2=8170.1470239096334`、`pbmCoal=42479.973862973864`，逐位重放通过。
+- 缺省/缺席：删 `pbm{}` 无 pbm 日志/报告列，核心列与全零 `pbm{}` 一致到 1e-14。
+- 12 拒收：`pbm` 未知键、未知核 `frank`、`nucleationRate` −1/nan、`diffusivity` −1/nan、常值核缺 `kernelCoefficient`/−1/nan、湍流核缺 `dissipation`/0、`coalescence` 与 `pbm` 碰并核同开。
+- 回归：`verify.eulerEuler3d/Forces/Wall/Thermal/Interface/TurbDisp/Pbm` 7/7 绿；主构建在册 519→**520**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

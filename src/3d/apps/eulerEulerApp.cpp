@@ -264,7 +264,7 @@ GroupState loadSizeGroups(const Dictionary& caseDict)
     const Dictionary& sd = caseDict.getDict("sizeGroups");
     for (const std::string& k : sd.keys())
         if (k != "smallDiameter" && k != "largeDiameter" && k != "smallFraction"
-            && k != "coalescence" && k != "breakup")
+            && k != "coalescence" && k != "breakup" && k != "pbm")
             cfFatal("eulerEuler sizeGroups: unknown key '" + k + "'");
     if (!sd.has("smallDiameter") || !sd.has("largeDiameter")
         || !sd.has("smallFraction"))
@@ -276,6 +276,31 @@ GroupState loadSizeGroups(const Dictionary& caseDict)
     g.model.smallFraction = sd.getScalar("smallFraction");
     g.model.coalescence = sd.getScalarOr("coalescence", 0.0);
     g.model.breakup = sd.getScalarOr("breakup", 0.0);
+    if (sd.has("pbm"))
+    {
+        const Dictionary& pd = sd.getDict("pbm");
+        for (const std::string& k : pd.keys())
+            if (k != "nucleationRate" && k != "diffusivity"
+                && k != "coalescenceKernel" && k != "kernelCoefficient"
+                && k != "dissipation")
+                cfFatal("eulerEuler sizeGroups pbm: unknown key '" + k + "'");
+        eulerEuler::SizeGroupPbm& sk = g.model.pbm;
+        sk.enabled = true;
+        sk.nucleationRate = pd.getScalarOr("nucleationRate", 0.0);
+        sk.diffusivity = pd.getScalarOr("diffusivity", 0.0);
+        sk.coalescenceKernel = pd.getWordOr("coalescenceKernel", "none");
+        sk.kernelCoefficient = pd.getScalarOr("kernelCoefficient", 0.0);
+        sk.dissipation = pd.getScalarOr("dissipation", 0.0);
+        if (sk.coalescenceKernel != "none")
+        {
+            if (!pd.has("kernelCoefficient"))
+                cfFatal("eulerEuler sizeGroups pbm: coalescenceKernel needs"
+                        " kernelCoefficient");
+            if (sk.coalescenceKernel == "turbulent" && !pd.has("dissipation"))
+                cfFatal("eulerEuler sizeGroups pbm: turbulent kernel needs"
+                        " dissipation");
+        }
+    }
     return g;
 }
 
@@ -604,6 +629,14 @@ int main(int argc, char** argv)
                       " smallFraction ", num(groups.model.smallFraction),
                       " coalescence ", num(groups.model.coalescence),
                       " breakup ", num(groups.model.breakup));
+        if (groups.on && groups.model.pbm.enabled)
+            log::info("eulerEuler: sizeGroups pbm nucleationRate ",
+                      num(groups.model.pbm.nucleationRate),
+                      " diffusivity ", num(groups.model.pbm.diffusivity),
+                      " coalescenceKernel ", groups.model.pbm.coalescenceKernel,
+                      " kernelCoefficient ",
+                      num(groups.model.pbm.kernelCoefficient),
+                      " dissipation ", num(groups.model.pbm.dissipation));
         if (alphaProfile.on)
             log::info("eulerEuler: alphaProfile plane point (",
                       num(alphaProfile.point.x), " ", num(alphaProfile.point.y),
@@ -698,6 +731,13 @@ int main(int argc, char** argv)
                 }
                 std::cout << " NG1 " << num(nG1) << " NG2 " << num(nG2)
                           << " AI1 " << num(aI1) << " AI2 " << num(aI2);
+                if (groups.model.pbm.enabled)
+                    std::cout << " pbmNucRate " << num(r.pbmNucleationRate)
+                              << " pbmNucMass " << num(r.pbmNucleatedMass)
+                              << " pbmCoal " << num(r.pbmCoalescence)
+                              << " pbmDiff " << num(r.pbmDiffusion)
+                              << " pbmN1 " << num(r.pbmN1Probe)
+                              << " pbmN2 " << num(r.pbmN2Probe);
             }
             std::cout << std::endl;
         };

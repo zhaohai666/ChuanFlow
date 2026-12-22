@@ -168,6 +168,35 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
         if (!(groups->breakup >= 0.0) || !std::isfinite(groups->breakup))
             cfFatal("eulerEuler: sizeGroups breakup must be finite and"
                     " non-negative (1/s)");
+        if (groups->pbm.enabled)
+        {
+            const SizeGroupPbm& sk = groups->pbm;
+            if (!(sk.nucleationRate >= 0.0) || !std::isfinite(sk.nucleationRate))
+                cfFatal("eulerEuler: pbm nucleationRate must be finite and"
+                        " non-negative (1/(m3 s))");
+            if (!(sk.diffusivity >= 0.0) || !std::isfinite(sk.diffusivity))
+                cfFatal("eulerEuler: pbm diffusivity must be finite and"
+                        " non-negative (m2/s)");
+            if (sk.coalescenceKernel != "none"
+                && sk.coalescenceKernel != "constant"
+                && sk.coalescenceKernel != "turbulent")
+                cfFatal("eulerEuler: pbm coalescenceKernel '" + sk.coalescenceKernel
+                        + "' is unknown; expected none, constant or turbulent");
+            if (sk.coalescenceKernel != "none")
+            {
+                if (!(sk.kernelCoefficient >= 0.0)
+                    || !std::isfinite(sk.kernelCoefficient))
+                    cfFatal("eulerEuler: pbm kernelCoefficient must be finite and"
+                            " non-negative");
+                if (sk.coalescenceKernel == "turbulent"
+                    && (!(sk.dissipation > 0.0) || !std::isfinite(sk.dissipation)))
+                    cfFatal("eulerEuler: pbm turbulent kernel needs finite"
+                            " positive dissipation (m2/s3)");
+                if (groups->coalescence > 0.0)
+                    cfFatal("eulerEuler: sizeGroups coalescence and pbm"
+                            " coalescenceKernel cannot both be active");
+            }
+        }
     }
 }
 
@@ -635,7 +664,13 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         converged = vof::advectAlpha(f.nLarge, phiG.values(), ctl.dt, schemes,
                                      vc).converged
                     && converged;
-        const scalar Kc = groups->coalescence;
+        // 5.575: when an online pbm coalescence kernel is active it owns the
+        // small->large transfer after diffusion/nucleation; skip the
+        // standing constant rate here to avoid double counting.
+        const scalar Kc = (groups->pbm.enabled
+                           && groups->pbm.coalescenceKernel != "none")
+                              ? 0.0
+                              : groups->coalescence;
         const scalar Kb = groups->breakup;
         if (Kc > 0.0 || Kb > 0.0)
         {
@@ -780,15 +815,17 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     Field<scalar> volumeSource; // m3/s per cell (continuity RHS)
     const bool haveThermal = heat.model != "none";
     const bool havePhaseChange = haveThermal && heat.phaseChange == "thermal";
+    const bool havePbmNuc = groups && groups->pbm.enabled
+                            && groups->pbm.nucleationRate > 0.0;
     scalar totalMassSource = 0; // sum(m_dot V), kg/s
+    if (havePhaseChange || havePbmNuc)
+        volumeSource.assign(static_cast<std::size_t>(nC), 0.0);
     if (haveThermal)
     {
         const Field<scalar>& vol = mesh.cellVolumes();
         Field<scalar>& aG = f.alphaG.internalField();
         Field<scalar>& TG = f.TG.internalField();
         Field<scalar>& TL = f.TL.internalField();
-        if (havePhaseChange)
-            volumeSource.assign(static_cast<std::size_t>(nC), 0.0);
         const scalar d = heat.diameter;
         const scalar rhoG = fluid.rhoG, rhoL = fluid.rhoL;
         const scalar prG = heat.cpG * fluid.muG / heat.kG;
@@ -848,6 +885,112 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             aG[u] = alphaGv + ctl.dt * mDot / rhoG;
             volumeSource[u] = mDot * (1.0 / rhoG - 1.0 / rhoL) * vol[u];
             totalMassSource += mDot * vol[u];
+        }
+    }
+
+    // ---- 1c. 5.575 (PBMEE): online PBM closure ---------------------------
+    // Runs after the thermal/phase-change block on the post-advection group
+    // fields: (1) conservative explicit Fickian diffusion of nSmall/nLarge;
+    // (2) nucleation J into the small group with the matching gas volume and
+    // mass transfer (liquid -> gas, continuity volume source); (3) optional
+    // constant or Kolmogorov-turbulent coalescence kernel using the same
+    // volume-conserving pair transfer as 5.558. No velocities are touched.
+    scalar pbmNucRate = 0, pbmNucMass = 0, pbmCoal = 0, pbmDiff = 0;
+    if (groups && groups->pbm.enabled)
+    {
+        const SizeGroupPbm& sk = groups->pbm;
+        constexpr scalar kPi = 3.14159265358979323846;
+        const scalar dS = groups->dSmall;
+        const scalar dL = groups->dLarge;
+        const scalar vS = kPi / 6.0 * dS * dS * dS;
+        const scalar vL = kPi / 6.0 * dL * dL * dL;
+        const scalar ratio = vL / vS;
+        const scalar dts = ctl.dt;
+        const Field<scalar>& vol = mesh.cellVolumes();
+        Field<scalar>& nS = f.nSmall.internalField();
+        Field<scalar>& nL = f.nLarge.internalField();
+        Field<scalar>& aG = f.alphaG.internalField();
+        const scalar rhoG = fluid.rhoG, rhoL = fluid.rhoL;
+
+        // (1) group diffusion: explicit conservative internal-face flux
+        if (sk.diffusivity > 0.0)
+        {
+            const label nInt = mesh.nInternalFaces();
+            const Field<Vector>& cc = mesh.cellCentres();
+            const Field<Vector>& sf = mesh.faceSf();
+            const Field<label>& own = mesh.owner();
+            const Field<label>& nbr = mesh.neighbour();
+            auto diffuse = [&](Field<scalar>& n) {
+                Field<scalar> delta(static_cast<std::size_t>(nC), 0.0);
+                for (label fI = 0; fI < nInt; ++fI)
+                {
+                    const std::size_t f = static_cast<std::size_t>(fI);
+                    const std::size_t o = static_cast<std::size_t>(own[f]);
+                    const std::size_t nb = static_cast<std::size_t>(nbr[f]);
+                    const scalar area = mag(sf[f]);
+                    const scalar dist = mag(cc[nb] - cc[o]);
+                    if (!(area > 0.0) || !(dist > 0.0)) continue;
+                    const scalar rate = sk.diffusivity * area / dist
+                                        * (n[nb] - n[o]); // number/s
+                    pbmDiff += std::abs(rate);
+                    delta[o] += dts * rate / vol[o];
+                    delta[nb] -= dts * rate / vol[nb];
+                }
+                for (label c = 0; c < nC; ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    n[u] += delta[u];
+                    if (n[u] < 0.0) n[u] = 0.0;
+                }
+            };
+            diffuse(nS);
+            diffuse(nL);
+        }
+
+        // (2) nucleation: J new small bubbles per m3 per s; the gas volume
+        // and liquid->gas mass transfer are consistent with alphaG.
+        if (sk.nucleationRate > 0.0)
+        {
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar room = 1.0 - aG[u];
+                if (!(room > 0.0)) continue;
+                scalar dn = dts * sk.nucleationRate; // 1/m3 per step
+                const scalar maxDn = room / vS;
+                if (dn > maxDn) dn = maxDn;
+                nS[u] += dn;
+                aG[u] += dn * vS;
+                const scalar mDot = rhoG * dn * vS / dts; // kg/(m3 s)
+                volumeSource[u] += mDot * (1.0 / rhoG - 1.0 / rhoL) * vol[u];
+                pbmNucRate += (dn / dts) * vol[u];
+                pbmNucMass += mDot * vol[u];
+            }
+        }
+
+        // (3) coalescence kernel: small+small -> large, volume conserving
+        if (sk.coalescenceKernel != "none" && sk.kernelCoefficient > 0.0)
+        {
+            scalar Kc = sk.kernelCoefficient;
+            if (sk.coalescenceKernel == "turbulent")
+                Kc *= std::pow(sk.dissipation, 1.0 / 3.0)
+                      * std::pow(dS + dL, 7.0 / 3.0);
+            if (Kc > 0.0)
+            {
+                for (label c = 0; c < nC; ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    const scalar n1 = std::max(0.0, nS[u]);
+                    const scalar n2 = std::max(0.0, nL[u]);
+                    if (!(n1 > 0.0)) continue;
+                    const scalar lc =
+                        std::min(1.0, 1.0 / (dts * ratio * Kc * n1));
+                    const scalar rc = lc * dts * Kc * n1 * n1;
+                    nS[u] = n1 - ratio * rc;
+                    nL[u] = n2 + rc;
+                    pbmCoal += (rc / dts) * vol[u];
+                }
+            }
         }
     }
 
@@ -964,8 +1107,9 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         fvm::laplacianFace(pEqn, gammaFace, schemes.laplacian, -1);
         for (label c = 0; c < nC; ++c)
             pEqn.addRhs(c, 0, -divPhi[static_cast<std::size_t>(c)]);
-        // 5.494: the phase-change volume source m_dot (1/rhoG - 1/rhoL) V
-        if (havePhaseChange)
+        // 5.494/5.575: phase-change + PBM nucleation volume source
+        // m_dot (1/rhoG - 1/rhoL) V
+        if (havePhaseChange || havePbmNuc)
             for (label c = 0; c < nC; ++c)
                 pEqn.addRhs(c, 0, volumeSource[static_cast<std::size_t>(c)]);
         const SolverReport pRep = pEqn.solve(
@@ -1007,6 +1151,15 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         rep.TGprobe = f.TG.internalField()[static_cast<std::size_t>(probe)];
         rep.TLprobe = f.TL.internalField()[static_cast<std::size_t>(probe)];
         rep.massSource = totalMassSource;
+    }
+    rep.pbmNucleationRate = pbmNucRate;
+    rep.pbmNucleatedMass = pbmNucMass;
+    rep.pbmCoalescence = pbmCoal;
+    rep.pbmDiffusion = pbmDiff;
+    if (groups && groups->pbm.enabled)
+    {
+        rep.pbmN1Probe = f.nSmall.internalField()[static_cast<std::size_t>(probe)];
+        rep.pbmN2Probe = f.nLarge.internalField()[static_cast<std::size_t>(probe)];
     }
     rep.continuityError = continuityError(mesh, phiMix);
     rep.converged = converged;

@@ -269,6 +269,29 @@ struct InterfaceCompression
 /// Schiller-Naumann drag is summed per group (each with its own diameter
 /// and own Reynolds number), reducing exactly to the single-diameter law
 /// when d_small = d_large and n_small v_small + n_large v_large = alpha_G.
+/// 5.575 (PBMEE): optional online PBM closure nested inside sizeGroups{},
+/// adding the three pieces missing from the 5.558 two-group transport:
+///   nucleation:  J (1/(m3 s)) creates small-group bubbles at rate J per
+///                cell volume, with gas volume dn*vS added to alphaG and the
+///                matching mass transfer rhoG*J*vS moved from liquid to gas
+///                (pressure continuity gets mDot (1/rhoG - 1/rhoL) V);
+///   kernels:     coalescenceKernel constant -> Kc = C (m3/s);
+///                turbulent -> Kc = C eps^(1/3) (dS + dL)^(7/3)
+///                (Kolmogorov scaling, C dimensionless, eps in m2/s3);
+///   group diffusion: Fickian explicit conservative diffusion of nSmall and
+///                nLarge with diffusivity D (m2/s), zero-gradient at patches.
+/// Absent pbm{} leaves 5.558 output byte-identical. pbm.coalescenceKernel and
+/// the standing sizeGroups.coalescence may not both be active.
+struct SizeGroupPbm
+{
+    bool enabled = false;
+    scalar nucleationRate = 0; // J, 1/(m3 s), finite >= 0
+    scalar diffusivity = 0;    // D, m2/s, finite >= 0
+    std::string coalescenceKernel = "none"; // none | constant | turbulent
+    scalar kernelCoefficient = 0; // constant: m3/s; turbulent: dimensionless
+    scalar dissipation = 0;       // eps, m2/s3, required for turbulent
+};
+
 struct SizeGroupModel
 {
     scalar dSmall = 0;        // m: small-bubble diameter
@@ -277,6 +300,7 @@ struct SizeGroupModel
                               // group at t=0, read per cell from alpha_G(x)
     scalar coalescence = 0;   // Kc, m^3/s: small+small -> large
     scalar breakup = 0;       // Kb, 1/s: large -> small
+    SizeGroupPbm pbm;         // 5.575: optional online PBM closure
 };
 
 /// 5.574 (EETURB): optional turbulent dispersion closure on the dispersed
@@ -343,6 +367,13 @@ struct StepReport
     scalar TGprobe = 0;
     scalar TLprobe = 0;
     scalar massSource = 0;
+    // 5.575 (PBMEE): online PBM diagnostics (zero unless pbm{} is enabled)
+    scalar pbmNucleationRate = 0; // sum J V, 1/s (applied after limiting)
+    scalar pbmNucleatedMass = 0;  // sum rhoG J vS V, kg/s
+    scalar pbmCoalescence = 0;    // sum rc V / dt, events/s
+    scalar pbmDiffusion = 0;      // sum_faces |D A/d (n_n - n_o)|, 1/s
+    scalar pbmN1Probe = 0;        // probe-cell nSmall after the PBM update
+    scalar pbmN2Probe = 0;        // probe-cell nLarge after the PBM update
     scalar continuityError = 0;
     bool converged = false;
 };

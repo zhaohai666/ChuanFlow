@@ -7017,3 +7017,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTurbDisp/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerTurbDisp_tmp)
 set_tests_properties(verify.eulerEulerTurbDisp PROPERTIES TIMEOUT 120)
+
+# 5.575 (PBMEE): online PBM closure nested in sizeGroups
+# `sizeGroups { ... pbm { nucleationRate J; diffusivity D;
+#    coalescenceKernel none|constant|turbulent; kernelCoefficient C;
+#    dissipation eps; } }`. Nucleation adds small-group number, alphaG gas
+# volume and liquid->gas mass with the continuity volume source; constant
+# Kc=C and Kolmogorov Kc=C eps^(1/3) (dS+dL)^(7/3) coalescence reuse the
+# volume-conserving pair transfer; group diffusion is conservative explicit
+# Fick flux. Checker replays all three kernels, room/limiter twins, 2x D
+# scaling, combined ordering, absent twin and 12 malformed declarations.
+add_test(
+    NAME verify.eulerEulerPbm
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_pbm.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerPbm/case.dict
+        ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerPbm_tmp)
+set_tests_properties(verify.eulerEulerPbm PROPERTIES TIMEOUT 120)

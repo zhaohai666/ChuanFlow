@@ -14,6 +14,7 @@
 #include "cf/pvt/WaxSolubility.h" // van't Hoff wax saturation (5.96)
 #include "cf/pvt/WaxCoutinho.h"   // Coutinho activity wax saturation
 #include "cf/pvt/Components.h" // G1: named components for the feed (5.143)
+#include "cf/pvt/PengRobinson.h" // 5.566 TSATEOS: PR pure-component saturation
 #include "cf/pvt/Flash.h"      // G1: per-cell tpFlash diagnostics (5.143)
 #include "cf/pvt/HydrateEquilibrium.h" // 5.186: the declared CC hydrate line
 #include "DenseSolve.h"
@@ -638,6 +639,12 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                 && cfg_.inlet.type != TwoFluidBoundary::Type::fixedPressure
                 && cfg_.outlet.type != TwoFluidBoundary::Type::fixedPressure)
                 cfFatal("twoFluid: phaseThermal saturationCurve reads the"
+                        " cell pressure profile: declare a fixedPressure"
+                        " inlet or outlet");
+            if (th.saturationEosOn
+                && cfg_.inlet.type != TwoFluidBoundary::Type::fixedPressure
+                && cfg_.outlet.type != TwoFluidBoundary::Type::fixedPressure)
+                cfFatal("twoFluid: phaseThermal saturationEos reads the"
                         " cell pressure profile: declare a fixedPressure"
                         " inlet or outlet");
             Tl_.assign(n_, th.initialLiquidTemperature);
@@ -8761,6 +8768,46 @@ void TwoFluidPipe::emulsionRheologyStep(double dt)
     }
 }
 
+// 5.566 (TSATEOS): pure-component Peng-Robinson saturation temperature at a
+// given pressure, from the fugacity equality ln phi_L = ln phi_V of the PVT
+// kernel (cf::pvt::pureVaporPressure). p_sat(T) is strictly increasing below
+// Tc, so p_sat(T) = p is solved by bisection in T. A pressure at or above Pc
+// has no subcritical saturation temperature and is refused loudly.
+double prSaturationTemperature(double p, double Tc, double Pc, double omega,
+                               int cell)
+{
+    if (!(p > 0.0) || !std::isfinite(p))
+        cfFatal("twoFluid: phaseThermal saturationEos needs a positive finite"
+                " cell pressure (cell " + std::to_string(cell) + ")");
+    if (!(p < Pc))
+        cfFatal("twoFluid: phaseThermal saturationEos cell pressure "
+                + std::to_string(p) + " Pa is not below criticalPressure "
+                + std::to_string(Pc) + " Pa: no subcritical Tsat(p) (cell "
+                + std::to_string(cell) + ")");
+    cf::pvt::Component comp;
+    comp.Tc = Tc;
+    comp.Pc = Pc;
+    comp.acentric = omega;
+    auto psat = [&](double T) { return cf::pvt::pureVaporPressure(comp, T); };
+    double hi = Tc * (1.0 - 1.0e-8);
+    double lo = 0.5 * Tc;
+    int guard = 0;
+    while (psat(lo) > p && guard++ < 24) lo *= 0.5;
+    if (psat(lo) > p)
+        cfFatal("twoFluid: phaseThermal saturationEos cell pressure "
+                + std::to_string(p) + " Pa is below the PR saturation curve"
+                " down to T = " + std::to_string(lo) + " K (cell "
+                + std::to_string(cell) + ")");
+    for (int it = 0; it < 120; ++it)
+    {
+        const double mid = 0.5 * (lo + hi);
+        if (psat(mid) > p) hi = mid;
+        else lo = mid;
+        if (hi - lo <= 1.0e-11 * Tc) break;
+    }
+    return 0.5 * (lo + hi);
+}
+
 // 5.534 (THPHASE): phase thermal non-equilibrium + wall boiling/condensation.
 // See TwoFluidThermal for the declared model. The step runs in three stages:
 //   1. wall phase change on the current holdup state: boiling/condensation
@@ -8800,6 +8847,16 @@ void TwoFluidPipe::phaseThermalStep(double dt)
             while (k + 1 < cp.size() && cp[k] < x) ++k;
             const double w = (x - cp[k - 1]) / (cp[k] - cp[k - 1]);
             tsatCell[i] = ct[k - 1] + w * (ct[k] - ct[k - 1]);
+        }
+    }
+    else if (th.saturationEosOn)
+    {
+        const std::vector<double> pn = nodePressure();
+        for (int i = 0; i < n_; ++i)
+        {
+            const double x = 0.5 * (pn[i] + pn[i + 1]);
+            tsatCell[i] = prSaturationTemperature(x, th.satEosTc,
+                                                  th.satEosPc, th.satEosOmega, i);
         }
     }
     std::vector<double> tw(n_, 0.0);
@@ -11991,6 +12048,7 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             const Dictionary& pd = th.getDict("phaseThermal");
             static const char* kPthKeys[] = {
                 "enable", "saturationTemperature", "saturationCurve",
+                "saturationEos",
                 "latentHeat",
                 "boilingHtc", "condensationHtc", "interphaseHtc",
                 "interfacialDiameter", "initialLiquidTemperature",
@@ -12018,17 +12076,23 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                                 std::string(key));
                     return pd.getScalar(key);
                 };
-                // 5.563 (TSATPRES): constant Tsat or the saturationCurve
-                // table -- exactly one of the two.
+                // 5.563 (TSATPRES) + 5.566 (TSATEOS): constant Tsat, the
+                // saturationCurve table or the PR saturationEos -- exactly
+                // one of the three.
                 const bool hasConst = pd.has("saturationTemperature");
                 const bool hasCurve = pd.has("saturationCurve");
+                const bool hasEos = pd.has("saturationEos");
                 if (hasConst && hasCurve)
                     cfFatal("twoFluid: phaseThermal declares both"
                             " saturationTemperature and saturationCurve:"
                             " declare one");
-                if (!hasConst && !hasCurve)
+                if (hasEos && (hasConst || hasCurve))
+                    cfFatal("twoFluid: phaseThermal declares saturationEos"
+                            " together with saturationTemperature or"
+                            " saturationCurve: declare one");
+                if (!hasConst && !hasCurve && !hasEos)
                     cfFatal("twoFluid: phaseThermal needs saturationTemperature"
-                            " or saturationCurve");
+                            " or saturationCurve (or saturationEos)");
                 if (hasCurve)
                 {
                     const Dictionary& cd = pd.getDict("saturationCurve");
@@ -12070,6 +12134,44 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                     c.thermal.saturationCurveP = cp;
                     c.thermal.saturationCurveT = ct;
                     c.thermal.saturationTemperature = ct[0];
+                }
+                else if (hasEos)
+                {
+                    const Dictionary& ed = pd.getDict("saturationEos");
+                    for (const std::string& k : ed.keys())
+                        if (k != "criticalTemperature" && k != "criticalPressure"
+                            && k != "acentricFactor")
+                            cfFatal("twoFluid: phaseThermal saturationEos"
+                                    " declares unknown key '" + k + "'");
+                    if (!ed.has("criticalTemperature"))
+                        cfFatal("twoFluid: phaseThermal saturationEos needs"
+                                " criticalTemperature");
+                    if (!ed.has("criticalPressure"))
+                        cfFatal("twoFluid: phaseThermal saturationEos needs"
+                                " criticalPressure");
+                    if (!ed.has("acentricFactor"))
+                        cfFatal("twoFluid: phaseThermal saturationEos needs"
+                                " acentricFactor");
+                    const double tc = ed.getScalar("criticalTemperature");
+                    const double pc = ed.getScalar("criticalPressure");
+                    const double om = ed.getScalar("acentricFactor");
+                    if (!std::isfinite(tc) || !(tc > 0.0))
+                        cfFatal("twoFluid: phaseThermal saturationEos"
+                                " criticalTemperature must be positive and"
+                                " finite");
+                    if (!std::isfinite(pc) || !(pc > 0.0))
+                        cfFatal("twoFluid: phaseThermal saturationEos"
+                                " criticalPressure must be positive and"
+                                " finite");
+                    if (!std::isfinite(om) || om < -1.0 || om > 1.0)
+                        cfFatal("twoFluid: phaseThermal saturationEos"
+                                " acentricFactor must be finite and in"
+                                " [-1, 1]");
+                    c.thermal.saturationEosOn = true;
+                    c.thermal.satEosTc = tc;
+                    c.thermal.satEosPc = pc;
+                    c.thermal.satEosOmega = om;
+                    c.thermal.saturationTemperature = tc;
                 }
                 else
                 {

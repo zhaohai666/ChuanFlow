@@ -1,0 +1,40 @@
+// 5.566 (TSATEOS): saturation temperature from the pure-component Peng-Robinson
+// fugacity equality (ln phi_L = ln phi_V, cf::pvt::pureVaporPressure)
+// inverted for T at the cell pressure of nodePressure(). Vertical static
+// two-phase column (yieldStress 500 holds vM = 0), 5 sections, D 0.1, L 5 m,
+// rhoL 1000 / rhoG 20 / alpha 0.5 -> hydrostatic 5002 Pa per section:
+//   nodes 1.6025e6 .. 1.5775e6, cell centres 1.6000e6 / 1.5950e6 / 1.5900e6 /
+//   1.5850e6 / 1.5800e6 Pa.
+// Water-like PR constants Tc 647.096 K, Pc 22.064e6 Pa, omega 0.344:
+//   Tsat(p) = 474.312883 / 474.164219 / 474.015192 / 473.865802 / 473.716045 K
+//   (PR p_sat(373.15 K) = 96461.158 Pa, p_sat(273.15 K CO2) = 3.477283 MPa).
+// Wall 474.1 K: cells 0,1 Tsat > 474.1 -> condensation (gam < 0);
+//   cells 2,3,4 Tsat < 474.1 -> boiling (gam > 0).
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; cL 4180; cG 2100; yieldStress 500; }
+pipe { length 5; diameter 0.1; roughness 0; angleDeg 90; sections 5; }
+closure { model wallis; slipVelocity 0; }
+initial { alpha 0.5; water 0; temperature 300; }
+boundaries
+{
+    inlet { type fixedPressure; p 1.6025e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 1.5775e6; temperature 300; }
+}
+thermal
+{
+    wallHeatTransfer 2;
+    wallModel constant;
+    wallTemperature 474.1;
+    phaseThermal
+    {
+        enable true;
+        saturationEos { criticalTemperature 647.096; criticalPressure 22.064e6; acentricFactor 0.344; }
+        latentHeat 2260000;
+        boilingHtc 5000;
+        condensationHtc 3000;
+        interphaseHtc 200;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 300;
+        initialGasTemperature 300;
+    }
+}
+time { dt 0.05; endTime 1; reportEvery 1; }

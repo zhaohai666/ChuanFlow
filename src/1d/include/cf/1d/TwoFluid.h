@@ -527,6 +527,22 @@ struct TwoFluidThermal
     bool saturationCurveOn = false;
     std::vector<double> saturationCurveP; // Pa, strictly increasing
     std::vector<double> saturationCurveT; // K, > 0
+    // 5.566 (TSATEOS): third Tsat(p) option -- pure-component Peng-Robinson
+    // saturation temperature from the fugacity equality ln phi_L = ln phi_V
+    // (cf::pvt::pureVaporPressure, the same PR kernel as the PVT layer),
+    // inverted for T at the cell pressure of nodePressure():
+    //   saturationEos { criticalTemperature Tc [K]; criticalPressure Pc [Pa];
+    //                   acentricFactor omega [-]; }
+    // Mutually exclusive with saturationTemperature and saturationCurve. Each
+    // cell solves p_sat(T) = p_cell by bisection on the monotone p_sat(T)
+    // curve inside (0, Tc); a cell pressure >= Pc is refused loudly (no
+    // subcritical saturation temperature). Tsat feeds the same wall
+    // boiling/condensation stage as the constant and curve options; the
+    // incompressible closure (no EOS) still owns the cell pressure profile.
+    bool saturationEosOn = false;
+    double satEosTc = 0;    // K
+    double satEosPc = 0;    // Pa
+    double satEosOmega = 0; // -
     double saturationTemperature = 0; // K, declared Tsat (or curve[0])
     double latentHeat = 0;            // J/kg
     double boilingHtc = 0;            // W/(m2 K)

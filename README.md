@@ -1933,6 +1933,31 @@ acoustics { enable true; initialGauge 1e5; soundSpeed 100; openEnd none; implici
 - 拒收 7 条：无 acoustics 块、acoustics `enable false`、`nonlinear true`、缺 `soundSpeed`、`volumeSource maybe`、phaseThermal `enable false` 带 `volumeSource true`、未知键 `flavour`，均非零退出并带对应文案。
 - 边界：体积源只进线性声学压力方程（不进均值动量 `vM`/`gasMass_` 连续性；THPHASE 保持不可压两流体闭合，无 EOS 压力反馈）；`gam` 为同一步壁面沸腾/冷凝（不含相间换热或闪蒸）；波速只用声明常量 `soundSpeed`（无两相 Wood 波速与相变耦合）；非线性声学臂、sixEquation/FULLCPL 路径不含该源（前者显式拒收，后者与 phaseThermal 互斥）。
 
+### 5.566 TSATEOS：phaseThermal 的 Tsat(p) 由纯组分 Peng-Robinson 相平衡求根（`saturationEos{}`）
+
+**动机**（P1-2 ⑤）：TSATPRES（§5.563）支持常值或分段线性表 `Tsat(p)`；本包补第三种口径——不给饱和曲线，只给纯组分临界参数，由 PVT 层既有 Peng-Robinson 逸度相等核 `cf::pvt::pureVaporPressure`（`ln φ_L(T,p) = ln φ_V(T,p)`，PR76/PR78 κ 分支）在每个格心压力处对 T 反解 `p_sat(T) = p_cell`（单调 `p_sat(T)` 在 `(0, Tc)` 内二分，Wilson 起点 Newton 由 PVT 核完成）。
+
+**用法**：
+```
+thermal { phaseThermal { enable true;
+    saturationEos { criticalTemperature 647.096; criticalPressure 22.064e6; acentricFactor 0.344; }
+    latentHeat ...; boilingHtc ...; ... } }
+```
+- `saturationEos` 与 `saturationTemperature`、`saturationCurve` 三选一（任何两两组合拒收；`saturationTemperature`+`saturationCurve` 的旧文案保持不变，三者全缺报 `needs saturationTemperature or saturationCurve (or saturationEos)`）。
+- 三个键全必填、未知键拒收；`criticalTemperature`/`criticalPressure` 必须正且有限，`acentricFactor` 有限且在 `[-1, 1]`。
+- 压力取单压力剖面 `nodePressure()` 格心均值 `p_i = (p_node[i]+p_node[i+1])/2`（与 TSATPRES 相同，构造期要求 inlet 或 outlet 为 `fixedPressure`，否则 `saturationEos reads the cell pressure profile: declare a fixedPressure inlet or outlet`）。
+- 运行时每格每步对 `p_sat(T)=p_i` 二分（区间 `[lo, Tc(1−1e-8)]`，`lo` 自 `0.5 Tc` 逐次减半直到 `p_sat(lo) ≤ p`；收敛 `≤1e-11 Tc`）；`p_i ≥ criticalPressure` 或非正有限压力直接 `cfFatal`（无亚临界 `Tsat(p)`）；`Tsat` 选出后与常值/曲线口径走完全相同的壁面沸腾/冷凝 `gam`、`qpc`、持液率更新与温度求解。
+- app 解析日志新增 `twoFluid phaseThermal saturationEos: criticalTemperature .. criticalPressure .. acentricFactor ..`。
+
+**实测**（`verify.twoFluidTsatEos` 34 项/10 拒收，`tests/check_two_fluid_tsat_eos.py` 纯 stdlib 复刻 PR 三次方程 + `lnφ` + Wilson 起点 Newton；case：`tests/cases/twoFluidTsatEos/caseEos.dict`——竖直静柱 5 段（yieldStress 500 持住 `vM=0`，D 0.1、L 5 m、ρL 1000/ρG 20/α 0.5，节点 `1.6025e6` 起每段降 `ρg dx = 510·9.80665 = 5001.3915 Pa`，格心 `1.6000e6 … 1.5800e6 Pa`），水样 PR 常数 `Tc 647.096 K / Pc 22.064e6 Pa / ω 0.344`，壁 474.1 K，dt 0.05 s、20 步 21 帧）：
+- PR 独立锚：水样 PR `p_sat(373.15 K) = 96461.158 Pa`（实验 101325，−4.80%）；CO2（Tc 304.1282、Pc 7.3773e6、ω 0.22394）PR `p_sat(273.15 K) = 3.477283 MPa`（实验 3.485 MPa，−0.22%）；`p_sat(T)` 在 325–585 K 网格严格单调增。
+- 名义格心 Tsat：`474.312883 / 474.164219 / 474.015192 / 473.865802 / 473.716045 K`；对实际打印节点压力（12 位有效数字，~1 Pa）逐格 `p_sat(Tsat)=p` 相对闭合 `<1e-6`。
+- 沸腾/冷凝：格 0,1 `Tsat > 474.1 K` 冷凝、格 2–4 沸腾；`gam/qpc/alpha` 逐帧逐格重放最大相对误差 `2.08e-10`（首帧格 0 `gam = −0.0056512224`、`qpc = −100.309189`，闭式 `condHtc·πD·dx·(1−α)·(Tsat−Tw)/(L·A)`）；格 0 持液率上升、格 4 下降；节点静压剖面闭合。
+- 压力平移：边界 +0.3 MPa（`1.9025e6 / 1.8775e6`）→ 格心 Tsat 升至 `482.6385 … 482.1164 K`，五格全冷凝，格 4 由沸腾翻转为冷凝，重放闭合。
+- 超临界拒收：边界 `2.3e7 / 2.29e7 Pa` → 运行期 `is not below criticalPressure` 非零退出。
+- 拒收 10 条：`const+EOS`、`curve+EOS`、缺 `criticalTemperature`/`criticalPressure`/`acentricFactor`、`Tc=0`、`Pc<0`、`ω=1.5`、未知键 `density`、无 `fixedPressure` 锚（sealed）。
+- 边界：只做纯组分 PR 平衡（无混合物/多组分闪蒸路由，留待 ⑥；无 PR 体积平移/α 函数扩展——固定 PR76/PR78 κ）；`Tsat` 只用 `nodePressure()` 单压力剖面（无 EOS 压力反馈，THPHASE 仍禁 `fluid gasR`/composition）；`p_sat(T)` 数值由 PVT 层既有 Newton 核给定；超临界/低压出界直接拒收不 clamp。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

@@ -6879,3 +6879,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseVolume/case.dict)
 set_tests_properties(verify.twoFluidPhaseVolume PROPERTIES TIMEOUT 120)
+
+# 5.566 (TSATEOS): saturation temperature from the pure-component
+# Peng-Robinson fugacity equality inside `thermal phaseThermal`:
+#   saturationEos { criticalTemperature Tc; criticalPressure Pc;
+#                   acentricFactor omega; }
+# Tsat(p) inverts p_sat(T) = cell pressure of nodePressure() by bisection on
+# the monotone PR p_sat(T) (cf::pvt::pureVaporPressure); a cell pressure
+# >= Pc is refused loudly. The checker reimplements the PR cubic + ln phi +
+# Wilson-start Newton in stdlib, pins it on water/CO2 PR anchors, replays
+# gam/qpc/alpha cell by cell on the 5-section vertical column (cells 0,1
+# condense / 2,3,4 boil at wall 474.1 K), flips all five to condensation
+# under +0.3 MPa, checks the runtime Pc refusal and 10 parse/constructor
+# refusals.
+add_test(
+    NAME verify.twoFluidTsatEos
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_tsat_eos.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTsatEos/caseEos.dict)
+set_tests_properties(verify.twoFluidTsatEos PROPERTIES TIMEOUT 180)

@@ -7114,3 +7114,18 @@ add_test(
         $<TARGET_FILE:chflow-3d-euler-euler>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWallFunc/case.dict)
 set_tests_properties(verify.eulerEulerWallFunction PROPERTIES TIMEOUT 120)
+
+# 5.581 (EEROUGH): sand-grain rough-wall k-epsilon wall function
+# `turbulence { wallFunction true; [roughnessHeight ks; roughnessConstant Cs;] }`
+# adds ln(1+Cs ks u_tau/nu) in the log-law denominator; ks=0 recovers 5.580.
+# Checker replays rough log-law bisection and k/eps/P; twins cover ks=0
+# explicit/absent equality, ks 0.1mm/1mm monotonicity, Cs 0.25, viscous
+# low-speed branch, zero-speed floors, 2-step checkpoint restart and roughness
+# metadata mismatch; 4 malformed declarations refused.
+add_test(
+    NAME verify.eulerEulerWallRoughness
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_rough.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWallRough/case.dict)
+set_tests_properties(verify.eulerEulerWallRoughness PROPERTIES TIMEOUT 120)

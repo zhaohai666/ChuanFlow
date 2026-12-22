@@ -361,6 +361,12 @@ struct EeTurbulenceModel
     scalar kappa = 0.41;
     scalar E = 9.0;
     scalar yPlusLam = 11.225;
+    // 5.581 (EEROUGH): sand-grain wall roughness inside the log law:
+    //   U_t=(u_tau/kappa) ln(E y u_tau/nu / (1 + Cs ks u_tau/nu))
+    // with roughness height ks (m, >=0) and constant Cs (>=0, default 0.5);
+    // ks=0 recovers 5.580's smooth log law bit for bit.
+    scalar roughnessHeight = 0.0;
+    scalar roughnessConstant = 0.5;
 };
 
 struct Fields

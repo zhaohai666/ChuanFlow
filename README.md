@@ -2270,6 +2270,27 @@ bounds { walls { patches (...); ... } }
 - 孪生：`kappa=0.5` → `u_τ=0.469874212`、`k=0.735939250435`、`ε=20.7479325240`；`E=10` → `u_τ=0.388401703`、`k=0.502852943175`、`ε=14.2908980141`；`yPlusLam=5000` 切到黏性底层 → `u_τ=0.0317992303`、`k=0.00337063682`、`ε=0.00784270658`；低速 `U=(0.01,0,0)` → 黏性底层 `u_τ=0.00100557996`、`k=3.37063682387e-6`、`ε=2.48008158131e-7`；零速 → `k=ε=1e-30`、`turbProd=0`；`wallFunction false`（删 `kappa/E/yPlusLam`）只剩局部源汇 `k=0.00999`、`ε=0.099808`，与删全部壁面键的报告/VTK 逐位一致；1×2×1 盒中底层壁格取壁面值、上层非壁格保持局部源汇，二者可分辨；连续 2 步壁面值保持且 `cp_000001.chk` 重启 t=0.0002 逐项一致，重启关壁面函数报 `turbulenceWallFunction mismatch`。
 - 回归：`verify.eulerEulerTurbulence/Trans/TurbDisp/Pbm` 与新增项 5/5 绿；主构建在册 524→**525**。
 
+### 5.581 EEROUGH：Euler-Euler k-ε 粗糙壁面对数律
+
+**动机**（P1-11 EE 多相湍流耦合子项）：5.580 的 k-ε 壁面函数只覆盖水力光滑壁面；本包给 `turbulence{}` 增砂粒粗糙度 `roughnessHeight ks;`（m，缺省 0，非负）与 `roughnessConstant Cs;`（缺省 0.5，非负），把粗糙度以标准位移项 `ln(1+Cs·ks·u_τ/ν)` 放入对数律；`ks=0` 或删键逐位回到 5.580 光滑壁面函数。
+
+**接口**：
+```
+turbulence { model mixtureKEpsilon; ...;
+             wallFunction true|false; [kappa 0.41; E 9.0; yPlusLam 11.225;]
+             [roughnessHeight 0.0005; roughnessConstant 0.5;] }
+```
+- 混合量、壁面识别、壁格 Dirichlet 覆盖、非壁格局部源、`U_t=0` 下限与 5.580 相同；粗糙 log-law：
+  `U_t=(u_τ/κ)·ln( E y u_τ/ν / (1+Cs·ks·u_τ/ν) )`；
+  分支阈值同步改为 `uLogMin=(uLam/κ)·ln(E·yPlusLam/(1+Cs·ks·uLam/ν))`，其中 `uLam=yPlusLam·ν/y`；`U_t≤uLogMin` 仍走线性黏性底层 `u_τ=√(U_t ν/y)`（低速底层不受粗糙度影响）。对数律仍在 `[uLam, hi]` 上二分 100 次。
+- 校验/日志/checkpoint：`roughnessHeight/roughnessConstant` 需 `wallFunction true`；非有限或负值拒收。仅当 `wallFunction && ks>0` 输出 `eulerEuler: turbulence wallRoughness height ... constant ...`；checkpoint 元数据增 `turbulenceWallRoughness`（`off` 或 `h=<ks>,C=<Cs>`），重启不匹配报 `turbulenceWallRoughness mismatch`。
+- 边界：仅壁面 k/ε 代数状态，不改动量/壁面剪切/传热；`Cs=0` 等价光滑对数律，与 `ks=0` 同样退化。
+
+**实测**（`verify.eulerEulerWallRoughness`，纯 stdlib `tests/check_3d_euler_euler_rough.py`，123 项/4 拒收，0.16 s）：
+- `tests/cases/3dEulerEulerWallRough/case.dict`（1×1×1 盒、`y=0.01 m`、`UG=UL=(10,0,0)`、`transport true`、`roughnessHeight 0.0005`、`roughnessConstant 0.5`）：独立重放得 `u_τ=0.697241002775`、`ks⁺=344.76225078`；t=0.0001 探针 `k=1.6204833865017461`、`ε=82.673228881793776`、`nut=0.002858688111377019`、`turbProd=82.673228881793776`；检查器重放 report/VTK 一致。
+- 孪生：`ks=0.0001`（`ks⁺≈68.95`）→ `k=1.0070191259091665`、`ε=40.499960894930219`；`ks=0.001` → `k=2.0799113337394934`、`ε=120.21682603723204`（`ks` 单调抬升 `u_τ/k/ε`）；`Cs=0.25` → `k=1.2995548705474245`、`ε=59.373131751701138`；显式 `roughnessHeight 0;` 与删除两粗糙度键的报告/VTK 逐位一致且回到 5.580 光滑基例 `k=0.512145491722`、`ε=14.6888588136`；低速 `U=(0.01,0,0)` 仍走黏性底层 → `k=3.3706368238742323e-6`、`ε=2.4800815813112186e-7`；零速 → `k=ε=1e-30`、`turbProd=0`；连续 2 步粗糙壁状态保持且 `cp_000001.chk` 重启逐项一致，重启改 `roughnessHeight` 报 `turbulenceWallRoughness mismatch`；负 `ks`/负 `Cs`/无 `wallFunction` 给粗糙度键/未知 turbulence 键 4 条拒收。
+- 回归：`verify.eulerEulerTurbDisp/Pbm/Turbulence/Trans/WallFunction/WallRoughness` 6/6 绿；主构建在册 525→**526**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

@@ -177,6 +177,14 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
             if (!(turb->yPlusLam > 0.0) || !std::isfinite(turb->yPlusLam))
                 cfFatal("eulerEuler: turbulence yPlusLam must be finite and"
                         " positive");
+            if (!(turb->roughnessHeight >= 0.0)
+                || !std::isfinite(turb->roughnessHeight))
+                cfFatal("eulerEuler: turbulence roughnessHeight must be"
+                        " finite and nonnegative");
+            if (!(turb->roughnessConstant >= 0.0)
+                || !std::isfinite(turb->roughnessConstant))
+                cfFatal("eulerEuler: turbulence roughnessConstant must be"
+                        " finite and nonnegative");
         }
     }
     if (turbDisp && turbDisp->model == "none" && turbDisp->fromTurbulence)
@@ -1232,9 +1240,13 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                 if (Ut > 0.0 && y > 0.0 && nu > 0.0)
                 {
                     const scalar uLam = turb->yPlusLam * nu / y;
+                    const scalar ks = turb->roughnessHeight;
+                    const scalar Cs = turb->roughnessConstant;
+                    const scalar roughLam =
+                        1.0 + Cs * ks * uLam / nu;
                     const scalar uLogMin =
                         (uLam / turb->kappa)
-                        * std::log(turb->E * turb->yPlusLam);
+                        * std::log(turb->E * turb->yPlusLam / roughLam);
                     if (Ut <= uLogMin)
                     {
                         // viscous (linear) sublayer branch
@@ -1242,10 +1254,14 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                     }
                     else
                     {
-                        // log law: g(u)=u/kappa*ln(E y u/nu) - Ut = 0
+                        // log law: g(u)=u/kappa*ln(E y u/nu
+                        //                         /(1+Cs ks u/nu)) - Ut = 0
                         auto gLog = [&](scalar uu) {
+                            const scalar rough =
+                                1.0 + Cs * ks * uu / nu;
                             return (uu / turb->kappa)
-                                       * std::log(turb->E * y * uu / nu) - Ut;
+                                       * std::log(turb->E * y * uu / nu
+                                                  / rough) - Ut;
                         };
                         scalar lo = uLam;
                         scalar hi = std::max(2.0 * lo,

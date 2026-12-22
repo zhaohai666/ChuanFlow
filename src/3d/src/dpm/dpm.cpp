@@ -124,12 +124,25 @@ void DpmConfig::validate() const
             cfFatal("dpm: wallInteraction criticalVelocity must be finite and nonnegative (m/s)");
         if (wallInteraction.erosion.enabled)
         {
+            const std::string& em = wallInteraction.erosion.model;
+            if (em != "normal" && em != "eCrc")
+                cfFatal("dpm: wallInteraction erosion model '" + em
+                        + "' is unknown; the kernel owns 'normal' and 'eCrc'");
             if (!std::isfinite(wallInteraction.erosion.coefficient)
                 || wallInteraction.erosion.coefficient < 0)
                 cfFatal("dpm: wallInteraction erosion coefficient must be finite and nonnegative");
             if (!std::isfinite(wallInteraction.erosion.exponent)
                 || !(wallInteraction.erosion.exponent > 0))
                 cfFatal("dpm: wallInteraction erosion exponent must be finite and positive");
+            if (em == "eCrc")
+            {
+                if (!(wallInteraction.erosion.hardness > 0)
+                    || !std::isfinite(wallInteraction.erosion.hardness))
+                    cfFatal("dpm: wallInteraction erosion eCrc hardness must be finite and positive");
+                if (!(wallInteraction.erosion.shapeFactor > 0)
+                    || !std::isfinite(wallInteraction.erosion.shapeFactor))
+                    cfFatal("dpm: wallInteraction erosion eCrc shapeFactor must be finite and positive");
+            }
         }
     }
     if (drag != "schillerNaumann")
@@ -256,17 +269,44 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
             const Dictionary& ed = wd.getDict("erosion");
             for (const std::string& k : ed.keys())
             {
-                if (k != "coefficient" && k != "exponent")
+                if (k != "model" && k != "coefficient" && k != "exponent"
+                    && k != "hardness" && k != "shapeFactor")
                     cfFatal("dpm: wallInteraction erosion declares unknown key '"
-                            + k + "' (allowed: coefficient, exponent)");
+                            + k + "' (allowed: model, coefficient, exponent,"
+                            " hardness, shapeFactor)");
             }
-            if (!ed.has("coefficient"))
-                cfFatal("dpm: wallInteraction erosion needs coefficient");
-            if (!ed.has("exponent"))
-                cfFatal("dpm: wallInteraction erosion needs exponent");
-            cfg.wallInteraction.erosion.enabled = true;
-            cfg.wallInteraction.erosion.coefficient = ed.getScalar("coefficient");
-            cfg.wallInteraction.erosion.exponent = ed.getScalar("exponent");
+            DpmErosion er;
+            er.enabled = true;
+            er.model = ed.getWordOr("model", "normal");
+            if (er.model == "normal")
+            {
+                if (ed.has("hardness") || ed.has("shapeFactor"))
+                    cfFatal("dpm: wallInteraction erosion hardness/shapeFactor"
+                            " are only valid for model eCrc");
+                if (!ed.has("coefficient"))
+                    cfFatal("dpm: wallInteraction erosion needs coefficient");
+                if (!ed.has("exponent"))
+                    cfFatal("dpm: wallInteraction erosion needs exponent");
+                er.coefficient = ed.getScalar("coefficient");
+                er.exponent = ed.getScalar("exponent");
+            }
+            else if (er.model == "eCrc")
+            {
+                if (!ed.has("hardness"))
+                    cfFatal("dpm: wallInteraction erosion eCrc needs hardness");
+                if (!ed.has("shapeFactor"))
+                    cfFatal("dpm: wallInteraction erosion eCrc needs shapeFactor");
+                er.hardness = ed.getScalar("hardness");
+                er.shapeFactor = ed.getScalar("shapeFactor");
+                er.coefficient = ed.getScalarOr("coefficient", 2.17e-7);
+                er.exponent = ed.getScalarOr("exponent", 2.41);
+            }
+            else
+            {
+                cfFatal("dpm: wallInteraction erosion model '" + er.model
+                        + "' is unknown; the kernel owns 'normal' and 'eCrc'");
+            }
+            cfg.wallInteraction.erosion = er;
         }
     }
 
@@ -578,6 +618,16 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                         wname = "zmax"; n = Vector{0.0, 0.0, -1.0};
                     }
                     const scalar vN = std::max<scalar>(0.0, -dot(p.u, n));
+                    const bool eCrcModel = wi.erosion.enabled
+                                           && wi.erosion.model == "eCrc";
+                    scalar impactSpeed = 0.0, impactAngle = 0.0;
+                    if (eCrcModel)
+                    {
+                        impactSpeed = mag(p.u);
+                        const scalar vTan = std::sqrt(std::max<scalar>(
+                            0.0, impactSpeed * impactSpeed - vN * vN));
+                        impactAngle = std::atan2(vN, vTan);
+                    }
                     const scalar massBefore = p.mass;
                     scalar eroded = 0.0;
                     std::string outcome;
@@ -593,10 +643,30 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     }
                     else
                     {
-                        if (wi.erosion.enabled && wi.erosion.coefficient > 0)
+                        if (wi.erosion.enabled
+                            && wi.erosion.coefficient > 0
+                            && (wi.erosion.model == "eCrc"
+                                ? (impactSpeed > 0 && vN > 0)
+                                : true))
                         {
-                            const scalar yield = wi.erosion.coefficient
-                                * std::pow(vN, wi.erosion.exponent);
+                            scalar yield = 0.0;
+                            if (wi.erosion.model == "normal")
+                            {
+                                yield = wi.erosion.coefficient
+                                    * std::pow(vN, wi.erosion.exponent);
+                            }
+                            else
+                            {
+                                // 5.578: E/CRC (Zhang et al.) impact-angle model
+                                const scalar t = impactAngle;
+                                const scalar F = t * (5.40 + t * (-10.11
+                                    + t * (10.93 + t * (-6.33 + t * 1.42))));
+                                yield = wi.erosion.coefficient
+                                    * std::pow(wi.erosion.hardness, -0.59)
+                                    * wi.erosion.shapeFactor
+                                    * std::pow(impactSpeed, wi.erosion.exponent)
+                                    * std::max<scalar>(0.0, F);
+                            }
                             eroded = std::min(p.mass, p.mass * yield);
                             p.mass -= eroded;
                             p.erodedMass += eroded;
@@ -647,6 +717,12 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     rec.erodedMass = eroded;
                     rec.restitution = wi.restitution;
                     rec.outcome = outcome;
+                    if (eCrcModel)
+                    {
+                        rec.hasAngle = true;
+                        rec.angleRad = impactAngle;
+                        rec.speed = impactSpeed;
+                    }
                     out.wallImpacts.push_back(rec);
                     if (outcome != "rebound") break;
                 }

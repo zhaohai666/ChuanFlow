@@ -250,14 +250,33 @@ int main(int argc, char** argv)
         }
         if (cfg.wallInteraction.enabled)
         {
+            if (cfg.wallInteraction.erosion.enabled
+                && cfg.wallInteraction.erosion.model == "eCrc")
+            {
+                log::info("dpm wallInteraction erosion: model eCrc"
+                          " coefficient ", num(cfg.wallInteraction.erosion.coefficient),
+                          " exponent ", num(cfg.wallInteraction.erosion.exponent),
+                          " hardness ", num(cfg.wallInteraction.erosion.hardness),
+                          " shapeFactor ", num(cfg.wallInteraction.erosion.shapeFactor));
+            }
             for (const DpmWallImpact& imp : result.wallImpacts)
             {
-                log::info("dpm wall impact ", imp.id, " step ", imp.step,
-                          ": wall ", imp.wall, " vN ", num(imp.vN),
-                          " mass ", num(imp.massBefore),
-                          " eroded ", num(imp.erodedMass),
-                          " restitution ", num(imp.restitution),
-                          " outcome ", imp.outcome);
+                if (imp.hasAngle)
+                    log::info("dpm wall impact ", imp.id, " step ", imp.step,
+                              ": wall ", imp.wall, " vN ", num(imp.vN),
+                              " mass ", num(imp.massBefore),
+                              " eroded ", num(imp.erodedMass),
+                              " restitution ", num(imp.restitution),
+                              " outcome ", imp.outcome,
+                              " angle ", num(imp.angleRad),
+                              " speed ", num(imp.speed));
+                else
+                    log::info("dpm wall impact ", imp.id, " step ", imp.step,
+                              ": wall ", imp.wall, " vN ", num(imp.vN),
+                              " mass ", num(imp.massBefore),
+                              " eroded ", num(imp.erodedMass),
+                              " restitution ", num(imp.restitution),
+                              " outcome ", imp.outcome);
             }
         }
         for (const DpmSample& sample : result.samples)

@@ -2198,6 +2198,30 @@ turbulentDispersion { model diffusion; fromTurbulence true;
 - 在线耦合：以 5.574 的 5×2×2 梯度案例为底，`fromTurbulence true` 在 `k0=0.01`（`ν_t0=9e-5`）下首步 `UGx=−9.709282619918017e-7`、`ULx=4.194399424558392e-7`，与常数 `turbulentViscosity=9e-5` 孪生逐位一致；`k0=0.02`（`ν_t0=3.6e-4`）下 `UGx=−3.883713047967207e-6`、`ULx=1.6777597698233568e-6`，同样与常数 `3.6e-4` 孪生一致，且 `ν_t0` 精确 ×4、速度响应明显改变。
 - 回归：`verify.eulerEuler3d/Forces/Wall/Thermal/Interface/TurbDisp/Pbm` 与新增项 8/8 绿；主构建在册 521→**522**。
 
+
+### 5.578 DPMECRC：DPM 碰壁 E/CRC 侵角侵蚀模型
+
+**动机**（P1-4 ④ / P1-11 碰壁侵蚀深度）：5.573 的 `wallInteraction.erosion` 只有法向速度幂律 `yield=C·v_N^n`，无法区分正碰与掠射。本包为 `erosion{}` 增可选 `model eCrc`，按 E/CRC（Zhang et al.）侵角函数计算壁面侵蚀量；原 `normal` 路径（含缺省 `model`）保持 `yield=C·v_N^n` 与旧日志格式逐字不变。
+
+**接口**：
+```
+dpm { wallInteraction { restitution ...; criticalVelocity ...;
+        erosion { model eCrc; hardness BH; shapeFactor Fs;
+                  [coefficient C; exponent n;] } } }
+```
+- `model` 缺省 `normal`（旧行为）；`eCrc` 必填 `hardness`（布氏硬度 BH）与 `shapeFactor`（形状系数 Fs），`coefficient`（缺省 `2.17e-7`）与 `exponent`（缺省 `2.41`）可显式覆盖。`normal` 若给 `hardness|shapeFactor` 拒收；未知模型/未知键、缺键、`BH|Fs ≤ 0`、`C < 0`、`n ≤ 0` 均响亮拒收。
+- 撞击判别沿用 5.573：`v_N=max(0,−u·n_in)`，`v_N<vc` 沉积；否则按法向/切向分解求
+  `V_p=|u|`、`θ=atan2(v_N, sqrt(max(0, V_p²−v_N²)))`（0 掠射 .. π/2 正碰），
+  `F(θ)=5.40θ−10.11θ²+10.93θ³−6.33θ⁴+1.42θ⁵`，
+  `yield=C·BH^(−0.59)·Fs·V_p^n·max(0,F(θ))`，`eroded=min(m, m·yield)` 并同步缩径；随后仍按 `restitution` 决定反弹/粘壁，质量归零记 `eroded`。
+- 仅 `eCrc` 时日志追加配置行 `dpm wallInteraction erosion: model eCrc coefficient ... exponent ... hardness ... shapeFactor ...`，impact 行尾追加 `angle ... speed ...`；`normal`/缺省无这两项输出，保持旧检查器逐字兼容。
+- 边界：解析轴对齐平面壁面单次撞击、E/CRC 经典五阶角函数与常硬度/形状系数、无切向摩擦/壁膜/颗粒-颗粒/DEM、侵蚀质量不反馈连续相。
+
+**实测**（`verify.dpmECrc`，纯 stdlib `tests/check_dpm_ecrc.py`，204 项/11 拒收，0.51 s）：
+- `tests/cases/dpmECrc/case.dict`：50×20×1 网格、静止低密度载气（`carrierRho=1e-9`）下行星以 `(2,−10,0)` m/s 射向底壁，`dt=1e-4`、`restitution=0`、`criticalVelocity=0`、`hardness=120`、`shapeFactor=0.2`、`C=2.17e-7`、`n=2.41`。第 18 步撞 `ymin`：`v_N=10`、`V_p=10.1980390272`、`θ=1.37340076695 rad`、`mass=1.13097335529e-4 kg`、`yield=7.48486598855e-7`、`eroded=8.46518400097e-11 kg`、`outcome=stick`；端行质量 `1.1309725088107e-4`、summary `impacts=1 deposited=0 erodedParticles=0 erodedMass=8.46518400097e-11`，checker 由日志速度/角度独立重放 E/CRC 公式与质量链。
+- 孪生：硬度 `120→240` 使 `eroded=5.6237849479e-11`（比 `2^−0.59=0.664342907`）；形状系数 `0.2→0.53` 使 `eroded=2.24327376026e-10`（比 `2.65`）；显式 `C=4.34e-7, n=2.0` 使 `eroded=6.53393129589e-11`；掠射 `(10,−0.1,0)` 得 `θ=0.00999966668667`、`V_p=10.0004999875`、`eroded=3.9676930843e-12`（为基准的 0.0469），正碰 `(0,−10,0)` 得 `θ=π/2`、`V_p=10`、`eroded=7.04656422563e-11`（基准的 0.832），角函数非单调可分辨；legacy `normal` 孪生（`C=0.005, n=2.0`）无配置行/`angle`/`speed`，`eroded=5.65486677645e-5` 且不与 5.573 旧量冲突。
+- 回归：`verify.dpmWall`、`verify.dpmRadiation` 与新增项全绿；主构建在册 522→**523**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

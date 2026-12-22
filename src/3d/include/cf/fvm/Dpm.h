@@ -93,11 +93,21 @@ struct DpmHeatTransfer
 ///                                      e == 0 -> sticks (status wall)
 /// A fully eroded particle becomes status eroded. With no wallInteraction{}
 /// the standing wall path (stop on first wall hit) is byte-identical.
+/// 5.578 (DPMECRC): optional E/CRC impact-angle erosion inside `erosion{}`:
+///   ER = C * BH^(-0.59) * Fs * Vp^n * F(theta)
+///   F(theta) = 5.40 theta - 10.11 theta^2 + 10.93 theta^3
+///              - 6.33 theta^4 + 1.42 theta^5        (theta in radians)
+///   theta = atan2(vN, sqrt(max(0, Vp^2 - vN^2)))    (0 grazing .. pi/2 normal)
+/// where Vp = |u| is the impact speed and BH is the wall Brinell hardness.
+/// `model normal` keeps the 5.573 yield = coefficient * vN^exponent verbatim.
 struct DpmErosion
 {
     bool enabled = false;
-    scalar coefficient = 0; // dimensionless yield coefficient, >= 0
-    scalar exponent = 0;    // > 0
+    std::string model = "normal"; // normal | eCrc
+    scalar coefficient = 0; // dimensionless yield coefficient, >= 0 (C for eCrc, default 2.17e-7)
+    scalar exponent = 0;    // > 0 (n for eCrc, default 2.41)
+    scalar hardness = 0;    // BH, > 0 (eCrc only)
+    scalar shapeFactor = 0; // Fs, > 0 (eCrc only)
 };
 
 struct DpmWallInteraction
@@ -119,6 +129,9 @@ struct DpmWallImpact
     scalar erodedMass = 0;
     scalar restitution = 0;
     std::string outcome; // deposited | rebound | stick | eroded
+    bool hasAngle = false; // 5.578: true only for the eCrc impact-angle model
+    scalar angleRad = 0;
+    scalar speed = 0;
 };
 
 /// The full `dpm{ ... }` declaration. `drag` currently accepts only the

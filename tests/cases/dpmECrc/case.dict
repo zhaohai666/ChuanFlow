@@ -1,0 +1,85 @@
+// 5.578 (DPMECRC): E/CRC impact-angle erosion on an axis-aligned bottom wall.
+// The carrier is held at rest with a negligible density so the sphere reaches
+// the bottom wall with essentially its launch velocity (2, -10, 0) m/s:
+// vN = 10, Vp = sqrt(104), theta = atan2(10, 2) = 1.37340076695 rad.
+// With restitution 0 it sticks after the single grazing impact.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (50 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 1e-5;
+
+patches
+{
+    inlet  { U (0 0 0); UType fixedValue;  pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;      pType fixedValue;   }
+    bottom { U (0 0 0); UType fixedValue;  pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue;  pType zeroGradient; }
+}
+
+initial { U (0 0 0); }
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 200;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+dpm
+{
+    dt 0.0001;
+    maxSteps 100;
+    carrierRho 1e-9;
+    gravity (0 0 0);
+    drag schillerNaumann;
+    reportEvery 1000000;
+    traceId 0;
+    traceSteps 0;
+
+    stream0 {
+        point (0.05 0.02 0.05);
+        velocity (2 -10 0);
+        diameter 3e-3;
+        density 8000;
+        count 1;
+    }
+    wallInteraction
+    {
+        restitution      0;
+        criticalVelocity 0;
+        erosion
+        {
+            model       eCrc;
+            hardness    120.0;
+            shapeFactor 0.2;
+        }
+    }
+}
+
+output
+{
+    vtk out_dpm_ecrc.vtu;
+}

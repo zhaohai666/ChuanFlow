@@ -7014,6 +7014,22 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmWall/case.dict)
 set_tests_properties(verify.dpmWall PROPERTIES TIMEOUT 120)
 
+# 5.578 (DPMECRC): opt-in E/CRC impact-angle DPM wall erosion
+# `wallInteraction { erosion { model eCrc; hardness BH; shapeFactor Fs;
+#                             [coefficient C; exponent n;] } }`.
+# theta=atan2(vN,sqrt(Vp^2-vN^2)), F(theta)=5.40t-10.11t^2+10.93t^3-
+# 6.33t^4+1.42t^5, yield=C*BH^-0.59*Fs*Vp^n*F(theta); default normal model
+# keeps C*vN^n and omits angle/speed from impact lines. Checker replays the
+# yield from logged speed/angle, mass chains, hardness/shape/C/n twins,
+# grazing/normal impacts, legacy normal twin and 11 malformed declarations.
+add_test(
+    NAME verify.dpmECrc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_ecrc.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmECrc/case.dict)
+set_tests_properties(verify.dpmECrc PROPERTIES TIMEOUT 120)
+
 # 5.574 (EETURB): opt-in Euler-Euler turbulent dispersion
 # `turbulentDispersion { model diffusion; turbulentViscosity nu_t;
 #                        schmidtNumber sigma_t; coefficient C_TD; }`.

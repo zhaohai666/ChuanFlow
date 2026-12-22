@@ -2311,6 +2311,23 @@ turbulence { model mixtureKEpsilon; ...;
 - 孪生：光滑 `ks=0` → `u_τ=0.39197403934`、`UG=UL=9.99923178176`、`k=0.512145491722`、`ε=14.6888588136`；低速 `U=0.01` 走黏性底层 → `UG=UL=0.00999999494404`、`k=3.37063682387e-6`、`ε=2.48008158131e-7`；零速 → `UG=UL=0`、`k=ε=1e-30`；`alphaG0=0.8` 两相仍等速且按重放 `u_τ` 下降，验证质量份额拆分不破坏等速；斜切向 `(10,0,3)` → `(9.99746245828,0,2.99923873748)` 方向保持；`UG=10, UL=8` → `UG=9.59850694261`、`UL=7.99876290166`，混合物动量改变量等于 `ρ_m Δt F` 的闭式重放；`wallShear false` 与删键报告/VTK 逐位一致且 `UG=10`；2 步连续 → `UG=9.99513973022`、`k=1.61969646407`，`cp_000001.chk` 重启逐项一致，重启改 `wallShear false` 报 `turbulenceWallShear mismatch`；无 `wallFunction`、非布尔 `wallShear`、未知 turbulence 键 3 条拒收。
 - 回归：`verify.eulerEulerTurbDisp/Pbm/Turbulence/Trans/WallFunction/WallRoughness/WallShear` 7/7 绿；主构建在册 526→**527**。
 
+### 5.583 DOFADDED：刚体 6DOF 常对角附加质量/附加惯量
+
+**动机**（P1-16 结构动力学/附加质量子项）：5.236 的刚体 6DOF 推进只有干质量 `m` 与干惯量 `I`，未计入周围流体随体加速的惯性。本包在 `dynamicMesh{}` 增常量对角 `addedMass`（kg，≥0，缺省 0）与 `addedInertia`（kg·m²，≥0，缺省 0），把两处刚体推进（声明式 `advanceBody` 与 §5.236 的 `fluidStress` 臂 `advanceBodyStress`）的有效惯量改为 `m_eff=m+addedMass`、`I_eff=I+addedInertia`；两键为 0/删键时输出与 5.582 逐字节一致。
+
+**接口**：
+```
+dynamicMesh { mass ...; inertia ...;
+              [addedMass 2.0; addedInertia 0.5;] ... }
+```
+- 公式：平移 `m_eff v'=F-k v`、转动 `I_eff θ''+c θ'+K θ=0`；`fluidStress{}` 路径为 `m_eff v'=F_stress.x`、`I_eff θ''=M_stress.z−c θ'−K θ`。`addedMass`/`addedInertia` 仅接受有限非负值；任一非零时输出 `dynamicMesh: addedMass ... addedInertia ...`，全零/缺省不输出该行。
+- 边界：仅常量对角附加惯性，不含全 6×6 附加质量矩阵、非对角耦合、附加质量记忆/流体反作用历史；网格与 GCL 标量输运路径不变。
+
+**实测**（`verify.dynamicMeshAddedMass`，纯 stdlib `tests/check_dynamic_mesh_added_mass.py`，53 项/2 拒收，0.13 s）：
+- `tests/cases/3dDynamicMeshAddedMass/case.dict`（在 6DOF 基例上加 `addedMass 2`、`addedInertia 0.5`，即 `m_eff=4`、`I_eff=1`）：独立 RK4 重放与解析解一致；t=2 末帧 `x=4.26122638851`、`v=3.93469340287`、`θ=-0.0609403288686`、`ω=0.136851424964`；`scalarMean=7` 不变、GCL 质量平衡 ≤1.8e-16。
+- 孪生：显式 `addedMass 0; addedInertia 0;` 与删两键 stdout 逐字节相同且无附加质量日志（干质量 `m=2` 加速更快）；增大到 `addedMass 4; addedInertia 1` 平移/转动响应变慢并与 RK4 重放一致；附加 `fluidStress{ gravity (-9.81 0 0); }` 臂中 `STRESS` 载荷闭式 `F_x=98.1 N`、`M_z=-4.905 N·m`、`V=0.01 m³`，末帧 `x=49.05`、`v=49.05`（`F_x t²/(2m_eff)`）与转动解析解一致，去掉附加质量/惯量后 `x` 与 `|θ|` 均更大；负 `addedMass`/负 `addedInertia` 2 条拒收。
+- 回归：`verify.dynamicMesh6Dof`、`verify.3dDynamicMesh6DofStress` 与新增项 3/3 绿；主构建在册 527→**528**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

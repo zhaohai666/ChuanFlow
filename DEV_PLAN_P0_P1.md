@@ -246,6 +246,8 @@
 **落点**：`src/3d/apps/{dynamicMesh6DofApp,fsiApp,slidingMeshApp,adaptiveRefineApp,oversetApp}.cpp`、`src/3d/src/mesh/`。
 **步骤**：逐项 opt-in；先并行非一致界面与多面体 AMR，再结构动力学/附加质量；锚：几何守恒/GCL、能量/动量守恒、默认孪生。
 
+**进展（§5.583，DOFADDED）**：P1-16 结构动力学/附加质量子项已交付常量对角附加质量与附加惯量：`dynamicMesh{ [addedMass 2.0; addedInertia 0.5;] }`（有限非负，缺省 0），声明式 `advanceBody` 与 `fluidStress` 臂 `advanceBodyStress` 均以 `m_eff=m+addedMass`、`I_eff=I+addedInertia` 推进；0/删键 stdout 逐字节不变，非零时输出 `dynamicMesh: addedMass ... addedInertia ...`。`verify.dynamicMeshAddedMass` 53 项/2 拒收（基例 `m_eff=4, I_eff=1`：t=2 `x=4.26122638851`、`v=3.93469340287`、`θ=-0.0609403288686`、`ω=0.136851424964`；零孪生字节一致、增大附加惯量减速、`fluidStress` gravity-x 臂载荷 `F_x=98.1 N, M_z=-4.905 N·m` 与末帧 `x=49.05, v=49.05`、GCL ≤1.8e-16、负值拒收），动网格/6DOF 3/3 绿，在册 527→528。边界：仅常量对角附加惯性，不含全 6×6 附加质量矩阵、非对角耦合或记忆项。P1-16 其余（自动网格变形/重划、一般多面体 AMR、多块/并行非一致界面、通用结构动力学）未动。
+
 ### P1-17 3D/耦合统一 PVT 残余与通用场级耦合
 **目标**：3D 混合物 PR（多组分 kij/phFlash 路由）、Mathias-Copeman/Twu α 臂、VOF/EE 可压 PR 臂、`src/bindings` 的 `readPhases` 接入 `pvt{}`；通用场级双向耦合（速度/湍流/组分/多相）与结构/声学/工艺设备联合仿真。
 **落点**：`src/3d/apps/{FluidProperties.h,RealGasEos.h,pisoFoamApp,simpleFoamApp,vofApp,eulerEulerApp}.cpp`、`src/coupling/`（`CoupledNetwork.h`、`interfaceMap`、`solverGraph`、4 个耦合 app）、`src/bindings/`。

@@ -90,6 +90,14 @@ struct DynamicMeshConfig
     scalar mass = 0;                       // translational mass, kg (> 0)
     scalar drag = 0;                       // linear drag coefficient k, N/(m/s) (>= 0)
     scalar inertia = 0;                    // moment of inertia I, kg m^2 (> 0)
+    // 5.583 (DOFADDED): constant diagonal added mass / added inertia from the
+    // surrounding fluid, kg and kg m^2 (both >= 0, default 0). They enter the
+    // translational/rotational ODE denominators as m+addedMass and
+    // I+addedInertia on both the declarative and fluidStress paths; 0 keeps
+    // the pre-5.583 output byte-identical. Off-diagonal coupling and history
+    // (added-mass memory) are outside this subset.
+    scalar addedMass = 0;                  // kg (>= 0)
+    scalar addedInertia = 0;               // kg m^2 (>= 0)
     scalar rotDrag = 0;                    // rotational drag c, N m s/rad (>= 0)
     scalar rotStiffness = 0;               // restoring stiffness K, N m/rad (>= 0)
     scalar theta0 = 0;                     // initial angle, rad

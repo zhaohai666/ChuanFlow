@@ -5190,6 +5190,21 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/verify_3dmesh.cmake OPTIONAL)
 # 不回归;剥掉 fluidStress 块后与 F11 基线 stdout 逐字节相同;耦合臂
 # (gravity 沿 x、固体闭包清零)验证 x=F/(2m)t^2 与 theta=Mz/(2I)t^2;剪切臂
 # (常梯度)合力合力矩为零;开放面 / 负密度 / 未知 patch 名响亮拒收。
+# 5.583 (DOFADDED): constant diagonal added mass / added inertia on the 6DOF
+# rigid body, `dynamicMesh { addedMass; addedInertia; }` (>=0, default 0).
+# Both the declarative and fluidStress body advances use m+addedMass and
+# I+addedInertia; zero/absent is stdout byte-identical to the pre-5.583 path.
+# Checker replays RK4 and closed forms, twins zero vs absent, larger added
+# mass/inertia slowing, fluidStress gravity-x arm driving F_x and M_z, scalar
+# invariance/GCL, log line only when nonzero, and negative-value refusals.
+add_test(
+    NAME verify.dynamicMeshAddedMass
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dynamic_mesh_added_mass.py
+        $<TARGET_FILE:chflow-3d-dynamic-mesh>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dDynamicMeshAddedMass/case.dict)
+set_tests_properties(verify.dynamicMeshAddedMass PROPERTIES TIMEOUT 120)
+
 add_test(
     NAME verify.3dDynamicMesh6DofStress
     COMMAND ${Python3_EXECUTABLE}

@@ -66,6 +66,9 @@ int main(int argc, char** argv)
         log::info("dynamicMesh: ", mesh.nCells(), " cells, U_mesh (",
                   num(cfg.meshVelocity.x), ' ', num(cfg.meshVelocity.y), ' ',
                   num(cfg.meshVelocity.z), ") dt ", num(cfg.dt), " steps ", cfg.steps);
+        if (cfg.addedMass > 0.0 || cfg.addedInertia > 0.0)
+            log::info("dynamicMesh: addedMass ", num(cfg.addedMass),
+                      " addedInertia ", num(cfg.addedInertia));
 
         Field<scalar> phi(static_cast<std::size_t>(mesh.nCells()), cfg.initialValue);
         Field<scalar> oldVol = mesh.cellVolumes();

@@ -2042,6 +2042,27 @@ cht { contactResistance 0.25; solid { ... } fluid { ... } }
 - 回归：`python.coupling_transient`（原 60 步 `transientCoupled1d3d`）仍绿；主构建（`CHFLOW_WITH_PYTHON=OFF`）在册测试 515 不变，本测试在绑定构建（`CHFLOW_WITH_PYTHON=ON`）入册。
 - 边界：本包只补瞬态绑定的 `pvt{}` 路由；P1-17 ③ 场级双向耦合、Mathias-Copeman/Twu α、VOF/EE 可压 PR 臂未动。
 
+### 5.571 DPMRAD：DPM 颗粒灰体辐射换热（`heatTransfer{ radiation{} }`）
+
+**动机**（P1-11 颗粒辐射子项）：5.500 DPM 传热只有 Ranz-Marshall 对流与蒸发，无颗粒–环境辐射。本包加 opt-in 灰体辐射块，默认 deck 走原路径逐 token 不变。
+
+**接口**：
+```
+dpm { heatTransfer { ... radiation { emissivity 0.9; ambientT 2000.0; } } }
+```
+- `radiation` 仅允许放在 `heatTransfer{}` 内（顶层 `dpm{ radiation{} }` 拒收），只认 `emissivity`（有限、`0<ε≤1`）与 `ambientT`（有限正 K），未知键/缺键/非有限/越界均 `cfFatal`。
+- 物理口径：`Qrad = ε σ A (Tamb^4 − Tp^4)`，`A=πd²`，`σ=5.670374419e-8 W·m⁻²·K⁻⁴`（2019 SI 定义值）；总热流 `Qdot = hA(Tg−Tp) + Qrad`；`Qrad` 作为 sample 独立输出（`dpm heat sample ...: Qrad <W>`），`Qdot` 仍为总和。
+- 时间推进：开启辐射时温度更新改为隐式 Euler 方程 `m cp (T′−T)/dt = hA(Tg−T′) + εσA(Tamb⁴−T′⁴)` 的有界二分根（`mcp/dt + hA + 4εσA T′³ > 0` 单调，100 次二分）；`evaporation` 亚冷阶段用同一隐式根并截断到 `Tsat`，到 `Tsat` 后蒸发潜热的热源改为 `hA(Tg−Tsat)+εσA(Tamb⁴−Tsat⁴)`，`mDot=max(0,Qevap)/L`。
+- 关闭/不写 `radiation{}` 时仍走 5.500 的闭式指数 `T′ = Tg + (T−Tg)exp(−dt hA/(m cp))` 与原蒸发逻辑，日志与 sample 行不出现 `Qrad`。
+
+**实测**（`verify.dpmRadiation`，纯 stdlib `tests/check_dpm_radiation.py`，1343 项/10 拒收）：
+- `caseHeat.dict`：`ranzMarshall`，`carrierT=particleT=300 K`、`cp=1000`、`d0=1 mm`、`ρp=2000`、`dt=1 ms`、`ε=0.9`、`Tamb=2000 K`。首步 `Qrad=2.56391831189 W`、`Qdot` 相同；末条 trace `T=492.156973202 K`（第 83 步出 outlet，end `T=494.396537109 K`），无辐射孪生 trace 末 `T=300 K`（对流过零，闭式指数严格保持 300）；逐步隐式残差 ≤1e-8、`T′` 与独立二分重放差 ≤1e-8、`d/m` 不变。
+- `caseEvap.dict`：`evaporation`，`carrierT=2000 K`、`Tsat=373 K`、`L=1000 J/kg`、`ε=0.9`、`Tamb=1000 K`。首步 `T=372 K`、`Qrad=0.157255794444 W`；`Tsat` 时 `Qdot=0.21149921209 W`（无辐射）→ 带辐射约 0.2386 W（+12.8%），蒸发结束 `t=0.0019 s`（无辐射孪生 `0.0022 s`，19→22 帧），`evaporated=1.0471975512e-06 kg=m0`；每步 `m′=m−dt mDot`、`d′=(6m′/(πρ))^{1/3}`、`mDot` 与 Qrad 热源重放全部 ≤1e-9。
+- 10 拒收：ε=0/−0.1/1.1/nan、Tamb=0/−10、缺 emissivity、缺 ambientT、未知键 `sigma`、顶层 radiation。
+- 回归：`verify.dpmChannel`、`verify.dpmTwoWay`、`verify.dpmHeat` 全绿；主构建在册 515→**516**。
+
+**边界**：辐射为颗粒对远场 `Tamb` 的灰体净交换（无多颗粒间辐射、无气相吸收/发射），`evaporation` 在 `Tsat` 仍用单步显式质量扣减与局部截断；DPM 其余 P1-11 子项（多组分传质、燃烧、破碎聚并、碰壁侵蚀沉积、DEM、VOF-DPM 耦合）未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

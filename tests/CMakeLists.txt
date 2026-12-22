@@ -6954,3 +6954,19 @@ add_test(
         $<TARGET_FILE:chflow-3d-cht>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/chtContact/case.dict)
 set_tests_properties(verify.chtContact PROPERTIES TIMEOUT 120)
+
+# 5.571 (DPMRAD): optional DPM particle grey-body radiation
+# `dpm { heatTransfer { radiation { emissivity eps; ambientT Ta; } } }`.
+# Qrad = eps sigma A (Ta^4 - Tp^4), total Qdot = conv + Qrad, temperature
+# update is the implicit-Euler root in T' (bisection), and evaporation at Tsat
+# uses conv + radiable heat; radiation-free decks keep the 5.500 closed-form
+# exponential path byte-identically. Checker replays Qrad/Qdot/T'/mDot/m'/d'
+# and 10 malformed declarations.
+add_test(
+    NAME verify.dpmRadiation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_radiation.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmRadiation/caseHeat.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmRadiation/caseEvap.dict)
+set_tests_properties(verify.dpmRadiation PROPERTIES TIMEOUT 120)

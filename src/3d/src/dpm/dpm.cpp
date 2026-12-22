@@ -27,6 +27,34 @@ bool finiteVector(const Vector& v)
 }
 
 constexpr scalar piScalar = 3.14159265358979323846;
+// 5.571 (DPMRAD): Stefan-Boltzmann constant (SI exact, 2019 redefinition).
+constexpr scalar sigmaSB = 5.670374419e-8;
+
+/// 5.571: implicit-Euler temperature root of
+///   mcp (T' - Told)/dt = hA (Tg - T') + epsSigmaA (Tamb^4 - T'^4).
+/// F(T') is strictly increasing (mcp/dt + hA + 4 epsSigmaA T'^3 > 0), so a
+/// bracketed bisection needs no derivative and cannot select another root.
+scalar radiationImplicitT(scalar Told, scalar mcp, scalar hA, scalar Tg,
+                          scalar epsSigmaA, scalar Tamb, scalar dt)
+{
+    auto residual = [&](scalar T)
+    {
+        return mcp * (T - Told) / dt - hA * (Tg - T)
+               - epsSigmaA * (Tamb * Tamb * Tamb * Tamb - T * T * T * T);
+    };
+    scalar lo = 1.0;
+    scalar hi = std::max(std::max(Told, Tg), std::max(Tamb, 1.0)) * 2.0 + 100.0;
+    while (residual(lo) > 0.0) lo *= 0.5;
+    int guard = 0;
+    while (residual(hi) < 0.0 && guard++ < 60) hi *= 2.0;
+    for (int it = 0; it < 100; ++it)
+    {
+        const scalar mid = 0.5 * (lo + hi);
+        if (residual(mid) > 0.0) hi = mid;
+        else lo = mid;
+    }
+    return 0.5 * (lo + hi);
+}
 
 scalar carrierTemperature(const DpmHeatTransfer& h, const Vector& x)
 {
@@ -73,6 +101,16 @@ void DpmConfig::validate() const
                 cfFatal("dpm: heatTransfer evaporation needs a finite positive Tsat");
             if (heat.particleT > heat.Tsat)
                 cfFatal("dpm: heatTransfer evaporation needs particleT <= Tsat");
+        }
+        if (heat.radiation.enabled)
+        {
+            if (!(heat.radiation.emissivity > 0)
+                || heat.radiation.emissivity > 1
+                || !std::isfinite(heat.radiation.emissivity))
+                cfFatal("dpm: heatTransfer radiation emissivity must be in (0, 1]");
+            if (!(heat.radiation.ambientT > 0)
+                || !std::isfinite(heat.radiation.ambientT))
+                cfFatal("dpm: heatTransfer radiation ambientT must be finite and positive (K)");
         }
     }
     if (drag != "schillerNaumann")
@@ -124,6 +162,8 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
     cfg.twoWayRelax = d.getScalarOr("twoWayRelax", cfg.twoWayRelax);
     cfg.twoWayTol = d.getScalarOr("twoWayTol", cfg.twoWayTol);
     if (d.has("gravity")) cfg.gravity = vectorFromList(d.getScalarList("gravity"), "gravity");
+    if (d.has("radiation"))
+        cfFatal("dpm: radiation{} belongs inside heatTransfer{}");
     if (d.has("heatTransfer"))
     {
         const Dictionary& hd = d.getDict("heatTransfer");
@@ -156,6 +196,23 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
         if (hd.has("reference"))
             cfg.heat.reference = vectorFromList(hd.getScalarList("reference"),
                                                 "heatTransfer reference");
+        if (hd.has("radiation"))
+        {
+            const Dictionary& rd = hd.getDict("radiation");
+            for (const std::string& k : rd.keys())
+            {
+                if (k != "emissivity" && k != "ambientT")
+                    cfFatal("dpm: heatTransfer radiation declares unknown key '"
+                            + k + "' (allowed: emissivity, ambientT)");
+            }
+            if (!rd.has("emissivity"))
+                cfFatal("dpm: heatTransfer radiation needs emissivity");
+            if (!rd.has("ambientT"))
+                cfFatal("dpm: heatTransfer radiation needs ambientT");
+            cfg.heat.radiation.enabled = true;
+            cfg.heat.radiation.emissivity = rd.getScalar("emissivity");
+            cfg.heat.radiation.ambientT = rd.getScalar("ambientT");
+        }
     }
 
     for (const std::string& key : d.keys())
@@ -289,6 +346,7 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 const scalar re = cfg.carrierRho * relMag * p.diameter / mu;
                 scalar heatH = 0, heatArea = 0, heatQdot = 0, heatNu = 0;
                 scalar heatPr = 0, heatTg = 0, heatMDot = 0;
+                scalar heatQrad = 0, epsSigmaA = 0;
                 if (cfg.heat.enabled)
                 {
                     heatTg = carrierTemperature(cfg.heat, p.x);
@@ -296,12 +354,35 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     heatNu = 2.0 + 0.6 * std::sqrt(re) * std::cbrt(heatPr);
                     heatH = heatNu * cfg.heat.gasK / p.diameter;
                     heatArea = piScalar * p.diameter * p.diameter;
-                    heatQdot = heatH * heatArea * (heatTg - p.temperature);
+                    const scalar T4 = p.temperature * p.temperature
+                                      * p.temperature * p.temperature;
+                    if (cfg.heat.radiation.enabled)
+                    {
+                        const DpmRadiation& rad = cfg.heat.radiation;
+                        epsSigmaA = rad.emissivity * sigmaSB * heatArea;
+                        const scalar Ta = rad.ambientT;
+                        heatQrad = epsSigmaA * (Ta * Ta * Ta * Ta - T4);
+                    }
+                    heatQdot = heatH * heatArea * (heatTg - p.temperature)
+                               + heatQrad;
                     if (cfg.heat.model == "evaporation"
-                        && p.temperature >= cfg.heat.Tsat
-                        && heatTg > cfg.heat.Tsat)
-                        heatMDot = heatH * heatArea * (heatTg - cfg.heat.Tsat)
-                                   / cfg.heat.latentHeat;
+                        && p.temperature >= cfg.heat.Tsat)
+                    {
+                        scalar qEvap = heatH * heatArea
+                                       * (heatTg - cfg.heat.Tsat);
+                        if (cfg.heat.radiation.enabled)
+                        {
+                            const scalar Ta = cfg.heat.radiation.ambientT;
+                            const scalar Ts = cfg.heat.Tsat;
+                            qEvap += epsSigmaA
+                                     * (Ta * Ta * Ta * Ta
+                                        - Ts * Ts * Ts * Ts);
+                            if (qEvap > 0)
+                                heatMDot = qEvap / cfg.heat.latentHeat;
+                        }
+                        else if (heatTg > cfg.heat.Tsat)
+                            heatMDot = qEvap / cfg.heat.latentHeat;
+                    }
                 }
                 if (re > 0 && (p.id == cfg.traceId)
                     && (step < cfg.traceSteps || step % cfg.reportEvery == 0))
@@ -328,6 +409,7 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                         sample.heatTransferCoeff = heatH;
                         sample.heatFlux = heatQdot;
                         sample.evaporationRate = heatMDot;
+                        sample.radiationFlux = heatQrad;
                     }
                     out.samples.push_back(sample);
                 }
@@ -372,10 +454,30 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     }
                     else if (cfg.heat.model == "evaporation")
                     {
-                        const scalar dT = cfg.dt * heatQdot
-                            / (p.mass * cfg.heat.particleCp);
-                        p.temperature = std::min(p.temperature + dT,
-                                                 cfg.heat.Tsat);
+                        if (cfg.heat.radiation.enabled)
+                        {
+                            const scalar mcp = p.mass * cfg.heat.particleCp;
+                            const scalar hA = heatH * heatArea;
+                            const scalar Tn = radiationImplicitT(
+                                p.temperature, mcp, hA, heatTg, epsSigmaA,
+                                cfg.heat.radiation.ambientT, cfg.dt);
+                            p.temperature = std::min(Tn, cfg.heat.Tsat);
+                        }
+                        else
+                        {
+                            const scalar dT = cfg.dt * heatQdot
+                                / (p.mass * cfg.heat.particleCp);
+                            p.temperature = std::min(p.temperature + dT,
+                                                     cfg.heat.Tsat);
+                        }
+                    }
+                    else if (cfg.heat.radiation.enabled)
+                    {
+                        const scalar mcp = p.mass * cfg.heat.particleCp;
+                        const scalar hA = heatH * heatArea;
+                        p.temperature = radiationImplicitT(
+                            p.temperature, mcp, hA, heatTg, epsSigmaA,
+                            cfg.heat.radiation.ambientT, cfg.dt);
                     }
                     else
                     {

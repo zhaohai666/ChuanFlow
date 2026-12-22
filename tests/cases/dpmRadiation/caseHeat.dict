@@ -1,0 +1,100 @@
+// 5.500 (DPMHEAT): Ranz-Marshall heat transfer and heat-limited evaporation of
+// a single liquid droplet in the solved duct.
+//
+// The carrier is the dpmChannel duct (nu 1e-5, inlet U = 0.1 m/s). The droplet
+// (d0 = 1e-3 m, rho_p = 2000 kg/m3, cp_p = 1 J/(kg K)) starts at 372 K in a
+// 2000 K carrier and reaches Tsat = 373 K in the first explicit step; it then
+// evaporates at mDot = h A (Tg - Tsat)/L (L = 1000 J/kg) until its mass is
+// exhausted, shrinking its diameter by d' = (6 m'/(pi rho_p))^(1/3). The gas
+// heat transfer is Ranz-Marshall: Pr = cp_g mu/k_g, Nu = 2 + 0.6 Re^(1/2)
+// Pr^(1/3), h = Nu k_g / d, Qdot = h A (Tg - Tp). The small heat capacity and
+// latent heat keep the whole evaporation inside ~30 explicit steps so
+// tests/check_dpm_heat.py can re-derive every step of the trace from the case
+// and the printed `dpm heat sample` lines; a heating-only twin (model
+// ranzMarshall) must hold d and m fixed and relax Tp by the exact exponential.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (50 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 1e-5;
+
+patches
+{
+    inlet  { U (0.1 0 0); UType fixedValue;  pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;        pType fixedValue;   }
+    bottom { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+    top    { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+}
+
+initial { U (0.1 0 0); }
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+dpm
+{
+    dt 0.001;
+    maxSteps 500;
+    carrierRho 1000;
+    gravity (0 -9.81 0);
+    drag schillerNaumann;
+    reportEvery 1000;
+    traceId 0;
+    traceSteps 100;
+
+    stream0 {
+        point (0.99 0.1 0.05);
+        velocity (0.103 0 0);
+        diameter 1e-3;
+        density 2000;
+        count 1;
+    }
+
+    heatTransfer
+    {
+        model      ranzMarshall;
+        carrierT   300.0;
+        particleT  300.0;
+        gasK       0.025;
+        gasCp      1000.0;
+        particleCp 1000.0;
+        gradient   (0 0 0);
+        reference  (0 0 0);
+        radiation
+        {
+            emissivity 0.9;
+            ambientT   2000.0;
+        }
+    }
+}
+
+output
+{
+    vtk out_dpm_rad_heat.vtu;
+}

@@ -163,6 +163,10 @@ int main(int argc, char** argv)
                       " particleCp ", num(cfg.heat.particleCp),
                       " latentHeat ", num(cfg.heat.latentHeat),
                       " Tsat ", num(cfg.heat.Tsat));
+            if (cfg.heat.radiation.enabled)
+                log::info("dpm heat radiation: emissivity ",
+                          num(cfg.heat.radiation.emissivity),
+                          " ambientT ", num(cfg.heat.radiation.ambientT));
         }
         CarrierCheck before;
         DpmResult result;
@@ -263,6 +267,9 @@ int main(int argc, char** argv)
                           " h ", num(sample.heatTransferCoeff),
                           " Qdot ", num(sample.heatFlux),
                           " mDot ", num(sample.evaporationRate));
+                if (cfg.heat.radiation.enabled)
+                    log::info("dpm heat sample ", sample.id, " ", sample.step,
+                              ": Qrad ", num(sample.radiationFlux));
         }
         for (const DpmParticle& particle : result.particles)
         {

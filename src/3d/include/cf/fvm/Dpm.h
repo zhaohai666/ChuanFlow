@@ -50,6 +50,22 @@ struct DpmStream
 /// When the mass is exhausted the particle becomes `evaporated` and its
 /// evaporatedMass is the full initial mass. No energy/continuity source is
 /// fed back to the carrier (the heat is one-way, documented boundary).
+/// 5.571 (DPMRAD): optional grey-body radiative exchange of a particle with
+/// large surroundings at `ambientT`:
+///   Qrad = emissivity sigma A (ambientT^4 - Tp^4),  sigma = 5.670374419e-8
+/// Declared as `radiation{ emissivity; ambientT; }` inside `heatTransfer{}`.
+/// Absent leaves the 5.500/5.571 path byte-identical.  With it, the temperature
+/// update is the implicit-Euler root of
+///   m cp (T' - T)/dt = hA (Tg - T') + eps sigma A (Tamb^4 - T'^4),
+/// solved by bisection (the left side is strictly increasing in T') rather
+/// than the closed exponential of the linear-only path.
+struct DpmRadiation
+{
+    bool enabled = false;
+    scalar emissivity = 0; // 0 < eps <= 1
+    scalar ambientT = 0;   // K, positive
+};
+
 struct DpmHeatTransfer
 {
     bool enabled = false;
@@ -63,6 +79,7 @@ struct DpmHeatTransfer
     scalar Tsat = 0;                    // K (evaporation)
     Vector gradient = Vector::zero();   // K/m, carrier temperature slope
     Vector reference = Vector::zero();  // m
+    DpmRadiation radiation;             // 5.571: optional radiative exchange
 };
 
 /// The full `dpm{ ... }` declaration. `drag` currently accepts only the
@@ -170,8 +187,9 @@ struct DpmSample
     scalar prandtl = 0;
     scalar nusselt = 0;
     scalar heatTransferCoeff = 0;
-    scalar heatFlux = 0;
+    scalar heatFlux = 0;       // total conv + rad into the particle, W
     scalar evaporationRate = 0;
+    scalar radiationFlux = 0;  // 5.571: eps sigma A (Tamb^4 - Tp^4), W
 };
 
 struct DpmResult

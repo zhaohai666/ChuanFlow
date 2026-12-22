@@ -410,10 +410,66 @@ PhaseChangeConfig loadPhaseChange(const Dictionary& caseDict, const polyMesh& me
         pc.model.patch = mesh.patchIdByName(name);
         if (pc.model.patch < 0)
             cfFatal("vof: phaseChange patch '" + name + "' is not in the mesh");
-        if (!pd.has("heatFlux")) cfFatal("vof: phaseChange boiling needs heatFlux");
-        pc.model.heatFlux = pd.getScalar("heatFlux");
-        if (!(pc.model.heatFlux > 0))
-            cfFatal("vof: phaseChange boiling heatFlux must be positive");
+        const bool hasFlux = pd.has("heatFlux");
+        const bool hasNuc = pd.has("nucleation");
+        if (!hasFlux && !hasNuc)
+            cfFatal("vof: phaseChange boiling needs heatFlux or nucleation");
+        if (hasFlux && hasNuc)
+            cfFatal("vof: phaseChange boiling cannot declare both heatFlux and nucleation");
+        if (hasFlux)
+        {
+            pc.model.heatFlux = pd.getScalar("heatFlux");
+            if (!(pc.model.heatFlux > 0) || !std::isfinite(pc.model.heatFlux))
+                cfFatal("vof: phaseChange boiling heatFlux must be positive");
+        }
+        else
+        {
+            if (!pd.has("Tsat"))
+                cfFatal("vof: phaseChange nucleation needs Tsat");
+            pc.model.Tsat = pd.getScalar("Tsat");
+            if (!(pc.model.Tsat > 0) || !std::isfinite(pc.model.Tsat))
+                cfFatal("vof: phaseChange nucleation Tsat must be positive");
+            if (!(pc.model.rhoLiquid > pc.model.rhoVapour))
+                cfFatal("vof: phaseChange nucleation needs rhoLiquid > rhoVapour");
+            const Dictionary& nd = pd.getDict("nucleation");
+            for (const std::string& k : nd.keys())
+            {
+                if (k != "wallSuperheat" && k != "contactAngle" && k != "cavityRadius"
+                    && k != "siteDensity" && k != "thermalBoundaryLayer"
+                    && k != "surfaceTension" && k != "gravity")
+                    cfFatal("vof: phaseChange nucleation declares unknown key '" + k + "'");
+            }
+            auto need = [&](const char* key) -> scalar
+            {
+                if (!nd.has(key))
+                    cfFatal(std::string("vof: phaseChange nucleation needs ") + key);
+                return nd.getScalar(key);
+            };
+            vof::NucleateBoilingModel& nm = pc.model.nucleation;
+            nm.enabled = true;
+            nm.wallSuperheat = need("wallSuperheat");
+            nm.contactAngle = need("contactAngle");
+            nm.cavityRadius = need("cavityRadius");
+            nm.siteDensity = need("siteDensity");
+            nm.thermalBoundaryLayer = need("thermalBoundaryLayer");
+            nm.surfaceTension = need("surfaceTension");
+            nm.gravity = nd.has("gravity") ? nd.getScalar("gravity") : 9.81;
+            if (!(nm.wallSuperheat > 0) || !std::isfinite(nm.wallSuperheat))
+                cfFatal("vof: phaseChange nucleation wallSuperheat must be positive");
+            if (!(nm.contactAngle > 0 && nm.contactAngle < 180)
+                || !std::isfinite(nm.contactAngle))
+                cfFatal("vof: phaseChange nucleation contactAngle must be in (0,180) degrees");
+            if (!(nm.cavityRadius > 0) || !std::isfinite(nm.cavityRadius))
+                cfFatal("vof: phaseChange nucleation cavityRadius must be positive");
+            if (!(nm.siteDensity > 0) || !std::isfinite(nm.siteDensity))
+                cfFatal("vof: phaseChange nucleation siteDensity must be positive");
+            if (!(nm.thermalBoundaryLayer > 0) || !std::isfinite(nm.thermalBoundaryLayer))
+                cfFatal("vof: phaseChange nucleation thermalBoundaryLayer must be positive");
+            if (!(nm.surfaceTension > 0) || !std::isfinite(nm.surfaceTension))
+                cfFatal("vof: phaseChange nucleation surfaceTension must be positive");
+            if (!(nm.gravity > 0) || !std::isfinite(nm.gravity))
+                cfFatal("vof: phaseChange nucleation gravity must be positive");
+        }
     }
     else
     {
@@ -978,6 +1034,16 @@ int main(int argc, char** argv)
                       pc.boiling()
                           ? " patch " + mesh.patches()[static_cast<std::size_t>(pc.model.patch)].name
                           : " heatTransfer " + num(pc.model.heatTransfer));
+            if (pc.boiling() && pc.model.nucleation.enabled)
+            {
+                const vof::NucleateBoilingResult nb = vof::nucleateBoiling(pc.model);
+                log::info("vof phaseChange nucleation: active ", nb.active ? 1 : 0,
+                          " discriminant ", num(nb.discriminant),
+                          " rcMin ", num(nb.rcMin), " rcMax ", num(nb.rcMax),
+                          " departureDiameter ", num(nb.departureDiameter),
+                          " departureFrequency ", num(nb.departureFrequency),
+                          " heatFlux ", num(nb.heatFlux));
+            }
         }
         if (ca.enabled)
         {

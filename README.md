@@ -2149,6 +2149,30 @@ sizeGroups { smallDiameter ...; largeDiameter ...; smallFraction ...;
 - 12 拒收：`pbm` 未知键、未知核 `frank`、`nucleationRate` −1/nan、`diffusivity` −1/nan、常值核缺 `kernelCoefficient`/−1/nan、湍流核缺 `dissipation`/0、`coalescence` 与 `pbm` 碰并核同开。
 - 回归：`verify.eulerEuler3d/Forces/Wall/Thermal/Interface/TurbDisp/Pbm` 7/7 绿；主构建在册 519→**520**。
 
+### 5.576 VOFNUC：VOF 沸腾成核（Hsu 活性腔 + Fritz/Zuber 壁面热流）
+
+**动机**（P1-11 沸腾成核子项）：5.499 的壁面沸腾只接受声明热流，缺成核门槛与气泡脱离热流闭合。本包在 `phaseChange{}` 的 `boiling` 分支加可选 `nucleation{}`，用 Hsu 活性腔判据和 Fritz/Zuber 脱离参数把壁面过热度、接触角、腔径与站点密度换算成壁面热流；`heatFlux` 与 `nucleation{}` 二选一，旧 deck 路径不变。
+
+**接口**：
+```
+phaseChange { model boiling; latentHeat ...; rhoLiquid ...; rhoVapour ...;
+              patch ...; Tsat ...;
+              nucleation { wallSuperheat dTw; contactAngle thetaDeg;
+                           cavityRadius rc; siteDensity Ns;
+                           thermalBoundaryLayer delta;
+                           surfaceTension sigma; [gravity g;] } }
+```
+- `nucleation{}` 只认 7 键（`gravity` 缺省 9.81），缺键/未知键/非有限值均拒；要求 `Tsat>0`、`rhoLiquid>rhoVapour`、`wallSuperheat>0`、`contactAngle∈(0,180)°`、`cavityRadius/siteDensity/thermalBoundaryLayer/surfaceTension/gravity` 均有限正。`boiling` 必须且只能给 `heatFlux` 或 `nucleation{}` 之一。
+- 判据（饱和壁，无过冷项）：令 `c1=1+cosθ`、`disc=1−8σTsat·c1/(ΔTw·δ_t·L·ρ_V)`；`disc≤0` 时无活性腔、`q''=0`；否则 `rc,min/max=δ_t·sinθ/(2c1)·(1∓√disc)`，仅当 `rc,min≤cavityRadius≤rc,max` 时全部声明站点激活。
+- 激活热流：Fritz 脱离直径 `Dd=0.0208·θ_deg·√(σ/(g(ρ_L−ρ_V)))`，Zuber 脱离频率 `f·Dd=0.59·[σg(ρ_L−ρ_V)/ρ_L²]^(1/4)`，`q''=Ns·(π/6)Dd³·ρ_V·L·f`；随后沿用 5.499 壁面沸腾 `mDot=α·q''·A_wall/(V·L)` 与每格 [0,1] 限幅，日志增 `vof phaseChange nucleation: active discriminant rcMin rcMax departureDiameter departureFrequency heatFlux` 行。
+- 边界：仅饱和壁（不含 Hsu 过冷项与表面过热度分布）；单一腔径、站点密度声明后全开/全关（阶跃成核，不含站点密度-过热度经验式）；仅气泡脱离潜热输运，不含对流/淬冷/微液层热流；不改动量与界面几何，不写温度场。
+
+**实测**（`verify.vofNucleation`，纯 stdlib `tests/check_vof_nucleation.py`，2122 项/14 拒收，0.33 s）：
+- `tests/cases/vofPhaseNucleation/case.dict`：与 5.499 相同的 16×16×1 网格与水滴，`ΔTw=10 K`、`θ=45°`、`δ_t=1e-3 m`、`σ=0.0589 N/m`、`dsite=1e6 m⁻²`、`rc=1e-4 m`、水物性 `L=2.26e6`、`ρ_L=958`、`ρ_V=0.6`、`Tsat=373.15 K`。首帧解析 `disc=0.977864480154`、Hsu 带 `[2.30503530252e-6, 4.11908527071e-4] m` 含 `rc`；Fritz `Dd=0.0023439712518 m`、Zuber `f=39.4399547105 Hz`、`q''=360621.455593 W/m²`。运行 `dt=0.01`：底壁 16 格 `mDot=α·q''/(dy·L)` 逐格重放，其余 240 格零；`totalRate=0.00324818397262 kg/s`、`transferred=3.24818397262e-5 kg`、`expansion=5.41024936566e-5 m³`，`limited=0`，终帧 `α` 与限幅更新及液质量账闭合。
+- 孪生：`siteDensity→2e6` 使 `q''=721242.911185` 且 `mDot` 精确 ×2；`wallSuperheat→20 K` 使 `disc=0.988932240077`、Hsu 带展宽到 `[1.14929293885e-6, 4.13064269434e-4] m`，固定站点密度下激活热流保持 `360621.455593`（仅门槛变化）；`contactAngle→60°` 使 `Dd=0.00312529500239`、`f=29.5799660329 Hz`、`q''=641104.809943`（`Dd²` 比 16/9）。`rc=1e-7` 与 `rc=1e-2` 均落在 Hsu 带外 → `active 0, q''=0`，`mDot` 全零、`α` 逐位不变；`ΔTw=0.1 K` 使 `disc=−1.2135519846 < 0` → `rcMin=rcMax=q''=0`。删 `nucleation` 改 `heatFlux=5e5` 的 legacy 孪生无成核日志且按 5.499 公式通过。
+- 14 拒收：缺 `heatFlux`/`nucleation`、两者同开、缺 `Tsat`、缺 `wallSuperheat`、`nucleation` 未知键、`wallSuperheat=0`、`contactAngle=180`、`cavityRadius=0`、`siteDensity<0`、`thermalBoundaryLayer=0`、`surfaceTension=0`、`gravity=0`、`rhoLiquid<rhoVapour`、legacy `heatFlux=0`。
+- 回归：`verify.vofPhaseChange`、`verify.vofFilmEvap`、`verify.vofSigmaField` 绿；主构建在册 520→**521**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

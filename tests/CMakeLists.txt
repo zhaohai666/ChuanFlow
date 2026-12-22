@@ -729,6 +729,19 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofContactAngle/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFilm/case.dict)
 
+# 5.576 (VOFNUC): Hsu active-cavity nucleate boiling on a saturated wall.
+# The checker re-derives the Hsu band, Fritz departure diameter, Zuber
+# frequency and wall heat flux in Python, then holds the wall mDot/alpha update,
+# log bookkeeping, site-density/contact-angle/superheat twins, inactive-cavity
+# and negative-discriminant zero-flux arms, the legacy prescribed-heatFlux twin
+# and 14 loud refusals.
+add_test(
+    NAME verify.vofNucleation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_nucleation.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofPhaseNucleation/case.dict)
+
 # density-based Euler, first increment: the Sod shock tube on the polyhedral
 # kernel. The checker re-runs the HLLC recursion cell by cell (1e-9), holds the
 # mass/energy totals and the wall-impulse momentum balance exact, and compares

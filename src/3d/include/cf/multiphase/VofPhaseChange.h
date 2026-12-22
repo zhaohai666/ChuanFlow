@@ -42,17 +42,52 @@ enum class PhaseChangeKind
     Boiling,
 };
 
+/// 5.576 (VOFNUC): Hsu active-cavity criterion and Fritz/Zuber nucleate-boiling
+/// latent heat flux on a saturated wall. A cavity of radius `cavityRadius` is
+/// active when it lies in the Hsu band [rcMin, rcMax] at wall superheat
+/// `wallSuperheat` with thermal boundary layer `thermalBoundaryLayer` and
+/// contact angle `contactAngle` (degrees). When active, every declared site
+/// (siteDensity per m2) leaves as a Fritz bubble of diameter Dd at the Zuber
+/// frequency f, giving q'' = siteDensity * (pi/6) Dd^3 * rhoVapour * latentHeat * f.
+struct NucleateBoilingModel
+{
+    bool enabled = false;
+    scalar wallSuperheat = 0;        // K, > 0
+    scalar contactAngle = 0;         // degrees, 0 < theta < 180
+    scalar cavityRadius = 0;         // m, > 0
+    scalar siteDensity = 0;          // 1/m2, > 0
+    scalar thermalBoundaryLayer = 0; // m, > 0
+    scalar surfaceTension = 0;       // N/m, > 0
+    scalar gravity = 9.81;           // m/s2, > 0
+};
+
+struct NucleateBoilingResult
+{
+    bool active = false;
+    scalar discriminant = 0;
+    scalar rcMin = 0;
+    scalar rcMax = 0;
+    scalar departureDiameter = 0;
+    scalar departureFrequency = 0;
+    scalar heatFlux = 0; // W/m2 (0 when no active cavity)
+};
+
 struct PhaseChangeModel
 {
     PhaseChangeKind kind = PhaseChangeKind::Evaporation;
     scalar latentHeat = 0;     // J/kg, > 0
-    scalar Tsat = 0;           // K, > 0 (evaporation / condensation)
+    scalar Tsat = 0;           // K, > 0 (evaporation / condensation / nucleation)
     scalar heatTransfer = 0;   // W/(m2 K), > 0 (evaporation / condensation)
-    scalar heatFlux = 0;       // W/m2, > 0 (boiling)
+    scalar heatFlux = 0;       // W/m2, > 0 (boiling without nucleation)
     scalar rhoLiquid = 1;      // kg/m3, > 0
     scalar rhoVapour = 1;      // kg/m3, > 0
     label patch = -1;          // wall patch index (boiling)
+    NucleateBoilingModel nucleation; // 5.576: optional active-cavity heat flux
 };
+
+/// 5.576: evaluate the Hsu band, Fritz departure diameter, Zuber frequency and
+/// the resulting wall heat flux for a nucleate-boiling closure.
+NucleateBoilingResult nucleateBoiling(const PhaseChangeModel& model);
 
 /// The clamped per-cell rate for the current alpha and temperature.
 /// `gradAlphaOut`, when given, receives grad(alpha) as the kernel read it

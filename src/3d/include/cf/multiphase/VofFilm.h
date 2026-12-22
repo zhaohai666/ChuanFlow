@@ -28,6 +28,20 @@ namespace cf::vof
 /// with the donor chosen by the sign of the direction along the edge, so
 /// sum(delta A) is conserved to round-off. No mass exchange with the VOF
 /// phase fraction or the wall is modelled here (see README section 5.499).
+/// 5.572 (FILMEVAP): opt-in wall-heat-flux evaporation of the film.
+/// A prescribed positive wall heat flux q'' is spent entirely on latent heat,
+/// so the evaporative mass flux is m'' = q'' / L (kg/(m2 s)) and every wet
+/// face loses thickness min(delta, dt q''/(rho L)) per step. A face that
+/// reaches zero is dry and stops evaporating; the removed volume/mass is
+/// reported by FilmStepResult and is a one-way sink (no gas phase is solved in
+/// standalone film mode).
+struct FilmEvaporation
+{
+    bool enabled = false;
+    scalar heatFlux = 0;   // W/m2, > 0
+    scalar latentHeat = 0; // J/kg, > 0
+};
+
 struct FilmControls
 {
     label patch = -1;                    // wall patch index
@@ -37,6 +51,7 @@ struct FilmControls
     Vector gravityDir{0.0, -1.0, 0.0};   // unit vector of gravity
     Vector direction{1.0, 0.0, 0.0};     // unit tangent flow direction
     scalar shear = 0;                    // Pa wall shear along direction
+    FilmEvaporation evaporation;         // 5.572: optional phase-change sink
 };
 
 /// Mean film velocity (m/s) for thickness delta (m).
@@ -52,6 +67,9 @@ struct FilmStepResult
     scalar meanDelta = 0;    // volume / patch area
     scalar maxSpeed = 0;     // max velocity over wet faces, m/s
     scalar maxCourant = 0;   // max substep Courant actually taken
+    scalar evaporatedVolume = 0; // 5.572: m3 removed this step
+    scalar evaporatedMass = 0;   // 5.572: rho * evaporatedVolume, kg
+    int dryFaces = 0;            // 5.572: faces that hit zero this step
 };
 
 /// Advance `delta` (one value per mesh face; non-patch entries are ignored and

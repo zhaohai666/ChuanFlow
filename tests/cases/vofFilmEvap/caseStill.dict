@@ -1,0 +1,48 @@
+// 5.572 (FILMEVAP): stationary 0.1 mm film on the left wall (0.1 m2) with a
+// prescribed wall heat flux q''=2e5 W/m2 and L=1e6 J/kg.  The evaporative
+// mass flux is 0.2 kg/(m2 s), so each 0.25 s step removes 5e-5 m of thickness:
+// step 1 leaves 5e-5 m, step 2 dries every face, steps 3-4 stay dry and the
+// total evaporated volume is exactly the initial 1e-5 m3 (mass 0.01 kg).
+block
+{
+    min   (0 0 0);
+    max   (1 1 0.1);
+    cells (8 16 1);
+
+    xmin  { name left;   type wall; }
+    xmax  { name right;  type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+film
+{
+    patch      left;
+    thickness  1.0e-4;
+    direction  (0 -1 0);
+    gravity    0;
+    gravityDir (0 -1 0);
+    rho        1000;
+    mu         1.0e-3;
+    shear      0;
+    reference  (0 1 0);
+    evaporation
+    {
+        heatFlux   2.0e5;
+        latentHeat 1.0e6;
+    }
+}
+
+time
+{
+    dt          0.25;
+    endTime     1.0;
+    reportEvery 1;
+}
+
+output
+{
+    vtk out_vof_film_evap_still.vtu;
+}

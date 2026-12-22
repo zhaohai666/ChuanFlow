@@ -496,6 +496,8 @@ struct FilmCaseConfig
 FilmCaseConfig loadFilmCase(const Dictionary& caseDict, const polyMesh& mesh)
 {
     if (!caseDict.has("time")) cfFatal("vof: film case has no time{} block");
+    if (caseDict.has("evaporation"))
+        cfFatal("vof: evaporation{} belongs inside film{}");
     const Dictionary& fd = caseDict.getDict("film");
     FilmCaseConfig fc;
     if (!fd.has("patch")) cfFatal("vof: film needs patch");
@@ -531,6 +533,29 @@ FilmCaseConfig loadFilmCase(const Dictionary& caseDict, const polyMesh& mesh)
         const auto r = fd.getScalarList("reference");
         if (r.size() != 3) cfFatal("vof: film reference needs 3 numbers");
         fc.reference = Vector{r[0], r[1], r[2]};
+    }
+    if (fd.has("evaporation"))
+    {
+        const Dictionary& ed = fd.getDict("evaporation");
+        for (const std::string& k : ed.keys())
+        {
+            if (k != "heatFlux" && k != "latentHeat")
+                cfFatal("vof: film evaporation declares unknown key '" + k
+                        + "' (allowed: heatFlux, latentHeat)");
+        }
+        if (!ed.has("heatFlux"))
+            cfFatal("vof: film evaporation needs heatFlux");
+        if (!ed.has("latentHeat"))
+            cfFatal("vof: film evaporation needs latentHeat");
+        fc.ctl.evaporation.enabled = true;
+        fc.ctl.evaporation.heatFlux = ed.getScalar("heatFlux");
+        fc.ctl.evaporation.latentHeat = ed.getScalar("latentHeat");
+        if (!(fc.ctl.evaporation.heatFlux > 0)
+            || !std::isfinite(fc.ctl.evaporation.heatFlux))
+            cfFatal("vof: film evaporation heatFlux must be finite and positive (W/m2)");
+        if (!(fc.ctl.evaporation.latentHeat > 0)
+            || !std::isfinite(fc.ctl.evaporation.latentHeat))
+            cfFatal("vof: film evaporation latentHeat must be finite and positive (J/kg)");
     }
     if (fd.has("band"))
     {
@@ -577,6 +602,12 @@ int runFilmCase(const polyMesh& mesh, const Dictionary& caseDict)
               " faces ", p.size, " wetFaces ", wetFaces,
               " thickness ", num(fc.thickness), " volume ", num(vol0),
               " uMax ", num(u0));
+    if (fc.ctl.evaporation.enabled)
+        log::info("vof film evaporation: heatFlux ",
+                  num(fc.ctl.evaporation.heatFlux), " latentHeat ",
+                  num(fc.ctl.evaporation.latentHeat), " massFlux ",
+                  num(fc.ctl.evaporation.heatFlux
+                      / fc.ctl.evaporation.latentHeat));
 
     const Dictionary& td = caseDict.getDict("time");
     const scalar dt = td.getScalar("dt");
@@ -585,9 +616,12 @@ int runFilmCase(const polyMesh& mesh, const Dictionary& caseDict)
     const int nSteps = static_cast<int>(std::llround(endTime / dt));
     bool ok = true;
     vof::FilmStepResult last;
+    scalar cumEvapVol = 0, cumEvapMass = 0;
     for (int step = 1; step <= nSteps; ++step)
     {
         last = vof::stepFilm(mesh, delta, fc.ctl, dt);
+        cumEvapVol += last.evaporatedVolume;
+        cumEvapMass += last.evaporatedMass;
         if (step % reportEvery != 0 && step != nSteps) continue;
         log::info("vof film t ", num(static_cast<scalar>(step) * dt),
                   " vol ", num(last.volume),
@@ -597,6 +631,15 @@ int runFilmCase(const polyMesh& mesh, const Dictionary& caseDict)
                   " uMax ", num(last.maxSpeed),
                   " maxCourant ", num(last.maxCourant),
                   " substeps ", last.substeps, " active ", last.activeFaces);
+        if (fc.ctl.evaporation.enabled)
+            log::info("vof film evaporation t ",
+                      num(static_cast<scalar>(step) * dt),
+                      " evapVol ", num(last.evaporatedVolume),
+                      " evapMass ", num(last.evaporatedMass),
+                      " cumMass ", num(cumEvapMass),
+                      " balanceErr ",
+                      num(vol0 > 0 ? (last.volume + cumEvapVol) / vol0 - 1.0 : 0.0),
+                      " dryFaces ", last.dryFaces);
         if (!std::isfinite(last.volume) || !std::isfinite(last.minDelta) ||
             !std::isfinite(last.maxDelta) || !std::isfinite(last.maxSpeed))
         {
@@ -611,6 +654,11 @@ int runFilmCase(const polyMesh& mesh, const Dictionary& caseDict)
             break;
         }
     }
+    if (fc.ctl.evaporation.enabled)
+        log::info("vof film evaporation summary: evapVol ", num(cumEvapVol),
+                  " evapMass ", num(cumEvapMass),
+                  " balanceErr ",
+                  num(vol0 > 0 ? (last.volume + cumEvapVol) / vol0 - 1.0 : 0.0));
     std::string vtk;
     if (caseDict.has("output")) vtk = caseDict.getDict("output").getWordOr("vtk", "");
     if (ok && !vtk.empty())

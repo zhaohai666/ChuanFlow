@@ -1,0 +1,60 @@
+// 5.499 (VOFFILM): a laminar wall film draining down the left wall under
+// gravity.
+//
+// The `film{}` block is a standalone mode (no alpha or momentum). A 0.1 mm
+// film sits on the left wall in the band s = direction . (x_f - reference) in
+// [0.1, 0.4] with direction (0,-1,0) and reference (0,1,0), i.e. wall faces at
+// y in [0.6, 0.9]. Its Nusselt mean speed is
+//     u = rho * g * delta^2 / (3 mu) = 1000*9.81*(1e-4)^2/(3e-3) = 0.0327 m/s
+// and the step sub-cycles to a Courant number at or below 0.5; the checker
+// verifies conservation, boundedness, the front-speed bound, and a shear-only
+// twin obtained by replacing gravity with a wall shear stress.
+block
+{
+    min   (0 0 0);
+    max   (1 1 0.1);
+    cells (8 16 1);
+
+    xmin  { name left;   type wall; }
+    xmax  { name right;  type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+film
+{
+    patch      left;
+    thickness  1.0e-4;
+    direction  (0 -1 0);
+    gravity    9.81;
+    gravityDir (0 -1 0);
+    rho        1000;
+    mu         1.0e-3;
+    shear      0;
+    reference  (0 1 0);
+    evaporation
+    {
+        heatFlux   2.0e4;
+        latentHeat 1.0e6;
+    }
+
+    band
+    {
+        start 0.1;
+        end   0.4;
+    }
+}
+
+time
+{
+    dt          0.25;
+    endTime     1.0;
+    reportEvery 1;
+}
+
+output
+{
+    vtk out_vof_film_evap_drain.vtu;
+}

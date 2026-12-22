@@ -6970,3 +6970,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmRadiation/caseHeat.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmRadiation/caseEvap.dict)
 set_tests_properties(verify.dpmRadiation PROPERTIES TIMEOUT 120)
+
+# 5.572 (FILMEVAP): opt-in evaporation of the standalone wall film
+# `film { evaporation { heatFlux q; latentHeat L; } }`.  Wall heat flux is
+# spent on latent heat (m''=q/L), each wet face loses min(delta, dt q/(rho L))
+# per step after advection, dry faces stop evaporating, and removed volume/mass
+# are logged. Checker replays exact stationary dry-out, advected mass balance,
+# evaporation-free twins and 10 malformed declarations.
+add_test(
+    NAME verify.vofFilmEvap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_film_evap.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFilmEvap/caseStill.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFilmEvap/caseDrain.dict)
+set_tests_properties(verify.vofFilmEvap PROPERTIES TIMEOUT 120)

@@ -2063,6 +2063,26 @@ dpm { heatTransfer { ... radiation { emissivity 0.9; ambientT 2000.0; } } }
 
 **边界**：辐射为颗粒对远场 `Tamb` 的灰体净交换（无多颗粒间辐射、无气相吸收/发射），`evaporation` 在 `Tsat` 仍用单步显式质量扣减与局部截断；DPM 其余 P1-11 子项（多组分传质、燃烧、破碎聚并、碰壁侵蚀沉积、DEM、VOF-DPM 耦合）未动。
 
+### 5.572 FILMEVAP：壁面液膜定热流蒸发（`film{ evaporation{} }`）
+
+**动机**（P1-11 膜-相变交换子项）：5.499 独立液膜只有重力/剪切的守恒扫掠，注释明确 "No mass exchange ... is modelled"。本包给液膜加 opt-in 壁面热流蒸发汇：热流全部耗于潜热，液膜按 `m''=q''/L` 减薄并在干斑处停止蒸发，报告蒸发热流/累计质量，默认无 `evaporation{}` 的 deck 保持 5.499 日志与守恒逐 token 不变。
+
+**接口**：
+```
+film { ... evaporation { heatFlux 2.0e5; latentHeat 1.0e6; } }
+```
+- 只允许 `heatFlux`（有限正 W/m²）与 `latentHeat`（有限正 J/kg）；未知键/缺键/非正/nan 均 `cfFatal`；`evaporation{}` 写在 `film{}` 外也拒收。
+- 每步顺序：先做 5.499 的守恒对流子步扫掠，再对每个湿面扣减厚度 `Δδ = dt q''/(ρ L)`，实际扣除 `rem = min(δ, Δδ)`，`δ←δ−rem`；`rem>0` 才累计 `evapVol = rem·A_face` 与 `evapMass = ρ·evapVol`；扣到零的面记为 `dryFaces` 且后续步骤不再蒸发。
+- 日志（仅启用时追加）：配置行 `vof film evaporation: heatFlux .. latentHeat .. massFlux ..`，每报告步 `vof film evaporation t .. evapVol .. evapMass .. cumMass .. balanceErr .. dryFaces ..`，末尾 summary `evapVol/evapMass/balanceErr`。`balanceErr=(vol+cumEvapVol)/vol0−1` 是纯对流+蒸发的体积闭合残差。
+- 边界：独立液膜模式不求解气相，蒸发质量是单向汇（未反馈到 VOF alpha/压力）；壁面热流均匀作用于整块 patch，无膜内温度/核态沸腾。
+
+**实测**（`verify.vofFilmEvap`，纯 stdlib `tests/check_vof_film_evap.py`，129 项/10 拒收）：
+- `caseStill.dict`：左壁 16 面全湿，`δ0=1e-4 m`、面积 `0.1 m²`、`vol0=1e-5 m³`，`q''=2e5`、`L=1e6`、`ρ=1000`、`dt=0.25`（无重力/剪切）。`Δδ=5e-5 m/步`：step1 `vol=5e-6`、`evapVol=5e-6`、`evapMass=0.005 kg`、`active=16`；step2 `vol=0`、`dryFaces=16`、`evapMass=0.005`；step3/4 `evapVol=0`；summary `evapVol=1e-5`、`evapMass=0.01 kg`、`balanceErr=0`。checker 逐面重放 `δ_k=max(0, δ0−kΔδ)` 与 `vol/evapVol/cumMass` 全 ≤1e-12。
+- `caseDrain.dict`：5.499 原重力排水带（16 面中 4 湿面，`vol0=2.5e-6`）叠加 `q''=2e4`、`L=1e6`（`massFlux=0.02`）。4 步 `vol`: `2.34375e-6 → 2.18745687572e-6 → 2.03096844488e-6 → 1.87417656496e-6`，累计 `evapVol=6.25823435043e-7`、`evapMass=6.25823435043e-4 kg`，每步 `vol+cumEvapVol=vol0`（相对残差 ≤2.3e-16），后半程 `dryFaces=1` 后不再从干面扣质量；`minΔ≥0`。
+- 移除 `evaporation{}` 的两个孪生：保持 5.499 体积守恒且不打印任何 `vof film evaporation` 行/`evapVol` 行。
+- 10 拒收：heatFlux 0/−1/nan、latentHeat 0/−1/nan、缺 heatFlux、缺 latentHeat、未知键 `massFlux`、`evaporation{}` 在 `film{}` 外。
+- 回归：原 `verify.vofPhaseChange`（含 5.499 `vofFilm/case.dict`）全绿；主构建在册 516→**517**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

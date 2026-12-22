@@ -55,6 +55,15 @@ FilmStepResult stepFilm(const polyMesh& mesh, Field<scalar>& delta,
         cfFatal("vof: film patch is not in the mesh");
     if (static_cast<label>(delta.size()) != mesh.nFaces())
         cfFatal("vof: film delta must hold one value per face");
+    if (c.evaporation.enabled)
+    {
+        if (!(c.evaporation.heatFlux > 0)
+            || !std::isfinite(c.evaporation.heatFlux))
+            cfFatal("vof: film evaporation heatFlux must be finite and positive (W/m2)");
+        if (!(c.evaporation.latentHeat > 0)
+            || !std::isfinite(c.evaporation.latentHeat))
+            cfFatal("vof: film evaporation latentHeat must be finite and positive (J/kg)");
+    }
 
     const Vector dir = unit(c.direction, "direction");
     const polyMesh::Patch& p = mesh.patches()[static_cast<std::size_t>(c.patch)];
@@ -150,6 +159,24 @@ FilmStepResult stepFilm(const polyMesh& mesh, Field<scalar>& delta,
 
     FilmStepResult res;
     res.substeps = substeps;
+    if (c.evaporation.enabled)
+    {
+        const scalar evapDelta = dt * c.evaporation.heatFlux
+                                 / (c.rho * c.evaporation.latentHeat);
+        for (label f = p.start; f < p.start + p.size; ++f)
+        {
+            const std::size_t u = static_cast<std::size_t>(f);
+            if (!(delta[u] > 0)) continue;
+            const scalar rem = std::min(delta[u], evapDelta);
+            delta[u] -= rem;
+            if (rem > 0)
+            {
+                res.evaporatedVolume += rem * mesh.faceAreas()[u];
+                if (delta[u] <= 1e-15) ++res.dryFaces;
+            }
+        }
+        res.evaporatedMass = c.rho * res.evaporatedVolume;
+    }
     scalar area = 0;
     res.minDelta = 0;
     res.maxDelta = 0;

@@ -10571,6 +10571,29 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
     std::vector<double> uNew(n_ + 1, 0.0);
     std::vector<double> pNew(n_, 0.0);
 
+    // 5.565 (PHASEVOL): the wall phase-change volumetric source qV [1/s] of
+    // the linear acoustic continuity equation. Boiling (gam > 0) moves mass
+    // gam/dx per mixture volume from liquid to vapour, adding net volume
+    // (1/rhoG - 1/rhoL) gam/dx; the pressure source is rho a^2 qV [Pa/s].
+    const bool phaseVolSrc
+        = cfg_.thermalOn && cfg_.thermal.phaseThermalOn
+          && cfg_.thermal.phaseThermalVolumeSource
+          && static_cast<int>(phaseGain_.size()) == n_;
+    std::vector<double> srcP(n_, 0.0);
+    if (phaseVolSrc)
+    {
+        for (int i = 0; i < n_; ++i)
+        {
+            const double gam = phaseGain_[i];
+            if (gam == 0.0) continue;
+            const double rhoG = cellGasDensity(i);
+            const double rhoL = compositionLiquidDensity(i);
+            if (!(rhoG > 0.0) || !(rhoL > 0.0)) continue;
+            srcP[i] = rho[i] * a2[i] * (gam / dxs_[i])
+                    * (1.0 / rhoG - 1.0 / rhoL);
+        }
+    }
+
     if (ac.implicitTime)
     {
         // 5.432 (T34): implicit-in-time acoustic pressure. One step of the
@@ -10619,6 +10642,7 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
             // (I - qK) p_old |_i - dt F0 u_old |_i  (dt F0 = 2 ccoef div)
             rhs[i] = pA_[i] - (aL * (pA_[i] - pL) + aR * (pA_[i] - pR))
                    - 2.0 * ccoef * (uA_[i + 1] - uA_[i]);
+            if (phaseVolSrc) rhs[i] += dt * srcP[i];
         }
         // Thomas sweep (diag-dominant SPD, no pivoting needed).
         std::vector<double> cp(n_, 0.0), dp(n_, 0.0);
@@ -10699,8 +10723,11 @@ void TwoFluidPipe::acousticsStepLinear(double dt)
         }
         // cell pressures on the NEW face velocities (the symplectic pairing)
         for (int i = 0; i < n_; ++i)
+        {
             pNew[i] = pA_[i]
                     - rho[i] * a2[i] * dt / dxs_[i] * (uNew[i + 1] - uNew[i]);
+            if (phaseVolSrc) pNew[i] += dt * srcP[i];
+        }
     }
     uA_.swap(uNew);
     pA_.swap(pNew);
@@ -11967,7 +11994,7 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 "latentHeat",
                 "boilingHtc", "condensationHtc", "interphaseHtc",
                 "interfacialDiameter", "initialLiquidTemperature",
-                "initialGasTemperature", "momentum"};
+                "initialGasTemperature", "momentum", "volumeSource"};
             for (const std::string& k : pd.keys())
             {
                 bool known = false;
@@ -12111,6 +12138,26 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 cfFatal("twoFluid: phaseThermal momentum needs closure model"
                         " dynamic or full: the wallis/zuber slip is"
                         " algebraic and carries no slip momentum row");
+            // 5.565 (PHASEVOL): the wall phase-change volume source feeding
+            // the linear acoustic pressure equation (same word parsing as
+            // momentum; the cross gates against acoustics{} are in the
+            // acoustics block below, after that block is parsed).
+            c.thermal.phaseThermalVolumeSource = false;
+            if (pd.has("volumeSource"))
+            {
+                const std::string w = pd.getWord("volumeSource");
+                if (w == "true") c.thermal.phaseThermalVolumeSource = true;
+                else if (w == "false")
+                    c.thermal.phaseThermalVolumeSource = false;
+                else cfFatal("twoFluid: phaseThermal volumeSource must be"
+                             " true or false");
+            }
+            if (c.thermal.phaseThermalVolumeSource
+                && !c.thermal.phaseThermalOn)
+                cfFatal("twoFluid: phaseThermal volumeSource needs enable"
+                        " true: the wall phase-change mass flux it turns"
+                        " into a volume source is only produced by the"
+                        " enabled wall boiling/condensation");
         }
     }
 
@@ -13970,10 +14017,10 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
         {
             // the wave speed is the density derivative of the kernel's
             // own gas law; without the EOS there is no a to take
-            if (!(c.fluid.gasR > 0))
+            if (!(c.fluid.gasR > 0) && !(c.acoustics.soundSpeed > 0))
                 cfFatal("twoFluid: acoustics needs the gas EOS (fluid"
-                        " gasR > 0): the wave speed is the EOS density"
-                        " derivative");
+                        " gasR > 0) or a declared soundSpeed: the wave speed"
+                        " is the EOS density derivative");
             // 5.454 (J6): a negative amplitude is only a state on a PROFILED
             // nonlinear deck (a rarefaction pulse whose own absolute pressure
             // stays positive - the seed guard prices that); a negative UNIFORM
@@ -14030,6 +14077,28 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                         " uniform velocity is not a traveling wave)");
         }
         c.acousticsOn = enable;
+    }
+    // 5.565 (PHASEVOL): the phase-change volume source is a term of the
+    // linear acoustic pressure equation, so it needs that layer enabled and
+    // on its linear arm (the barotropic nonlinear arm advances its own
+    // (p, rho) state and carries no phase-change volume term). The declared
+    // soundSpeed is what prices the wave speed: phaseThermal refuses the
+    // fluid gasR EOS the model path would otherwise read.
+    if (c.thermalOn && c.thermal.phaseThermalOn
+        && c.thermal.phaseThermalVolumeSource)
+    {
+        if (!c.acousticsOn)
+            cfFatal("twoFluid: phaseThermal volumeSource needs an enabled"
+                    " acoustics{} block: the linear acoustic pressure"
+                    " equation carries the volume source");
+        if (c.acoustics.nonlinear)
+            cfFatal("twoFluid: phaseThermal volumeSource is a linear-"
+                    "acoustics source: the nonlinear barotropic arm has no"
+                    " phase-change volume term");
+        if (!(c.acoustics.soundSpeed > 0))
+            cfFatal("twoFluid: phaseThermal volumeSource needs a declared"
+                    " acoustics soundSpeed: phaseThermal forbids fluid gasR,"
+                    " the EOS density derivative the model path would read");
     }
     // ---- 5.187 (F-class): the transient risk report -----------------------
     // Three read-only channels, the transient counterpart of the steady P22

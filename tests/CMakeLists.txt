@@ -6862,3 +6862,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEntrainWave/case.dict)
 set_tests_properties(verify.twoFluidEntrainWave PROPERTIES TIMEOUT 120)
+
+# 5.565 (PHASEVOL): wall phase-change volume source in the linear acoustic
+# pressure equation (`thermal phaseThermal{ volumeSource true; }` + linear
+# `acoustics{}` with a declared soundSpeed; the EOS wave speed path needs
+# fluid gasR that phaseThermal forbids). Boiling/condensation mass flux
+# gam enters continuity as qV = gam/dx (1/rhoG - 1/rhoL) -> pressure source
+# rho a^2 qV on the explicit leapfrog and implicit-midpoint arms alike.
+# The checker replays gamma/alpha/qpc/pA frame by frame on the sealed
+# boiling and condensing cavities, compares the two acoustic arms, the
+# source-off twin and 7 loud refusals.
+add_test(
+    NAME verify.twoFluidPhaseVolume
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_phase_volume.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseVolume/case.dict)
+set_tests_properties(verify.twoFluidPhaseVolume PROPERTIES TIMEOUT 120)

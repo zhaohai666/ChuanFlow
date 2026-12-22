@@ -549,6 +549,18 @@ struct TwoFluidThermal
     // like every other source riding the step's final flash. The algebraic
     // wallis/zuber closures have no slip momentum row and are refused loudly.
     bool phaseThermalMomentum = false;
+    // 5.565 (PHASEVOL): opt-in volumetric source of the wall phase change in
+    // the linear acoustic pressure equation. Boiling (gam > 0) turns liquid
+    // into vapour at rate gam/dx [kg/(m3 s)] per mixture volume, adding net
+    // volume (1/rhoG - 1/rhoL) * gam/dx [1/s]; the linear acoustic continuity
+    // dp'/dt = -rho a^2 du'/dx + rho a^2 qV receives that source
+    // (qV = gam/dx (1/rhoG - 1/rhoL)) on both the explicit leapfrog and the
+    // implicit-midpoint arm, with gam the same step's phaseThermalStep output
+    // (phaseGain_). Needs an enabled linear acoustics{} block (nonlinear
+    // refused) and a declared soundSpeed (phaseThermal forbids the EOS gasR
+    // that would otherwise price the wave speed). Default false leaves every
+    // existing path byte-identical.
+    bool phaseThermalVolumeSource = false;
 };
 
 /// Radial formation conduction grid (D3). Without it the wall is an infinite

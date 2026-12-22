@@ -1911,6 +1911,28 @@ entrainment { law ishiiMishima; surfaceTension 0.01; waveInception yes;
 - 拒收 9 条：未知 law `filmwise`、数字 law `7`、缺 `surfaceTension`、`surfaceTension 0`、负 `surfaceTension`、linear 带 `surfaceTension`、linear 带 `waveInception`、`waveInception maybe`、未知键 `flavour`，均非零退出并带对应文案。
 - 边界：夹带平衡值为 Ishii-Mishima (1989) 声明式关联（系数 7.25e-7 内嵌，非读表/拟合扩展）；起波门为 Kelvin-Helmholtz 线性阈值式（常数 g = 9.81、无界面剪切/波速修正）；`law linear` 未声明时行为与 5.563 及以前逐字节相同；夹带-沉积非对称（无沉积律/无液滴撞壁）；滑移仍仅 wallis closure 口径，其他 closure 的 `slipClosure()` 取显式滑移状态参与 `vG`。
 
+### 5.565 PHASEVOL：壁面相变体积源进入线性声学压力方程（`phaseThermal{ volumeSource true; }`）
+
+**动机**（P1-2 ④）：THPHASE（§5.534）的壁面沸腾/冷凝只改持液率 `alpha -= gam dt/(ρL dx)`，相变产生的净体积变化没有任何压力方程承接。本包把相变质量流 `gam`（kg/(m²·s)）折成体积源 `qV = (gam/dx)(1/ρG − 1/ρL)`（1/s），作为源项 `S_p = ρ_mix a² qV`（Pa/s）写进两流体 1D 内核唯一的压力演化方程——线性声学层的连续性方程 `dp'/dt = −ρ a² ∂u'/∂x + ρ a² qV`。
+
+**用法**：
+```
+thermal { phaseThermal { enable true; ... volumeSource true; } }
+acoustics { enable true; initialGauge 1e5; soundSpeed 100; openEnd none; implicit false|true; }
+```
+- `volumeSource`：`true|false`（缺省 false，默认路径逐字节不变）；只接受 `enable true` 的 phaseThermal，否则拒收。
+- `acoustics{}` 必须 enabled 且为线性臂：`nonlinear true` 拒收（正压 (p,ρ) 臂无相变体积项）；缺省/`enable false` 拒收；并要求显式声明 `soundSpeed > 0`（THPHASE 禁 `fluid gasR`，模型波速路径不可用）。为支持该组合，`acoustics enable true` 的波速门由「必须 `fluid gasR > 0`」放宽为「`fluid gasR > 0` 或声明 `soundSpeed > 0`」（两者都缺的报错文案为 `acoustics needs the gas EOS (fluid gasR > 0) or a declared soundSpeed`）。
+- 离散：显式 leapfrog `pNew = pA − ρ a² dt/dx Δu + dt·S_p`；隐式中点 Helmholtz `rhs += dt·S_p`。`gam` 取同一步 `phaseThermalStep` 输出 `phaseGain_`（不滞后），`ρ_mix` 与 `alpha` 取步末（相变后）状态；无源时不做任何额外浮点操作。
+
+**实测**（`verify.twoFluidPhaseVolume` 36 项/7 拒收，`tests/check_two_fluid_phase_volume.py` 纯 stdlib；case：`tests/cases/twoFluidPhaseVolume/case.dict`——密封 2 段腔（L 1 m、D 0.1 m、DX 0.5 m）、α 0.5、ρL 1000/ρG 20、`soundSpeed 100`、`initialGauge 1e5` Pa、`openEnd none`，dt 0.002 s（CFL 0.4）、10 步 11 帧）：
+- 闭式常数：`K_b = boilingHtc·4·DX·(Tw−Tsat)/(L_lat·D) = 1.1880530973451`，`gam = K_b·α`；`K_c = condensationHtc·4·DX·(Tsat−Tw)/(L_lat·D) = 0.6146008849558`，`gam = −K_c·(1−α)`。第一步 `pA` 增量闭式 593.786227 Pa（`ρ a² dt qV`，ρ 取相变后 α）。
+- 沸腾臂（壁 400 K > Tsat 373.15 K，显式）：逐帧重放 `α/gam/qpc/pA` 偏差 ≤1e-9（α/gam/qpc ≤1e-12）；α 0.5 → 0.499976239446，gam 0.5940265 → 0.5940011，`pA` 100000 → 105937.613294 Pa（单调上升 +5.94%）；`qpc = L_lat·gam·A` 闭合；三面 `aunode u = 0`。
+- 隐式孪生（`implicit true`）：重放同样闭合；`pA` 全帧与显式臂一致（12 位输出差 0；唯一差异是隐式消元舍入的面速度 ~1e-16）。
+- 冷凝臂（壁 350 K < Tsat）：gam < 0（−0.3072941），α 0.5 → 0.500012291899，`pA` 100000 → 96928.214432 Pa（压力下降），重放 ≤1e-9。
+- 关源孪生：删 `volumeSource true;` 与写 `volumeSource false;` 从首帧起逐行相同；`pA` 全程恒 100000 Pa（偏差精确 0），α/gam 与开源泉臂一致（≤1e-13），面速度精确 0。
+- 拒收 7 条：无 acoustics 块、acoustics `enable false`、`nonlinear true`、缺 `soundSpeed`、`volumeSource maybe`、phaseThermal `enable false` 带 `volumeSource true`、未知键 `flavour`，均非零退出并带对应文案。
+- 边界：体积源只进线性声学压力方程（不进均值动量 `vM`/`gasMass_` 连续性；THPHASE 保持不可压两流体闭合，无 EOS 压力反馈）；`gam` 为同一步壁面沸腾/冷凝（不含相间换热或闪蒸）；波速只用声明常量 `soundSpeed`（无两相 Wood 波速与相变耦合）；非线性声学臂、sixEquation/FULLCPL 路径不含该源（前者显式拒收，后者与 phaseThermal 互斥）。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

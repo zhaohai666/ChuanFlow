@@ -20,6 +20,7 @@
 #include <pybind11/stl.h>
 
 #include "cf/1d/Transient.h"
+#include "LivePhases.h"
 #include "cf/common/Dictionary.h"
 #include "cf/coupling/CoupledNetwork.h"
 #include "cf/fvm/FvMatrix.h"
@@ -334,6 +335,12 @@ std::unique_ptr<TransientCoupledCase> runTransientCoupled(const std::string& cas
         spec.turb = cf::TurbulenceConfig::fromCase(dd);
         spec.rheology = cf::coupling::readPartnerRheology(caseDict, edgeName);
         spec.phases = cf::coupling::readPhases(dd);
+        // 5.570 (PVTTRANS): phases{ pvt{...} } must reach the transient binding
+        // too, through the same single implementation (applyLivePvt) the CLI
+        // coupling apps and the steady binding use. Without this call the
+        // transient Python entry silently ran on the typed phase constants while
+        // the same deck through coupledApp took its densities from the flash.
+        cf::coupling::applyLivePvt(spec.phases, dd);
         spec.compressible = cf::coupling::readCompressible(dd);
         spec.thermal = cf::coupling::readThermalCoupling(dd);
         specs.push_back(std::move(spec));

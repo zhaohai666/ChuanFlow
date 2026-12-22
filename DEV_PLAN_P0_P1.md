@@ -236,6 +236,8 @@
 **落点**：`src/3d/apps/{FluidProperties.h,RealGasEos.h,pisoFoamApp,simpleFoamApp,vofApp,eulerEulerApp}.cpp`、`src/coupling/`（`CoupledNetwork.h`、`interfaceMap`、`solverGraph`、4 个耦合 app）、`src/bindings/`。
 **步骤**：① 补 mixture PR 与输运路由（与 P0-3 共用）；② `readPhases` 接 `pvt{}`；③ 把现有 1D↔3D 耦合扩展为场级双向交换（速度/湍流/组分/多相）并复用 `ConservativeSurfaceMap`/`SolverGraph` 编排；验收：跨维逐字符物性、质量/动量守恒、默认孪生、拒收。
 
+**进展**：§5.570 PVTTRANS 已交付 ② 的 Python 绑定缺口：`coupling_transient_bind.cpp` 在 `readPhases` 后补 `cf::coupling::applyLivePvt(spec.phases, dd)`（与稳态绑定/CLI 同口径），瞬态 `detail.phases.pvt{}` 的 PR 闪蒸覆盖 `rhoL/rhoG/muL/muG` 生效（50/50 甲烷/丙烷 300 K、4 MPa，pvt 臂 `q=1.36904421404e-4` 与手填闪蒸数孪生相对差 `2.8e-9`，与未覆盖孪生差 `5.38%`），缺/非正 T,p、缺/空 `composition` 5 条畸形 deck 均以 `phases.pvt:` 拒收；`python.coupling_transient_pvt` 30 项（`tests/check_transient_bind_pvt.py` 纯 stdlib，build-python 套件绿；主构建 `CHFLOW_WITH_PYTHON=OFF` 在册 515 不变）。余项：① 3D 混合物 PR 与 Mathias-Copeman/Twu α、VOF/EE 可压 PR 臂；③ 场级双向耦合（速度/湍流/组分/多相）与联合仿真。
+
 ### P1-18 Fluent 旗舰物理族尾项
 **目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。
 **落点**：新增 `src/3d/apps/` 对应 app 与 `src/3d/src/` 新模块。

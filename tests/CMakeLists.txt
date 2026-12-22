@@ -4252,6 +4252,13 @@ if(CHFLOW_PYTHON_BINDINGS)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bindings_coupling_transient.py)
     set_tests_properties(python.coupling_transient PROPERTIES
         ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
+    # P1-17 (2) / §5.570: transient coupled binding honours detail.phases.pvt.
+    add_test(
+        NAME python.coupling_transient_pvt
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_bind_pvt.py
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledPvtPhases/case.dict)
+    set_tests_properties(python.coupling_transient_pvt PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python${cf_path_sep}$<TARGET_FILE_DIR:chflow_core>")
     # Scalar transport family: advection-diffusion / pure diffusion closed-form
     # reconciliation against the checker's own analytic profiles.
     add_test(

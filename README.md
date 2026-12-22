@@ -2025,6 +2025,23 @@ cht { contactResistance 0.25; solid { ... } fluid { ... } }
 - 3 拒收：`Rc<0`、`Rc=1e309`（非有限）、`Rc=nan`，均报 `contactResistance must be finite and nonnegative (m2 K/W)`。
 - 在册测试 514→**515**。
 
+### 5.570 PVTTRANS：瞬态耦合 Python 绑定补齐 `phases.pvt{}` 闪蒸路由
+
+**动机**（P1-17 ②）：稳态耦合绑定 `coupling_bind.cpp` 与 CLI 耦合 app 在 `readPhases` 后都会调用 `cf::coupling::applyLivePvt`，把 `detail.phases.pvt{ composition{}; temperature; pressure; }` 的 PR `tpFlash` 结果（`rhoL/rhoG/muL/muG`）覆盖到相物性；但瞬态耦合绑定 `coupling_transient_bind.cpp` 只调用 `readPhases(dd)`，漏了 `applyLivePvt`，导致瞬态 Python 接口里的 `pvt{}` 被静默忽略（畸形 `pvt{}` 也不报错）。
+
+**改动**：
+- `src/bindings/src/coupling_transient_bind.cpp` 引入 `LivePhases.h`，在 `spec.phases = cf::coupling::readPhases(dd);` 后调用 `cf::coupling::applyLivePvt(spec.phases, dd);`。
+- 生效后与稳态/CLI 同一口径：PR 50/50 甲烷/丙烷 300 K、4 MPa 闪蒸 `rhoL=451.85233223, rhoG=54.7538731634, muL=9.30131100712e-05, muG=1.15093467851e-05`，`beta=0.673898961821`；成功日志仍为 `phases pvt: components 2 T 300 p 4000000 ...`。
+- 拒收由 `applyLivePvt` 统一给出（`phases.pvt:` 前缀），瞬态绑定不再静默吞掉：缺 `temperature`/`pressure`、非正压力、缺 `composition`、空 `composition` 等。
+
+**实测**（`python.coupling_transient_pvt`，`tests/check_transient_bind_pvt.py` 纯 stdlib；case `tests/cases/transientCoupledPvtPhases/case.dict` 由 `transientCoupled1d3d` 派生，`endTime 0.12`、6 步，`detail.phases` 加 `pvt{}` + `rhoL 1200/rhoG 200`）：
+- 声明 `pvt{}` 的末步结果：edge 0 `q=1.36904421404e-4`、`dp=782.738175542 Pa`。
+- 打上闪蒸数的手填孪生（`rhoL=451.85233223` 等）：`q=1.36904421792e-4`、`dp=782.738189607 Pa`；与 `pvt{}` 臂 `q` 相对差 `2.8e-9`、`dp` 相对差 `1.8e-8`、四条边流量 ≤`3.7e-9`、压力剖面 ≤`2.3e-11`（断言阈值 `1e-5`）。
+- 去掉 `phases` 的未覆盖孪生：`q=1.44695106772e-4`、`dp=565.688176092 Pa`；与 `pvt{}` 臂相差 `q +5.38%`、`dp +38.37%`，证明覆盖生效而非恒等。
+- 5 拒收：缺 `temperature`、缺 `pressure`、`pressure -1`、缺 `composition`、空 `composition`，均抛 `RuntimeError` 且含 `phases.pvt:` 与对应文案（修前这些 deck 会被静默接受）。
+- 回归：`python.coupling_transient`（原 60 步 `transientCoupled1d3d`）仍绿；主构建（`CHFLOW_WITH_PYTHON=OFF`）在册测试 515 不变，本测试在绑定构建（`CHFLOW_WITH_PYTHON=ON`）入册。
+- 边界：本包只补瞬态绑定的 `pvt{}` 路由；P1-17 ③ 场级双向耦合、Mathias-Copeman/Twu α、VOF/EE 可压 PR 臂未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

@@ -18,6 +18,12 @@ void DynamicMeshConfig::validate() const
         cfFatal("dynamicMesh: addedMass must be finite and non-negative");
     if (!std::isfinite(addedInertia) || addedInertia < 0)
         cfFatal("dynamicMesh: addedInertia must be finite and non-negative");
+    if (!std::isfinite(addedCoupling))
+        cfFatal("dynamicMesh: addedCoupling must be finite");
+    if (!((mass + addedMass) * (inertia + addedInertia)
+          - addedCoupling * addedCoupling > 0.0))
+        cfFatal("dynamicMesh: addedCoupling must keep the effective mass"
+                " matrix positive definite");
     if (!std::isfinite(rotDrag) || rotDrag < 0)
         cfFatal("dynamicMesh: rotDrag must be finite and non-negative");
     if (!std::isfinite(rotStiffness) || rotStiffness < 0)
@@ -79,6 +85,7 @@ DynamicMeshConfig readDynamicMeshConfig(const Dictionary& caseDict)
     cfg.inertia = d.getScalarOr("inertia", 0.0);
     cfg.addedMass = d.getScalarOr("addedMass", 0.0);
     cfg.addedInertia = d.getScalarOr("addedInertia", 0.0);
+    cfg.addedCoupling = d.getScalarOr("addedCoupling", 0.0);
     cfg.rotDrag = d.getScalarOr("rotDrag", 0.0);
     cfg.rotStiffness = d.getScalarOr("rotStiffness", 0.0);
     cfg.theta0 = d.getScalarOr("theta0", 0.0);
@@ -219,13 +226,18 @@ BodyState advanceBody(const BodyState& s, const DynamicMeshConfig& cfg, scalar d
 
     const scalar mEff = cfg.mass + cfg.addedMass;
     const scalar iEff = cfg.inertia + cfg.addedInertia;
+    const scalar cpl = cfg.addedCoupling;
+    const scalar det = mEff * iEff - cpl * cpl;
     struct Deriv { scalar x, v, theta, omega; };
     const auto deriv = [&](const BodyState& q) {
+        const scalar r1 = F - cfg.drag * q.v;
+        const scalar r2 = -cfg.rotDrag * q.omega
+                          - cfg.rotStiffness * q.theta;
         return Deriv{
             q.v,
-            (F - cfg.drag * q.v) / mEff,
+            (iEff * r1 - cpl * r2) / det,
             q.omega,
-            (-cfg.rotDrag * q.omega - cfg.rotStiffness * q.theta) / iEff,
+            (-cpl * r1 + mEff * r2) / det,
         };
     };
     const auto step = [](BodyState& q, const Deriv& d, scalar h) {
@@ -327,13 +339,18 @@ BodyState advanceBodyStress(const BodyState& s, const DynamicMeshConfig& cfg,
 
     const scalar mEff = cfg.mass + cfg.addedMass;
     const scalar iEff = cfg.inertia + cfg.addedInertia;
+    const scalar cpl = cfg.addedCoupling;
+    const scalar det = mEff * iEff - cpl * cpl;
     struct Deriv { scalar x, v, theta, omega; };
     const auto deriv = [&](const BodyState& q) {
+        const scalar r1 = F;
+        const scalar r2 = M - cfg.rotDrag * q.omega
+                          - cfg.rotStiffness * q.theta;
         return Deriv{
             q.v,
-            F / mEff,
+            (iEff * r1 - cpl * r2) / det,
             q.omega,
-            (M - cfg.rotDrag * q.omega - cfg.rotStiffness * q.theta) / iEff,
+            (-cpl * r1 + mEff * r2) / det,
         };
     };
     const auto step = [](BodyState& q, const Deriv& d, scalar h) {

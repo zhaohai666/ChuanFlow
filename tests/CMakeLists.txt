@@ -5205,6 +5205,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dDynamicMeshAddedMass/case.dict)
 set_tests_properties(verify.dynamicMeshAddedMass PROPERTIES TIMEOUT 120)
 
+# 5.584 (DOFCOUPLING): symmetric x-theta_z added-inertia coupling on the 6DOF
+# rigid body, `dynamicMesh { addedCoupling c; }` (kg m, default 0).  The 2x2
+# effective mass matrix [[m+addedMass, c],[c, I+addedInertia]] must be positive
+# definite; both declarative and fluidStress advances solve the coupled 2x2
+# system, c=0 bits back to 5.583.  Checker replays coupled RK4 + 20x-substep
+# convergence; twins cover sign flip, near-definite c=1.9, zero/absent byte
+# equality to 5.583, fluidStress gravity-x arm, scalar/GCL and det<=0 refusals.
+add_test(
+    NAME verify.dynamicMeshAddedCoupling
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dynamic_mesh_added_coupling.py
+        $<TARGET_FILE:chflow-3d-dynamic-mesh>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dDynamicMeshAddedCoupling/case.dict)
+set_tests_properties(verify.dynamicMeshAddedCoupling PROPERTIES TIMEOUT 120)
+
 add_test(
     NAME verify.3dDynamicMesh6DofStress
     COMMAND ${Python3_EXECUTABLE}

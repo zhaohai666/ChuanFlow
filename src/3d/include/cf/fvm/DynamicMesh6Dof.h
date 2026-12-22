@@ -98,6 +98,12 @@ struct DynamicMeshConfig
     // (added-mass memory) are outside this subset.
     scalar addedMass = 0;                  // kg (>= 0)
     scalar addedInertia = 0;               // kg m^2 (>= 0)
+    // 5.584 (DOFCOUPLING): symmetric x-theta_z off-diagonal added-inertia
+    // coupling c, kg m. The reduced 2x2 effective mass matrix
+    //   [[m+addedMass, c], [c, I+addedInertia]]
+    // must stay positive definite; c=0 keeps the 5.583 diagonal path bit for
+    // bit, while general 6x6 matrices / memory terms remain out of scope.
+    scalar addedCoupling = 0;              // kg m, finite; det > 0
     scalar rotDrag = 0;                    // rotational drag c, N m s/rad (>= 0)
     scalar rotStiffness = 0;               // restoring stiffness K, N m/rad (>= 0)
     scalar theta0 = 0;                     // initial angle, rad

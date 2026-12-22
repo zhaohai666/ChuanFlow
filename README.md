@@ -2328,6 +2328,24 @@ dynamicMesh { mass ...; inertia ...;
 - 孪生：显式 `addedMass 0; addedInertia 0;` 与删两键 stdout 逐字节相同且无附加质量日志（干质量 `m=2` 加速更快）；增大到 `addedMass 4; addedInertia 1` 平移/转动响应变慢并与 RK4 重放一致；附加 `fluidStress{ gravity (-9.81 0 0); }` 臂中 `STRESS` 载荷闭式 `F_x=98.1 N`、`M_z=-4.905 N·m`、`V=0.01 m³`，末帧 `x=49.05`、`v=49.05`（`F_x t²/(2m_eff)`）与转动解析解一致，去掉附加质量/惯量后 `x` 与 `|θ|` 均更大；负 `addedMass`/负 `addedInertia` 2 条拒收。
 - 回归：`verify.dynamicMesh6Dof`、`verify.3dDynamicMesh6DofStress` 与新增项 3/3 绿；主构建在册 527→**528**。
 
+### 5.584 DOFCOUPLING：刚体 6DOF x–θ_z 附加惯量耦合
+
+**动机**（P1-16 附加质量残余）：5.583 只给对角 `addedMass`/`addedInertia`。本包在 `dynamicMesh{}` 增对称非对角耦合 `addedCoupling`（kg·m，缺省 0，有限），把约化 2×2 有效质量矩阵变为 `[[m+addedMass, c],[c, I+addedInertia]]`，声明式与 `fluidStress` 两路径都求解耦合方程；`c=0`/删键逐字节回到 5.583。矩阵必须正定（`det=(m+am)(I+ai)−c²>0`），否则拒收。
+
+**接口**：
+```
+dynamicMesh { mass ...; inertia ...;
+              [addedMass 2; addedInertia 0.5; addedCoupling 0.8;] ... }
+```
+- 方程：`M_eff [v'; ω'] = [r1; r2]`，`r1=F−drag·v`（或 `fluidStress` 的 `F_stress.x`），`r2=M−rotDrag·ω−rotStiff·θ`（或 `M_stress.z−…`）。逆矩阵闭式：`v'=(iEff·r1−c·r2)/det`、`ω'=(−c·r1+mEff·r2)/det`，随后仍按原 RK4 步进。
+- 校验/日志：`addedCoupling` 非有限或 `det≤0` 报 `addedCoupling must keep the effective mass matrix positive definite`；日志仅在非零时追加 `addedCoupling ...`（`addedMass`/`addedInertia`/`addedCoupling` 全零且缺省时不输出）；`c=0` 时日志格式与 5.583 一致。
+- 边界：仅约化平移 x 与转动 θ_z 的 2×2 对称耦合，不含完整 6×6 耦合矩阵、更多平动/姿态通道或附加质量记忆项。
+
+**实测**（`verify.dynamicMeshAddedCoupling`，纯 stdlib `tests/check_dynamic_mesh_added_coupling.py`，70 项/2 拒收，0.26 s）：
+- `tests/cases/3dDynamicMeshAddedCoupling/case.dict`（5.583 基例加 `addedCoupling 0.8`，`M_eff=[[4,0.8],[0.8,1]]`、`det=3.36`）：t=2 末帧 `x=4.3210630278`、`v=3.69044895381`、`θ=-0.452181573406`、`ω=1.14642644619`；独立 RK4 与 20×子步收敛参考一致，`scalarMean=7`、GCL ≤1.3e-16。
+- 孪生：`addedCoupling 0` 与删键 stdout 逐字节一致且回到 5.583 对角解 `x=4.26122638851`、`θ=-0.0609403288686`；`c=-0.8` 轨迹与 `+0.8` 明显不同且与重放一致；近正定 `c=1.9`（`det=0.39`）可运行并通过重放；`fluidStress{ gravity (-9.81 0 0); }` 臂中 `F_x=98.1 N`、`M_z=-4.905 N·m`，耦合末帧 `x=50.7036294547`、`v=46.7809293848`、`θ=-8.16814727371`、`ω=11.3453530757`，零耦合孪生回到 5.583 的 `x=49.05`、`θ=-2.03447111162`；`c=2.0`（`det=0`）与 `c=2.5`（`det<0`）2 条拒收。
+- 回归：`verify.dynamicMesh6Dof`、`verify.dynamicMeshAddedMass`、`verify.3dDynamicMesh6DofStress` 与新增项 4/4 绿；主构建在册 528→**529**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

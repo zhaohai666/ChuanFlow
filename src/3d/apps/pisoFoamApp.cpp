@@ -182,7 +182,8 @@ int main(int argc, char** argv)
                 const std::string uTypeWord = pd.getWordOr("UType", "");
                 if (isOutlet
                     && (uTypeWord == "slip" || uTypeWord == "movingWall"
-                        || uTypeWord == "massFlowInlet"))
+                        || uTypeWord == "massFlowInlet"
+                        || uTypeWord == "profile"))
                     cfFatal("piso-foam: pressureOutlet patch '" + name + "'"
                             " cannot also declare UType " + uTypeWord);
                 if (varDensity && uTypeWord == "massFlowInlet")

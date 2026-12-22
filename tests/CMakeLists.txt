@@ -6795,3 +6795,23 @@ add_test(
         $<TARGET_FILE:chflow-simple-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/timeProfile/case.dict)
 set_tests_properties(verify.profileTime PROPERTIES TIMEOUT 300)
+
+# 5.561 (SIMPLEOUT): steady pressure outlet in `chflow-simple-foam` -- the
+# 5.401 (N3) transient `type pressureOutlet` wired into SIMPLE: p level held,
+# velocity extrapolated, `backflow (vx vy vz)` fed back through the reversed
+# faces at the predictor stage (OutletBackflow.h, shared with the piso
+# correctors) so the pressure Poisson closes the field around it. The checker
+# gates a forward duct bit for bit against the plain-outlet twin (iterations,
+# done line, VTU), closes a reversing outlet divergence-free at 3e-9 with 8/8
+# faces reversed and -0.003 m3/s ingested, shows the declared vector moving
+# the outlet pressure level and column velocity monotonically (three arms),
+# and 14 loud refusals plus piso parity for UType profile / zeroGradient.
+add_test(
+    NAME verify.simplePressureOutlet
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_simple_outlet.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/simplePressureOutlet/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/simplePressureBackflow/case.dict)
+set_tests_properties(verify.simplePressureOutlet PROPERTIES TIMEOUT 300)

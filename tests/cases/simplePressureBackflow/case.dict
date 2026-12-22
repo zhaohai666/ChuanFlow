@@ -1,0 +1,57 @@
+// 5.561 (SIMPLEOUT): steady pressure outlet that ingests -- a top inlet feeds
+// (0 -0.05 0) over area 1 x 0.1 = 0.005 m3/s, the left face suctions
+// (-0.4 0 0) over area 0.2 x 0.1 = 0.008 m3/s, so the right-hand
+// `pressureOutlet` (area 0.2 x 0.1) must take the remaining 0.003 m3/s IN:
+// every one of its 8 faces reverses and carries the declared backflow
+// (-0.15, 0, 0) at the continuity balance, i.e. -0.15 * 0.02 = -0.003. The
+// steady solution is closed divergence-free with backflowFaces 8 and the
+// outlet pressure level responds to the backflow direction (p 0.0173 at
+// -0.15; -0.0840 at -0.05; -0.1349 at 0). Base deck of
+// tests/check_simple_outlet.py.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (20 8 1);
+
+    xmin  { name left;   type inlet; }
+    xmax  { name right;  type pressureOutlet; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type inlet; }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    left  { U (-0.4 0 0); UType fixedValue; pType zeroGradient; }
+    right { p 0; backflow (-0.15 0 0); }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top   { U (0 -0.05 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 400;
+    continuityTol 1e-6;
+    pcorrTol      1e-6;
+    momentumTol   1e-6;
+    relaxU        0.5;
+    relaxP        0.2;
+    pRelaxStart   0.02;
+}
+
+output
+{
+    vtk out.vtu;
+}

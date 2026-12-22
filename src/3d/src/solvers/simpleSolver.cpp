@@ -7,6 +7,7 @@
 #include "cf/common/Log.h"
 #include "cf/fvm/Ale.h"
 #include "cf/fvm/AmgPreconditioner.h"
+#include "cf/fvm/OutletBackflow.h"
 #include "cf/fvm/PressureCorrection.h"
 
 namespace cf
@@ -334,6 +335,20 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
         }
         updatePhiInternal(mesh, HbyA, phi, fmvp);
         phi.correctBoundaryFlux(HbyA, fmvp);
+        // 5.561 (SIMPLEOUT): a pressure outlet whose predictor flux reversed
+        // feeds back the declared backflow velocity on those faces -- the
+        // steady twin of the transient corrector's closure. It is applied to
+        // the predictor, BEFORE the pressure Poisson: the reversed faces carry
+        // the backflow rate into the continuity balance and the pressure
+        // equation closes the columns around it, so the reported flux stays
+        // divergence-free (a clamp over the closed flux instead leaves a
+        // residual leak the stop test cannot see, and the steady state with a
+        // mismatch rate would still read as converged).
+        if (ctl.backflowPatch >= 0)
+            result.backflowFaces = std::max(
+                result.backflowFaces,
+                applyOutletBackflow(mesh, U, phi, ctl.backflowPatch,
+                                    ctl.backflowVelocity, fmvp));
 
         // adjustPhi -- ONLY when the pressure has no fixed value anywhere
         // (OpenFOAM's p.needReference()): then the Poisson is null-mode

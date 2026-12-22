@@ -108,6 +108,14 @@ int main(int argc, char** argv)
 
         // field BCs per patch:
         //   patches { inlet { U (1 0 0); p zeroGradient; } ... }
+        // 5.561 (SIMPLEOUT): the steady twin of the transient pressure outlet
+        // (5.401 N3): a side declared `type pressureOutlet` prescribes the
+        // static pressure, lets the velocity go (zeroGradient) and feeds
+        // `backflow` back in through the faces the flow reverses into. The
+        // rules are the piso app's, so a case moves between the two solvers
+        // without rewriting its boundaries.
+        label outletPatch = -1;
+        Vector backflow = Vector::zero();
         if (caseDict.has("patches"))
         {
             const Dictionary& ps = caseDict.getDict("patches");
@@ -121,10 +129,66 @@ int main(int argc, char** argv)
                 }
                 const Dictionary& pd = ps.getDict(name);
                 const label patch = mesh.patchIdByName(name);
+                const bool isOutlet
+                    = mesh.patches()[static_cast<std::size_t>(patch)].type
+                      == "pressureOutlet";
+                const std::string uTypeWord = pd.getWordOr("UType", "");
+                if (isOutlet && (uTypeWord == "slip" || uTypeWord == "movingWall"
+                                 || uTypeWord == "massFlowInlet"
+                                 || uTypeWord == "profile"))
+                    cfFatal("SIMPLE: pressureOutlet patch '" + name
+                            + "' cannot also declare UType " + uTypeWord);
+                if (isOutlet)
+                {
+                    if (!pd.has("p"))
+                        cfFatal("SIMPLE: patch '" + name + "' is a pressureOutlet"
+                                " but declares no p: an outlet whose pressure is"
+                                " unknown is a zeroGradient face, not a pressure"
+                                " outlet");
+                    if (pd.has("U"))
+                        cfFatal("SIMPLE: patch '" + name + "' declares both U"
+                                " and the pressureOutlet type: an outlet"
+                                " prescribes the pressure and extrapolates the"
+                                " velocity, so a fixed U would over-determine"
+                                " it");
+                    if (outletPatch >= 0)
+                        cfFatal("SIMPLE: two pressureOutlet patches ('"
+                                + mesh.patches()[static_cast<std::size_t>(
+                                      outletPatch)].name
+                                + "' and '" + name + "'): this increment"
+                                  " carries one backflow velocity, not one per"
+                                  " outlet");
+                    outletPatch = patch;
+                    U.setPatchValue(patch, "zeroGradient", Vector::zero());
+                    if (pd.has("backflow"))
+                    {
+                        const auto bl = pd.getScalarList("backflow");
+                        if (bl.size() != 3)
+                            cfFatal("SIMPLE: pressureOutlet patch '" + name
+                                    + "': backflow needs three components");
+                        if (!std::isfinite(bl[0]) || !std::isfinite(bl[1])
+                            || !std::isfinite(bl[2]))
+                            cfFatal("SIMPLE: pressureOutlet patch '" + name
+                                    + "': backflow is not finite");
+                        backflow = Vector{bl[0], bl[1], bl[2]};
+                    }
+                    log::info("pressureOutlet ", name, " p ", pd.getScalar("p"),
+                              " backflow (", backflow.x, ", ", backflow.y, ", ",
+                              backflow.z, ")");
+                }
+                else if (pd.has("backflow"))
+                    cfFatal("SIMPLE: patch '" + name + "' declares backflow"
+                            " but is not a pressureOutlet: backflow is what an"
+                            " outlet feeds back into the domain");
                 // 5.540: slip wall / moving wall / mass-flow inlet are parsed
                 // here and leave the fixedValue/zeroGradient rules below for
                 // every other case (byte for byte the old path).
-                if (!app::applyVelocityBoundaryFamily(mesh, patch, name, pd, U))
+                if (isOutlet && pd.has("UType") && uTypeWord != "zeroGradient")
+                    cfFatal("SIMPLE: pressureOutlet patch '" + name
+                            + "' declares UType " + uTypeWord
+                            + ": the outlet's velocity law is zeroGradient,"
+                              " declared by its type");
+                if (!isOutlet && !app::applyVelocityBoundaryFamily(mesh, patch, name, pd, U))
                 {
                     if (pd.has("U"))
                     {
@@ -219,6 +283,11 @@ int main(int argc, char** argv)
             propertiesOnline(caseDict));
 
         SimpleControls ctl;
+        if (outletPatch >= 0)
+        {
+            ctl.backflowPatch = outletPatch;
+            ctl.backflowVelocity = backflow;
+        }
 
         // 5.407 (T7): the Darcy-Forchheimer zones. Outlives the solve because
         // the controls only carry a pointer; declared or not, a case without a
@@ -317,6 +386,22 @@ int main(int argc, char** argv)
             log::info("properties online: updates ", res.propsUpdates,
                       " moved ", res.propsMoved,
                       ctl.propsOnline ? " (online)" : " (offline: one post-solve ask)");
+        if (outletPatch >= 0)
+        {
+            // the outlet's own statement: the level it was given, the rate that
+            // actually crossed it, and how many faces were fed back through
+            const polyMesh::Patch& pa
+                = mesh.patches()[static_cast<std::size_t>(outletPatch)];
+            scalar outFlow = 0.0;
+            for (label f = pa.start; f < pa.start + pa.size; ++f)
+                outFlow += phi.values()[static_cast<std::size_t>(f)];
+            log::info("outlet ", pa.name, " p ",
+                      num(p.internalField()[static_cast<std::size_t>(
+                          mesh.owner()[static_cast<std::size_t>(pa.start)])]),
+                      " flow ", num(outFlow), " backflowFaces ",
+                      res.backflowFaces, " backflow (", num(backflow.x), " ",
+                      num(backflow.y), " ", num(backflow.z), ")");
+        }
 
         if (turb) app::logWallReport(*turb);
         if (energy.model) energy.logBalance();

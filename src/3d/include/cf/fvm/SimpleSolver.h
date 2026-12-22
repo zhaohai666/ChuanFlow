@@ -140,6 +140,17 @@ struct SimpleControls
     /// total-pressure or cyclic patch combined with it is refused (see
     /// Ale.h's rejectAleIncompatibleBcs).
     const Field<Vector>* meshVertexVel = nullptr;
+
+    /// 5.561 (SIMPLEOUT): the pressure-outlet backflow model, the steady twin
+    /// of PisoControls::backflowPatch (5.401 N3). `backflowPatch` is the one
+    /// `type pressureOutlet` patch of the case; after every sweep's velocity
+    /// update the faces of it the closed flux ENTERS through get
+    /// `backflowVelocity` in the cell behind them and the flux they carry is
+    /// rebuilt from it, while leaving faces keep the extrapolated interior
+    /// value (OutletBackflow.h). -1 -- every case without such a patch --
+    /// leaves the sweep bit for bit unchanged.
+    label backflowPatch = -1;
+    Vector backflowVelocity = Vector::zero();
 };
 
 struct SimpleResult
@@ -152,6 +163,10 @@ struct SimpleResult
     /// the cell count the last one moved past `propsTol`.
     long propsUpdates = 0;
     label propsMoved = 0;
+    /// 5.561 (SIMPLEOUT): the most reversed pressure-outlet faces any one
+    /// sweep fed back through (0 when the flow leaves everywhere or the case
+    /// declares no backflow patch).
+    int backflowFaces = 0;
 };
 
 /// Steady incompressible pressure-velocity coupling with consistent momentum

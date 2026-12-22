@@ -7183,10 +7183,49 @@ void TwoFluidPipe::entrainmentStep(double dt)
         // the equilibrium fraction reads the closure gas velocity of the
         // just-transported state; implicit Euler on the linear relaxation
         // dd/dt = (E_eq(vG) - d) / relaxTime
-        const double vG = gasVelocity(alpha_[i],
-                                      slipClosure() ? slip_[i] : 0.0, i);
-        const double eEq = std::min(
-            std::max((vG - en.vCrit) / en.vRef, 0.0), 1.0);
+        const double a = alpha_[i];
+        const double s = slipClosure() ? slip_[i] : 0.0;
+        const double vG = gasVelocity(a, s, i);
+        double eEq;
+        if (en.law == 1)
+        {
+            // 5.564 (ENTRAINWAVE): Ishii-Mishima droplet entrainment with an
+            // optional Kelvin-Helmholtz wave-inception gate; see TwoFluid.h
+            const double jG = (1.0 - a) * vG;
+            const double jL = liquidFlux(a, s, i);
+            const double rhoG = cellGasDensity(i);
+            const double rhoL = compositionLiquidDensity(i);
+            const double muL = liquidViscosityAt(i);
+            bool waveOk = true;
+            if (en.waveInception)
+            {
+                const double drho = rhoL - rhoG;
+                if (!(drho > 0.0) || !(rhoG > 0.0))
+                    waveOk = false;
+                else
+                {
+                    const double uKH = std::pow(4.0 * 9.81 * en.surfaceTension
+                                                * drho / (rhoG * rhoG), 0.25);
+                    const double vL = a > 1e-12 ? jL / a : 0.0;
+                    waveOk = std::abs(vG - vL) > uKH;
+                }
+            }
+            eEq = 0.0;
+            if (waveOk && jG > 0.0 && jL > 0.0 && muL > 0.0 && rhoG > 0.0
+                && rhoL > 0.0 && diameter_ > 0.0)
+            {
+                const double we = rhoG * jG * jG * diameter_
+                                / en.surfaceTension;
+                const double reL = rhoL * jL * diameter_ / muL;
+                eEq = std::tanh(7.25e-7 * std::pow(we, 1.25)
+                                * std::pow(reL, 0.25));
+                eEq = std::min(std::max(eEq, 0.0), 1.0);
+            }
+        }
+        else
+        {
+            eEq = std::min(std::max((vG - en.vCrit) / en.vRef, 0.0), 1.0);
+        }
         entrained_[i] += (eEq - entrained_[i]) * dt / (en.relaxTime + dt);
     }
 }
@@ -12246,10 +12285,61 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
     {
         c.entrainmentOn = true;
         const Dictionary& ed = caseDict.getDict("entrainment");
+        static const char* kEntKeys[] = {
+            "vCrit", "vRef", "relaxTime", "initial", "law",
+            "surfaceTension", "waveInception"};
+        for (const std::string& k : ed.keys())
+        {
+            bool known = false;
+            for (const char* w : kEntKeys)
+                if (k == w) { known = true; break; }
+            if (!known)
+                cfFatal("twoFluid: entrainment declares unknown key '"
+                        + k + "'");
+        }
         c.entrainment.vCrit = ed.getScalarOr("vCrit", 0.0);
         c.entrainment.vRef = ed.getScalarOr("vRef", 1.0);
         c.entrainment.relaxTime = ed.getScalarOr("relaxTime", 0.0);
         c.entrainment.initial = ed.getScalarOr("initial", 0.0);
+        if (ed.has("law"))
+        {
+            const std::string lw = ed.getWord("law");
+            if (lw == "linear") c.entrainment.law = 0;
+            else if (lw == "ishiiMishima") c.entrainment.law = 1;
+            else cfFatal("twoFluid: entrainment law must be linear or"
+                         " ishiiMishima (got '" + lw + "')");
+        }
+        if (c.entrainment.law == 1)
+        {
+            if (!ed.has("surfaceTension"))
+                cfFatal("twoFluid: entrainment law ishiiMishima needs"
+                        " surfaceTension");
+            c.entrainment.surfaceTension = ed.getScalar("surfaceTension");
+            if (!(c.entrainment.surfaceTension > 0.0)
+                || !std::isfinite(c.entrainment.surfaceTension))
+                cfFatal("twoFluid: entrainment surfaceTension must be"
+                        " positive and finite");
+            if (ed.has("waveInception"))
+            {
+                const std::string w = ed.getWord("waveInception");
+                if (w == "yes" || w == "true")
+                    c.entrainment.waveInception = true;
+                else if (w == "no" || w == "false")
+                    c.entrainment.waveInception = false;
+                else
+                    cfFatal("twoFluid: entrainment waveInception must be yes"
+                            " or no");
+            }
+        }
+        else
+        {
+            if (ed.has("surfaceTension"))
+                cfFatal("twoFluid: entrainment surfaceTension belongs to"
+                        " law ishiiMishima");
+            if (ed.has("waveInception"))
+                cfFatal("twoFluid: entrainment waveInception belongs to"
+                        " law ishiiMishima");
+        }
     }
 
     // 5.402 (P2-OLGA): free water as a phase of its own. Both densities and the

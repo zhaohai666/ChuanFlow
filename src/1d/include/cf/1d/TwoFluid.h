@@ -1672,6 +1672,22 @@ struct TwoFluidEntrainment
     double vRef = 1;       // m/s, ramp width to full entrainment
     double relaxTime = 0;  // s, film <-> droplet exchange time constant
     double initial = 0;    // initial droplet fraction of the liquid
+    // 5.564 (ENTRAINWAVE): opt-in equilibrium droplet fraction law.
+    //   0 = linear (default, byte-identical to the pre-5.564 path):
+    //       E_eq = clamp((vG - vCrit)/vRef, 0, 1);
+    //   1 = ishiiMishima (Ishii & Mishima 1989; Holowach et al. 2002):
+    //       E_eq = tanh(7.25e-7 We^1.25 Re_L^0.25),
+    //       We = rhoG jG^2 D / sigma,  Re_L = rhoL jL D / muL,
+    //       jG = (1-alpha) vG, jL = liquidFlux(alpha, s);
+    //       with optional Kelvin-Helmholtz wave-inception gate
+    //       (waveInception yes): E_eq = 0 unless the phase relative speed
+    //       |vG - vL| exceeds the inviscid KH inception speed
+    //       U_KH = (4 g sigma (rhoL - rhoG) / rhoG^2)^{1/4}
+    //       (minimised dispersion of two semi-infinite layers, sigma k +
+    //       g drho/k; deep-liquid limit rhoL >> rhoG).
+    int law = 0;
+    double surfaceTension = 0; // N/m, sigma (law ishiiMishima)
+    bool waveInception = false; // KH gate (law ishiiMishima)
 };
 
 /// Emulsion mixing viscosity of the liquid (see the class documentation):

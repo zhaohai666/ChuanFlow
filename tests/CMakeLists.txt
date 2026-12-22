@@ -6845,3 +6845,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/simplePressureOutlet/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/simplePressureBackflow/case.dict)
 set_tests_properties(verify.simplePressureOutlet PROPERTIES TIMEOUT 300)
+
+# 5.564 (ENTRAINWAVE): droplet entrainment law in `entrainment{}`: the
+# Ishii-Mishima correlation E_eq = tanh(7.25e-7 We^1.25 Re_L^0.25) with the
+# optional Kelvin-Helmholtz wave-inception gate (E_eq = 0 unless the phase
+# relative speed exceeds U_KH = (4 g sigma (rhoL-rhoG)/rhoG^2)^(1/4)).
+# `law linear` (default) keeps the pre-5.564 ramp byte for byte. The
+# checker replays the Godunov film/droplet transport + relaxation cell by
+# cell on the open-gate deck (E_eq = 0.42667), the shut-gate arm (slip 0.3
+# < U_KH), the gate twin, the sigma scaling and the default-law twin, and
+# 9 malformed declarations are refused.
+add_test(
+    NAME verify.twoFluidEntrainWave
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_entrain_wave.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidEntrainWave/case.dict)
+set_tests_properties(verify.twoFluidEntrainWave PROPERTIES TIMEOUT 120)

@@ -1887,6 +1887,30 @@ thermal { phaseThermal { enable true;
 - 拒收 11 条：同时写两键、两键都不写、缺 `pressure`、缺 `temperature`、点数不等 (3 vs 2)、单点、重复压力 (point 2)、降序压力 (point 1)、温度 0、未知键 `density`、无 `fixedPressure` 锚点。
 - 边界：Tsat 随压力用分段线性表（不是 PR 饱和压力求根/解析饱和方程，也不随焓/组分变化）；压力取单压力剖面的节点均值（不含流动加速/局部损失之外的压力细化）；非平衡两相温度耦合本身仍按 THPHASE，无相变浮力/滑移修正。
 
+### 5.564 ENTRAINWAVE：`entrainment{}` 新增 Ishii-Mishima 夹带律与 Kelvin-Helmholtz 起波门
+
+**动机**（P1-2 ②）：既有 `entrainment{}` 只有线性斜坡律 `E_eq = clamp((vG − vCrit)/vRef, 0, 1)` 加隐式松弛，夹带平衡值不依赖 We/Re 和界面起波判据。本包在同一 `entrainedFraction` 场（气相输运 + 隐式松弛）上加可选夹带律 `law ishiiMishima` 与起波门 `waveInception`。
+
+**用法**：
+```
+entrainment { law ishiiMishima; surfaceTension 0.01; waveInception yes;
+              relaxTime 8; initial 0.05; }
+```
+- `law`：`linear`（缺省，旧行为，`vCrit`/`vRef` 默认 0/1）或 `ishiiMishima`；其它词（含数字）拒收。
+- `law ishiiMishima` 时必填 `surfaceTension`（N/m，>0 有限，缺或非正/非有限拒收）；`E_eq = tanh(7.25e-7 · We^1.25 · Re_L^0.25)`，`We = ρG jG² D / σ`、`Re_L = ρL jL D / μ_L`，`jG = (1−α) vG`、`jL = F(α)`（closure 液相表观通量），`vG` 取 closure 气相速度（wallis：`vM + α·slipVelocity`）；任一 `j ≤ 0` 或物性非正时 `E_eq = 0`。
+- `waveInception yes|no`（缺省 no；`true`/`false` 同义）：开启后仅在相间相对速度 `|vG − vL| > U_KH = (4 g σ (ρL − ρG) / ρG²)^{1/4}`（`g = 9.81`，`vL = jL/α`）时允许 `E_eq > 0`，否则 `E_eq = 0`；`linear` 下写 `surfaceTension`/`waveInception` 分别拒收归属错误。
+- 未知键白名单校验（`vCrit, vRef, relaxTime, initial, law, surfaceTension, waveInception`），其余拒收；松弛与输运路径不变：`d += (E_eq − d)·dt/(relaxTime + dt)`，液滴含量随气相 Godunov 通量输运，入口 `entrainedFraction` 注入、出口按气相方向上风。
+
+**实测**（`verify.twoFluidEntrainWave` 44 项/9 拒收，`tests/check_two_fluid_entrain_wave.py` 纯 stdlib；case：`tests/cases/twoFluidEntrainWave/case.dict`——水平 5 段 × 1 m，D 0.1，vsl 0.5/vsg 5.0，vm 5.5，wallis slip 2.0，均匀稳态初值 α* = 0.132782230894（`2α² + 3.5α = 0.5` 根），τ = 8 s，d0 = 0.05，dt 0.1 到 2 s，21 帧）：
+- 闭式锚：vG* = 5.5 + 2α* = 5.76556446，jG = 5.0，jL = 0.5 → `We = 20·25·0.1/0.01 = 5000`，`Re_L = 1000·0.5·0.1/0.001 = 50000`，`E_eq = tanh(0.45580) = 0.426671`；`U_KH = (4·9.81·0.01·980/400)^{1/4} = 0.990202 m/s`，滑移 2.0 > U_KH 门开。
+- 逐帧重放：checker 按 Godunov 迎风通量（`F(α)=2α²+3.5α`，`gvol = vm − F`，液滴含量面通量 `α d vG`，入口 `E_IN·F(0)`，末面出口上风）+ 逐格隐式松弛全 21 帧重放，`α/water/entr/vsl/vsg` 最大偏差 ≤1e-9。
+- 夹带剖面：门开臂末帧（t=2）`entr` = 0.041017（入口混合格）/ 0.049201 / 0.057211 / 0.065051 / 0.072728，自第 1 格起沿程单调增长且全部低于 E_eq 0.426671；各帧 vsl+vsg = 5.5 恒等（≤1e-9），α 保持 α*（≤1e-7）。
+- 门关臂：`slipVelocity 2.0 → 0.3`（相对速度 0.3 < U_KH → `E_eq = 0`），重放 ≤1e-9；末帧 `entr` = 0.046241 / 0.045219 / 0.044218 / 0.043236 / 0.042259（全程低于初值 0.05，下游衰减最快，均值 0.04423 对门开臂 0.05704）。
+- 孪生：门开臂与同 deck 改 `waveInception no` 从首帧起逐行相同（门开时门形式无影响）；`law linear;` 与删除该三键的 deck 逐行相同，而线性律（E_eq = 1）末帧为 0.05318 → 0.13102 的输运限制剖面，离开 Ishii-Mishima 结果。
+- 表面张力缩放：σ 0.01 → 0.02 使 We 减半，`E_eq = 0.189336`（对 0.426671），重放 ≤1e-9，末帧夹带量低于门开臂。
+- 拒收 9 条：未知 law `filmwise`、数字 law `7`、缺 `surfaceTension`、`surfaceTension 0`、负 `surfaceTension`、linear 带 `surfaceTension`、linear 带 `waveInception`、`waveInception maybe`、未知键 `flavour`，均非零退出并带对应文案。
+- 边界：夹带平衡值为 Ishii-Mishima (1989) 声明式关联（系数 7.25e-7 内嵌，非读表/拟合扩展）；起波门为 Kelvin-Helmholtz 线性阈值式（常数 g = 9.81、无界面剪切/波速修正）；`law linear` 未声明时行为与 5.563 及以前逐字节相同；夹带-沉积非对称（无沉积律/无液滴撞壁）；滑移仍仅 wallis closure 口径，其他 closure 的 `slipClosure()` 取显式滑移状态参与 `vG`。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

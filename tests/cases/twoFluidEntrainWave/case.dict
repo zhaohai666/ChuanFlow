@@ -1,0 +1,32 @@
+// 5.564 (ENTRAINWAVE): Ishii-Mishima droplet-entrainment law with the
+// Kelvin-Helmholtz wave-inception gate on the film <-> droplet split.
+// Uniform steady-start line: rate-driven wallis pipe (vsl 0.5, vsg 5.0,
+// vm 5.5, slip 2.0 -> alpha* = 0.132782230894 root of 2 a^2 + 3.5 a = 0.5),
+// D 0.1, L 5, 5 sections, horizontal, sigma 0.01 N/m, relaxTime 8 s,
+// initial droplet fraction 0.05, inlet entrainedFraction 0.05.
+// vG* = 5.5 + 2 alpha* = 5.7655644618, jG = 5.0, jL = 0.5 ->
+//   We = 20 * 25 * 0.1 / 0.01 = 5000,
+//   ReL = 1000 * 0.5 * 0.1 / 0.001 = 50000,
+//   E_eq = tanh(7.25e-7 * We^1.25 * ReL^0.25) = tanh(0.45580) = 0.42670.
+// Gate: |vG - vL| = slip 2.0 > U_KH = (4 g sigma (rhoL-rhoG)/rhoG^2)^0.25
+//   = (4*9.81*0.01*980/400)^0.25 = 0.99020 m/s -> waves present, gate open.
+fluid { rhoL 1000; rhoG 20; muL 0.001; muG 1e-5; }
+closure { stratified off; model wallis; slipVelocity 2.0; }
+initial { alpha 0.132782230894; water 0.25; }
+entrainment
+{
+    law ishiiMishima;
+    surfaceTension 0.01;
+    waveInception yes;
+    relaxTime 8;
+    initial 0.05;
+}
+pipe { length 5; diameter 0.1; roughness 0; angleDeg 0; sections 5; }
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.5; vsg 5.0; waterFraction 0.25;
+             entrainedFraction 0.05; }
+    outlet { type fixedPressure; p 0; alpha 0.132782230894;
+             waterFraction 0.25; entrainedFraction 0.05; }
+}
+time { dt 0.1; endTime 2; reportEvery 1; }

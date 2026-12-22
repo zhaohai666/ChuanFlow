@@ -367,6 +367,11 @@ struct EeTurbulenceModel
     // ks=0 recovers 5.580's smooth log law bit for bit.
     scalar roughnessHeight = 0.0;
     scalar roughnessConstant = 0.5;
+    // 5.582 (EEWALLSHEAR): opt-in momentum wall shear using the same
+    // algebraic wall law: F_wall = -rho_m u_tau^2 (A_wall/V) t_hat added to
+    // the phase momentum RHS split by phase mass share.  Requires
+    // wallFunction true; false keeps the 5.581 path bit for bit.
+    bool wallShear = false;
 };
 
 struct Fields

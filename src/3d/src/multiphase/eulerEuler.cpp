@@ -1098,6 +1098,7 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     // alpha), committed after the correctors so this step's turbulent
     // dispersion still reads the step-start k/eps fields (first step: k0/eps0).
     Field<scalar> turbKNext, turbEpsNext, turbProdCell, turbBubbleCell;
+    Field<Vector> wallShearForce; // 5.582 per-volume mixture wall shear
     if (turb && turb->enabled)
     {
         const FieldView viewL = viewOf(f.UL);
@@ -1200,6 +1201,7 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             const Field<label>& own = mesh.owner();
             std::vector<Vector> wallNormal(static_cast<std::size_t>(nC),
                                            Vector::zero());
+            std::vector<scalar> wallArea(static_cast<std::size_t>(nC), 0.0);
             for (label fI = mesh.nInternalFaces(); fI < mesh.nFaces(); ++fI)
             {
                 const std::size_t f = static_cast<std::size_t>(fI);
@@ -1216,10 +1218,14 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                 {
                     wallDist[o] = d;
                     wallNormal[o] = inward;
+                    wallArea[o] = am;
                     wallFlag[o] = 1;
                 }
             }
             const scalar sqrtCmu = std::sqrt(turb->Cmu);
+            if (turb->wallShear)
+                wallShearForce.assign(static_cast<std::size_t>(nC),
+                                      Vector::zero());
             for (label c = 0; c < nC; ++c)
             {
                 const std::size_t u = static_cast<std::size_t>(c);
@@ -1279,6 +1285,15 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                     wallK[u] = std::max(kw, 1e-30);
                     wallEps[u] = std::max(ew, 1e-30);
                     wallProd[u] = std::max(ew, 0.0);
+                    if (turb->wallShear && wallArea[u] > 0.0
+                        && Ut > 0.0 && wallDist[u] > 0.0)
+                    {
+                        const scalar volU = mesh.cellVolumes()[u];
+                        if (volU > 0.0)
+                            wallShearForce[u] =
+                                uTan * (-rhoMix * uTau * uTau
+                                        * wallArea[u] / (Ut * volU));
+                    }
                 }
                 else
                 {
@@ -1353,7 +1368,10 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     const bool haveWall = wallLub.model != "none";
     const bool haveTurb = turbDisp && turbDisp->model != "none"
                           && turbDisp->coefficient > 0.0;
-    if (haveLift || haveWall || haveTurb)
+    const bool haveWallShear = turb && turb->enabled && turb->wallFunction
+                               && turb->wallShear
+                               && !wallShearForce.empty();
+    if (haveLift || haveWall || haveTurb || haveWallShear)
     {
         gasForce.assign(static_cast<std::size_t>(nC), Vector::zero());
         if (haveLift)
@@ -1375,6 +1393,22 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         }
         liqForce.assign(static_cast<std::size_t>(nC), Vector::zero());
         for (std::size_t u = 0; u < liqForce.size(); ++u) liqForce[u] = -gasForce[u];
+        if (haveWallShear)
+        {
+            // 5.582: add the mixture wall shear split by phase mass share so
+            // both phases see the same acceleration F/rho_m and the total
+            // force on the cell stays exactly F_wall.
+            for (std::size_t u = 0; u < gasForce.size(); ++u)
+            {
+                const scalar a = std::min(1.0, std::max(0.0, aGCell[u]));
+                const scalar rhoMix = a * fluid.rhoG
+                                      + (1.0 - a) * fluid.rhoL;
+                if (!(rhoMix > 0.0)) continue;
+                const scalar wG = a * fluid.rhoG / rhoMix;
+                gasForce[u] += wallShearForce[u] * wG;
+                liqForce[u] += wallShearForce[u] * (1.0 - wG);
+            }
+        }
         interphaseGas = &gasForce;
         interphaseLiq = &liqForce;
     }

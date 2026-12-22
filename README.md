@@ -2291,6 +2291,26 @@ turbulence { model mixtureKEpsilon; ...;
 - 孪生：`ks=0.0001`（`ks⁺≈68.95`）→ `k=1.0070191259091665`、`ε=40.499960894930219`；`ks=0.001` → `k=2.0799113337394934`、`ε=120.21682603723204`（`ks` 单调抬升 `u_τ/k/ε`）；`Cs=0.25` → `k=1.2995548705474245`、`ε=59.373131751701138`；显式 `roughnessHeight 0;` 与删除两粗糙度键的报告/VTK 逐位一致且回到 5.580 光滑基例 `k=0.512145491722`、`ε=14.6888588136`；低速 `U=(0.01,0,0)` 仍走黏性底层 → `k=3.3706368238742323e-6`、`ε=2.4800815813112186e-7`；零速 → `k=ε=1e-30`、`turbProd=0`；连续 2 步粗糙壁状态保持且 `cp_000001.chk` 重启逐项一致，重启改 `roughnessHeight` 报 `turbulenceWallRoughness mismatch`；负 `ks`/负 `Cs`/无 `wallFunction` 给粗糙度键/未知 turbulence 键 4 条拒收。
 - 回归：`verify.eulerEulerTurbDisp/Pbm/Turbulence/Trans/WallFunction/WallRoughness` 6/6 绿；主构建在册 525→**526**。
 
+### 5.582 EEWALLSHEAR：Euler-Euler k-ε 壁面动量剪切
+
+**动机**（P1-11 EE 多相湍流耦合子项）：5.580/5.581 已在壁面 owner 格给出平衡 `k/ε` 状态与 `u_τ`，但动量方程仍无壁面剪切阻力。本包给 `turbulence{}` 增 `wallShear true;`（缺省 `false`，需 `wallFunction true;`），把同一壁面律的 `u_τ` 作为显式壁面剪切力源加入两相动量；`wallShear false`/删键逐位回到 5.581 路径。
+
+**接口**：
+```
+turbulence { model mixtureKEpsilon; ...;
+             wallFunction true; wallShear true; ... }
+```
+- 在每个壁面 owner 格复用最近壁面的距离 `y`、内法向 `n` 与壁面面积 `A_w`；由 5.580/5.581 壁面律（含粗糙度）求 `u_τ`，切向 `t_hat=U_t/|U_t|`，混合物壁面剪切力密度：
+  `F_wall = -ρ_m u_τ² (A_w/V_cell) t_hat`。
+- 作用方式：按相质量份额 `w_k=α_k ρ_k/ρ_m` 拆到两相动量 RHS（`F_G=w_G F_wall`、`F_L=w_L F_wall`），总和严格等于 `F_wall`，且静止/等速两相获得同一加速度 `F_wall/ρ_m`；压力投影与耦合曳力对随后照常执行（单格等速臂上直接表现为 `U_1=U_0 - Δt u_τ² (A_w/V) t_hat`）。`U_t=0` 时为 0，不产生剪切；低速黏性底层取 `u_τ=√(U_t ν/y)`。
+- 校验/日志/checkpoint：`wallShear` 仅接受 `true|false`，`wallShear true` 缺 `wallFunction true` 拒收；启用时输出 `eulerEuler: turbulence wallShear true`；checkpoint 元数据增 `turbulenceWallShear on|off`，重启不匹配报 `turbulenceWallShear mismatch`。
+- 边界：壁面剪切为显式（取步初 `U`/`U_t` 与 `u_τ`）进入动量 RHS，不新增壁面法向力或分相壁面摩阻；同一步的 `k/ε` 仍由 5.580/5.581 壁面状态给出；不改压力方程结构。
+
+**实测**（`verify.eulerEulerWallShear`，纯 stdlib `tests/check_3d_euler_euler_shear.py`，120 项/3 拒收，0.17 s）：
+- `tests/cases/3dEulerEulerWallShear/case.dict`（在 5.581 粗糙壁基例上加 `wallShear true`，1×1×1 盒、`A_w/V=50 m⁻¹`、`dt=1e-4`）：`u_τ=0.697241002775`，预测降速 `Δt u_τ² A/V=0.00243072508`，VTK `UG=UL=9.99756927492`（`p=0`），`k=1.6204833865`、`ε=82.6732288818` 与 5.581 壁面值一致；检查器独立重放壁面律、质量份额拆分与耦合曳力对。
+- 孪生：光滑 `ks=0` → `u_τ=0.39197403934`、`UG=UL=9.99923178176`、`k=0.512145491722`、`ε=14.6888588136`；低速 `U=0.01` 走黏性底层 → `UG=UL=0.00999999494404`、`k=3.37063682387e-6`、`ε=2.48008158131e-7`；零速 → `UG=UL=0`、`k=ε=1e-30`；`alphaG0=0.8` 两相仍等速且按重放 `u_τ` 下降，验证质量份额拆分不破坏等速；斜切向 `(10,0,3)` → `(9.99746245828,0,2.99923873748)` 方向保持；`UG=10, UL=8` → `UG=9.59850694261`、`UL=7.99876290166`，混合物动量改变量等于 `ρ_m Δt F` 的闭式重放；`wallShear false` 与删键报告/VTK 逐位一致且 `UG=10`；2 步连续 → `UG=9.99513973022`、`k=1.61969646407`，`cp_000001.chk` 重启逐项一致，重启改 `wallShear false` 报 `turbulenceWallShear mismatch`；无 `wallFunction`、非布尔 `wallShear`、未知 turbulence 键 3 条拒收。
+- 回归：`verify.eulerEulerTurbDisp/Pbm/Turbulence/Trans/WallFunction/WallRoughness/WallShear` 7/7 绿；主构建在册 526→**527**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

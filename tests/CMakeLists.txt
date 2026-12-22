@@ -7129,3 +7129,19 @@ add_test(
         $<TARGET_FILE:chflow-3d-euler-euler>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWallRough/case.dict)
 set_tests_properties(verify.eulerEulerWallRoughness PROPERTIES TIMEOUT 120)
+
+# 5.582 (EEWALLSHEAR): opt-in momentum wall shear on the same algebraic
+# wall-function cells: `turbulence { wallFunction true; wallShear true; }`
+# adds F_wall=-rho_m u_tau^2 (A_wall/V) t_hat to the phase momentum RHS,
+# split by phase mass share so both phases shift by dt*F_wall/rho_m.
+# Checker replays rough/smooth u_tau, the momentum shift and the coupled drag
+# pair; twins cover wallShear false/absent equality, viscous/zero speed,
+# alpha=0.8 equality, diagonal tangential direction, unequal velocities+drag,
+# 2-step checkpoint restart and wallShear meta mismatch; 3 declarations refused.
+add_test(
+    NAME verify.eulerEulerWallShear
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_shear.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWallShear/case.dict)
+set_tests_properties(verify.eulerEulerWallShear PROPERTIES TIMEOUT 120)

@@ -191,7 +191,7 @@ eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
             && k != "transport" && k != "sigmaK" && k != "sigmaEps"
             && k != "wallFunction" && k != "kappa" && k != "E"
             && k != "yPlusLam" && k != "roughnessHeight"
-            && k != "roughnessConstant")
+            && k != "roughnessConstant" && k != "wallShear")
             cfFatal("eulerEuler turbulence: unknown key '" + k + "'");
     if (!td.has("model"))
         cfFatal("eulerEuler turbulence: needs model");
@@ -236,6 +236,15 @@ eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
                 " need wallFunction true");
     m.roughnessHeight = td.getScalarOr("roughnessHeight", 0.0);
     m.roughnessConstant = td.getScalarOr("roughnessConstant", 0.5);
+    if (td.has("wallShear"))
+    {
+        const std::string w = td.getWordOr("wallShear", "false");
+        if (w != "true" && w != "false")
+            cfFatal("eulerEuler turbulence: wallShear must be true or false");
+        m.wallShear = (w == "true");
+    }
+    if (m.wallShear && !m.wallFunction)
+        cfFatal("eulerEuler turbulence: wallShear needs wallFunction true");
     if (td.has("bubbleInduced"))
     {
         const Dictionary& bd = td.getDict("bubbleInduced");
@@ -822,6 +831,8 @@ int main(int argc, char** argv)
             log::info("eulerEuler: turbulence wallRoughness height ",
                       num(turb.roughnessHeight), " constant ",
                       num(turb.roughnessConstant));
+        if (turb.enabled && turb.wallFunction && turb.wallShear)
+            log::info("eulerEuler: turbulence wallShear true");
         if (kProfile.on)
             log::info("eulerEuler: fields kProfile thickness ",
                       num(kProfile.thickness), " low ", num(kProfile.low),
@@ -1070,6 +1081,12 @@ int main(int argc, char** argv)
                 cfFatal("eulerEuler checkpoint: turbulenceWallRoughness"
                         " mismatch (file '" + cpRough + "', case '"
                         + caseRough + "')");
+            const std::string cpShear = cp.metaStringOr(
+                "turbulenceWallShear", "off");
+            if ((turb.wallShear ? "on" : "off") != cpShear)
+                cfFatal("eulerEuler checkpoint: turbulenceWallShear mismatch"
+                        " (file '" + cpShear + "', case '"
+                        + (turb.wallShear ? "on" : "off") + "')");
             const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
             const auto scalarFromCp = [&](const char* name) {
                 std::vector<double> v = cp.scalarArray(name);
@@ -1145,6 +1162,8 @@ int main(int argc, char** argv)
                            ? ("h=" + num(turb.roughnessHeight) + ",C="
                               + num(turb.roughnessConstant))
                            : "off");
+            cp.setMeta("turbulenceWallShear",
+                       turb.wallShear ? "on" : "off");
             cp.addScalar("alphaG", f.alphaG.internalField());
             cp.addVector("UG", f.UG.internalField());
             cp.addVector("UL", f.UL.internalField());

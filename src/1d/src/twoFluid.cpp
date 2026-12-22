@@ -634,6 +634,12 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                 cfFatal("twoFluid: thermal phaseThermal needs the"
                         " incompressible two-fluid closure (no EOS,"
                         " composition, blackOil or massTransfer)");
+            if (th.saturationCurveOn
+                && cfg_.inlet.type != TwoFluidBoundary::Type::fixedPressure
+                && cfg_.outlet.type != TwoFluidBoundary::Type::fixedPressure)
+                cfFatal("twoFluid: phaseThermal saturationCurve reads the"
+                        " cell pressure profile: declare a fixedPressure"
+                        " inlet or outlet");
             Tl_.assign(n_, th.initialLiquidTemperature);
             Tg_.assign(n_, th.initialGasTemperature);
             phaseGain_.assign(n_, 0.0);
@@ -8743,12 +8749,12 @@ void TwoFluidPipe::phaseThermalStep(double dt)
     std::vector<double> tsatCell(n_, th.saturationTemperature);
     if (th.saturationCurveOn)
     {
-        const std::vector<double> p = cellPressure();
+        const std::vector<double> pn = nodePressure();
         const std::vector<double>& cp = th.saturationCurveP;
         const std::vector<double>& ct = th.saturationCurveT;
         for (int i = 0; i < n_; ++i)
         {
-            const double x = p[i];
+            const double x = 0.5 * (pn[i] + pn[i + 1]);
             if (!(x > cp.front())) { tsatCell[i] = ct.front(); continue; }
             if (x >= cp.back()) { tsatCell[i] = ct.back(); continue; }
             std::size_t k = 1;
@@ -11993,10 +11999,7 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                                     " pressure must be strictly increasing"
                                     " (point " + std::to_string(k) + ")");
                     }
-                    if (!(c.fluid.gasR > 0.0))
-                        cfFatal("twoFluid: phaseThermal saturationCurve reads"
-                                " the cell pressure: declare fluid gasR so"
-                                " the gas EOS provides it");
+
                     c.thermal.saturationCurveOn = true;
                     c.thermal.saturationCurveP = cp;
                     c.thermal.saturationCurveT = ct;

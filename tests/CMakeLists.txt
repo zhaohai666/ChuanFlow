@@ -3796,6 +3796,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcPhase/caseCond.dict)
 set_tests_properties(verify.twoFluidHtcPhase PROPERTIES TIMEOUT 120)
 
+# 5.563 (TSATPRES): pressure-dependent saturation temperature inside
+# thermal{ phaseThermal{ saturationCurve{ pressure; temperature; } } }:
+# Tsat(p) piecewise linear in the cell pressure of nodePressure(), clamped
+# outside; the checker replays gam/qpc/alpha cell by cell from the reported
+# node pressures (hydrostatic column: 2 condensing + 3 boiling cells), a
+# shifted table, both clamps, the flat-curve twin and 11 refusals.
+add_test(
+    NAME verify.twoFluidTsatCurve
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_tsat_curve.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTsatCurve/caseCurve.dict)
+set_tests_properties(verify.twoFluidTsatCurve PROPERTIES TIMEOUT 120)
+
 # 5.522 (SIXEQCONV): phase-velocity self-advection in the explicit
 # six-equation momentum rows: frame-by-frame replay of the upwind u^2/2 flux
 # gradient in both flow directions, the byte-identical disabled twin and the

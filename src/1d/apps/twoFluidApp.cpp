@@ -522,6 +522,13 @@ int main(int argc, char** argv)
                       num(c.thermal.initialLiquidTemperature),
                       " initialGasTemperature ",
                       num(c.thermal.initialGasTemperature));
+            if (c.thermal.saturationCurveOn)
+                log::info("twoFluid phaseThermal saturationCurve: points ",
+                          c.thermal.saturationCurveP.size(), " p ",
+                          num(c.thermal.saturationCurveP.front()), " .. ",
+                          num(c.thermal.saturationCurveP.back()), " t ",
+                          num(c.thermal.saturationCurveT.front()), " .. ",
+                          num(c.thermal.saturationCurveT.back()));
             if (c.thermal.phaseThermalMomentum)
                 log::info("twoFluid phaseThermal momentum: true");
         if (c.compositionOn)

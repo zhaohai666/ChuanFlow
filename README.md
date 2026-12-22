@@ -1864,6 +1864,29 @@ thermal { htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03;
 - 拒收 17 条：boiling 缺 5 键各 1、`wallSuperheat 0/-3`、`contactCoefficient 0`、`surfaceTension 0`、boiling 带 `subcooling`；condensation 缺 `latentHeat`/`subcooling`、`subcooling 0`、带 `wallSuperheat`/`surfaceTension`；`pattern mixed` 带 `latentHeat`；`pattern filmwise` 未知词。
 - 边界：Rohsenow 的 `C_sf`/`n` 与 Nusselt 的 0.729 是教材常数（水-水平管系）；没有做流型判据驱动的沸腾/冷凝曲线切换、没有把 ΔT 与求解壁温耦合（`phaseThermal` 的壁相变仍走它自己的 `boilingHtc/condensationHtc` 乘积模型），不做临界热流密度/膜态沸腾。
 
+### 5.563 TSATPRES：`phaseThermal` 可选 `saturationCurve{}`——Tsat 随当地压力 `Tsat(p)` 变化
+
+**动机**（P1-2 ⑤）：5.534（THPHASE）的壁面沸腾/冷凝用常量 `saturationTemperature`。本包让 Tsat 随管段当地压力变化：`phaseThermal` 里用 `saturationCurve { pressure (…); temperature (…); }` 给分段线性饱和曲线，壁面相变阶段按每格压力求 `Tsat(p)`。
+
+**用法**：
+```
+thermal { phaseThermal { enable true;
+    saturationCurve { pressure (1.57e6 1.58e6 1.59e6 1.60e6);
+                      temperature (350 375 395 410); }   // Pa / K，分段线性
+    latentHeat 2260000; boilingHtc 5000; condensationHtc 3000; ... } }
+```
+- 压力口径：`phaseThermal` 仍限不可压两流体闭合（无 `gasR`/组合/黑油/传质），故读**单压力剖面** `nodePressure()`（边界 `fixedPressure` 锚点 + 摩擦/重力损失）在格心的平均 `p_i = (p_node[i]+p_node[i+1])/2`；因此必须在 inlet 或 outlet 声明 `fixedPressure`（否则初始化响亮拒收）。`saturationCurve` 与 `saturationTemperature` 二选一（同时写/都不写拒收）。
+- 曲线：`pressure` 至少 2 点、严格递增、有限；`temperature` 等长、有限且 > 0；表外两端常值外推（clamp）；未知键拒收。
+- 壁面规则不变（THPHASE）：`Tw > Tsat(p_i)` 且有液相 → 沸腾 `q = boilingHtc·πD·dx·α·(Tw − Tsat)`；`Tw < Tsat(p_i)` 且有气相 → 冷凝 `q = condensationHtc·πD·dx·(1−α)·(Tsat − Tw)`；`gam = ±q/(L·A)`，液相/气相存量上限截断；`alpha -= gam dt/(ρL dx)`。
+
+**实测**（`verify.twoFluidTsatCurve` 33 项/11 拒收，`tests/check_two_fluid_tsat_curve.py` 纯 stdlib；case：`tests/cases/twoFluidTsatCurve/caseCurve.dict`——竖直静态两相柱，`yieldStress 500` 持住 vM=0，ρL 1000/ρG 20/α 0.5，每段静压 ρg·dx = 5001.3915 Pa，格心压力 1.6000e6 / 1.5950e6 / 1.5900e6 / 1.5850e6 / 1.5800e6 Pa）：
+- 表 p (1.57e6, 1.58e6, 1.59e6, 1.60e6) → T (350, 375, 395, 410) K，壁温 400 K：五格 `Tsat(p)` = 409.999 / 402.497 / 394.993 / 384.990 / 374.984 K（节点值、中点插值、节点值），因此 0、1 格冷凝（`gam = −0.265459, −0.0662886`）、2–4 格沸腾（`gam = 0.221547, 0.664148, 1.10689`）；21 帧（t=0..1）逐格 `gam/qpc/alpha` 对 checker 独立重推 + 上报节点压力**误差 ≤1e-9**；液相存量在冷凝格升、沸腾格降。
+- 平移曲线 p (1.59e6..1.62e6) 同 T：Tsat 变 374.998 / 362.495 / 350 / 350 / 350 K（1.59e6 节点 + 表下 clamp），五格全沸腾，第 0 格由冷凝翻为沸腾。
+- 双向 clamp：表 p (1.585e6, 1.59e6) → T (390, 380)：高于表顶的格取 380、低于表底的格取 390，重放 ≤1e-9。
+- 孪生：水平曲线 (400, 400) 与 `saturationTemperature 400` 的 deck 从首帧起逐行相同；曲线表则离开常量孪生。
+- 拒收 11 条：同时写两键、两键都不写、缺 `pressure`、缺 `temperature`、点数不等 (3 vs 2)、单点、重复压力 (point 2)、降序压力 (point 1)、温度 0、未知键 `density`、无 `fixedPressure` 锚点。
+- 边界：Tsat 随压力用分段线性表（不是 PR 饱和压力求根/解析饱和方程，也不随焓/组分变化）；压力取单压力剖面的节点均值（不含流动加速/局部损失之外的压力细化）；非平衡两相温度耦合本身仍按 THPHASE，无相变浮力/滑移修正。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

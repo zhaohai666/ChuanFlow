@@ -520,9 +520,10 @@ struct TwoFluidThermal
     bool phaseThermalOn = false;
     // 5.563 (TSATPRES): optional saturation curve inside phaseThermal:
     //   saturationCurve { pressure (p1 p2 ...); temperature (t1 t2 ...); }
-    // Tsat(p) is piecewise linear in the cell pressure p_i = cellPressure()
-    // (the gas EOS pressure, so fluid gasR > 0 is required), constant outside
-    // the table. Declare either saturationTemperature or saturationCurve.
+    // Tsat(p) is piecewise linear in the cell pressure of the single-pressure
+    // profile nodePressure() (fixedPressure anchor + friction/gravity losses,
+    // averaged to the cell), constant outside the table. Needs a fixedPressure
+    // inlet or outlet. Declare either saturationTemperature or saturationCurve.
     bool saturationCurveOn = false;
     std::vector<double> saturationCurveP; // Pa, strictly increasing
     std::vector<double> saturationCurveT; // K, > 0

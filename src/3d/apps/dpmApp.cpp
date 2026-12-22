@@ -248,6 +248,18 @@ int main(int argc, char** argv)
                           num(cfg.heat.particleT), " d ", num(particle.diameter0),
                           " mass ", num(particle.mass0));
         }
+        if (cfg.wallInteraction.enabled)
+        {
+            for (const DpmWallImpact& imp : result.wallImpacts)
+            {
+                log::info("dpm wall impact ", imp.id, " step ", imp.step,
+                          ": wall ", imp.wall, " vN ", num(imp.vN),
+                          " mass ", num(imp.massBefore),
+                          " eroded ", num(imp.erodedMass),
+                          " restitution ", num(imp.restitution),
+                          " outcome ", imp.outcome);
+            }
+        }
         for (const DpmSample& sample : result.samples)
         {
             log::info("dpm sample ", sample.id, " ", sample.step, ": t ", num(sample.t),
@@ -287,6 +299,20 @@ int main(int argc, char** argv)
         log::info("dpm summary: particles ", result.particles.size(),
                   " outlet ", result.outletCount, " wall ", result.wallCount,
                   " expired ", result.expiredCount);
+        if (cfg.wallInteraction.enabled)
+        {
+            for (const DpmParticle& particle : result.particles)
+                log::info("dpm wall end ", particle.id, ": status ",
+                          dpmStatusName(particle.status), " hits ",
+                          particle.wallHits, " mass ", num(particle.mass),
+                          " eroded ", num(particle.erodedMass));
+            log::info("dpm wallInteraction summary: impacts ",
+                      result.wallImpactsCount, " deposited ",
+                      result.depositedCount, " erodedParticles ",
+                      result.erodedCount, " depositedMass ",
+                      num(result.totalDepositedMass), " erodedMass ",
+                      num(result.totalErodedMass));
+        }
         if (cfg.heat.enabled)
             log::info("dpm heat summary: evaporated ", result.evaporatedCount,
                       " mass ", num(result.totalEvaporated),

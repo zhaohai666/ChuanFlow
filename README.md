@@ -2083,6 +2083,28 @@ film { ... evaporation { heatFlux 2.0e5; latentHeat 1.0e6; } }
 - 10 拒收：heatFlux 0/−1/nan、latentHeat 0/−1/nan、缺 heatFlux、缺 latentHeat、未知键 `massFlux`、`evaporation{}` 在 `film{}` 外。
 - 回归：原 `verify.vofPhaseChange`（含 5.499 `vofFilm/case.dict`）全绿；主构建在册 516→**517**。
 
+### 5.573 DPMWALL：DPM 壁面反弹、沉积阈值与侵蚀（`dpm{ wallInteraction{} }`）
+
+**动机**（P1-11 碰壁侵蚀沉积子项）：既有 DPM 碰壁一律 `status=wall; break;`，没有壁面法向恢复、碰撞沉积门槛和侵蚀质量损失。本包给出一套显式声明、可独立重放的壁面作用律：低于 `criticalVelocity` 的颗粒沉积粘壁，高于门槛则以 `yield=C v_N^n` 侵蚀颗粒质量，`restitution>0` 时法向反弹继续积分；默认无 `wallInteraction{}` 的 deck 仍走原碰撞即停路径且不打印任何 wall 行。
+
+**接口**：
+```
+dpm { ... wallInteraction { restitution 0.5; criticalVelocity 0.1;
+                            erosion { coefficient 0.05; exponent 2.0; } } }
+```
+- `wallInteraction{}` 只认 `restitution`（必填，有限且 ∈[0,1]）、`criticalVelocity`（可选默认 0，有限 ≥0）与 `erosion{}`；`erosion{}` 只认 `coefficient`（必填，有限 ≥0）与 `exponent`（必填，有限 >0）。未知键/缺必填/越界/nan 均拒收；`erosion{}` 写在 `wallInteraction{}` 外（如 `dpm{}` 顶层）也拒收。
+- 规则：壁面指向流体内部的法向为 `n_in`，`v_N=max(0,−u·n_in)`。`v_N < criticalVelocity` → `outcome=deposited`、`status=wall`，质量不变并累加 `depositedCount/totalDepositedMass`。否则若 `erosion.enabled && coefficient>0`，`yield=coefficient·v_N^exponent`、`eroded=min(m, m·yield)`，颗粒质量减 `eroded`、直径按 `d=cbrt(6m/(πρ))` 重算，累加 `erodedMass/totalErodedMass`；质量归零记 `DpmStatus::eroded`、`outcome=eroded`（不再参与后续步）。若仍有剩余质量：`restitution>0` → 法向反射 `u'=u−(1+e)(u·n)n` 并推回壁内 `lo+r+eps`/`hi−r−eps`，`outcome=rebound`、`status=active` 继续积分；`restitution==0` → `outcome=stick`、`status=wall` 停止。
+- 日志（仅启用时追加）：每次碰壁 `dpm wall impact <id> step <n>: wall <ymin|ymax|zmin|zmax> vN <num> mass <num> eroded <num> restitution <num> outcome <deposited|rebound|stick|eroded>`；粒子结束 `dpm wall end <id>: status <name> hits <n> mass <num> eroded <num>`；末尾 `dpm wallInteraction summary: impacts <n> deposited <n> erodedParticles <n> depositedMass <num> erodedMass <num>`。
+- 边界：壁面为解析轴对齐平面（`ymin/ymax/zmin/zmax`），法向恢复/侵蚀只处理单颗粒逐次碰撞，不含壁面液膜/粗糙度/切向摩擦、颗粒-颗粒碰撞与 DEM；沉积颗粒只计数不写入壁面边界，侵蚀质量离开拉格朗日相（未反馈连续相）。
+
+**实测**（`verify.dpmWall`，纯 stdlib `tests/check_dpm_wall.py`，84 项/13 拒收）：
+- `tests/cases/dpmWall/case.dict`：由 dpmChannel 派生（`dt=1e-4`、`maxSteps=2000`、`carrierRho=1000`、`gravity (0 −9.81 0)`、`restitution=0.5`、`criticalVelocity=0.1`、`coefficient=0.05`、`exponent=2`）；stream0 自 `(0.05 0.01 0.05)` 以 `(0 −0.5 0)` 射向 `ymin`，stream1 自 `(0.05 0.0016 0.05)` 以 `(0 −0.01 0)` 缓入（`d=3e-3`、`ρ=8000`，`m0=1.13097335529e-4 kg`）。实测 3 次冲击：stream0 step187 `vN=0.409597510974`、`eroded=9.48717683306e-7`、`outcome=rebound`；同颗粒 step582 `vN=0.0924718085613 < 0.1`、`outcome=deposited`（质量链 `1.13097335529e-4 → 1.12148617846e-4`，`yield=C v_N^n` 与扣减逐位重放）；stream1 step40 `vN=0.0377748665028`、`outcome=deposited`。结束行 p0 `status wall hits 2 mass 0.000112148617846 eroded 9.48717683306e-07`、p1 `status wall hits 1 mass 0.000113097335529 eroded 0`；summary `impacts 3 deposited 2 erodedParticles 0 depositedMass 0.000225245953375 erodedMass 9.48717683306e-07`；`dpm summary: particles 2 outlet 0 wall 2 expired 0`。
+- `erode` 孪生（`coefficient 0.05→10.0`）：stream0 首次冲击 `yield>1` 全额侵蚀，`outcome=eroded`、wall end `status eroded hits 1 mass 0 eroded 0.000113097335529`，stream1 仍沉积；summary `erodedParticles 1 deposited 1 erodedMass 0.000113097335529`，`DpmStatus::eroded` 单独计数不落入 expired（`dpm summary ... wall 1 expired 0`）。
+- `stick` 孪生（`restitution 0.5→0.0`、`coefficient 0.05→0.0`）：stream0 首次冲击 `outcome=stick`、无侵蚀、`hits 1`、质量不变；stream1 沉积。
+- `legacy` 孪生（删 `wallInteraction{}`）：不打印任何 `dpm wall` 行，`dpm summary: particles 2 outlet 0 wall 2 expired 0`，保持原碰撞即停路径。
+- 13 拒收：restitution −0.1/1.1/nan、缺 restitution、criticalVelocity −0.1、wallInteraction 未知键、erosion coefficient −1、exponent 0/nan、缺 coefficient/exponent、erosion 未知键、erosion 写在 `wallInteraction{}` 外。
+- 回归：`verify.dpmChannel/dpmTwoWay/dpmHeat/dpmRadiation/dpmWall` 5/5 绿；主构建在册 517→**518**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

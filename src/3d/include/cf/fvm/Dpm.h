@@ -82,6 +82,45 @@ struct DpmHeatTransfer
     DpmRadiation radiation;             // 5.571: optional radiative exchange
 };
 
+/// 5.573 (DPMWALL): opt-in wall interaction with a normal restitution,
+/// a deposition threshold and a kinetic erosion yield.
+///
+///   v_N = max(0, -u . n_in)          normal impact speed (n_in into fluid)
+///   v_N < criticalVelocity          -> deposited (sticks, status wall)
+///   otherwise, if erosion{} given:  yield = coefficient * v_N^exponent
+///                                    eroded = min(m_p, m_p * yield)
+///   restitution e > 0               -> u' = u - (1+e)(u.n)n (rebound)
+///                                      e == 0 -> sticks (status wall)
+/// A fully eroded particle becomes status eroded. With no wallInteraction{}
+/// the standing wall path (stop on first wall hit) is byte-identical.
+struct DpmErosion
+{
+    bool enabled = false;
+    scalar coefficient = 0; // dimensionless yield coefficient, >= 0
+    scalar exponent = 0;    // > 0
+};
+
+struct DpmWallInteraction
+{
+    bool enabled = false;
+    scalar restitution = 0;       // 0 <= e <= 1
+    scalar criticalVelocity = 0;  // m/s, >= 0
+    DpmErosion erosion;
+};
+
+/// One recorded wall impact (only when wallInteraction is enabled).
+struct DpmWallImpact
+{
+    int id = 0;
+    int step = 0;
+    std::string wall;
+    scalar vN = 0;
+    scalar massBefore = 0;
+    scalar erodedMass = 0;
+    scalar restitution = 0;
+    std::string outcome; // deposited | rebound | stick | eroded
+};
+
 /// The full `dpm{ ... }` declaration. `drag` currently accepts only the
 /// published Schiller-Naumann sphere law; anything else is refused rather
 /// than silently replaced.
@@ -105,6 +144,7 @@ struct DpmConfig
     scalar twoWayTol = 1e-3;  // relative change of the cell force to stop
 
     DpmHeatTransfer heat;     // 5.500: opt-in Ranz-Marshall / evaporation
+    DpmWallInteraction wallInteraction; // 5.573: opt-in wall interaction
 
     void validate() const;
 };
@@ -134,6 +174,7 @@ enum class DpmStatus
     outlet,
     wall,
     evaporated,
+    eroded,
     expired,
 };
 
@@ -165,6 +206,8 @@ struct DpmParticle
     scalar mass0 = 0;
     scalar diameter0 = 0;
     scalar evaporatedMass = 0;
+    scalar erodedMass = 0;   // 5.573: cumulative wall-eroded mass
+    int wallHits = 0;        // 5.573: number of wall impacts
 };
 
 /// One frozen-flow sample of the traced particle, before its velocity update.
@@ -195,6 +238,12 @@ struct DpmSample
 struct DpmResult
 {
     std::vector<DpmParticle> particles;
+    std::vector<DpmWallImpact> wallImpacts; // 5.573: only when enabled
+    int wallImpactsCount = 0;
+    int depositedCount = 0;
+    int erodedCount = 0;
+    scalar totalDepositedMass = 0;
+    scalar totalErodedMass = 0;
     std::vector<DpmSample> samples;
     label outletCount = 0;
     label wallCount = 0;

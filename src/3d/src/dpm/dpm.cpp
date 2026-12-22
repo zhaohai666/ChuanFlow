@@ -113,6 +113,25 @@ void DpmConfig::validate() const
                 cfFatal("dpm: heatTransfer radiation ambientT must be finite and positive (K)");
         }
     }
+    if (wallInteraction.enabled)
+    {
+        if (!std::isfinite(wallInteraction.restitution)
+            || wallInteraction.restitution < 0
+            || wallInteraction.restitution > 1)
+            cfFatal("dpm: wallInteraction restitution must be in [0, 1]");
+        if (!std::isfinite(wallInteraction.criticalVelocity)
+            || wallInteraction.criticalVelocity < 0)
+            cfFatal("dpm: wallInteraction criticalVelocity must be finite and nonnegative (m/s)");
+        if (wallInteraction.erosion.enabled)
+        {
+            if (!std::isfinite(wallInteraction.erosion.coefficient)
+                || wallInteraction.erosion.coefficient < 0)
+                cfFatal("dpm: wallInteraction erosion coefficient must be finite and nonnegative");
+            if (!std::isfinite(wallInteraction.erosion.exponent)
+                || !(wallInteraction.erosion.exponent > 0))
+                cfFatal("dpm: wallInteraction erosion exponent must be finite and positive");
+        }
+    }
     if (drag != "schillerNaumann")
         cfFatal("dpm: drag law '" + drag + "' is not implemented; this increment"
                 " only owns the published Schiller-Naumann sphere law");
@@ -164,6 +183,8 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
     if (d.has("gravity")) cfg.gravity = vectorFromList(d.getScalarList("gravity"), "gravity");
     if (d.has("radiation"))
         cfFatal("dpm: radiation{} belongs inside heatTransfer{}");
+    if (d.has("erosion"))
+        cfFatal("dpm: erosion{} belongs inside wallInteraction{}");
     if (d.has("heatTransfer"))
     {
         const Dictionary& hd = d.getDict("heatTransfer");
@@ -212,6 +233,40 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
             cfg.heat.radiation.enabled = true;
             cfg.heat.radiation.emissivity = rd.getScalar("emissivity");
             cfg.heat.radiation.ambientT = rd.getScalar("ambientT");
+        }
+    }
+
+    if (d.has("wallInteraction"))
+    {
+        const Dictionary& wd = d.getDict("wallInteraction");
+        for (const std::string& k : wd.keys())
+        {
+            if (k != "restitution" && k != "criticalVelocity" && k != "erosion")
+                cfFatal("dpm: wallInteraction declares unknown key '" + k
+                        + "' (allowed: restitution, criticalVelocity, erosion)");
+        }
+        if (!wd.has("restitution"))
+            cfFatal("dpm: wallInteraction needs restitution");
+        cfg.wallInteraction.enabled = true;
+        cfg.wallInteraction.restitution = wd.getScalar("restitution");
+        cfg.wallInteraction.criticalVelocity =
+            wd.getScalarOr("criticalVelocity", 0.0);
+        if (wd.has("erosion"))
+        {
+            const Dictionary& ed = wd.getDict("erosion");
+            for (const std::string& k : ed.keys())
+            {
+                if (k != "coefficient" && k != "exponent")
+                    cfFatal("dpm: wallInteraction erosion declares unknown key '"
+                            + k + "' (allowed: coefficient, exponent)");
+            }
+            if (!ed.has("coefficient"))
+                cfFatal("dpm: wallInteraction erosion needs coefficient");
+            if (!ed.has("exponent"))
+                cfFatal("dpm: wallInteraction erosion needs exponent");
+            cfg.wallInteraction.erosion.enabled = true;
+            cfg.wallInteraction.erosion.coefficient = ed.getScalar("coefficient");
+            cfg.wallInteraction.erosion.exponent = ed.getScalar("exponent");
         }
     }
 
@@ -264,6 +319,7 @@ const char* dpmStatusName(DpmStatus status)
     case DpmStatus::outlet: return "outlet";
     case DpmStatus::wall: return "wall";
     case DpmStatus::evaporated: return "evaporated";
+    case DpmStatus::eroded: return "eroded";
     case DpmStatus::expired: return "expired";
     }
     return "unknown";
@@ -497,13 +553,108 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 if (p.x.y <= lo.y + r || p.x.y >= hi.y - r
                     || p.x.z <= lo.z + r || p.x.z >= hi.z - r)
                 {
-                    p.status = DpmStatus::wall;
-                    break;
+                    if (!cfg.wallInteraction.enabled)
+                    {
+                        p.status = DpmStatus::wall;
+                        break;
+                    }
+                    const DpmWallInteraction& wi = cfg.wallInteraction;
+                    std::string wname;
+                    Vector n = Vector::zero();
+                    if (p.x.y <= lo.y + r)
+                    {
+                        wname = "ymin"; n = Vector{0.0, 1.0, 0.0};
+                    }
+                    else if (p.x.y >= hi.y - r)
+                    {
+                        wname = "ymax"; n = Vector{0.0, -1.0, 0.0};
+                    }
+                    else if (p.x.z <= lo.z + r)
+                    {
+                        wname = "zmin"; n = Vector{0.0, 0.0, 1.0};
+                    }
+                    else
+                    {
+                        wname = "zmax"; n = Vector{0.0, 0.0, -1.0};
+                    }
+                    const scalar vN = std::max<scalar>(0.0, -dot(p.u, n));
+                    const scalar massBefore = p.mass;
+                    scalar eroded = 0.0;
+                    std::string outcome;
+                    p.wallHits += 1;
+                    out.wallImpactsCount += 1;
+                    bool vanished = false;
+                    if (vN < wi.criticalVelocity)
+                    {
+                        outcome = "deposited";
+                        p.status = DpmStatus::wall;
+                        out.depositedCount += 1;
+                        out.totalDepositedMass += p.mass;
+                    }
+                    else
+                    {
+                        if (wi.erosion.enabled && wi.erosion.coefficient > 0)
+                        {
+                            const scalar yield = wi.erosion.coefficient
+                                * std::pow(vN, wi.erosion.exponent);
+                            eroded = std::min(p.mass, p.mass * yield);
+                            p.mass -= eroded;
+                            p.erodedMass += eroded;
+                            out.totalErodedMass += eroded;
+                            if (!(p.mass > 0.0))
+                            {
+                                p.mass = 0.0;
+                                p.diameter = 0.0;
+                                p.status = DpmStatus::eroded;
+                                outcome = "eroded";
+                                vanished = true;
+                            }
+                            else
+                            {
+                                p.diameter = std::cbrt(6.0 * p.mass
+                                    / (piScalar * p.rhoParticle));
+                            }
+                        }
+                        if (!vanished)
+                        {
+                            if (wi.restitution > 0.0)
+                            {
+                                p.u = p.u - n * ((1.0 + wi.restitution)
+                                                 * dot(p.u, n));
+                                const scalar eps = 1e-12
+                                    * std::max({hi.x - lo.x, hi.y - lo.y,
+                                                hi.z - lo.z, 1.0});
+                                if (wname == "ymin") p.x.y = lo.y + r + eps;
+                                else if (wname == "ymax") p.x.y = hi.y - r - eps;
+                                else if (wname == "zmin") p.x.z = lo.z + r + eps;
+                                else p.x.z = hi.z - r - eps;
+                                p.status = DpmStatus::active;
+                                outcome = "rebound";
+                            }
+                            else
+                            {
+                                p.status = DpmStatus::wall;
+                                outcome = "stick";
+                            }
+                        }
+                    }
+                    DpmWallImpact rec;
+                    rec.id = p.id;
+                    rec.step = step;
+                    rec.wall = wname;
+                    rec.vN = vN;
+                    rec.massBefore = massBefore;
+                    rec.erodedMass = eroded;
+                    rec.restitution = wi.restitution;
+                    rec.outcome = outcome;
+                    out.wallImpacts.push_back(rec);
+                    if (outcome != "rebound") break;
                 }
             }
             if (p.status == DpmStatus::outlet) ++out.outletCount;
             else if (p.status == DpmStatus::wall) ++out.wallCount;
             else if (p.status == DpmStatus::evaporated) ++out.evaporatedCount;
+            else if (p.status == DpmStatus::eroded) ++out.erodedCount;
             else ++out.expiredCount;
             out.totalEvaporated += p.evaporatedMass;
             out.sourceWindow = std::max(out.sourceWindow, p.age);

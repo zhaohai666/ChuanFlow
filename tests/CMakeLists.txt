@@ -6985,3 +6985,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFilmEvap/caseStill.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofFilmEvap/caseDrain.dict)
 set_tests_properties(verify.vofFilmEvap PROPERTIES TIMEOUT 120)
+
+# 5.573 (DPMWALL): opt-in DPM wall interaction
+# `dpm { wallInteraction { restitution e; criticalVelocity vc;
+#                          erosion { coefficient C; exponent n; } } }`.
+# v_N = max(0,-u.n_in); below vc deposits; otherwise yield=C v_N^n erodes
+# min(m,m*yield); e>0 rebounds, e==0 sticks; zero mass is status eroded.
+# Checker replays rebound/erosion/deposition, mass chains, full-erode and
+# zero-restitution twins, legacy wall path and 13 malformed declarations.
+add_test(
+    NAME verify.dpmWall
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_wall.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmWall/case.dict)
+set_tests_properties(verify.dpmWall PROPERTIES TIMEOUT 120)

@@ -1958,6 +1958,27 @@ thermal { phaseThermal { enable true;
 - 拒收 10 条：`const+EOS`、`curve+EOS`、缺 `criticalTemperature`/`criticalPressure`/`acentricFactor`、`Tc=0`、`Pc<0`、`ω=1.5`、未知键 `density`、无 `fixedPressure` 锚（sealed）。
 - 边界：只做纯组分 PR 平衡（无混合物/多组分闪蒸路由，留待 ⑥；无 PR 体积平移/α 函数扩展——固定 PR76/PR78 κ）；`Tsat` 只用 `nodePressure()` 单压力剖面（无 EOS 压力反馈，THPHASE 仍禁 `fluid gasR`/composition）；`p_sat(T)` 数值由 PVT 层既有 Newton 核给定；超临界/低压出界直接拒收不 clamp。
 
+### 5.567 HTCREG：`thermal htc{}` 的 `pattern map`——逐格流型图判据驱动膜系数选择
+
+**动机**（P1-2 ①）：HTFILM（§5.528）的 `pattern stratified/annular` 与 HTC（§5.521）的 `pattern mixed` 都是整管固定一张膜律。本包补逐格自适应口径：`pattern map` 在每个求解步用既有 `cf::1d::mukherjeeBrillPattern`（Mukherjee & Brill 1983 倾斜管流型图，`src/1d/src/beggsBrill.cpp:504`）从本地 `vsl/vsg`、液相密度/黏度、管倾角与声明的表面张力判定流型，再把流型映射到既有膜律。
+
+**用法**：
+```
+thermal { htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03;
+                pattern map; surfaceTension 0.01; } }
+```
+- 流型映射：MB 0 分层（stratified）→ 膜律 1 `stratified`；MB 1 环状/雾状（annular/mist）→ 膜律 2 `annular`；MB 2 段塞（slug）与 MB 3 泡状（bubble）→ 膜律 0 `mixed`。
+- `pattern map` 必须声明 `surfaceTension`（正有限，N/m；MB 无量纲群 `N_lv/N_gv` 需要它）；缺/零/负/非有限拒收。相变专用键 `latentHeat/contactCoefficient/prandtlExponent/wallSuperheat/subcooling` 在 `map` 下仍拒收。
+- 其余 `pattern`（`mixed/stratified/annular/boiling/condensation`）路径与旧行为逐字节不变（未知词报错保留旧子串 `...boiling or condensation (got '...')`，并在后附 `; 'map' selects the per-cell Mukherjee-Brill flow-pattern map`）。
+- 局部速度与既有报告同源：`vsl = sixEquation ? α uL : liquidFlux(α, slip)`、`vsg = (1−α) uG`；倾角 `theta = asin(sinT[i])`（由 `pipe angleDeg` 给出）。流型判定与膜系数在同一 `cellFilmCoefficient(i)` 内完成，`htc_` 仍每步刷新一次。
+- app 报告：解析日志新增 `twoFluid thermal htc pattern: map (mukherjeeBrill) surfaceTension ..`；每帧每格新增 `htcMap <i> regime <mb 0..3> pattern <film 0..2>`（仅 `pattern map` 且启用时输出）。`enabled no` 时与无 `htc{}` 的裸 deck 输出逐字节相同。
+
+**实测**（`verify.twoFluidHtcMap` 174 项/10 拒收，`tests/check_two_fluid_htc_map.py` 纯 stdlib；case：`tests/cases/twoFluidHtcMap/case{Strat,Slug,Ann,Bubble}.dict`——水平 4 段 2 m、D 0.1、ρL 1000/ρG 20/μL 0.001/μG 1e-5/cL 4180/cG 2100、α=0.5 均匀、Wallis 滑移 `s=2(vsg−vsl)` 使入口两相通量精确复现 α=0.5、kL 0.6/kG 0.03/σ 0.01、dt 0.01 s、3 步 4 帧；每臂 4 格×3 帧带膜系数）：
+- MB 判据四臂复算：`caseStrat`（vsl 0.005, vsg 0.1）→ regime 0 / pattern 1，`htc = 20.7242958752`；`caseSlug`（0.5, 5）→ regime 2 / pattern 0，`htc = 2094.57181108`；`caseAnn`（0.05, 15）→ regime 1 / pattern 2，`htc = 33.5946615389`；`caseBubble`（0.21, 0.24）→ regime 3 / pattern 0，`htc = 873.93318096`（W/m²K，四值互异，末帧四格全部一致）。
+- checker 从报告的 `vsl/vsg` 独立复算 MB 流型/膜律（整数全等）、从报告的 `α/vsl/vsg/T` 逐格重放所选膜律（混合/分层圆缺/环状，Nu 层流 3.66 或 Gnielinski，重放相对误差 `<1e-8`），四臂的 `htc` 与固定 `pattern stratified/mixed/annular/mixed` 孪生 deck 逐帧逐 token 相同。
+- 拒收 10 条：未知词 `flowMap`、缺 `surfaceTension`、`σ=0`、`σ<0`、`map` 带 `latentHeat`/`wallSuperheat`/`subcooling`/`contactCoefficient`/`prandtlExponent`、`mixed` 带 `surfaceTension`。
+- 边界：只做 Mukherjee-Brill 单张倾斜管图（不新增 Taitel-Dukler/Barnea 切换键）；流型判据只选膜律，不改 `phaseThermal`/沸腾冷凝/`entrainment` 状态；流型转换滞后/段塞统计不在本包。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

@@ -468,6 +468,16 @@ struct TwoFluidThermal
     //       vanishes (h_mix = hG) and with alpha = 1 the single-phase liquid
     //       film hL is returned.
     int htcPattern = 0;
+    // 5.567 (HTCREG): `pattern map` = the Mukherjee & Brill (1983) flow-
+    // pattern map evaluated per section from the local superficial fluxes
+    // and the declared surfaceTension; the mapped regime selects one of the
+    // standing film laws per section:
+    //   MB regime 0 (stratified)        -> film pattern 1 (stratified)
+    //   MB regime 1 (annular / mist)    -> film pattern 2 (annular)
+    //   MB regime 2 (slug)              -> film pattern 0 (mixed)
+    //   MB regime 3 (bubble)            -> film pattern 0 (mixed)
+    // The declared htcSurfaceTension (N/m, positive finite) is required.
+    // htcMapRegime_/htcMapPattern_ hold each section's last verdict.
     // 5.562 (HTCPHASE): two heat-transfer-with-phase-change film laws as
     // further htc{} patterns:
     //   3 = boiling: Rohsenow nucleate boiling on the liquid-wetted wall
@@ -2802,6 +2812,22 @@ public:
         return (cfg_.thermalOn && cfg_.thermal.htcOn) ? htc_
                                                       : std::vector<double>();
     }
+    /// 5.567 (HTCREG): the flow-pattern-map verdicts of the last thermal
+    /// step, one per section: the Mukherjee-Brill regime (0 stratified,
+    /// 1 annular/mist, 2 slug, 3 bubble) and the film pattern it selected
+    /// (0 mixed, 1 stratified, 2 annular). Empty unless htcPattern == 5.
+    std::vector<int> cellHtcMapRegime() const
+    {
+        return (cfg_.thermalOn && cfg_.thermal.htcOn
+                && cfg_.thermal.htcPattern == 5)
+                   ? htcMapRegime_ : std::vector<int>();
+    }
+    std::vector<int> cellHtcMapPattern() const
+    {
+        return (cfg_.thermalOn && cfg_.thermal.htcOn
+                && cfg_.thermal.htcPattern == 5)
+                   ? htcMapPattern_ : std::vector<int>();
+    }
     /// This step's face liquid volume flux F and face gas volume flux G
     /// (the transport step's own face values, n_+1 entries each; the
     /// model's identity F + G = vM closes exactly on every face). Empty
@@ -3952,7 +3978,7 @@ private:
     void formationStep(double dt);
     /// 5.521 (HTC): flow-regime internal film coefficient h_mix (W/(m2 K))
     /// of section i from the current holdup/phase velocities/conductivities.
-    double cellFilmCoefficient(int i) const;
+    double cellFilmCoefficient(int i);
     /// 5.521 (HTC): effective wall conductance per unit pipe length
     /// (W/(m K)): wallHeatTransfer verbatim when htc is off, otherwise the
     /// series combination of htc_[i] * pi * D and wallHeatTransfer (> 0).
@@ -4424,6 +4450,12 @@ private:
     // 5.521 (HTC): per-section internal film coefficient of the last thermal
     // step, W/(m2 K); sized only when thermal{} declares the htc{} block.
     std::vector<double> htc_;
+    // 5.567 (HTCREG): per-section flow-pattern-map verdict behind the model
+    // that produced htc_[i] when htcPattern == 5: the Mukherjee-Brill
+    // regime (0 stratified, 1 annular, 2 slug, 3 bubble) and the film
+    // pattern it dispatched to (0 mixed, 1 stratified, 2 annular).
+    std::vector<int> htcMapRegime_;
+    std::vector<int> htcMapPattern_;
     // 5.534 (THPHASE): separate phase temperatures, last step's signed
     // phase-change mass flux kg/(m2 s), per-cell signed phase-change wall
     // heat W and its sum; allocated only when phaseThermal is enabled.

@@ -10,6 +10,7 @@
 #include "cf/common/Error.h"
 
 #include "cf/1d/Network.h" // churchillFriction
+#include "cf/1d/BeggsBrill.h" // 5.567 HTCREG: Mukherjee-Brill flow-pattern map
 #include "cf/1d/GasLiftValve.h" // 5.527 GLTRANS: 5.89 valve bellows + nozzle
 #include "cf/pvt/WaxSolubility.h" // van't Hoff wax saturation (5.96)
 #include "cf/pvt/WaxCoutinho.h"   // Coutinho activity wax saturation
@@ -594,6 +595,8 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                 || !std::isfinite(th.gasConductivity))
                 cfFatal("twoFluid: thermal htc conductivities must be finite");
             htc_.assign(n_, 0.0);
+            htcMapRegime_.assign(n_, 0);
+            htcMapPattern_.assign(n_, 0);
         }
         if (th.wallModel != 0 && th.wallModel != 1)
             cfFatal("twoFluid: thermal wallModel is constant or geothermal");
@@ -8564,7 +8567,7 @@ double TwoFluidPipe::htcNusselt(double re, double pr)
     return 3.66 + w * (gnielinski(3000.0) - 3.66);
 }
 
-double TwoFluidPipe::cellFilmCoefficient(int i) const
+double TwoFluidPipe::cellFilmCoefficient(int i)
 {
     const TwoFluidFluid& f = cfg_.fluid;
     const TwoFluidThermal& th = cfg_.thermal;
@@ -8599,12 +8602,36 @@ double TwoFluidPipe::cellFilmCoefficient(int i) const
     };
     const double hL = hOf(rhoL, muL, f.cL, th.liquidConductivity, uL);
     const double hG = hOf(rhoG, muG, f.cG, th.gasConductivity, uG);
-    if (th.htcPattern == 0)
+    // 5.567 (HTCREG): `pattern map` resolves the film law per section from
+    // the standing Mukherjee & Brill (1983) map, read on the same local
+    // superficial fluxes the report emits: stratified -> stratified film,
+    // annular/mist -> annular film, slug and bubble -> mixed.
+    int pattern = th.htcPattern;
+    if (pattern == 5)
+    {
+        const double vslC = cfg_.sixEquationOn ? a * uL
+                                               : liquidFlux(a, slip_[i], i);
+        const double vsgC = (1.0 - a) * uG;
+        const double sT = std::min(std::max(sinT_[i], -1.0), 1.0);
+        const double theta = std::asin(sT);
+        const MukherjeeBrillPattern mp = mukherjeeBrillPattern(
+            vslC, vsgC, rhoL, th.htcSurfaceTension, muL, theta);
+        int fp = 0;
+        if (mp.regime == 0) fp = 1;
+        else if (mp.regime == 1) fp = 2;
+        if (i < static_cast<int>(htcMapRegime_.size()))
+        {
+            htcMapRegime_[i] = mp.regime;
+            htcMapPattern_[i] = fp;
+        }
+        pattern = fp;
+    }
+    if (pattern == 0)
         return a * hL + (1.0 - a) * hG;
     // 5.562 (HTCPHASE): boiling (Rohsenow) / condensation (Nusselt) films.
     // Both are priced from the local mixture state with the declared
     // temperature difference; see TwoFluid.h for the closed forms.
-    if (th.htcPattern == 3)
+    if (pattern == 3)
     {
         double hb = 0.0;
         const double dT = th.htcTempDifference;
@@ -8627,7 +8654,7 @@ double TwoFluidPipe::cellFilmCoefficient(int i) const
         }
         return a * hb + (1.0 - a) * hG;
     }
-    if (th.htcPattern == 4)
+    if (pattern == 4)
     {
         double hc = 0.0;
         const double dT = th.htcTempDifference;
@@ -8654,7 +8681,7 @@ double TwoFluidPipe::cellFilmCoefficient(int i) const
     const double kG = th.gasConductivity;
     const bool okL = kL > 0.0 && muL > 0.0 && rhoL > 0.0;
     const bool okG = kG > 0.0 && muG > 0.0 && f.cG > 0.0 && rhoG > 0.0;
-    if (th.htcPattern == 1)
+    if (pattern == 1)
     {
         // smooth stratified layers: liquid in the bottom circular segment
         if (!(a > 0.0)) return hG;
@@ -9018,6 +9045,10 @@ void TwoFluidPipe::thermalStep(double dt)
     if (th.htcOn)
     {
         if (static_cast<int>(htc_.size()) != n_) htc_.assign(n_, 0.0);
+        if (static_cast<int>(htcMapRegime_.size()) != n_)
+            htcMapRegime_.assign(n_, 0);
+        if (static_cast<int>(htcMapPattern_.size()) != n_)
+            htcMapPattern_.assign(n_, 0);
         for (int i = 0; i < n_; ++i) htc_[i] = cellFilmCoefficient(i);
     }
 
@@ -11975,9 +12006,11 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                 else if (pat == "annular") c.thermal.htcPattern = 2;
                 else if (pat == "boiling") c.thermal.htcPattern = 3;
                 else if (pat == "condensation") c.thermal.htcPattern = 4;
+                else if (pat == "map") c.thermal.htcPattern = 5;
                 else cfFatal("twoFluid: thermal htc pattern must be mixed,"
                              " stratified, annular, boiling or condensation"
-                             " (got '" + pat + "')");
+                             " (got '" + pat + "'); 'map' selects the"
+                             " per-cell Mukherjee-Brill flow-pattern map");
             }
             // 5.562 (HTCPHASE): keys of the phase-change patterns. The
             // boiling deck carries latentHeat, surfaceTension,
@@ -12020,6 +12053,19 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                                 " not condensation (use subcooling)");
                     c.thermal.htcLatentHeat = positiveKey("latentHeat");
                     c.thermal.htcTempDifference = positiveKey("subcooling");
+                }
+                else if (c.thermal.htcPattern == 5)
+                {
+                    // 5.567 (HTCREG): the map needs the surface tension for
+                    // the MB transition groups; the phase-change keys stay
+                    // reserved for boiling/condensation.
+                    for (const char* key : {"latentHeat", "contactCoefficient",
+                                            "prandtlExponent",
+                                            "wallSuperheat", "subcooling"})
+                        if (hd.has(key))
+                            cfFatal("twoFluid: thermal htc '" + std::string(key)
+                                    + "' needs pattern boiling or condensation");
+                    c.thermal.htcSurfaceTension = positiveKey("surfaceTension");
                 }
                 else
                 {

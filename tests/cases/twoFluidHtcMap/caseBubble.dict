@@ -1,0 +1,28 @@
+// 5.567 (HTCREG): flow-pattern-map film selection (htc pattern map).
+// Fixed-rate horizontal two-phase line, holdup alpha 0.5 everywhere, Wallis
+// slip chosen so the inlet phase fluxes reproduce that holdup exactly:
+// slip s = 2 (vsg - vsl), giving vsl = s a^2 + (vM - s) a at a = 0.5.
+// Mukherjee-Brill bubble (regime 3) -> mixed film (pattern 0).
+fluid { rhoL 1000; rhoG 20; muL 0.001; muG 1e-5; cL 4180; cG 2100; }
+
+pipe { length 2; diameter 0.1; roughness 0; angleDeg 0; sections 4; }
+
+closure { stratified off; model wallis; slipVelocity 0.06; }
+
+initial { alpha 0.5; water 0; temperature 300; vm 0.45; }
+
+boundaries
+{
+    inlet  { type phaseRates; vsl 0.21; vsg 0.24; temperature 300; }
+    outlet { type fixedPressure; p 2e6; alpha 0.5; temperature 300; }
+}
+
+thermal
+{
+    wallHeatTransfer 1500;
+    wallModel constant;
+    wallTemperature 300;
+    htc { enabled yes; liquidConductivity 0.6; gasConductivity 0.03; pattern map; surfaceTension 0.01; }
+}
+
+time { dt 0.01; endTime 0.03; reportEvery 1; }

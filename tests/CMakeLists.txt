@@ -6899,3 +6899,22 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidTsatEos/caseEos.dict)
 set_tests_properties(verify.twoFluidTsatEos PROPERTIES TIMEOUT 180)
+
+# 5.567 (HTCREG): `pattern map` in thermal htc{} -- per-cell Mukherjee &
+# Brill (1983) flow-pattern map dispatching to the standing film laws
+# (stratified -> stratified, annular -> annular, slug/bubble -> mixed) with
+# the required surfaceTension. Four uniform-holdout arms (alpha 0.5,
+# wallis slip 2 (vsg - vsl)) hit all four MB regimes; the checker re-derives
+# the map from reported vsl/vsg, replays each selected film law from the
+# reported state, matches fixed-pattern twins token for token, keeps
+# `enabled no` inert and refuses 10 malformed declarations.
+add_test(
+    NAME verify.twoFluidHtcMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_htc_map.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcMap/caseStrat.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcMap/caseSlug.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcMap/caseAnn.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidHtcMap/caseBubble.dict)
+set_tests_properties(verify.twoFluidHtcMap PROPERTIES TIMEOUT 180)

@@ -507,6 +507,11 @@ int main(int argc, char** argv)
             log::info("twoFluid slugCapture: alphaThreshold ",
                       num(c.slugCapture.alphaThreshold), " minLength ",
                       num(c.slugCapture.minLength));
+        // 5.567 (HTCREG): the flow-pattern-map film selection echoes the
+        // declared surface tension; absent unless pattern is map.
+        if (c.thermalOn && c.thermal.htcOn && c.thermal.htcPattern == 5)
+            log::info("twoFluid thermal htc pattern: map (mukherjeeBrill)"
+                      " surfaceTension ", num(c.thermal.htcSurfaceTension));
         // 5.534 (THPHASE): phase thermal non-equilibrium + boiling/
         // condensation declaration; absent unless the block is enabled.
         if (c.thermalOn && c.thermal.phaseThermalOn)
@@ -1010,6 +1015,13 @@ int main(int argc, char** argv)
                      + " rLt " + num17(tp.rhoL) + " muLt " + num17(tp.muL)
                      + " muGt " + num17(tp.muG);
             };
+            // 5.567 (HTCREG): gated per-cell map verdicts
+            const bool htcMapOn = c.thermalOn && c.thermal.htcOn
+                                  && c.thermal.htcPattern == 5;
+            const std::vector<int> hmReg
+                = htcMapOn ? s.cellHtcMapRegime() : std::vector<int>();
+            const std::vector<int> hmPat
+                = htcMapOn ? s.cellHtcMapPattern() : std::vector<int>();
             for (int i = 0; i < s.sections(); ++i)
             {
                 log::info("cell ", i, " alpha ", num(a[i]), " water ",
@@ -1090,6 +1102,9 @@ int main(int argc, char** argv)
                                  + " gam " + num17(phGam[i])),
                           compositionReport(s, i),
                           blackOilReport(s, i), tabPvtCols(i));
+                if (!hmReg.empty())
+                    log::info("htcMap ", i, " regime ", hmReg[i],
+                              " pattern ", hmPat[i]);
                 if (fcpReport)
                     log::info("fcp ", i, " alpha ", num17(a[i]), " m ",
                               num17(gmFcp[i]), " T ", num17(T[i]),

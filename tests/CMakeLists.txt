@@ -7048,3 +7048,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerPbm/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/eulerEulerPbm_tmp)
 set_tests_properties(verify.eulerEulerPbm PROPERTIES TIMEOUT 120)
+
+# 5.577 (EEMTURB): local mixture k-epsilon source closure on Euler-Euler.
+# The checker re-derives nu_t/P/Pb/k1/eps1/nut1 from the seeded linear shear in
+# Python, verifies t=0/t=1 report frames, log line, VTK k/epsilon fields,
+# doubled-shear / doubled-bubble / no-bubble / no-turbulence / checkpoint
+# restart twins and the turbulentDispersion{ fromTurbulence true } arm against
+# a constant-turbulentViscosity twin at two k0 values, plus loud refusals.
+add_test(
+    NAME verify.eulerEulerTurbulence
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_euler_euler_keps.py
+        $<TARGET_FILE:chflow-3d-euler-euler>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTurb/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerTurbDisp/case.dict)
+set_tests_properties(verify.eulerEulerTurbulence PROPERTIES TIMEOUT 120)

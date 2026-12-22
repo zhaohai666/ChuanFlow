@@ -15,7 +15,8 @@ namespace cf::eulerEuler
 Fields::Fields(const polyMesh& mesh, scalar alphaG0)
     : alphaG(mesh, "alphaG", alphaG0), UG(mesh, "UG"), UL(mesh, "UL"),
       TG(mesh, "TG", 0.0), TL(mesh, "TL", 0.0), p(mesh, "p"),
-      nSmall(mesh, "nSmall", 0.0), nLarge(mesh, "nLarge", 0.0)
+      nSmall(mesh, "nSmall", 0.0), nLarge(mesh, "nLarge", 0.0),
+      k(mesh, "k", 0.0), epsilon(mesh, "epsilon", 0.0)
 {
 }
 
@@ -36,7 +37,8 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                   scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt,
                   const InterfaceCompression* sharp,
                   const SizeGroupModel* groups,
-                  const TurbulentDispersionModel* turbDisp)
+                  const TurbulentDispersionModel* turbDisp,
+                  const EeTurbulenceModel* turb)
 {
     if (!(fluid.rhoG > 0) || !(fluid.rhoL > 0) || !std::isfinite(fluid.rhoG)
         || !std::isfinite(fluid.rhoL))
@@ -130,13 +132,51 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
         cfFatal("eulerEuler: interfaceSharpening cAlpha must be finite and"
                 " non-negative");
     // 5.574: optional turbulent dispersion closure (gradient diffusion).
+    if (turb && turb->enabled)
+    {
+        if (turb->model != "mixtureKEpsilon")
+            cfFatal("eulerEuler: turbulence model '" + turb->model
+                    + "' is unknown; the kernel owns 'mixtureKEpsilon'");
+        if (!(turb->Cmu > 0.0) || !(turb->C1 > 0.0) || !(turb->C2 > 0.0)
+            || !std::isfinite(turb->Cmu) || !std::isfinite(turb->C1)
+            || !std::isfinite(turb->C2))
+            cfFatal("eulerEuler: turbulence Cmu, C1 and C2 must be finite and"
+                    " positive");
+        if (!(turb->k0 > 0.0) || !(turb->eps0 > 0.0)
+            || !std::isfinite(turb->k0) || !std::isfinite(turb->eps0))
+            cfFatal("eulerEuler: turbulence k0 and eps0 must be finite and"
+                    " positive");
+        if (turb->bubbleInduced)
+        {
+            if (!(turb->bubbleCoefficient > 0.0)
+                || !std::isfinite(turb->bubbleCoefficient))
+                cfFatal("eulerEuler: turbulence bubbleCoefficient must be finite"
+                        " and positive");
+            if (!(turb->bubbleDiameter > 0.0)
+                || !std::isfinite(turb->bubbleDiameter))
+                cfFatal("eulerEuler: turbulence bubbleDiameter must be finite"
+                        " and positive");
+        }
+    }
+    if (turbDisp && turbDisp->model == "none" && turbDisp->fromTurbulence)
+        cfFatal("eulerEuler: turbulentDispersion fromTurbulence needs model"
+                " diffusion");
     if (turbDisp && turbDisp->model != "none")
     {
         if (turbDisp->model != "diffusion")
             cfFatal("eulerEuler: turbulentDispersion model '" + turbDisp->model
                     + "' is unknown; the kernel owns 'none' and 'diffusion'");
-        if (!(turbDisp->turbulentViscosity > 0.0)
-            || !std::isfinite(turbDisp->turbulentViscosity))
+        if (turbDisp->fromTurbulence)
+        {
+            if (!(turb && turb->enabled))
+                cfFatal("eulerEuler: turbulentDispersion fromTurbulence needs"
+                        " an enabled turbulence{} block");
+            if (turbDisp->turbulentViscosity != 0.0)
+                cfFatal("eulerEuler: turbulentDispersion cannot give both"
+                        " turbulentViscosity and fromTurbulence true");
+        }
+        else if (!(turbDisp->turbulentViscosity > 0.0)
+                 || !std::isfinite(turbDisp->turbulentViscosity))
             cfFatal("eulerEuler: turbulentDispersion turbulentViscosity must be"
                     " finite and positive (m^2/s)");
         if (!(turbDisp->schmidtNumber > 0.0)
@@ -266,7 +306,8 @@ Field<scalar> dragCoefficient(const Fields& f, const FluidProps& fluid,
 
 Field<Vector> turbulentDispersionForce(Fields& f, const FluidProps& fluid,
                                         const TurbulentDispersionModel& turbDisp,
-                                        const Schemes& schemes)
+                                        const Schemes& schemes,
+                                        const EeTurbulenceModel* turb)
 {
     const polyMesh& mesh = f.alphaG.mesh();
     const label nC = mesh.nCells();
@@ -274,6 +315,25 @@ Field<Vector> turbulentDispersionForce(Fields& f, const FluidProps& fluid,
     if (turbDisp.model != "diffusion" || !(turbDisp.coefficient > 0.0))
         return force;
     const Field<Vector> gradA = fvc::grad(f.alphaG, schemes.grad);
+    if (turbDisp.fromTurbulence)
+    {
+        if (!(turb && turb->enabled))
+            cfFatal("eulerEuler: turbulentDispersion fromTurbulence needs an"
+                    " enabled turbulence{} block");
+        const Field<scalar>& kk = f.k.internalField();
+        const Field<scalar>& ee = f.epsilon.internalField();
+        const scalar base = turbDisp.coefficient * fluid.rhoL
+                            / turbDisp.schmidtNumber;
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            const scalar kkf = std::max(kk[u], 1e-30);
+            const scalar eef = std::max(ee[u], 1e-30);
+            const scalar nut = turb->Cmu * kkf * kkf / eef;
+            force[u] = gradA[u] * (-(base * nut));
+        }
+        return force;
+    }
     const scalar prefactor = turbDisp.coefficient * fluid.rhoL
                              * turbDisp.turbulentViscosity
                              / turbDisp.schmidtNumber;
@@ -619,7 +679,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                        const Field<scalar>* alphaOldOld, scalar dtPrev,
                        const InterfaceCompression* sharp,
                        const SizeGroupModel* groups,
-                       const TurbulentDispersionModel* turbDisp)
+                       const TurbulentDispersionModel* turbDisp,
+                       const EeTurbulenceModel* turb)
 {
     if (!(ctl.dt > 0)) cfFatal("eulerEuler: non-positive time step");
     const label nC = mesh.nCells();
@@ -1003,6 +1064,70 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     for (std::size_t u = 0; u < aLFace.size(); ++u)
         aLFace[u] = 1.0 - aGFace[u];
 
+    // ---- 1d. 5.577 (EEMTURB): local mixture k-epsilon source update ------
+    // Evaluated before the momentum solve (step-start UL/UG and post-transport
+    // alpha), committed after the correctors so this step's turbulent
+    // dispersion still reads the step-start k/eps fields (first step: k0/eps0).
+    Field<scalar> turbKNext, turbEpsNext, turbProdCell, turbBubbleCell;
+    if (turb && turb->enabled)
+    {
+        const FieldView viewL = viewOf(f.UL);
+        Field<Vector> gradUL[3];
+        for (int comp = 0; comp < 3; ++comp)
+        {
+            Field<scalar> compField(static_cast<std::size_t>(nC));
+            for (std::size_t u = 0; u < compField.size(); ++u)
+                compField[u] = ULstep[u][comp];
+            gradUL[comp] = fvc::grad(mesh, compField,
+                                     makeFaceValueFn(mesh, viewL, comp),
+                                     schemes.grad);
+        }
+        turbKNext.assign(static_cast<std::size_t>(nC), 0.0);
+        turbEpsNext.assign(static_cast<std::size_t>(nC), 0.0);
+        turbProdCell.assign(static_cast<std::size_t>(nC), 0.0);
+        turbBubbleCell.assign(static_cast<std::size_t>(nC), 0.0);
+        const Field<scalar>& kOldF = f.k.internalField();
+        const Field<scalar>& epsOldF = f.epsilon.internalField();
+        const Field<scalar>& aGNow = f.alphaG.internalField();
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            const scalar g00 = gradUL[0][u][0], g01 = gradUL[0][u][1],
+                         g02 = gradUL[0][u][2];
+            const scalar g10 = gradUL[1][u][0], g11 = gradUL[1][u][1],
+                         g12 = gradUL[1][u][2];
+            const scalar g20 = gradUL[2][u][0], g21 = gradUL[2][u][1],
+                         g22 = gradUL[2][u][2];
+            const scalar s01 = 0.5 * (g01 + g10);
+            const scalar s02 = 0.5 * (g02 + g20);
+            const scalar s12 = 0.5 * (g12 + g21);
+            const scalar S2 = 2.0 * (g00 * g00 + g11 * g11 + g22 * g22
+                                     + 2.0 * (s01 * s01 + s02 * s02
+                                              + s12 * s12));
+            const scalar kOld = std::max(kOldF[u], 1e-30);
+            const scalar epsOld = std::max(epsOldF[u], 1e-30);
+            const scalar nut = turb->Cmu * kOld * kOld / epsOld;
+            const scalar P = nut * S2;
+            scalar Pb = 0.0;
+            if (turb->bubbleInduced)
+            {
+                const scalar a = aGNow[u];
+                const scalar slip = mag(ULstep[u] - UGstep[u]);
+                Pb = turb->bubbleCoefficient * a * (1.0 - a)
+                     * slip * slip * slip / turb->bubbleDiameter;
+            }
+            turbProdCell[u] = P;
+            turbBubbleCell[u] = Pb;
+            const scalar Ptot = P + Pb;
+            const scalar kNew = kOld + ctl.dt * (Ptot - epsOld);
+            const scalar epsNew = epsOld
+                + ctl.dt * (turb->C1 * epsOld / kOld * Ptot
+                            - turb->C2 * epsOld * epsOld / kOld);
+            turbKNext[u] = std::max(kNew, 1e-30);
+            turbEpsNext[u] = std::max(epsNew, 1e-30);
+        }
+    }
+
     // ---- 2. pressure-free momentum response of each phase ----------------
     const Field<scalar> K = dragCoefficient(f, fluid, drag, groups);
     // 5.492/5.493: explicit non-drag interphase forces on the dispersed gas
@@ -1034,7 +1159,7 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
         if (haveTurb)
         {
             const Field<Vector> tf =
-                turbulentDispersionForce(f, fluid, *turbDisp, schemes);
+                turbulentDispersionForce(f, fluid, *turbDisp, schemes, turb);
             for (std::size_t u = 0; u < gasForce.size(); ++u) gasForce[u] += tf[u];
         }
         liqForce.assign(static_cast<std::size_t>(nC), Vector::zero());
@@ -1125,6 +1250,12 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     applyDragPair(f, HbyA_G, HbyA_L, aGCell, aLCell, K, fluid, ctl.dt, gradP,
                   vmPtr, vmOldG, vmOldL);
 
+    if (turb && turb->enabled)
+    {
+        f.k.internalField() = turbKNext;
+        f.epsilon.internalField() = turbEpsNext;
+    }
+
     // ---- 4. report --------------------------------------------------------
     rep.alphaMin = f.alphaG.min();
     rep.alphaMax = f.alphaG.max();
@@ -1160,6 +1291,15 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
     {
         rep.pbmN1Probe = f.nSmall.internalField()[static_cast<std::size_t>(probe)];
         rep.pbmN2Probe = f.nLarge.internalField()[static_cast<std::size_t>(probe)];
+    }
+    if (turb && turb->enabled)
+    {
+        const std::size_t pu = static_cast<std::size_t>(probe);
+        rep.kProbe = f.k.internalField()[pu];
+        rep.epsProbe = f.epsilon.internalField()[pu];
+        rep.nutProbe = turb->Cmu * rep.kProbe * rep.kProbe / rep.epsProbe;
+        rep.turbProdProbe = turbProdCell[pu];
+        rep.bubbleProdProbe = turbBubbleCell[pu];
     }
     rep.continuityError = continuityError(mesh, phiMix);
     rep.converged = converged;

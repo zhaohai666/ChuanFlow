@@ -319,6 +319,32 @@ struct TurbulentDispersionModel
     scalar turbulentViscosity = 0; // m^2/s: nu_t
     scalar schmidtNumber = 0;      // dimensionless: sigma_t
     scalar coefficient = 0;        // C_TD, dimensionless, >= 0
+    bool fromTurbulence = false;   // 5.577: nu_t = Cmu k^2/eps online
+};
+
+/// 5.577 (EEMTURB): local mixture k-epsilon source closure on the two-fluid
+/// kernel. k and epsilon are uniform initial fields (k0, eps0); at each step
+/// the mixture production is
+///   P  = nu_t * 2 S_ij S_ij,                 nu_t = Cmu k^2 / eps
+///   Pb = Cb * alphaG (1-alphaG) |UG-UL|^3 / db   (optional bubble-induced)
+/// using the step-start liquid velocity gradient and slip, and the pair is
+/// advanced by explicit Euler:
+///   k   <- k   + dt (P + Pb - eps)
+///   eps <- eps + dt (C1 eps/k (P + Pb) - C2 eps^2/k),
+/// clipped at 1e-30. The updated nu_t = Cmu k^2/eps is what
+/// turbulentDispersion{ fromTurbulence true; } uses on the following step.
+struct EeTurbulenceModel
+{
+    bool enabled = false;
+    std::string model = "none"; // mixtureKEpsilon
+    scalar Cmu = 0.09;
+    scalar C1 = 1.44;
+    scalar C2 = 1.92;
+    scalar k0 = 0;
+    scalar eps0 = 0;
+    bool bubbleInduced = false;
+    scalar bubbleCoefficient = 0; // Cb, dimensionless
+    scalar bubbleDiameter = 0;    // db, m
 };
 
 struct Fields
@@ -333,6 +359,8 @@ struct Fields
     volScalarField p;      // shared (cell-centred) pressure
     volScalarField nSmall; // 5.558: small-group bubble number density (1/m^3)
     volScalarField nLarge; // 5.558: large-group bubble number density (1/m^3)
+    volScalarField k;       // 5.577: turbulent kinetic energy (m^2/s^2)
+    volScalarField epsilon; // 5.577: turbulent dissipation rate (m^2/s^3)
 };
 
 struct Controls
@@ -374,6 +402,12 @@ struct StepReport
     scalar pbmDiffusion = 0;      // sum_faces |D A/d (n_n - n_o)|, 1/s
     scalar pbmN1Probe = 0;        // probe-cell nSmall after the PBM update
     scalar pbmN2Probe = 0;        // probe-cell nLarge after the PBM update
+    // 5.577 (EEMTURB): probe-cell turbulence diagnostics after the update
+    scalar kProbe = 0;
+    scalar epsProbe = 0;
+    scalar nutProbe = 0;
+    scalar turbProdProbe = 0;
+    scalar bubbleProdProbe = 0;
     scalar continuityError = 0;
     bool converged = false;
 };
@@ -388,7 +422,8 @@ void validateCase(const FluidProps& fluid, const DragModel& drag,
                   scalar virtualMassCoeff, scalar alphaG0, int steps, scalar dt,
                   const InterfaceCompression* sharp = nullptr,
                   const SizeGroupModel* groups = nullptr,
-                  const TurbulentDispersionModel* turbDisp = nullptr);
+                  const TurbulentDispersionModel* turbDisp = nullptr,
+                  const EeTurbulenceModel* turb = nullptr);
 
 /// 5.494: Ranz & Marshall (1952) sphere Nusselt correlation
 ///   Nu = 2 + 0.6 Re^(1/2) Pr^(1/3),   Re >= 0, Pr > 0
@@ -427,7 +462,8 @@ Field<Vector> wallLubricationForce(const Fields& f, const FluidProps& fluid,
 /// zero for model none or coefficient zero.
 Field<Vector> turbulentDispersionForce(Fields& f, const FluidProps& fluid,
                                         const TurbulentDispersionModel& turbDisp,
-                                        const Schemes& schemes);
+                                        const Schemes& schemes,
+                                        const EeTurbulenceModel* turb = nullptr);
 
 /// One Euler step: advect alphaG with the gas flux, build each phase's
 /// pressure-free momentum response, then `ctl.correctors` times the coupled
@@ -471,7 +507,8 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
                       scalar dtPrev = 0.0,
                       const InterfaceCompression* sharp = nullptr,
                       const SizeGroupModel* groups = nullptr,
-                      const TurbulentDispersionModel* turbDisp = nullptr);
+                      const TurbulentDispersionModel* turbDisp = nullptr,
+                      const EeTurbulenceModel* turb = nullptr);
 
 /// sum(alpha * rho * V) over the cell field.
 scalar phaseMass(const polyMesh& mesh, const Field<scalar>& alpha, scalar rho);

@@ -137,17 +137,83 @@ eulerEuler::TurbulentDispersionModel loadTurbulentDispersion(
     const Dictionary& td = caseDict.getDict("turbulentDispersion");
     for (const std::string& k : td.keys())
         if (k != "model" && k != "turbulentViscosity" && k != "schmidtNumber"
-            && k != "coefficient")
+            && k != "coefficient" && k != "fromTurbulence")
             cfFatal("eulerEuler turbulentDispersion: unknown key '" + k + "'");
     m.model = td.getWordOr("model", "none");
-    if (m.model == "none") return m;
-    if (!td.has("turbulentViscosity") || !td.has("schmidtNumber")
-        || !td.has("coefficient"))
-        cfFatal("eulerEuler turbulentDispersion: needs turbulentViscosity,"
-                " schmidtNumber and coefficient");
-    m.turbulentViscosity = td.getScalar("turbulentViscosity");
+    if (td.has("fromTurbulence"))
+    {
+        const std::string w = td.getWordOr("fromTurbulence", "false");
+        if (w != "true" && w != "false")
+            cfFatal("eulerEuler turbulentDispersion: fromTurbulence must be"
+                    " true or false");
+        m.fromTurbulence = (w == "true");
+    }
+    if (m.model == "none")
+    {
+        if (m.fromTurbulence)
+            cfFatal("eulerEuler turbulentDispersion fromTurbulence needs model"
+                    " diffusion");
+        return m;
+    }
+    if (m.fromTurbulence)
+    {
+        if (td.has("turbulentViscosity"))
+            cfFatal("eulerEuler turbulentDispersion: cannot give both"
+                    " turbulentViscosity and fromTurbulence true");
+        if (!td.has("schmidtNumber") || !td.has("coefficient"))
+            cfFatal("eulerEuler turbulentDispersion: fromTurbulence needs"
+                    " schmidtNumber and coefficient");
+    }
+    else
+    {
+        if (!td.has("turbulentViscosity") || !td.has("schmidtNumber")
+            || !td.has("coefficient"))
+            cfFatal("eulerEuler turbulentDispersion: needs turbulentViscosity,"
+                    " schmidtNumber and coefficient");
+        m.turbulentViscosity = td.getScalar("turbulentViscosity");
+    }
     m.schmidtNumber = td.getScalar("schmidtNumber");
     m.coefficient = td.getScalar("coefficient");
+    return m;
+}
+
+/// 5.577: optional turbulence{ model mixtureKEpsilon; Cmu; C1; C2; k0; eps0;
+/// [bubbleInduced{ coefficient; diameter; }] } block; absent is the standing
+/// two-fluid kernel.
+eulerEuler::EeTurbulenceModel loadTurbulence(const Dictionary& caseDict)
+{
+    eulerEuler::EeTurbulenceModel m;
+    if (!caseDict.has("turbulence")) return m;
+    const Dictionary& td = caseDict.getDict("turbulence");
+    for (const std::string& k : td.keys())
+        if (k != "model" && k != "Cmu" && k != "C1" && k != "C2"
+            && k != "k0" && k != "eps0" && k != "bubbleInduced")
+            cfFatal("eulerEuler turbulence: unknown key '" + k + "'");
+    if (!td.has("model"))
+        cfFatal("eulerEuler turbulence: needs model");
+    m.enabled = true;
+    m.model = td.getWord("model");
+    if (!td.has("k0") || !td.has("eps0"))
+        cfFatal("eulerEuler turbulence: needs k0 and eps0");
+    m.k0 = td.getScalar("k0");
+    m.eps0 = td.getScalar("eps0");
+    m.Cmu = td.getScalarOr("Cmu", 0.09);
+    m.C1 = td.getScalarOr("C1", 1.44);
+    m.C2 = td.getScalarOr("C2", 1.92);
+    if (td.has("bubbleInduced"))
+    {
+        const Dictionary& bd = td.getDict("bubbleInduced");
+        for (const std::string& k : bd.keys())
+            if (k != "coefficient" && k != "diameter")
+                cfFatal("eulerEuler turbulence bubbleInduced: unknown key '"
+                        + k + "'");
+        if (!bd.has("coefficient") || !bd.has("diameter"))
+            cfFatal("eulerEuler turbulence bubbleInduced: needs coefficient and"
+                    " diameter");
+        m.bubbleInduced = true;
+        m.bubbleCoefficient = bd.getScalar("coefficient");
+        m.bubbleDiameter = bd.getScalar("diameter");
+    }
     return m;
 }
 
@@ -461,6 +527,7 @@ int main(int argc, char** argv)
         const eulerEuler::HeatTransferModel heat = loadHeatTransfer(caseDict);
         const eulerEuler::TurbulentDispersionModel turbDisp =
             loadTurbulentDispersion(caseDict);
+        const eulerEuler::EeTurbulenceModel turb = loadTurbulence(caseDict);
         const scalar virtualMass = loadVirtualMass(caseDict);
         const SharpState sharp = loadInterfaceSharpening(caseDict);
         const GroupState groups = loadSizeGroups(caseDict);
@@ -513,7 +580,7 @@ int main(int argc, char** argv)
                                  alphaG0, steps, dt,
                                  sharp.declared ? &sharp.model : nullptr,
                                  groups.on ? &groups.model : nullptr,
-                                 &turbDisp);
+                                 &turbDisp, &turb);
 
         Schemes schemes = loadSchemes(caseDict);
         // 5.443 (increment 1): the phase-fraction transport accepts the same
@@ -524,6 +591,13 @@ int main(int argc, char** argv)
             cfFatal("eulerEuler: schemes ddt must be Euler or backward");
 
         eulerEuler::Fields f(mesh, alphaG0);
+        if (turb.enabled)
+        {
+            f.k.internalField() = Field<scalar>(
+                static_cast<std::size_t>(mesh.nCells()), turb.k0);
+            f.epsilon.internalField() = Field<scalar>(
+                static_cast<std::size_t>(mesh.nCells()), turb.eps0);
+        }
         f.UG.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uG0);
         f.UL.internalField() = Field<Vector>(static_cast<std::size_t>(mesh.nCells()), uL0);
         addLinearGradient(fd, "UGgrad", f.UG, mesh);
@@ -600,9 +674,17 @@ int main(int argc, char** argv)
                   " alphaG0 ", num(alphaG0), " dt ", num(dt), " steps ", steps);
         if (turbDisp.model != "none")
             log::info("eulerEuler: turbulentDispersion ", turbDisp.model,
+                      turbDisp.fromTurbulence ? " fromTurbulence true" : "",
                       " turbulentViscosity ", num(turbDisp.turbulentViscosity),
                       " schmidtNumber ", num(turbDisp.schmidtNumber),
                       " coefficient ", num(turbDisp.coefficient));
+        if (turb.enabled)
+            log::info("eulerEuler: turbulence ", turb.model,
+                      " Cmu ", num(turb.Cmu), " C1 ", num(turb.C1),
+                      " C2 ", num(turb.C2), " k0 ", num(turb.k0),
+                      " eps0 ", num(turb.eps0),
+                      " bubbleCoefficient ", num(turb.bubbleCoefficient),
+                      " bubbleDiameter ", num(turb.bubbleDiameter));
         if (lift.model != "none")
             log::info("eulerEuler: lift ", lift.model, " diameter ",
                       num(lift.diameter));
@@ -739,6 +821,12 @@ int main(int argc, char** argv)
                               << " pbmN1 " << num(r.pbmN1Probe)
                               << " pbmN2 " << num(r.pbmN2Probe);
             }
+            if (turb.enabled)
+                std::cout << " k " << num(r.kProbe)
+                          << " eps " << num(r.epsProbe)
+                          << " nut " << num(r.nutProbe)
+                          << " turbProd " << num(r.turbProdProbe)
+                          << " bubbleProd " << num(r.bubbleProdProbe);
             std::cout << std::endl;
         };
 
@@ -809,6 +897,11 @@ int main(int argc, char** argv)
                 cfFatal("eulerEuler checkpoint: sizeGroups mismatch (file '"
                         + cpGroups + "', case '" + (groups.on ? "on" : "off")
                         + "')");
+            const std::string cpTurb = cp.metaStringOr("turbulence", "off");
+            if (turb.enabled != (cpTurb == "on"))
+                cfFatal("eulerEuler checkpoint: turbulence mismatch (file '"
+                        + cpTurb + "', case '" + (turb.enabled ? "on" : "off")
+                        + "')");
             const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
             const auto scalarFromCp = [&](const char* name) {
                 std::vector<double> v = cp.scalarArray(name);
@@ -840,6 +933,11 @@ int main(int argc, char** argv)
                 f.nSmall.internalField() = scalarFromCp("nSmall");
                 f.nLarge.internalField() = scalarFromCp("nLarge");
             }
+            if (turb.enabled)
+            {
+                f.k.internalField() = scalarFromCp("k");
+                f.epsilon.internalField() = scalarFromCp("epsilon");
+            }
             if (schemes.ddt == "backward")
             {
                 if (!cp.hasArray("alphaPrevOld"))
@@ -870,6 +968,7 @@ int main(int argc, char** argv)
             cp.setMeta("heat", heat.model);
             cp.setMeta("phaseChange", heat.phaseChange);
             cp.setMeta("sizeGroups", groups.on ? "on" : "off");
+            cp.setMeta("turbulence", turb.enabled ? "on" : "off");
             cp.addScalar("alphaG", f.alphaG.internalField());
             cp.addVector("UG", f.UG.internalField());
             cp.addVector("UL", f.UL.internalField());
@@ -883,6 +982,11 @@ int main(int argc, char** argv)
             {
                 cp.addScalar("nSmall", f.nSmall.internalField());
                 cp.addScalar("nLarge", f.nLarge.internalField());
+            }
+            if (turb.enabled)
+            {
+                cp.addScalar("k", f.k.internalField());
+                cp.addScalar("epsilon", f.epsilon.internalField());
             }
             if (schemes.ddt == "backward")
             {
@@ -929,6 +1033,12 @@ int main(int argc, char** argv)
                 r0.TGprobe = f.TG.internalField()[static_cast<std::size_t>(probe)];
                 r0.TLprobe = f.TL.internalField()[static_cast<std::size_t>(probe)];
             }
+            if (turb.enabled)
+            {
+                r0.kProbe = f.k.internalField()[static_cast<std::size_t>(probe)];
+                r0.epsProbe = f.epsilon.internalField()[static_cast<std::size_t>(probe)];
+                r0.nutProbe = turb.Cmu * r0.kProbe * r0.kProbe / r0.epsProbe;
+            }
             r0.dpdz = gradPImposed.z;
             report(0.0, r0);
         }
@@ -944,7 +1054,7 @@ int main(int argc, char** argv)
                 quad ? th.dtPrev : 0.0,
                 sharp.declared ? &sharp.model : nullptr,
                 groups.on ? &groups.model : nullptr,
-                &turbDisp);
+                &turbDisp, &turb);
             if (quad) ++alphaBdf2;
             alphaHist.roll(alphaLevel, dt, quad);
             if (step % reportEvery == 0 || step == steps)
@@ -954,6 +1064,11 @@ int main(int argc, char** argv)
             if (!std::isfinite(r.alphaMin) || !std::isfinite(r.alphaMax)
                 || !std::isfinite(r.massG) || !std::isfinite(r.massL)
                 || !std::isfinite(r.UGz.z) || !std::isfinite(r.ULz.z)
+                || (turb.enabled
+                    && (!std::isfinite(r.kProbe) || !std::isfinite(r.epsProbe)
+                        || !std::isfinite(r.nutProbe)
+                        || !std::isfinite(r.turbProdProbe)
+                        || !std::isfinite(r.bubbleProdProbe)))
                 || (heat.model != "none"
                     && (!std::isfinite(r.TGprobe) || !std::isfinite(r.TLprobe)
                         || !std::isfinite(r.massSource))))
@@ -1012,6 +1127,11 @@ int main(int argc, char** argv)
                 {
                     w.addCellScalar("nSmall", f.nSmall.internalField());
                     w.addCellScalar("nLarge", f.nLarge.internalField());
+                }
+                if (turb.enabled)
+                {
+                    w.addCellScalar("k", f.k.internalField());
+                    w.addCellScalar("epsilon", f.epsilon.internalField());
                 }
             };
             if (!vtk.empty())

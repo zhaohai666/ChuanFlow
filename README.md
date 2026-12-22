@@ -2173,6 +2173,31 @@ phaseChange { model boiling; latentHeat ...; rhoLiquid ...; rhoVapour ...;
 - 14 拒收：缺 `heatFlux`/`nucleation`、两者同开、缺 `Tsat`、缺 `wallSuperheat`、`nucleation` 未知键、`wallSuperheat=0`、`contactAngle=180`、`cavityRadius=0`、`siteDensity<0`、`thermalBoundaryLayer=0`、`surfaceTension=0`、`gravity=0`、`rhoLiquid<rhoVapour`、legacy `heatFlux=0`。
 - 回归：`verify.vofPhaseChange`、`verify.vofFilmEvap`、`verify.vofSigmaField` 绿；主构建在册 520→**521**。
 
+### 5.577 EEMTURB：Euler-Euler 局部混合 k-ε 源闭合与在线 ν_t 耦合
+
+**动机**（P1-11 EE 多相湍流耦合子项）：5.574 的 `turbulentDispersion{}` 只能使用声明常数 `turbulentViscosity`。本包新增可选 `turbulence{}` 块，用局部混合 k-ε 源汇 ODE 在线求 k、ε 与 `ν_t=Cμk²/ε`；`turbulentDispersion{}` 可用 `fromTurbulence true;` 直接读取该在线 `ν_t`，不再声明常数。
+
+**接口**：
+```
+turbulence { model mixtureKEpsilon; [Cmu 0.09; C1 1.44; C2 1.92;]
+             k0 ...; eps0 ...;
+             [bubbleInduced { coefficient Cb; diameter db; }] }
+turbulentDispersion { model diffusion; fromTurbulence true;
+                      schmidtNumber ...; coefficient ...; }
+```
+- 严格校验：`turbulence{}` 只认 7 键（含嵌套 `bubbleInduced` 的 2 键），未知键/缺 `model`/缺 `k0|eps0`/未知模型均拒；`Cmu,C1,C2,k0,eps0` 与 `Cb,db` 均须有限正。`fromTurbulence` 只接受 `true|false`，与 `turbulentViscosity` 互斥，且必须配 `model diffusion` 与已启用 `turbulence{}`。
+- 每步源项（在动量求解前用步初液速 `UL` 与步初滑移、相输运后的 `α_G` 计算，修正后提交；`k,ε` 初值 `k0,eps0`）：
+  `ν_t=Cμk²/ε`，`P=ν_t·2S_ijS_ij`（`S_ij=½(∂_jU_Li+∂_iU_Lj)`），可选 `P_b=Cb·α_G(1−α_G)|U_G−U_L|³/d_b`；显式 Euler：
+  `k←max(k+Δt(P+P_b−ε),1e-30)`，`ε←max(ε+Δt[C1(ε/k)(P+P_b)−C2ε²/k],1e-30)`。`fromTurbulence true` 在当步动量中读取步初 `k,ε`（首步即 `k0,eps0`；随后为上一提交值）。
+- 报告/日志/输出：日志增 `eulerEuler: turbulence mixtureKEpsilon Cmu ... C1 ... C2 ... k0 ... eps0 ... bubbleCoefficient ... bubbleDiameter ...`；报告后缀追加 `k eps nut turbProd bubbleProd`（探针为步末更新后的值）；VTK 增 `k`/`epsilon`；checkpoint 增 `turbulence on/off` 元数据与 `k`/`epsilon` 数组，重启校验元数据匹配。
+- 边界：当前仅为局部源汇 ODE，不含 k/ε 的对流/扩散输运与壁面函数；仅以液相速度剪切和滑移求产生项，未按相密度/气泡群加权；`bubbleInduced` 为量纲闭合的声明系数项（`C_b α_G(1−α_G)|slip|³/d_b`），未绑定特定文献关联式；显式 Euler 配 1e-30 下限，不改动量（唯一动量作用是通过 `turbulentDispersion{fromTurbulence}` 的 ν_t）。
+
+**实测**（`verify.eulerEulerTurbulence`，纯 stdlib `tests/check_3d_euler_euler_keps.py`，203 项（含 18 拒收），0.25 s）：
+- `tests/cases/3dEulerEulerTurb/case.dict`：2×9×2 网格，液速线性剪切 `UL_x=10y`、气速同剪切叠加 `0.5 m/s` 滑移，`α_G=0.4`，`k0=0.01`、`eps0=0.1`、`Cμ=0.09`、`C1=1.44`、`C2=1.92`、`Cb=0.1`、`db=0.002`、`dt=1e-3`。首步解析 `S²=100`、`ν_t0=9e-5`、`P=0.009`、`P_b=1.5`；t=1 实测 `k=0.011409`、`ε=0.1198096`、`ν_t=9.77791035943697e-5`、`turbProd=0.009`、`bubbleProd=1.5`，与 Python 重放一致；t=0 帧 `k0/eps0/ν_t0` 正确、产生项为零。
+- 孪生：剪切 `x (0 20 0)` 使 `P=0.036`（×4）、`P_b=1.5` 不变；`Cb=0.2` 使 `P_b=3.0`、`P=0.009` 不变；删 `bubbleInduced` 后 `P_b=0`、`k=0.009909`、`ε=0.0982096`；删 `turbulence` 块后无湍流日志/后缀/VTK 字段且核心动量帧与基准一致；连续 2 步与从 `cp_000001.chk` 重启的 t=0.002 帧 `k/eps/nut/速度` 逐项一致（checkpoint 携带 `k/epsilon`），删 `turbulence` 重启报 `turbulence mismatch`。
+- 在线耦合：以 5.574 的 5×2×2 梯度案例为底，`fromTurbulence true` 在 `k0=0.01`（`ν_t0=9e-5`）下首步 `UGx=−9.709282619918017e-7`、`ULx=4.194399424558392e-7`，与常数 `turbulentViscosity=9e-5` 孪生逐位一致；`k0=0.02`（`ν_t0=3.6e-4`）下 `UGx=−3.883713047967207e-6`、`ULx=1.6777597698233568e-6`，同样与常数 `3.6e-4` 孪生一致，且 `ν_t0` 精确 ×4、速度响应明显改变。
+- 回归：`verify.eulerEuler3d/Forces/Wall/Thermal/Interface/TurbDisp/Pbm` 与新增项 8/8 绿；主构建在册 521→**522**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

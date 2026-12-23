@@ -1,0 +1,53 @@
+// 5.587 (RADZONE): multi-zone surface-to-surface radiation in the transparent
+// limit. Three grey parallel zones (1500 K eps=1, 1000 K eps=0.8, 600 K eps=0.6)
+// exchange across two view-factor-1 gaps:
+//   q_i = sigma (T_i^4 - T_{i+1}^4) / (1/eps_i + 1/eps_{i+1} - 1)
+// and each zone absorbs q_{i-1} - q_i (Zone 0 loses q0, zone 2 gains q1).
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (40 1 1);
+
+    xmin  { name left;   type wall;     }
+    xmax  { name right;  type wall;     }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type empty;    }
+    zmax  { name back;   type empty;    }
+}
+
+model s2s;
+quadrature S8;
+
+radiation
+{
+    absorption 1.0;
+    scattering 0;
+    mediumTemperature 1200;
+    zones
+    {
+        zone0 { temperature 1500; emissivity 1.0; }
+        zone1 { temperature 1000; emissivity 0.8; }
+        zone2 { temperature 600;  emissivity 0.6; }
+    }
+}
+
+patches
+{
+    left  { wallTemperature 1500; }
+    right { wallTemperature 900;  }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian none;
+    grad      linear;
+}
+
+output
+{
+    vtk out_radiationDo.vtu;
+}

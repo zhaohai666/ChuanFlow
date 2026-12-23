@@ -41,6 +41,17 @@ struct Ordinate
 /// Symmetric S4 / S8 Gauss-Legendre quadrature (order = number of ordinates).
 std::vector<Ordinate> snQuadrature(int order);
 
+/// 5.587 (RADZONE): one declared grey surface zone for the multi-zone
+/// surface-to-surface stack `radiation{ zones{ zoneN{ temperature; emissivity; } } }`.
+/// Adjacent infinite parallel surfaces exchange view factor 1; gaps are
+/// independent two-surface grey enclosures.
+struct RadZone
+{
+    std::string name;
+    scalar temperature = 0; // K, > 0
+    scalar emissivity = 1;  // (0, 1]
+};
+
 struct DoS2sConfig
 {
     RadiationModel model = RadiationModel::DO;
@@ -49,6 +60,7 @@ struct DoS2sConfig
     scalar mediumTemperature = 0;  // K, uniform participating medium
     scalar sbConstant = 5.670374419e-8; // CODATA 2019 exact
     int quadratureOrder = 8;       // 4 or 8
+    std::vector<RadZone> zones;    // 5.587: optional multi-zone S2S stack
 
     scalar extinction() const { return absorption + scattering; }
     void validate() const;
@@ -77,6 +89,10 @@ struct RadSlabResult
     scalar residual = 0;
     bool converged = true;
     scalar viewFactor = 1;    // S2S F_LR (=1 for infinite parallel plates)
+    // 5.587 (RADZONE): per-gap flux and per-zone net absorption, empty for the
+    // legacy two-wall slab and non-zoned paths.
+    std::vector<scalar> gapFlux;
+    std::vector<scalar> zoneNetFlux;
 };
 
 /// Discrete-ordinates sweep on a uniform 1D grey slab between two black

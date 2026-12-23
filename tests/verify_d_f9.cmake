@@ -21,3 +21,13 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_3d_radiation_do.py
         $<TARGET_FILE:chflow-3d-radiation-do>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dRadiationDo/case.dict)
+
+# 5.587: multi-zone S2S radiation (`radiation{ zones{...} }`). The checker
+# rebuilds grey two-surface gap fluxes and zone net absorptions, grades a
+# two-zone black twin against the legacy no-zone S2S path, and pins 7 refusals.
+add_test(
+    NAME verify.radiationZones
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_radiation_zones.py
+        $<TARGET_FILE:chflow-3d-radiation-do>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/radiationZones/case.dict)

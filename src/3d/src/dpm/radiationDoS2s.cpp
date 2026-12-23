@@ -62,6 +62,24 @@ void DoS2sConfig::validate() const
         cfFatal("radiation DO: extinction beta = kappa_a + kappa_s must be positive");
     if (quadratureOrder != 4 && quadratureOrder != 8)
         cfFatal("radiation DO: quadrature order must be S4 or S8");
+    if (!zones.empty())
+    {
+        if (model != RadiationModel::S2S)
+            cfFatal("radiation DO: zones{} is only supported for model s2s");
+        if (zones.size() < 2)
+            cfFatal("radiation S2S: zones{} needs at least two zones");
+        for (std::size_t i = 0; i < zones.size(); ++i)
+        {
+            const RadZone& z = zones[i];
+            if (!std::isfinite(z.temperature) || !(z.temperature > 0))
+                cfFatal("radiation S2S: zone '" + z.name
+                        + "' temperature must be finite and positive (K)");
+            if (!std::isfinite(z.emissivity) || !(z.emissivity > 0)
+                || z.emissivity > 1)
+                cfFatal("radiation S2S: zone '" + z.name
+                        + "' emissivity must be in (0, 1]");
+        }
+    }
 }
 
 DoS2sConfig readDoS2sConfig(const Dictionary& caseDict)
@@ -75,6 +93,27 @@ DoS2sConfig readDoS2sConfig(const Dictionary& caseDict)
     cfg.scattering = rd.getScalarOr("scattering", 0.0);
     cfg.mediumTemperature = rd.getScalarOr("mediumTemperature", 0.0);
     if (rd.has("sigmaSB")) cfg.sbConstant = rd.getScalar("sigmaSB");
+    if (rd.has("zones"))
+    {
+        const Dictionary& zd = rd.getDict("zones");
+        for (const std::string& name : zd.keys())
+        {
+            const Dictionary& z = zd.getDict(name);
+            for (const std::string& key : z.keys())
+                if (key != "temperature" && key != "emissivity")
+                    cfFatal("radiation S2S: zone '" + name
+                            + "' declares unknown key '" + key
+                            + "' (allowed: temperature, emissivity)");
+            if (!z.has("temperature"))
+                cfFatal("radiation S2S: zone '" + name
+                        + "' needs temperature");
+            RadZone rz;
+            rz.name = name;
+            rz.temperature = z.getScalar("temperature");
+            rz.emissivity = z.getScalarOr("emissivity", 1.0);
+            cfg.zones.push_back(rz);
+        }
+    }
 
     // `model` is accepted at top level (documented switch) or inside the
     // radiation block; the top-level spelling wins when both are present.
@@ -654,6 +693,61 @@ RadSlabResult solveS2sSlab(int nCells, scalar length, scalar TL, scalar TR,
 
     const int N = nCells;
     const scalar sigma = cfg.sbConstant;
+    // 5.587 (RADZONE): optional stack of grey parallel zones. Each adjacent
+    // gap is an independent two-surface enclosure (view factor 1), so
+    //   q_i = sigma (T_i^4 - T_{i+1}^4) / (1/eps_i + 1/eps_{i+1} - 1)
+    // is positive from zone i to i+1.  Zone i absorbs q_{i-1} - q_i.
+    if (!cfg.zones.empty())
+    {
+        const std::size_t M = cfg.zones.size();
+        const std::size_t G = M - 1;
+        RadSlabResult out;
+        out.gapFlux.assign(G, 0.0);
+        out.zoneNetFlux.assign(M, 0.0);
+        std::vector<scalar> gapJ(G, 0.0);
+        for (std::size_t i = 0; i < G; ++i)
+        {
+            const RadZone& a = cfg.zones[i];
+            const RadZone& b = cfg.zones[i + 1];
+            const scalar Ea = sigma * std::pow(a.temperature, 4);
+            const scalar Eb = sigma * std::pow(b.temperature, 4);
+            const scalar denom = 1.0 / a.emissivity
+                                 + 1.0 / b.emissivity - 1.0;
+            const scalar q = (Ea - Eb) / denom;
+            out.gapFlux[i] = q;
+            // face radiosities of this gap: J_a = E_a - q (1-eps_a)/eps_a,
+            // J_b = J_a - q; incident radiation is averaged over the gaps.
+            const scalar Ja = Ea - q * (1.0 - a.emissivity) / a.emissivity;
+            const scalar Jb = Ja - q;
+            gapJ[i] = Ja + Jb;
+            out.zoneNetFlux[i] -= q;
+            out.zoneNetFlux[i + 1] += q;
+        }
+        scalar gsum = 0;
+        for (scalar v : gapJ) gsum += v;
+        const scalar Ginc = 2.0 * gsum / static_cast<scalar>(G);
+        scalar interior = 0;
+        for (std::size_t i = 1; i + 1 < M; ++i)
+            interior += out.zoneNetFlux[i];
+        out.G.assign(N, Ginc);
+        out.q.assign(N, Vector(0.0, 0.0, 0.0));
+        for (int c = 0; c < N; ++c)
+        {
+            const scalar xi = (c + 0.5) / static_cast<scalar>(N);
+            std::size_t gi = static_cast<std::size_t>(xi * G);
+            if (gi >= G) gi = G - 1;
+            out.q[static_cast<std::size_t>(c)] = Vector(out.gapFlux[gi], 0, 0);
+        }
+        out.S.assign(N, 0.0);
+        out.qLeft = out.gapFlux.front();
+        out.qRight = -out.gapFlux.back();
+        out.volSrc = interior;
+        out.balance = out.qLeft + out.qRight - out.volSrc;
+        out.iterations = 1;
+        out.converged = true;
+        out.viewFactor = 1.0;
+        return out;
+    }
     // Closed two-surface enclosure of two equal-area, directly opposed black
     // parallel plates: F_LR = 1 by summation (F_LL=0 for a plane) and F_RL=1
     // by reciprocity (equal areas). Net exchange per unit area is sigma dT^4.

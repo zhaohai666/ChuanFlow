@@ -2387,6 +2387,27 @@ cht { contactResistance 0.25;
 - 单层孪生（`0.02 m, k=2`，`R_shell=0.01`）：`q=132.450331126 W/m²`；反序孪生（`0.005/0.5` 在前）：总阻与 `q/Ts/Tf` 不变但首节点温度改变；无壳层孪生回到 5.569：`q=133.333333333 W/m²`、`Ts=466.666666667 K`、`Tf=433.333333333 K` 且无 shell 日志；仅壳层/无接触孪生 `q=200/1.265=158.102766798 W/m²`。
 - 拒收：空 `shellConduction`、负厚度、零 `k`、NaN `k`、层未知键、缺 `thickness`、缺 `k` 共 7 条；`verify.chtTwoLayer`、`verify.chtContact` 与新增项 3/3 绿，主构建在册 530→**531**。
 
+### 5.587 RADZONE：S2S 透明极限多区灰面辐射串列
+
+**动机**（P1-13 多区辐射换热子项）：5.587 前 `model s2s` 只有两块黑平行板的单间隙闭式。本包在 `radiation{}` 下增 `zones{ zone0{ temperature; emissivity; } ... }`，按声明顺序把多层等面积灰面排成串列，每相邻两区为一个视角因子 1 的独立两表面围场，给出逐间隙热流、逐区净吸收与多区面辐射度均值。
+
+**接口**：
+```
+model s2s;
+radiation { zones { zone0 { temperature 1500; emissivity 1.0; }
+                    zone1 { temperature 1000; emissivity 0.8; }
+                    zone2 { temperature 600;  emissivity 0.6; } } ... }
+```
+- 公式：间隙 `i` 热流 `q_i=σ(T_i⁴−T_{i+1}⁴)/(1/ε_i+1/ε_{i+1}−1)`（正方向由区 `i` 到 `i+1`）；该间隙两侧辐射度 `J_a=E_a−q_i(1−ε_a)/ε_a`、`J_b=J_a−q_i`；入射辐射 `G=2·mean_i(J_a+J_b)`；区净吸收 `Q_0=−q_0`、`Q_i=q_{i−1}−q_i`、`Q_{M−1}=q_{M−2}`，总和为 0。
+- 日志：`RADDO zones: n M`、`RADDO gap i: q ...`、`RADDO zone i: qNet ...`；summary 中 `qLeft=q_0`、`qRight=−q_{M−2}`、`volSrc=Σ_{内部区} Q_i`、`balance=qLeft+qRight−volSrc`（恒为 0）。无 `zones{}` 时输出与旧 S2S 逐字节一致。
+- 校验：`zones{}` 至少 2 区、仅支持 `model s2s`、每区只允许 `temperature/emissivity`（温度有限正、ε∈(0,1]），缺温度/ε 越界/未知键/单区/非 s2s 响亮拒收。
+- 边界：透明介质、无限平行等面积面、相邻视角因子 1 的串列；不含非相邻视角因子矩阵、有限面积角系数或参与介质多区 DO。
+
+**实测**（`verify.radiationZones`，纯 stdlib `tests/check_radiation_zones.py`，318 项/7 拒收，0.22 s）：
+- `tests/cases/radiationZones/case.dict`（1500 K/ε=1、1000 K/ε=0.8、600 K/ε=0.6）：`q_0=184287.168617`、`q_1=25750.4029268 W/m²`，区净吸收 `−184287.168617 / +158536.765691 / +25750.4029268 W/m²`（和为 0），`G=464620.125296 W/m²`，`volSrc=158536.765691`、`balance=0`；逐格 `q` 按间隙分区重放。
+- 双区黑孪生（1500/900 K，ε=1）：`qLeft` 与 `G` 与无 `zones` 旧 S2S 路径一致；双区灰孪生（ε=0.8/0.8）：热流精确降为黑体的 `1/1.5`；等温三区孪生（全 1000 K）：所有间隙/区净流为 0、`G=4σT⁴`。
+- 拒收：`model do` 挂 zones、单区、缺温度、零温度、ε=0、ε>1、未知键共 7 条；辐射窄回归 4/4 绿，主构建在册 531→**532**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

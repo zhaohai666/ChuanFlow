@@ -111,6 +111,14 @@ void printResult(const RadSlabResult& r, const char* model, const Slab& s)
                   " q ", num(q.x), " ", num(q.y), " ", num(q.z),
                   " S ", num(r.S[i]));
     }
+    if (!r.zoneNetFlux.empty())
+    {
+        log::info("RADDO zones: n ", r.zoneNetFlux.size());
+        for (std::size_t i = 0; i + 1 < r.zoneNetFlux.size(); ++i)
+            log::info("RADDO gap ", i, ": q ", num(r.gapFlux[i]));
+        for (std::size_t i = 0; i < r.zoneNetFlux.size(); ++i)
+            log::info("RADDO zone ", i, ": qNet ", num(r.zoneNetFlux[i]));
+    }
     log::info("RADDO t 0 model ", model,
               " Gmean ", num(gMean),
               " qLeft ", num(r.qLeft),

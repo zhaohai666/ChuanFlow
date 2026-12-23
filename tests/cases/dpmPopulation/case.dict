@@ -1,0 +1,1 @@
+population { numberDensity 1000; kernel 0.01; dt 1e-4; steps 4000; classes 64; }

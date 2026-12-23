@@ -2535,6 +2535,23 @@ dem { radius R; density rho; stiffness k; restitution e; v0 v; dt dt; [steps N; 
 
 **边界**：仅两球法向 Kelvin–Voigt 接触的独立点元/验证 app（无切向 Mindlin 摩擦、无多球邻居搜索/容器、无 Hertz 非线性接触），尚未接入 `dpm` 颗粒跟踪；P1-11 仍余可压 VOF、VOF-DPM 耦合、DPM 破碎聚并、沸腾成核（3D）等。
 
+### 5.595 DPMPOP：DPM 液滴聚并总体平衡（离散 Smoluchowski 常核）
+
+**动机**（P1-11 DPM 多相残余的破碎/聚并子项）：补齐 DPM 聚并总体平衡点元。新增独立验证 app `chflow-3d-dpm-pop`：0D 离散 Smoluchowski 方程 `dn_k/dt = ½KΣ_{i+j=k}n_i n_j − K n_k N`，质量类 `k+1`（初始全部在单体类），RK4 积分。
+
+**接口**：
+```
+population { numberDensity N0; kernel K; dt dt; steps N; [classes M=32;] }
+```
+- 无量纲时间 `τ=½K N0 t`；日志 `dpmPop: numberDensity .. kernel .. tEnd .. tau .. classes ..`、`numberFinal .. numberExact .. massFinal .. meanMass .. meanMassExact ..`、`maxRelError .. tailClass .. negativeClamp ..`。
+- 拒收 15 条：无块、缺 `numberDensity/kernel/dt/steps`、非正 `numberDensity/kernel/dt`、`steps` 非正整数、`classes∉[4,256]` 整数、未知键。
+
+**实测**（`verify.dpmPopulation`，纯 stdlib `tests/check_dpm_population.py`，64 项/15 拒收）：
+- 基例 `N0=1000, K=0.01, dt=1e-4, steps=4000, classes=64`：`τ=2, tEnd=0.4`；`numberFinal=333.333333332`（解析 `333.333333333`）、`massFinal=999.99999988`、`meanMass=2.99999999966`（解析 3）、`maxRelError=3.58e-13, negativeClamp=false`。
+- 独立 Python 解析闭式 `n_k=N0 τ^k/(1+τ)^{k+2}`、`N=N0/(1+τ)`、`mean=1+τ` 核对：`τ=1` 与 `τ=2`、核×2/密度×2 缩放、dt 折半误差单调下降、平均质量随 τ 单调增长、少类别仅截断尾部质量（classes=16 保留 990.68/1000）。
+
+**边界**：仅 0D 常核聚并离散总体平衡验证 app（无空间输运/速度差核/破碎、无 O'Rourke 碰撞效率），尚未接入 3D `dpm` 颗粒跟踪。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

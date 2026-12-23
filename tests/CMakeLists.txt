@@ -464,6 +464,13 @@ add_test(
         $<TARGET_FILE:chflow-3d-dem>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/demContact/case.dict)
 
+add_test(
+    NAME verify.dpmPopulation
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_population.py
+        $<TARGET_FILE:chflow-3d-dpm-pop>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmPopulation/case.dict)
+
 # 5.501 (S2): overset hole cutting (background box hole) and fringe trilinear
 # donor interpolation of a rotating annular component; linear field exact,
 # quadratic field matches the trilinear prediction with nonzero exact error.

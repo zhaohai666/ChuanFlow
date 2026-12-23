@@ -7283,3 +7283,13 @@ add_test(
         $<TARGET_FILE:chflow-3d-vof-dpm>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDpm/case.dict)
 set_tests_properties(verify.vofDpmCoupling PROPERTIES TIMEOUT 180)
+# 5.599 NOX: quasi-steady extended Zeldovich thermal-NO point kernel.
+# Checker validates Arrhenius rates, steady-N algebra, closed-form transient,
+# T/O/N2/NO0 responses, O2/OH branch split and 18 refused declarations.
+add_test(
+    NAME verify.nox
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_nox.py
+        $<TARGET_FILE:chflow-3d-nox>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/nox/case.dict)
+set_tests_properties(verify.nox PROPERTIES TIMEOUT 60)

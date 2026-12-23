@@ -235,6 +235,8 @@
 
 **进展（§5.597，IGNITION）**：点火子项已交付 0D 均匀定容单步 Arrhenius 点火延迟点元 `chflow-3d-ignition`：RK4 积分 `dYf/dt=−w, dYo/dt=−s w, dT/dt=(Q/cp)w`，取离散最大放热率时刻为点火时刻，输出 `ignitionTime/maxHeatRelease/Tign/Tfinal/YfFinal/YoFinal/energyResidual/stoichResidual`；`verify.ignitionDelay` 67 项/19 拒收（基例 `ignitionTime=0.0003523, Tfinal=2666.6433432, energyResidual=2.10e-9`；独立 Python RK4、dt 减半、T0=1100 K、A 减半、stoich=2、缺省 stoich 孪生），在册 541→542。边界：仅 0D 单步化学点元，无详细机理/EDC/flamelet/预混火焰/NOx/soot，未接入 3D `combustion{}`；P1-12 其余未动。
 
+**进展（§5.599，NOX）**：NOx 子项已交付准稳态扩展 Zeldovich 热力 NO 点元 `chflow-3d-nox`：三步 Arrhenius 速率、`Nss=r1/(k2O2+k3OH)`、`dNO/dt=2r1` 与 N 瞬态闭式；`verify.nox` 70 项/18 拒收（基例 `k1=838.171461742, lambda=143173059.449, nSteady=4.09797782821e-09, NOFinal=0.000117339906666`；短时瞬态、T=2100/1800、O/N2/NO0、O2/OH 分支、O=0 与退化池拒收），在册 543→544。边界：仅常 T/常自由基池 0D 点元，无 O/OH 平衡/N2O/3D 输运耦合；P1-12 其余未动。
+
 ### P1-13 Fluent 传热与 CHT 残余
 **目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
 **落点**：`src/3d/apps/{chtApp,meltingApp,p1App,radiationDoS2sApp}.cpp`、`src/3d/src/solvers/`、`fields/`。

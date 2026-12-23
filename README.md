@@ -2605,6 +2605,24 @@ vofDpm { rhoG; muG; alphaG; volume; rhoP; radius; ug; up; dt; steps; }
 
 **边界**：仅单单元-单液滴 0D 动量交换点元（不含液滴蒸发/传热、升力/虚拟质量、相分数反馈、网格映射与 3D `vof`/`dpm` 求解器集成）。
 
+### 5.599 NOX：准稳态扩展 Zeldovich 热力 NO 点元
+
+**目标**：P1-12 NOx 子项，独立 app `chflow-3d-nox` 在给定温度与自由基池下计算扩展 Zeldovich 三步反应的准稳态热力 NO 生成。
+
+**接口**：
+```
+nox { T; O; OH; O2; N2; NO0; dt; steps; }
+```
+- 速率：`k1=1.8e11 exp(−38370/T)`、`k2=1.8e10 exp(−4685/T)`、`k3=7.1e10 exp(−450/T)`；`λ=k2*O2+k3*OH`（必须 >0，否则拒收）；`r1=k1*O*N2`、`Nss=r1/λ`、`r2=k2*Nss*O2`、`r3=k3*Nss*OH`、`dNO/dt=r1+r2+r3=2r1`；同时给出 N 由 0 趋向 `Nss` 的闭式瞬态 `N(t)=Nss(1−e^{−λt})`、`NO(t)=NO0+2r1 t−Nss(1−e^{−λt})`。
+- 日志：`nox: ...` 参数与 `k1/k2/k3/lambda/nSteady`、`rate1/rate2/rate3/noRate/fracO2/fracOH`、`tEnd/NOFinal/NOIncrement/NFinal/NTransient`。
+- 拒收 18 条：缺块/缺键、`T≤0`、负 `O/OH/O2/N2/NO0`、`dt≤0`、`steps` 非正整数或 >1e8、`λ=0` 退化自由基池、未知键。
+
+**实测**（`verify.nox`，纯 stdlib `tests/check_nox.py`，70 项/18 拒收）：
+- 基例 `T=2000, O=OH=0.001, O2=0.05, N2=0.7, NO0=0, dt=1e-7, steps=1000`：`k1=838.171461742, k2=1729568158.35, k3=56694651531.9, lambda=143173059.449, nSteady=4.09797782821e-09, rate1=0.586720023219, rate2=0.354386598264, rate3=0.232333424956, noRate=1.17344004644, fracO2=0.604013131032, fracOH=0.395986868968, NOFinal=0.000117339906666, NTransient=0`。
+- `dt=1e-12` 短时臂捕捉 N 瞬态：`NFinal=5.46653514778e-10, NTransient=3.55132431343e-09, NOFinal=6.26786531661e-10`；`T=2100` 使 NO 增至 `0.00029255386092`；`T=1800` 降至 <20%；`O` 与 `N2` 线性；`NO0` 可加；纯 `O2`/纯 `OH` 分支比例分别 1；`O=0` 零生成；`O2=OH=0` 拒收。
+
+**边界**：仅 0D 常 T/常自由基池准稳态 Zeldovich 点元（不含 O/OH 平衡、N2O 路径、瞬态反应器/火焰传播或 3D 组分输运耦合）。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

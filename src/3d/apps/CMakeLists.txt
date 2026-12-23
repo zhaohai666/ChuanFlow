@@ -155,3 +155,7 @@ target_link_libraries(chflow-3d-ignition PRIVATE cf_common)
 # 5.598 (VOFDPM): 0D VOF cell <-> DPM droplet two-way drag coupling.
 add_executable(chflow-3d-vof-dpm vofDpmCouplingApp.cpp)
 target_link_libraries(chflow-3d-vof-dpm PRIVATE cf_common)
+
+# 5.599 (NOX): quasi-steady extended Zeldovich thermal-NO point kernel.
+add_executable(chflow-3d-nox noxApp.cpp)
+target_link_libraries(chflow-3d-nox PRIVATE cf_common)

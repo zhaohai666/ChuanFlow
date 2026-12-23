@@ -336,6 +336,15 @@ int main(int argc, char** argv)
             log::info("dpm heat summary: evaporated ", result.evaporatedCount,
                       " mass ", num(result.totalEvaporated),
                       " particles ", result.particles.size());
+        if (cfg.heat.enabled && cfg.heat.multiComponent())
+        {
+            std::string line = "dpm heat species summary: n "
+                               + std::to_string(cfg.heat.components.size());
+            for (std::size_t i = 0; i < cfg.heat.components.size(); ++i)
+                line += " " + cfg.heat.components[i].name + " "
+                        + num(result.evaporatedByComponent[i]);
+            log::info(line);
+        }
 
         if (caseDict.has("output"))
         {

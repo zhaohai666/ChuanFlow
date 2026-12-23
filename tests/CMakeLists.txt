@@ -404,6 +404,18 @@ add_test(
         $<TARGET_FILE:chflow-3d-dpm>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmHeat/case.dict)
 
+# 5.585 (DPMSPECIES): multi-component DPM evaporation.  Constant relative
+# volatility split Z_i = Y_i alpha_i/sum(Y_j alpha_j), L_mix = sum Z_i L_i,
+# heat-limited mDot, capped redistribution when one species runs out;
+# full-exhaustion, equal-volatility and single-component twins plus refusals.
+add_test(
+    NAME verify.dpmSpecies
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_species.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmSpecies/case.dict)
+
+
 # 5.501 (S1): transient sliding mesh -- rotating annular rotor zone moving
 # rigidly, GCL after each turn, azimuthal-overlap interface weights and
 # conservative scalar transfer, plus refusal of malformed zone declarations.

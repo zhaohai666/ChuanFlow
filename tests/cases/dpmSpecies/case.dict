@@ -1,0 +1,104 @@
+// 5.585 (DPMSPECIES): heat-limited evaporation of a two-component droplet with
+// constant relative volatilities alpha_A=1, alpha_B=3 in the solved duct.
+//
+// The particle starts with Y_A=Y_B=0.5, L_A=1000, L_B=500 J/kg; at Tsat=373 K
+// the vapour split is Z_i=Y_i alpha_i/sum(Y_j alpha_j) and L_mix=sum Z_i L_i.
+// maxSteps=10 stops before full exhaustion so both species totals are partial
+// (compB > compA) and the selective split is directly observable.
+//
+// The carrier is the dpmChannel duct (nu 1e-5, inlet U = 0.1 m/s). The droplet
+// (d0 = 1e-3 m, rho_p = 2000 kg/m3, cp_p = 1 J/(kg K)) starts at 372 K in a
+// 2000 K carrier and reaches Tsat = 373 K in the first explicit step; it then
+// evaporates at mDot = h A (Tg - Tsat)/L_mix, shrinking its diameter by
+// d' = (6 m'/(pi rho_p))^(1/3). The gas heat transfer is Ranz-Marshall:
+// Pr = cp_g mu/k_g, Nu = 2 + 0.6 Re^(1/2) Pr^(1/3), h = Nu k_g / d,
+// Qdot = h A (Tg - Tp). tests/check_dpm_species.py re-derives every step of
+// the trace from the case and the printed `dpm heat sample` lines; twins
+// cover full exhaustion, equal volatility and the single-component path.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (50 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 1e-5;
+
+patches
+{
+    inlet  { U (0.1 0 0); UType fixedValue;  pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;        pType fixedValue;   }
+    bottom { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+    top    { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+}
+
+initial { U (0.1 0 0); }
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+dpm
+{
+    dt 0.0001;
+    maxSteps 10;
+    carrierRho 1000;
+    gravity (0 -9.81 0);
+    drag schillerNaumann;
+    reportEvery 20;
+    traceId 0;
+    traceSteps 60;
+
+    stream0 {
+        point (0.2 0.1 0.05);
+        velocity (0.103 0 0);
+        diameter 1e-3;
+        density 2000;
+        count 1;
+    }
+
+    heatTransfer
+    {
+        model      evaporation;
+        carrierT   2000.0;
+        particleT  372.0;
+        gasK       0.025;
+        gasCp      1000.0;
+        particleCp 1.0;
+        Tsat       373.0;
+        components
+        {
+            compA { massFraction 0.5; latentHeat 1000.0; volatility 1.0; }
+            compB { massFraction 0.5; latentHeat 500.0;  volatility 3.0; }
+        }
+        gradient   (0 0 0);
+        reference  (0 0 0);
+    }
+}
+
+output
+{
+    vtk out_dpm_heat.vtu;
+}

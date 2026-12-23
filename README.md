@@ -2346,6 +2346,28 @@ dynamicMesh { mass ...; inertia ...;
 - 孪生：`addedCoupling 0` 与删键 stdout 逐字节一致且回到 5.583 对角解 `x=4.26122638851`、`θ=-0.0609403288686`；`c=-0.8` 轨迹与 `+0.8` 明显不同且与重放一致；近正定 `c=1.9`（`det=0.39`）可运行并通过重放；`fluidStress{ gravity (-9.81 0 0); }` 臂中 `F_x=98.1 N`、`M_z=-4.905 N·m`，耦合末帧 `x=50.7036294547`、`v=46.7809293848`、`θ=-8.16814727371`、`ω=11.3453530757`，零耦合孪生回到 5.583 的 `x=49.05`、`θ=-2.03447111162`；`c=2.0`（`det=0`）与 `c=2.5`（`det<0`）2 条拒收。
 - 回归：`verify.dynamicMesh6Dof`、`verify.dynamicMeshAddedMass`、`verify.3dDynamicMesh6DofStress` 与新增项 4/4 绿；主构建在册 528→**529**。
 
+### 5.585 DPMSPECIES：DPM 多组分传质（常数相对挥发度）
+
+**动机**（P1-11 DPM 多组分传质子项）：5.500/5.571 的蒸发只有单一 `latentHeat`。本包在 `heatTransfer{}` 下增 `components{ <name>{ massFraction; latentHeat; volatility; } }`，按常数相对挥发度 `α_i` 分流蒸发并混合潜热，同时保持总量守恒；单组分默认路径逐位不变。
+
+**接口**：
+```
+heatTransfer { model evaporation; Tsat 373;
+               components { compA { massFraction 0.5; latentHeat 1000; volatility 1; }
+                            compB { massFraction 0.5; latentHeat 500;  volatility 3; } }
+               ... }
+```
+- 加载/校验：仅 `model evaporation` 允许 `components`（否则报 `components needs model evaporation`）；至少 2 个组件；每组件允许键仅 `massFraction/latentHeat/volatility`，`massFraction` 与 `latentHeat` 必填，均须有限正数（`volatility` 缺省 1），组分 `massFraction` 之和须为 `1±1e-12`，否则逐项响亮拒收。
+- 公式：`Y_i=m_i/m`、`Z_i=Y_i α_i/Σ_j Y_j α_j`、`L_mix=Σ_i Z_i L_i`、`mDot=Qdot/L_mix`（热限、`T_p≥Tsat` 才蒸发）；`dm=mDot·dt` 按当前 `Z_i` 分给各组分，若某组分余量不足则截断并把余量按剩余组分的 `m_i α_i` 权再分配；`m_i` 以实际分配量扣减且 `m=Σ m_i`、`d=(6m/(πρ_p))^(1/3)`。组分完全耗尽时把剩余 `m_i` 全部计入对应蒸发量并置 `evaporated`。
+- 日志：`dpm heat species summary: n <N> <name> <mass> ...`（按声明顺序累计各组分蒸发质量，总量与 `dpm heat summary` 一致）；无 `components` 时完全沿用原日志且不输出该行。
+- 边界：常数相对挥发度、热限蒸发、不向载气反馈组分源/组成场，不处理多组分泡露点/非理想活度；组分仅随颗粒库存输运，不改连续相。
+
+**实测**（`verify.dpmSpecies`，纯 stdlib `tests/check_dpm_species.py`，118 项/6 拒收，7.6 s）：
+- `tests/cases/dpmSpecies/case.dict`（`compA` `Y=0.5, L=1000, α=1`，`compB` `Y=0.5, L=500, α=3`，`maxSteps=10` 部分蒸发，`m0=1.0471975512e-06`）：首步 `T=373` 起蒸，`mDot=0.00126069557233`；末帧 `t=0.001`、`mass=2.91741454504e-07`、`d=0.000653115276257`、`evaporated=7.55456096693e-07`；组分 `compA=2.75093505867e-07`、`compB=4.80362590826e-07`，二者之和与总蒸发量一致且高挥发 `compB` 明显更多；每一步由检查器独立重算 `Y/Z/L_mix/mDot/分配/m/d/T` 闭合。
+- 全耗尽孪生（`maxSteps=40`）：`status evaporated`、`t=0.0018`、`evaporated=1.0471975512e-06`，两组合计各回到初值 `5.23598775598e-07`（无截断超计）；等挥发度孪生（`α_B=1`）：`compA=compB=3.49816893374e-07`，总蒸发 `6.99633786747e-07` 小于选择性基例；单组分孪生（删 `components` 恢复 `latentHeat 1000`）：无 species summary、原 `mDot=hA(Tg−Tsat)/L` 逐项成立。
+- 拒收：`ranzMarshall` 挂 `components`、质量分数和≠1、单组件表、组件未知键、零挥发度、缺 `latentHeat` 共 6 条响亮拒收。
+- 回归：`verify.dpmHeat` 与新增项 2/2 绿；主构建在册 529→**530**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

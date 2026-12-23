@@ -66,6 +66,23 @@ struct DpmRadiation
     scalar ambientT = 0;   // K, positive
 };
 
+/// 5.585 (DPMSPECIES): one declared liquid component inside a nested
+/// `heatTransfer{ components{ name { ... } } }` table.  The particle carries a
+/// component mass vector; at Tsat the vapour split uses constant relative
+/// volatility alpha_i:
+///   Z_i = (m_i / m) alpha_i / sum_j (m_j / m) alpha_j
+///   L_mix = sum_i Z_i L_i,   mDot = Qdot / L_mix,   dm_i = dm Z_i
+/// so the more volatile component is depleted first.  `latentHeat`/`Tsat`
+/// stay the single-component path; components requires model evaporation and
+/// at least two entries, massFraction summing to 1.
+struct DpmComponent
+{
+    std::string name;
+    scalar massFraction = 0; // > 0, sum over components = 1
+    scalar latentHeat = 0;   // J/kg, > 0
+    scalar volatility = 1;   // constant relative volatility alpha_i, > 0
+};
+
 struct DpmHeatTransfer
 {
     bool enabled = false;
@@ -80,6 +97,8 @@ struct DpmHeatTransfer
     Vector gradient = Vector::zero();   // K/m, carrier temperature slope
     Vector reference = Vector::zero();  // m
     DpmRadiation radiation;             // 5.571: optional radiative exchange
+    std::vector<DpmComponent> components; // 5.585: optional multi-component
+    bool multiComponent() const { return !components.empty(); }
 };
 
 /// 5.573 (DPMWALL): opt-in wall interaction with a normal restitution,
@@ -219,6 +238,7 @@ struct DpmParticle
     scalar mass0 = 0;
     scalar diameter0 = 0;
     scalar evaporatedMass = 0;
+    std::vector<scalar> componentMass; // 5.585: per-component mass (kg)
     scalar erodedMass = 0;   // 5.573: cumulative wall-eroded mass
     int wallHits = 0;        // 5.573: number of wall impacts
 };
@@ -263,6 +283,7 @@ struct DpmResult
     label evaporatedCount = 0;
     label expiredCount = 0;
     scalar totalEvaporated = 0; // 5.500: total mass evaporated over all particles (kg)
+    std::vector<scalar> evaporatedByComponent; // 5.585: per-component totals (kg)
 
     /// Drag reaction impulse (kg m/s) accumulated in every cell over the
     /// trajectories: sum_particles m_p integral(a_drag dt). The app converts

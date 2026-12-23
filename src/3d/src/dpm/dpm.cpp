@@ -95,13 +95,42 @@ void DpmConfig::validate() const
             cfFatal("dpm: heatTransfer gradient and reference must be finite");
         if (heat.model == "evaporation")
         {
-            if (!(heat.latentHeat > 0) || !std::isfinite(heat.latentHeat))
-                cfFatal("dpm: heatTransfer evaporation needs a finite positive latentHeat");
             if (!(heat.Tsat > 0) || !std::isfinite(heat.Tsat))
                 cfFatal("dpm: heatTransfer evaporation needs a finite positive Tsat");
             if (heat.particleT > heat.Tsat)
                 cfFatal("dpm: heatTransfer evaporation needs particleT <= Tsat");
+            if (heat.components.empty())
+            {
+                if (!(heat.latentHeat > 0) || !std::isfinite(heat.latentHeat))
+                    cfFatal("dpm: heatTransfer evaporation needs a finite positive latentHeat");
+            }
+            else
+            {
+                if (heat.components.size() < 2)
+                    cfFatal("dpm: heatTransfer components needs at least two components");
+                scalar fracSum = 0;
+                for (const DpmComponent& c : heat.components)
+                {
+                    if (c.name.empty())
+                        cfFatal("dpm: heatTransfer component name must be non-empty");
+                    if (!(c.massFraction > 0) || !std::isfinite(c.massFraction))
+                        cfFatal("dpm: heatTransfer component '" + c.name
+                                + "' massFraction must be finite and positive");
+                    if (!(c.latentHeat > 0) || !std::isfinite(c.latentHeat))
+                        cfFatal("dpm: heatTransfer component '" + c.name
+                                + "' latentHeat must be finite and positive");
+                    if (!(c.volatility > 0) || !std::isfinite(c.volatility))
+                        cfFatal("dpm: heatTransfer component '" + c.name
+                                + "' volatility must be finite and positive");
+                    fracSum += c.massFraction;
+                }
+                if (std::abs(fracSum - 1.0) > 1e-12)
+                    cfFatal("dpm: heatTransfer component massFraction must sum to 1"
+                            " (got " + std::to_string(fracSum) + ")");
+            }
         }
+        else if (!heat.components.empty())
+            cfFatal("dpm: heatTransfer components needs model evaporation");
         if (heat.radiation.enabled)
         {
             if (!(heat.radiation.emissivity > 0)
@@ -214,9 +243,36 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
         cfg.heat.gasK = req("gasK");
         cfg.heat.gasCp = req("gasCp");
         cfg.heat.particleCp = req("particleCp");
+        if (hd.has("components"))
+        {
+            const Dictionary& cd = hd.getDict("components");
+            for (const std::string& name : cd.keys())
+            {
+                const Dictionary& cb = cd.getDict(name);
+                for (const std::string& k : cb.keys())
+                    if (k != "massFraction" && k != "latentHeat"
+                        && k != "volatility")
+                        cfFatal("dpm: heatTransfer component '" + name
+                                + "' declares unknown key '" + k
+                                + "' (allowed: massFraction, latentHeat,"
+                                " volatility)");
+                if (!cb.has("massFraction"))
+                    cfFatal("dpm: heatTransfer component '" + name
+                            + "' needs massFraction");
+                if (!cb.has("latentHeat"))
+                    cfFatal("dpm: heatTransfer component '" + name
+                            + "' needs latentHeat");
+                DpmComponent comp;
+                comp.name = name;
+                comp.massFraction = cb.getScalar("massFraction");
+                comp.latentHeat = cb.getScalar("latentHeat");
+                comp.volatility = cb.getScalarOr("volatility", 1.0);
+                cfg.heat.components.push_back(comp);
+            }
+        }
         if (cfg.heat.model == "evaporation")
         {
-            cfg.heat.latentHeat = req("latentHeat");
+            cfg.heat.latentHeat = hd.getScalarOr("latentHeat", 0.0);
             cfg.heat.Tsat = req("Tsat");
         }
         else
@@ -407,6 +463,8 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
     const Vector hi = mesh.maxX();
     DpmResult out;
     out.cellDragImpulse.assign(static_cast<std::size_t>(mesh.nCells()), Vector::zero());
+    if (cfg.heat.multiComponent())
+        out.evaporatedByComponent.assign(cfg.heat.components.size(), 0.0);
     int id = 0;
 
     for (std::size_t s = 0; s < cfg.streams.size(); ++s)
@@ -431,6 +489,13 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 * p.diameter * p.diameter * p.diameter / 6.0;
             p.mass0 = particleMass;
             p.mass = particleMass;
+            if (cfg.heat.multiComponent())
+            {
+                p.componentMass.resize(cfg.heat.components.size(), 0.0);
+                for (std::size_t i = 0; i < cfg.heat.components.size(); ++i)
+                    p.componentMass[i] =
+                        cfg.heat.components[i].massFraction * particleMass;
+            }
             p.diameter0 = p.diameter;
             p.temperature = cfg.heat.enabled ? cfg.heat.particleT : 0;
 
@@ -443,6 +508,7 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 scalar heatH = 0, heatArea = 0, heatQdot = 0, heatNu = 0;
                 scalar heatPr = 0, heatTg = 0, heatMDot = 0;
                 scalar heatQrad = 0, epsSigmaA = 0;
+                std::vector<scalar> heatZ; // 5.585 vapour split at this step
                 if (cfg.heat.enabled)
                 {
                     heatTg = carrierTemperature(cfg.heat, p.x);
@@ -466,6 +532,7 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     {
                         scalar qEvap = heatH * heatArea
                                        * (heatTg - cfg.heat.Tsat);
+                        scalar qForEvap = 0;
                         if (cfg.heat.radiation.enabled)
                         {
                             const scalar Ta = cfg.heat.radiation.ambientT;
@@ -473,11 +540,44 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                             qEvap += epsSigmaA
                                      * (Ta * Ta * Ta * Ta
                                         - Ts * Ts * Ts * Ts);
-                            if (qEvap > 0)
-                                heatMDot = qEvap / cfg.heat.latentHeat;
+                            if (qEvap > 0) qForEvap = qEvap;
                         }
                         else if (heatTg > cfg.heat.Tsat)
-                            heatMDot = qEvap / cfg.heat.latentHeat;
+                            qForEvap = qEvap;
+                        if (qForEvap > 0)
+                        {
+                            if (cfg.heat.multiComponent())
+                            {
+                                const std::size_t nc =
+                                    cfg.heat.components.size();
+                                heatZ.assign(nc, 0.0);
+                                scalar denom = 0;
+                                for (std::size_t i = 0; i < nc; ++i)
+                                {
+                                    const scalar yi =
+                                        p.mass > 0
+                                            ? p.componentMass[i] / p.mass
+                                            : 0.0;
+                                    heatZ[i] = yi
+                                        * cfg.heat.components[i].volatility;
+                                    denom += heatZ[i];
+                                }
+                                if (denom > 0)
+                                {
+                                    scalar lMix = 0;
+                                    for (std::size_t i = 0; i < nc; ++i)
+                                    {
+                                        heatZ[i] /= denom;
+                                        lMix += heatZ[i]
+                                            * cfg.heat.components[i].latentHeat;
+                                    }
+                                    if (lMix > 0)
+                                        heatMDot = qForEvap / lMix;
+                                }
+                            }
+                            else
+                                heatMDot = qForEvap / cfg.heat.latentHeat;
+                        }
                     }
                 }
                 if (re > 0 && (p.id == cfg.traceId)
@@ -536,16 +636,86 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                             const scalar dm = heatMDot * cfg.dt;
                             if (dm >= p.mass || p.mass - dm <= 0)
                             {
+                                if (cfg.heat.multiComponent())
+                                    for (std::size_t i = 0;
+                                         i < cfg.heat.components.size(); ++i)
+                                        out.evaporatedByComponent[i]
+                                            += p.componentMass[i];
                                 p.evaporatedMass += p.mass;
                                 p.mass = 0;
                                 p.diameter = 0;
                                 p.status = DpmStatus::evaporated;
                                 break;
                             }
-                            p.mass -= dm;
-                            p.evaporatedMass += dm;
-                            p.diameter = std::cbrt(6.0 * p.mass
-                                / (piScalar * p.rhoParticle));
+                            if (cfg.heat.multiComponent()
+                                && heatZ.size() == cfg.heat.components.size())
+                            {
+                                // Allocate dm by the current volatility split,
+                                // capping at each component's remaining mass
+                                // and redistributing any excess among the
+                                // remaining components (5.585).
+                                const std::size_t nc =
+                                    cfg.heat.components.size();
+                                const scalar oldMass = p.mass;
+                                std::vector<scalar> dmi(nc, 0.0);
+                                scalar left = dm;
+                                for (std::size_t pass = 0;
+                                     pass < nc + 2 && left > 0; ++pass)
+                                {
+                                    scalar wsum = 0.0;
+                                    for (std::size_t i = 0; i < nc; ++i)
+                                        wsum += p.componentMass[i]
+                                                * cfg.heat.components[i].volatility;
+                                    if (!(wsum > 0)) break;
+                                    bool capped = false;
+                                    for (std::size_t i = 0; i < nc; ++i)
+                                    {
+                                        if (!(p.componentMass[i] > 0)) continue;
+                                        const scalar alloc = left
+                                            * p.componentMass[i]
+                                            * cfg.heat.components[i].volatility
+                                            / wsum;
+                                        if (alloc >= p.componentMass[i])
+                                        {
+                                            left -= p.componentMass[i];
+                                            dmi[i] += p.componentMass[i];
+                                            p.componentMass[i] = 0;
+                                            capped = true;
+                                        }
+                                    }
+                                    if (capped) continue;
+                                    for (std::size_t i = 0; i < nc; ++i)
+                                    {
+                                        if (!(p.componentMass[i] > 0)) continue;
+                                        const scalar alloc = left
+                                            * p.componentMass[i]
+                                            * cfg.heat.components[i].volatility
+                                            / wsum;
+                                        dmi[i] += alloc;
+                                        p.componentMass[i] -= alloc;
+                                    }
+                                    left = 0;
+                                }
+                                scalar newMass = 0;
+                                for (std::size_t i = 0; i < nc; ++i)
+                                {
+                                    p.componentMass[i] =
+                                        std::max(0.0, p.componentMass[i]);
+                                    out.evaporatedByComponent[i] += dmi[i];
+                                    newMass += p.componentMass[i];
+                                }
+                                p.mass = newMass;
+                                p.evaporatedMass += oldMass - newMass;
+                                p.diameter = std::cbrt(6.0 * p.mass
+                                    / (piScalar * p.rhoParticle));
+                            }
+                            else
+                            {
+                                p.mass -= dm;
+                                p.evaporatedMass += dm;
+                                p.diameter = std::cbrt(6.0 * p.mass
+                                    / (piScalar * p.rhoParticle));
+                            }
                         }
                     }
                     else if (cfg.heat.model == "evaporation")

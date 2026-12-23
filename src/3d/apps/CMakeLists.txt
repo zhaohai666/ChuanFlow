@@ -147,3 +147,7 @@ target_link_libraries(chflow-3d-dpm-pop PRIVATE cf_common)
 # 5.596 (DPMTAB): TAB droplet deformation / breakup ODE point kernel.
 add_executable(chflow-3d-dpm-tab dpmTabApp.cpp)
 target_link_libraries(chflow-3d-dpm-tab PRIVATE cf_common)
+
+# 5.597 (IGNITION): 0D homogeneous constant-volume Arrhenius ignition delay.
+add_executable(chflow-3d-ignition ignitionDelayApp.cpp)
+target_link_libraries(chflow-3d-ignition PRIVATE cf_common)

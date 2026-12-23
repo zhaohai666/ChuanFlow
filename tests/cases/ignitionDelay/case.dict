@@ -1,0 +1,1 @@
+ignition { T0 1000; Yf0 0.05; Yo0 0.05; preExponential 1e10; activationTemperature 15000; heatRelease 4e7; cp 1200; dt 2e-7; steps 200000; stoich 1.0; }

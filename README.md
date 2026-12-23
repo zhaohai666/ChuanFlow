@@ -2570,6 +2570,23 @@ tab { radius R; rhoL; rhoG; muL; sigma; vRel U; dt; steps; [yCrit 0.5;] }
 
 **边界**：仅常相对速度 0D TAB 变形/破碎阈值验证 app（无速度场变化、无破碎后子滴分布、无碰撞/蒸发耦合），尚未接入 3D `dpm` 跟踪。
 
+### 5.597 IGNITION：0D 单步 Arrhenius 点火延迟点元
+
+**目标**：P1-12 点火子项，交付独立 app `chflow-3d-ignition`：均匀定容 0D 反应器内单步不可逆 Arrhenius 化学 `dYf/dt=−w, dYo/dt=−s w, dT/dt=(Q/cp)w, w=A exp(−Ea/(R T)) Yf Yo`，RK4 推进，记录离散最大放热率时刻为点火时刻。
+
+**接口**：
+```
+ignition { T0 T; Yf0 Yf; Yo0 Yo; preExponential A; activationTemperature Ea/R; heatRelease Q; cp cp; dt; steps; [stoich 1.0;] }
+```
+- 日志：`ignition: ...` 回显参数；`ignition: ignitionTime .. maxHeatRelease .. Tign .. Tfinal .. YfFinal .. YoFinal ..` 与 `ignition: tEnd .. energyResidual .. stoichResidual ..`。
+- 拒收：缺块/缺键、非正物性或步长/化学计量、`Yf0,Yo0∉(0,1]`、`steps` 非正整数或 >1e8、未知键，共 19 条。
+
+**实测**（`verify.ignitionDelay`，纯 stdlib `tests/check_ignition_delay.py`，67 项/19 拒收）：
+- 基例 `T0=1000 K, Yf0=Yo0=0.05, A=1e10, Ea/R=15000 K, Q=4e7 J/kg, cp=1200, dt=2e-7, steps=200000, s=1`：`ignitionTime=0.0003523, maxHeatRelease=76211288.0165, Tign=2097.97935358, Tfinal=2666.6433432, YfFinal=YoFinal=6.99704114316e-07, energyResidual=2.09547579288e-09, stoichResidual=0`。
+- 独立 Python RK4（dt=1e-7）点火时刻与末温一致；`dt` 减半 `ignitionTime=0.00035225`、`Tfinal` 不变、峰值差 7.6e-5；`T0=1100 K` 提前至 `0.0001155` 且末温 `2766.5902566`；`A` 减半点火推迟至 `0.0007045`；`stoich=2` 氧化剂消耗加倍且守恒残差 0；省略 `stoich` 与显式 1.0 孪生一致。
+
+**边界**：仅 0D 均匀定容单步 Arrhenius 点火延迟验证 app（无多步详细机理、无输运/火焰传播/湍流-化学耦合、无点火能量模型），未接入 3D `combustion{}` 求解器。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

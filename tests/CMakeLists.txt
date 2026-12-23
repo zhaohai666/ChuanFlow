@@ -7261,3 +7261,14 @@ add_test(
         $<TARGET_FILE:chflow-3d-euler-euler>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEulerWallShear/case.dict)
 set_tests_properties(verify.eulerEulerWallShear PROPERTIES TIMEOUT 120)
+# 5.597 IGNITION: 0D homogeneous constant-volume single-step Arrhenius ignition.
+# Independent checker integrates the same ODEs in Python at half dt, validates
+# energy/stoichiometric invariants, dt convergence and T0/A/stoich responses,
+# and covers 19 malformed declarations.
+add_test(
+    NAME verify.ignitionDelay
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_ignition_delay.py
+        $<TARGET_FILE:chflow-3d-ignition>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/ignitionDelay/case.dict)
+set_tests_properties(verify.ignitionDelay PROPERTIES TIMEOUT 120)

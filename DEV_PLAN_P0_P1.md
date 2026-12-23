@@ -231,6 +231,8 @@
 
 **进展（§5.589，COMBTEMP）**：温度耦合子项已交付稳态单步燃烧的温度反馈：`combustion{ thermal{ rho; cp; conductivity; heatRelease; } }` 将能量方程 `div(phi T)−div(α∇T)=(Q/cp)k(T)Yf Yo`（`α=κ/(ρcp)`）与逐格 `k(T)` 的物种求解做阻尼 0.5 Picard 联立，`temperatureValue` 给 Dirichlet 且至少一个 patch 必填，`combustion cell` 行尾追加 `T/source`、VTK 追加 `T/thermalSource`；日志 `combustion thermal: ... Tmin/Tmax/Tmean/source/iters/converged`。`verify.combustionThermal` 1049 项/10 拒收（40 格基例 `Tmax=1221.49556226 K, source=0.0167189879414`；逐格 `k(T)/rate/source` 与 5 点稳态物种+能量残差重算，`Q=0` 孪生 T=1200 且物种回到 legacy，Q×2 升温、κ×2 降温），燃烧 3/3 绿，在册 533→534。边界：仅单步全局反应、稳态局部 Picard（无瞬态、无详细机理/EDC/flamelet、无点火/火焰速度/NOx/soot），`rho/cp/κ/Q` 常数、无组分热容/焓流输运；P1-12 其余未动。
 
+**进展（§5.597，IGNITION）**：点火子项已交付 0D 均匀定容单步 Arrhenius 点火延迟点元 `chflow-3d-ignition`：RK4 积分 `dYf/dt=−w, dYo/dt=−s w, dT/dt=(Q/cp)w`，取离散最大放热率时刻为点火时刻，输出 `ignitionTime/maxHeatRelease/Tign/Tfinal/YfFinal/YoFinal/energyResidual/stoichResidual`；`verify.ignitionDelay` 67 项/19 拒收（基例 `ignitionTime=0.0003523, Tfinal=2666.6433432, energyResidual=2.10e-9`；独立 Python RK4、dt 减半、T0=1100 K、A 减半、stoich=2、缺省 stoich 孪生），在册 541→542。边界：仅 0D 单步化学点元，无详细机理/EDC/flamelet/预混火焰/NOx/soot，未接入 3D `combustion{}`；P1-12 其余未动。
+
 ### P1-13 Fluent 传热与 CHT 残余
 **目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
 **落点**：`src/3d/apps/{chtApp,meltingApp,p1App,radiationDoS2sApp}.cpp`、`src/3d/src/solvers/`、`fields/`。

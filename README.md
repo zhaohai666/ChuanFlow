@@ -2587,6 +2587,24 @@ ignition { T0 T; Yf0 Yf; Yo0 Yo; preExponential A; activationTemperature Ea/R; h
 
 **边界**：仅 0D 均匀定容单步 Arrhenius 点火延迟验证 app（无多步详细机理、无输运/火焰传播/湍流-化学耦合、无点火能量模型），未接入 3D `combustion{}` 求解器。
 
+### 5.598 VOFDPM：VOF 单元与 DPM 液滴双向曳力耦合点元
+
+**目标**：P1-11 VOF↔DPM 耦合子项，独立 app `chflow-3d-vof-dpm` 在 0D 上耦合一个 VOF 气相单元（`alphaG*rhoG*V`）与一个 DPM 液滴，按 Schiller–Naumann 曳力双向交换动量并做 RK4 推进。
+
+**接口**：
+```
+vofDpm { rhoG; muG; alphaG; volume; rhoP; radius; ug; up; dt; steps; }
+```
+- `mg=alphaG*rhoG*V`、`mp=4/3*pi*rhoP*r^3`、`A=pi*r^2`；`Re=2r*rhoG*|ug−up|/muG`，`Re≤1000` 用 `Cd=24/Re*(1+0.15 Re^0.687)`，否则 `Cd=0.44`；`F=0.5 Cd rhoG A |slip| slip`，`dug/dt=−F/mg, dup/dt=F/mp`。
+- 日志：`vofDpm: gasMass .. particleMass .. area .. uEq ..`、`ugFinal/upFinal/slipFinal/momentumInitial/momentumFinal/momentumResidual`、`tEnd/kineticInitial/kineticFinal/kineticResidual`。
+- 拒收 17 条：缺块/缺键、非正 `rhoG/muG/alphaG/volume/rhoP/radius/dt`、`alphaG>1`、`steps` 非正整数或 >1e8、未知键。
+
+**实测**（`verify.vofDpmCoupling`，纯 stdlib `tests/check_vof_dpm_coupling.py`，67 项/17 拒收）：
+- 基例 `rhoG=1.2, muG=1.8e-5, alphaG=0.9, V=1e-6, rhoP=1000, r=1e-4, ug=1, up=0, dt=2e-6, steps=200000`：`gasMass=1.08e-06, particleMass=4.18879020479e-09, area=3.14159265359e-08, uEq=0.996136475268`；末帧 `ug=0.996200300127, up=0.979680447691, slip=0.016519852436, momentumResidual=1.02e-20, kineticResidual=−2.0857339914e-09`。
+- 独立 Python RK4 前 20000 步一致；`dt` 减半终态 12 位一致且动量残差 <1e-18；`r×2` 质量×8/面积×4、末滑移增大到 `0.214009338331`；`alphaG=1` 气相质量按比例；零滑移静止；反向滑移满足镜像；`ug=1000` 触发 `Cd=0.44` 分支且动量守恒。
+
+**边界**：仅单单元-单液滴 0D 动量交换点元（不含液滴蒸发/传热、升力/虚拟质量、相分数反馈、网格映射与 3D `vof`/`dpm` 求解器集成）。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

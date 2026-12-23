@@ -151,3 +151,7 @@ target_link_libraries(chflow-3d-dpm-tab PRIVATE cf_common)
 # 5.597 (IGNITION): 0D homogeneous constant-volume Arrhenius ignition delay.
 add_executable(chflow-3d-ignition ignitionDelayApp.cpp)
 target_link_libraries(chflow-3d-ignition PRIVATE cf_common)
+
+# 5.598 (VOFDPM): 0D VOF cell <-> DPM droplet two-way drag coupling.
+add_executable(chflow-3d-vof-dpm vofDpmCouplingApp.cpp)
+target_link_libraries(chflow-3d-vof-dpm PRIVATE cf_common)

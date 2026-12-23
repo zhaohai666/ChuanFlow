@@ -7272,3 +7272,14 @@ add_test(
         $<TARGET_FILE:chflow-3d-ignition>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/ignitionDelay/case.dict)
 set_tests_properties(verify.ignitionDelay PROPERTIES TIMEOUT 120)
+# 5.598 VOFDPM: 0D two-way momentum coupling between a VOF gas cell and one
+# DPM droplet (Schiller-Naumann drag). Checker validates mass/area, momentum
+# conservation, dt convergence, independent Python RK4, mirror/high-Re arms
+# and 17 malformed declarations.
+add_test(
+    NAME verify.vofDpmCoupling
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_dpm_coupling.py
+        $<TARGET_FILE:chflow-3d-vof-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDpm/case.dict)
+set_tests_properties(verify.vofDpmCoupling PROPERTIES TIMEOUT 180)

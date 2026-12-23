@@ -1,0 +1,1 @@
+vofDpm { rhoG 1.2; muG 1.8e-5; alphaG 0.9; volume 1e-6; rhoP 1000; radius 1e-4; ug 1.0; up 0.0; dt 2e-6; steps 200000; }

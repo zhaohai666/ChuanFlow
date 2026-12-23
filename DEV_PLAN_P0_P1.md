@@ -224,6 +224,8 @@
 
 **进展（§5.585，DPMSPECIES）**：P1-11 DPM 多组分传质子项已交付：`dpm{ heatTransfer{ model evaporation; Tsat ...; components{ <name>{ massFraction; latentHeat; volatility; } } } }`，常数相对挥发度 `Y_i=m_i/m`、`Z_i=Y_iα_i/ΣY_jα_j`、`L_mix=ΣZ_iL_i`、`mDot=Qdot/L_mix`、`dm_i=dm·Z_i`；某组分余量不足时按当前量截断并把余量按剩余 `m_iα_i` 权再分配，`m=Σm_i`、`d=(6m/(πρ_p))^(1/3)`，耗尽时计入全部余量并置 `evaporated`；`components` 仅允许 `evaporation`、至少 2 个、允许键 `massFraction/latentHeat/volatility`、分数和 1±1e-12、正值，无 `components` 路径与日志逐位不变，`dpm heat species summary: n <N> <name> <mass> ...` 按声明顺序累计。`verify.dpmSpecies` 118 项/6 拒收（基例 `maxSteps=10`：末帧 `mass=2.91741454504e-07, d=0.000653115276257, compA=2.75093505867e-07, compB=4.80362590826e-07`；全耗尽孪生两组分各回到初值 `5.23598775598e-07`、等挥发度孪生 `compA=compB=3.49816893374e-07`、单组分孪生无 species 行并回到 `mDot=hAΔT/L`；拒收 6 条），DPM 热相关 2/2 绿，在册 529→530。边界：常数相对挥发度+热限蒸发，不向载气反馈组分源/组成场，不含泡露点/活度；DPM 破碎/聚并/DEM、可压 VOF、VOF-DPM 耦合仍余，P1-11 其余未动。
 
+**进展（§5.598，VOFDPM）**：VOF↔DPM 耦合子项已交付单 VOF 气相单元与单 DPM 液滴 0D 双向 Schiller–Naumann 曳力点元 `chflow-3d-vof-dpm`：`mg=alphaG*rhoG*V`, `mp=4/3*pi*rhoP*r^3`，RK4 同步推进两相速度；`verify.vofDpmCoupling` 67 项/17 拒收（基例 `ugFinal=0.996200300127, upFinal=0.979680447691, slipFinal=0.016519852436, momentumResidual=1.02e-20`；独立 Python RK4、dt 减半、r×2、alphaG=1、零滑移、反向镜像、Re>1000 分支），在册 542→543。边界：0D 单单元-单液滴动量交换，不含蒸发传热/升力/虚拟质量/网格映射，未接入 3D `vof`/`dpm`；P1-11 其余未动。
+
 ### P1-12 Fluent 燃烧与化学
 **目标**：详细机理输运、flamelet/EDC/PDF 输运、预混火焰速度、点火、NOx/soot、湍流-化学相互作用。
 **落点**：`src/3d/apps/combustionApp.cpp`、`combustionDetailedApp.cpp`、`src/3d/src/fields/`、`solvers/`。

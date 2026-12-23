@@ -31,6 +31,9 @@ target_link_libraries(chflow-3d-patch-map PRIVATE cf3d)
 add_executable(chflow-3d-stl-repair stlRepairApp.cpp)
 target_link_libraries(chflow-3d-stl-repair PRIVATE cf3d)
 
+add_executable(chflow-3d-sparse-direct sparseDirectApp.cpp)
+target_link_libraries(chflow-3d-sparse-direct PRIVATE cf3d)
+
 add_executable(chflow-3d-overset oversetApp.cpp)
 target_link_libraries(chflow-3d-overset PRIVATE cf3d)
 

@@ -2481,6 +2481,24 @@ stlRepair { input "<ascii.stl>"; tolerance 1e-6; [output "repaired.stl";] }
 
 **边界**：仅 ASCII STL 几何修复与诊断（焊接/去重/退化/绕向/拓扑/体积），不做三角化、CAD B-rep 解析、网格修复或求解器接入；P1-14 余项（网格质量修复/棱柱层/三角化）未动。
 
+### 5.592 SPARSEDIRECT：原生稀疏 LU 直接解（部分选主元）
+
+**动机**（P1-15 线性代数并行子项）：现有原生线性代数只有 CG/BiCGStab/GMRES 迭代解，缺少稀疏直接解。本包在 `cf_common` 新增 `SparseDirectSolver`（基于既有 CSR `SparseMatrix`）及验证 app `chflow-3d-sparse-direct`；缺省求解路径不变。
+
+**接口与算法**：
+```
+sparseDirect { nx N; ny N; [pivotTest true;] [singularRow <k>;] }
+```
+- `SparseDirectSolver::factorize(A, tol)`：行有序映射上做高斯消元 + 部分选主元（第 k 步在 k..n−1 行中取列 k 最大绝对值，平局取首行，确定性可复现）；乘子保留在下三角作单位 L，对角及以上为 U，`report` 给出 `nnzA/nnzLU/lower/upper/fillRatio/pivotSwaps/minPivotAbs/singular`；`|pivot| ≤ tol·max|A|` 置 `singular`；`solve(b,x)` 复用因子做 `Ly=Pb`、`Ux=y`。
+- app 组装 `[0,1]²` 上 5 点差分 Poisson `4u−Σu_nb=h²f`（边界 Dirichlet），制造解 `u=sin(πx)sin(πy)`；`pivotTest true` 另解首列零对角 3×3 系统验证换行；`singularRow` 置零行验证奇异拒收。日志：`sparseDirect: n .. nx .. ny .. nnzA .. nnzLU .. lower .. upper .. fillRatio .. pivotSwaps .. minPivot .. singular ..`、`sparseDirect: residual .. residualRel .. maxError .. l2Error ..`、`sparseDirect: pivotTest swaps .. residual .. x (..)`。
+- 拒收 8 条：无块、缺 `ny`、`nx=1`、非整数 `nx`、`ny=0`、未知键、`singularRow` 越界、奇异矩阵（零主元）。
+
+**实测**（`verify.sparseDirect`，纯 stdlib `tests/check_sparse_direct.py`，60 项/8 拒收，1.69 s）：
+- 基例 8×8（n=64，`nnzA=208`）：`nnzLU=503, fillRatio=2.41826923077, residual=8.33e-16, maxError=0.016115886347, l2Error=0.00847772239679`；独立 Python 组装+稠密消元结果一致。
+- 3×3 零对角系统 `pivotSwaps=1`，解 `(0.125, -0.25, 0.625)` 与稠密解一致；4/8/16/32 网格误差比值均在 3.5–4.6（二阶收敛）；10×6 矩形网格与稠密解一致；残差均 ≤1.4e-15 量级。
+
+**边界**：独立点元/验证 app 的稀疏 LU（行映射消元，适合中小规模），尚未接入 `fvMatrix` 压力/通用求解路径；几何多重网格、并行 AMG、GPU 内核与 MPI 覆盖面仍待后续。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

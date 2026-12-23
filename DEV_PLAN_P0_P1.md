@@ -245,6 +245,8 @@
 **步骤**：① 稀疏直接解/几何多重网格接入压力方程（默认路径不变）；② MPI 覆盖逐模型（先可压，再多相）与并行 AMG；③ GPU 内核（Kokkos/CUDA 条件编译，无硬件时如实登记未验证）；④ 并行一致性锚（np=1/2/4 逐格差/通量守恒）。
 **风险**：GPU 验证依赖硬件；不允许把未实测的加速比写进结论。
 
+**进展（§5.592，SPARSEDIRECT）**：原生稀疏直接解子项已交付 `SparseDirectSolver`（`cf_common`，CSR→行映射稀疏 LU + 部分选主元、奇异检测、可复用因子、L/U/填充比诊断）与验证 app `chflow-3d-sparse-direct`（5 点 Poisson 制造解 `sin(πx)sin(πy)`、3×3 强制换行测试、`singularRow` 奇异拒收）；`verify.sparseDirect` 60 项/8 拒收（8×8 `nnzA=208, nnzLU=503, residual=8.33e-16, maxError=0.016115886347`；4/8/16/32 二阶收敛；10×6 与独立稠密解一致）。边界：独立内核与验证 app，尚未接入 `fvMatrix` 压力方程/通用求解路径；几何多重网格、并行 AMG、GPU 内核与 MPI 覆盖仍待。
+
 ### P1-16 Fluent 动网格/FSI/AMR 残余
 **目标**：通用结构动力学/附加质量、自动网格变形/重划、一般多面体 AMR、多块/并行非一致界面。
 **落点**：`src/3d/apps/{dynamicMesh6DofApp,fsiApp,slidingMeshApp,adaptiveRefineApp,oversetApp}.cpp`、`src/3d/src/mesh/`。

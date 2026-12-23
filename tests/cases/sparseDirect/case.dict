@@ -1,0 +1,5 @@
+sparseDirect {
+  nx 8;
+  ny 8;
+  pivotTest true;
+}

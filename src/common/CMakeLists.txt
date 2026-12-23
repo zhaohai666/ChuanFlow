@@ -2,6 +2,7 @@ add_library(cf_common STATIC
     src/Dictionary.cpp
     src/Matrix.cpp
     src/SparseDirect.cpp
+    src/GeometricMultigrid.cpp
     src/BlockTridiagonal.cpp
     src/Checkpoint.cpp
 )

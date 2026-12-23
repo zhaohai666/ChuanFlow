@@ -1,0 +1,3 @@
+geometricMultigrid {
+  m 31;
+}

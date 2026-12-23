@@ -34,6 +34,9 @@ target_link_libraries(chflow-3d-stl-repair PRIVATE cf3d)
 add_executable(chflow-3d-sparse-direct sparseDirectApp.cpp)
 target_link_libraries(chflow-3d-sparse-direct PRIVATE cf3d)
 
+add_executable(chflow-3d-geometric-multigrid geometricMultigridApp.cpp)
+target_link_libraries(chflow-3d-geometric-multigrid PRIVATE cf3d)
+
 add_executable(chflow-3d-overset oversetApp.cpp)
 target_link_libraries(chflow-3d-overset PRIVATE cf3d)
 

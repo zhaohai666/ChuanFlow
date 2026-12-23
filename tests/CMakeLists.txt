@@ -450,6 +450,13 @@ add_test(
         $<TARGET_FILE:chflow-3d-sparse-direct>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/sparseDirect/case.dict)
 
+add_test(
+    NAME verify.geometricMultigrid
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_geometric_multigrid.py
+        $<TARGET_FILE:chflow-3d-geometric-multigrid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/geometricMultigrid/case.dict)
+
 # 5.501 (S2): overset hole cutting (background box hole) and fringe trilinear
 # donor interpolation of a rotating annular component; linear field exact,
 # quadratic field matches the trilinear prediction with nonzero exact error.

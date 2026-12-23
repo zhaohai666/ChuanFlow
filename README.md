@@ -2499,6 +2499,24 @@ sparseDirect { nx N; ny N; [pivotTest true;] [singularRow <k>;] }
 
 **边界**：独立点元/验证 app 的稀疏 LU（行映射消元，适合中小规模），尚未接入 `fvMatrix` 压力/通用求解路径；几何多重网格、并行 AMG、GPU 内核与 MPI 覆盖面仍待后续。
 
+### 5.593 GEOMG：原生几何多重网格 V-cycle
+
+**动机**（P1-15 几何多重网格子项）：在 §5.592 稀疏直接解之后补齐网格无关收敛的迭代加速器。`cf_common` 新增 `GeometricMultigrid` 求解 2D 5 点 Poisson（内部 `m×m` 节点、齐次 Dirichlet 边界，`m=2^k−1`），并配独立验证 app `chflow-3d-geometric-multigrid`；既有求解路径不变。
+
+**接口与算法**：
+```
+geometricMultigrid { m 31; [tolerance 1e-8; maxIter 100;] }
+```
+- 算子 `(Au)_ij=4u_ij−u_{i±1,j}−u_{i,j±1}`；每层 V-cycle：2 次阻尼 Jacobi 前光滑（ω=2/3）→ 满权重限制残差（乘 4 恢复 Galerkin 粗算子）→ 递归粗层修正 → 双线性延拓叠加 → 2 次后光滑；粗至 `m≤3` 稠密主元消去直接解。网格逐层 `m→(m−1)/2`。
+- 日志：`geometricMultigrid: m .. h .. levels .. iterations .. initialResidual .. finalResidual .. lastReduction .. converged ..`、`geometricMultigrid: maxError .. l2Error ..`；收敛判据 `||r||_∞ ≤ tol·max(1,||b||_∞)`，未收敛响亮拒收。
+- 拒收 10 条：无块、缺 `m`、偶数/非 `2^k−1`/过小/过大 `m`、未知键、`tolerance≤0`、`maxIter=0`、迭代上限内不收敛。
+
+**实测**（`verify.geometricMultigrid`，纯 stdlib `tests/check_geometric_multigrid.py`，67 项/10 拒收，0.2 s）：
+- 基例 `m=31, h=1/32, levels=4`：9 次 V-cycle 达 `finalResidual=3.08e-9`，`lastReduction=0.2046`，`maxError=0.000803575467419, l2Error=0.000401786702893`。
+- `m=7/15/31/63` 均 ≤9–12 次收敛（网格无关），maxError 相邻比值约 4.02（二阶收敛）；`m=7/15` 与独立 Python 稠密解一致；收紧 `tolerance 1e-11` 需更多轮且残差更低。
+
+**边界**：验证 app 的 2D 内部节点 Poisson 多重网格，尚未接入 `fvMatrix` 通用网格/压力方程，也未做块/非结构聚合多重网格；并行 AMG、GPU 内核与 MPI 覆盖仍待。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

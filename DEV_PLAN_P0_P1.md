@@ -247,6 +247,8 @@
 
 **进展（§5.592，SPARSEDIRECT）**：原生稀疏直接解子项已交付 `SparseDirectSolver`（`cf_common`，CSR→行映射稀疏 LU + 部分选主元、奇异检测、可复用因子、L/U/填充比诊断）与验证 app `chflow-3d-sparse-direct`（5 点 Poisson 制造解 `sin(πx)sin(πy)`、3×3 强制换行测试、`singularRow` 奇异拒收）；`verify.sparseDirect` 60 项/8 拒收（8×8 `nnzA=208, nnzLU=503, residual=8.33e-16, maxError=0.016115886347`；4/8/16/32 二阶收敛；10×6 与独立稠密解一致）。边界：独立内核与验证 app，尚未接入 `fvMatrix` 压力方程/通用求解路径；几何多重网格、并行 AMG、GPU 内核与 MPI 覆盖仍待。
 
+**进展（§5.593，GEOMG）**：几何多重网格子项已交付 `GeometricMultigrid`（`cf_common`，2D 5 点 Poisson 内部节点网格 V-cycle：2+2 次 ω=2/3 阻尼 Jacobi、满权重限制×4 Galerkin 粗残差、双线性延拓、coarsest 稠密直接解）与验证 app `chflow-3d-geometric-multigrid`；`verify.geometricMultigrid` 67 项/10 拒收（m=31 基例 9 轮 `finalResidual=3.08e-9, lastReduction=0.2046, maxError=0.000803575467419`；m=7/15/31/63 均 ≤12 轮收敛、误差比值约 4.02；m=7/15 与独立稠密解一致；tolerance 1e-11 收紧轮数增加）。边界：验证 app 的 2D 内部节点 Poisson，尚未接入 `fvMatrix` 通用网格/压力方程；并行 AMG、GPU 与 MPI 覆盖仍待。
+
 ### P1-16 Fluent 动网格/FSI/AMR 残余
 **目标**：通用结构动力学/附加质量、自动网格变形/重划、一般多面体 AMR、多块/并行非一致界面。
 **落点**：`src/3d/apps/{dynamicMesh6DofApp,fsiApp,slidingMeshApp,adaptiveRefineApp,oversetApp}.cpp`、`src/3d/src/mesh/`。

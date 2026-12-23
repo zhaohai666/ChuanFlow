@@ -7325,3 +7325,53 @@ add_test(
         $<TARGET_FILE:chflow-3d-broadband>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/broadband/case.dict)
 set_tests_properties(verify.broadband PROPERTIES TIMEOUT 60)
+# 5.603 PREOS: Peng-Robinson EOS Z/Hres/Sres/lnPhi point kernel.
+# Checker validates independent scan-bisection roots, critical/low-p/3-root
+# branches, temperature sweep, scaling and 18 refused declarations.
+add_test(
+    NAME verify.prEos
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pr_eos.py
+        $<TARGET_FILE:chflow-3d-pr-eos>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/prEos/case.dict)
+set_tests_properties(verify.prEos PROPERTIES TIMEOUT 60)
+# 5.604 MOVINGMONO: moving compact monopole retarded-time/Doppler kernel.
+# Checker validates static/linear analytic solutions, circular acceleration
+# term, symmetry/linearity and 23 refused declarations.
+add_test(
+    NAME verify.movingSource
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_moving_source.py
+        $<TARGET_FILE:chflow-3d-moving-source>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/movingSource/case.dict)
+set_tests_properties(verify.movingSource PROPERTIES TIMEOUT 60)
+# 5.605 MASS6: full 6x6 ellipsoid added-mass matrix with offset coupling.
+# Checker validates Lamb integrals, sphere/spheroid analytic limits, rotation
+# and offset blocks, frame equivariance, scaling and 18 refusals.
+add_test(
+    NAME verify.addedMass6
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_added_mass6.py
+        $<TARGET_FILE:chflow-3d-added-mass6>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/addedMass6/case.dict)
+set_tests_properties(verify.addedMass6 PROPERTIES TIMEOUT 120)
+# 5.606 EDC: Magnussen fine-structure scales + 0D partially stirred reactor.
+# Checker validates closed-form scales, scaling laws, mixing-only analytic
+# relaxation, stoichiometric invariant, dt convergence and 30 refusals.
+add_test(
+    NAME verify.edc
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_edc.py
+        $<TARGET_FILE:chflow-3d-edc>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/edc/case.dict)
+set_tests_properties(verify.edc PROPERTIES TIMEOUT 90)
+# 5.607 BOILING: Rohsenow/Zuber/Bromley/Nusselt boiling-condensation kernel.
+# Checker validates independent formulas, default twin, deltaT/Csf/Pr/L
+# scaling laws, state recompute and 31 refusals.
+add_test(
+    NAME verify.boiling
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_boiling.py
+        $<TARGET_FILE:chflow-3d-boiling>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/boiling/case.dict)
+set_tests_properties(verify.boiling PROPERTIES TIMEOUT 60)

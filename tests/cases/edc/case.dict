@@ -1,0 +1,1 @@
+edc { rho 1.0; mu 2.0e-5; k 0.5; epsilon 1.0; preExponential 1e7; activationTemperature 12000.0; heatRelease 4e7; cp 1200.0; YfIn 0.05; YoIn 0.05; Tin 1000.0; Yf0 0.02; Yo0 0.04; T0 900.0; stoich 1.0; dt 2e-6; steps 50000; }

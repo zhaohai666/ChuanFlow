@@ -1,0 +1,1 @@
+movingSource { rho 1.2; c 340.0; frequency 100.0; amplitude 0.01; motion circular; speed 50.0; radius 1.0; observer (5.0 0.0 0.0); t 0.03; }

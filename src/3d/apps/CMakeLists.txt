@@ -171,3 +171,23 @@ target_link_libraries(chflow-3d-quadrupole PRIVATE cf_common)
 # 5.602 (BROADBAND): radix-2 FFT one-sided acoustic PSD / OASPL / centroid.
 add_executable(chflow-3d-broadband broadbandNoiseApp.cpp)
 target_link_libraries(chflow-3d-broadband PRIVATE cf_common)
+
+# 5.603 (PREOS): Peng-Robinson real-gas EOS point kernel (Z, Hres, Sres, lnPhi).
+add_executable(chflow-3d-pr-eos prEosApp.cpp)
+target_link_libraries(chflow-3d-pr-eos PRIVATE cf_common)
+
+# 5.604 (MOVINGMONO): moving compact monopole retarded-time / Doppler kernel.
+add_executable(chflow-3d-moving-source movingSourceApp.cpp)
+target_link_libraries(chflow-3d-moving-source PRIVATE cf_common)
+
+# 5.605 (MASS6): full 6x6 ellipsoid added-mass matrix with offset coupling.
+add_executable(chflow-3d-added-mass6 addedMass6App.cpp)
+target_link_libraries(chflow-3d-added-mass6 PRIVATE cf_common)
+
+# 5.606 (EDC): Magnussen fine-structure scales + 0D partially stirred reactor.
+add_executable(chflow-3d-edc edcApp.cpp)
+target_link_libraries(chflow-3d-edc PRIVATE cf_common)
+
+# 5.607 (BOILING): Rohsenow/Zuber/Bromley/Nusselt boiling-condensation kernel.
+add_executable(chflow-3d-boiling boilingApp.cpp)
+target_link_libraries(chflow-3d-boiling PRIVATE cf_common)

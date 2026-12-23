@@ -2682,6 +2682,91 @@ broadband { sampleRate; pressure (p0 ... pN-1); [referencePressure 2e-5;] }
 
 **边界**：仅声压时程信号处理点元（无时频小波/1/3 倍频程计权、无流动噪声源模型或与 3D 流场/声类比耦合）。
 
+### 5.603 PREOS：Peng-Robinson 真实气体 EOS 点元（Z/残余焓熵/逸度）
+
+**目标**：P1-17 可压 PR 臂，独立 app `chflow-3d-pr-eos` 计算 Peng-Robinson 状态方程：`a(T),b,da/dT`、无量纲 `A,B`、三次方程 `Z`（可指定 gas 最大根或 liquid 最小根）、摩尔体积 `v`、EOS 压力回代、残余焓/熵与逸度系数。
+
+**接口**：
+```
+prEos { Tc; Pc; omega; T; p; [phase gas|liquid;] }
+```
+- `kappa=0.37464+1.54226ω−0.26992ω²`，`a=0.45724 R²Tc²/Pc·[1+κ(1−√Tr)]²`，`b=0.07780 RTc/Pc`；`R=8.314462618`；`Z` 由导数分段单调区间上的扫描+二分求根，近临界三重根亦稳定。
+- 输出 `a,b,dAdT,A,B,Z,v,pCheck,relPError,zResidual,Hres,Sres,lnPhi`；拒收 18 条（缺块/缺 5 必填键、`Tc/Pc/T/p≤0`、`ω∉[−1,1]`、非法 `phase`、未知键等）。
+
+**实测**（`verify.prEos`，纯 stdlib `tests/check_pr_eos.py`，135 项/18 拒收）：
+- 基例甲烷 `Tc=190.564, Pc=4.5992e6, ω=0.01142, T=300K, p=1bar, gas`：`a=0.202206613404, b=2.68023174438e-5, Z=0.997827938964, v=0.0248892092931, relPError=1.46e-16, Hres=−17.9704232347, Sres=−0.0418276462301, lnPhi=−0.00217377422723`。
+- 临界点（`T=Tc,p=Pc`）近三重根 `Z=0.321379025174` 与独立求根一致；低压 `p=1Pa` 回到理想极限；`T=150K,p=1MPa` 三相根区 gas `Z=0.825042640206` 与 liquid `Z=0.0331183299264` 均满足 EOS 压力残差 <1e-13；250–500K 扫描 Z 单调趋近 1；`Pc×2` 使 `a,b` 减半；`ω=0` 的 `dAdT` 解析闭合。
+
+**边界**：单组分 PR 点元，不含多组分混合规则/kij、Mathias-Copeman/Twu α、气液闪蒸或 3D 求解器物性/输运路由。
+
+### 5.604 MOVINGMONO：运动紧致单极子延迟时间/Doppler 点元
+
+**目标**：P1-18 运动面声学子项，独立 app `chflow-3d-moving-source` 求解运动单极子 `Q(t)=A sin(2πft)` 的延迟时间方程 `t_e+R(t_e)/c=t`，计算 Doppler 因子 `1/(1−M_r)`、加速度项 `Mdot_r` 与声压 `p=ρ/(4π)[Q'/(R(1−M_r)²)+Q(cM_r/(R²(1−M_r)²)+Mdot_r/(R(1−M_r)³))]`。
+
+**接口**：
+```
+movingSource { rho; c; frequency; amplitude; motion static|linear|circular; speed; [radius;] observer (x y z); t; }
+```
+- 轨迹：`static` 原点；`linear` 沿 +x；`circular` 半径 `radius`、`Ω=speed/radius` 在 xy 平面。Newton 解延迟时间，`|1−M_r|>1e-9`；`speed<c`；拒收 23 条（缺/非法块、缺键、非正物性、`speed≥c`、static 带速度、circular 缺/非正半径、observer 长度错误、碰撞、未知键等）。
+
+**实测**（`verify.movingSource`，纯 stdlib `tests/check_moving_source.py`，99 项/23 拒收）：
+- 基例 `ρ=1.2,c=340,f=100,A=0.01,circular v=50,r=1,obs=(5,0,0),t=0.03`：`te=0.0170403420554, R=4.40628370116, M_r=−0.12559105105, Mdot_r=−4.27695230032, doppler=0.888422130815, p=−0.0283989352143, retardedResidual=4.86e-17`。
+- 静止源与闭式 `ρQ'/(4πR)` 相符；匀速直线逼近/远离 `te=(t−D/c)/(1∓β)`、`R`、`M_r` 与解析一致，逼近侧 `p` 幅度大于远离；圆轨 + z 轴观察者 `R` 恒定、`M_r=Mdot_r=0` 回到闭式；加速度项贡献 >1e-4；`amplitude/ρ` 线性缩放、镜像观察者与旋转/频率缩放核对。
+
+**边界**：仅单点运动单极子（无有限面偶极/四极、无运动加速近场 1/R² 项之外的相位/延迟表插值，不与 3D 流场或 FW-H 积分面耦合）。
+
+### 5.605 MASS6：完整 6×6 椭球附加质量矩阵点元
+
+**目标**：P1-16 附加质量子项，独立 app `chflow-3d-added-mass6` 用 Lamb 势流积分求任意三轴椭球平动附加质量 `m_i=k_i ρV, k_i=α_i/(2−α_i)`，经 Rodrigues 旋转到参考系，并按参考点偏移 `r` 组装完整 6×6 对称矩阵 `[[M,−MS],[SM,SᵀMS]]`（`S=[r]×`），输出 36 项矩阵、对称误差与 Jacobi 特征值。
+
+**接口**：
+```
+addedMass6 { rho; axes (a b c); [offset (rx ry rz);] [rotation (axis_x axis_y axis_z angle);] }
+```
+- `λ=min(a,b,c)²(e^u−1)` 指数映射 + Simpson 4000 求 Lamb 积分 `α_i=abc∫dλ/((a_i²+λ)√((a²+λ)(b²+λ)(c²+λ)))`。
+- 拒收 18 条：缺块/`rho`/`axes`、非正 `rho/axes`、`axes/offset` 长度错误、`rotation` 长度错误或零轴、未知键等。
+
+**实测**（`verify.addedMass6`，纯 stdlib `tests/check_added_mass6.py`，256 项/18 拒收）：
+- 基例 `ρ=1000, axes=(0.5,0.3,0.2), offset=(0.1,−0.05,0.02), rotation=(z,0.3)`：`volume=0.125663706144, m0=125.663706144, k=0.201058488198 0.479289795977 1.03499779467, mPrincipal=25.2657547786 60.2293320792 130.061658728`；`symmetryError=0, minEigenvalue=0`（偏移轴对应零转动态）、耦合/转动范数非零。
+- 球体 `k=0.500000000067`、`M=0.5m0 I`、零耦合/零转动块；长旋转椭球 `k_trans/k_axial` 与 Lamb 闭式一致；z 轴 90° 旋转交换主质量并保持反对称块为 0；纯 x 偏移的 `B,C` 解析元核验；联合旋转动能不变；`ρ×3`/`axes×2` 整体缩放 3/8。
+
+**边界**：6×6 矩阵为椭球平动附加质量 + 参考点偏移平行轴耦合，不含椭球自身转动附加惯量、记忆项或与 3D 流体应力双向耦合。
+
+### 5.606 EDC：Magnussen 细结构尺度与 0D 部分搅拌反应器
+
+**目标**：P1-12 EDC 子项，独立 app `chflow-3d-edc` 计算 EDC 细结构尺度（`Cξ=2.1377, Cτ=0.4082`）：`τ*=Cτ√(ν/ε)`、`γ*=Cξ(νε/k²)^{1/4}`、`γ_fine=γ*/(1+γ*)`，并以混合率 `1/τ*` 将单步 Arrhenius 化学与储库混合耦合在 0D PSR 中 RK4 积分：`dYf/dt=−w+(YfIn−Yf)/τ*`，`dYo/dt=−s w+(YoIn−Yo)/τ*`，`dT/dt=(Q/cp)w+(Tin−T)/τ*`。
+
+**接口**：
+```
+edc { rho; mu; k; epsilon; preExponential; activationTemperature; heatRelease; cp;
+      YfIn; YoIn; Tin; Yf0; Yo0; T0; [stoich;] dt; steps; }
+```
+- 输出 `nu,tauStar,gammaStar,gammaFine,mixRate` 与末态 `Yf,Yo,T,maxReactionRate,maxT,tEnd,relaxFactor`；`rho/mu/k/epsilon/A/Ea/Q/cp/Tin/T0/stoich/dt>0`，质量分数 `[0,1]`；拒收 30 条（缺块/11 类缺键、非正物性、质量分数越界、`steps` 非正整数、未知键等）。
+
+**实测**（`verify.edc`，纯 stdlib `tests/check_edc.py`，109 项/30 拒收）：
+- 基例 `ρ=1, μ=2e-5, k=0.5, ε=1, A=1e7, Ea/R=12000, Q=4e7, cp=1200, YfIn=YoIn=0.05, Tin=1000, Yf0=0.02, Yo0=0.04, T0=900, dt=2e-6, steps=50000`：`nu=2e-05, tauStar=0.00182552589683, gammaStar=0.202171183757, gammaFine=0.16817171006, mixRate=547.787353626, Yf=Yo=0.0496865074779, T=1010.44975074, maxReactionRate=0.171727239048, maxT=1010.44975074`。
+- 独立 Python RK4 对齐；尺度律：`k×4` 使 `γ*` 减半而 `τ*` 不变，`ε×16` 使 `τ*/4, γ*×2, mixRate×4`，`ρ×4` 使 `τ*/2, γ*/√2`，`μ×4` 使 `τ*×2, γ*×√2`；反应抑制下混合松弛与 `Yin+(Y0−Yin)e^{−t/τ*}` 吻合；`s=2` 且 `YoIn=2YfIn` 时 `Yo−2Yf` 守恒到 1e-11；`dt` 减半末态收敛；提高 `A`/`Tin` 升温、`Q→0` 回到 `Tin`。
+
+**边界**：0D 单步化学 PSR 与 EDC 尺度点元，不含 3D 湍流-化学输运、详细机理、flamelet/PDF 或 soot。
+
+### 5.607 BOILING：核态沸腾/CHF/膜态沸腾/膜状凝结关联式点元
+
+**目标**：P1-13 沸腾/冷凝子项，独立 app `chflow-3d-boiling` 提供四个经典池沸腾/凝结关联式点元：Rohsenow 核态沸腾、Zuber 临界热流密度、Bromley 膜态沸腾与 Nusselt 竖直板层流膜状凝结。
+
+**接口**：
+```
+boiling { rhoL; rhoV; muL; muV; kL; kV; cpL; cpV; hfg; sigma; deltaT; gravity;
+          [Csf 0.013;] [s 1.0;] [L 1.0;] }
+```
+- `PrL=μL cpL/kL`、`PrV=μV cpV/kV`；`qNuc=μL hfg√(g(ρL−ρV)/σ)·[cpL ΔT/(Csf hfg PrL^s)]³`；`qCHF=0.149 hfg√ρV·[σ g(ρL−ρV)]^{1/4}`；`hFilm=0.62[kV³ρV(ρL−ρV)g(hfg+0.4cpVΔT)/(μV L ΔT)]^{1/4}`；`hCond=0.943[kL³ρL(ρL−ρV)g hfg/(μL ΔT L)]^{1/4}`。
+- 要求全部物性/`deltaT/gravity/Csf/s/L>0` 且 `ρL>ρV`；拒收 31 条（缺块、12 类缺键、非正/越界、非法未知键等）。
+
+**实测**（`verify.boiling`，纯 stdlib `tests/check_boiling.py`，104 项/31 拒收）：
+- 水基例 `rhoL=958, rhoV=0.6, muL=2.8e-4, muV=1.2e-5, kL=0.68, kV=0.025, cpL=4217, cpV=2030, hfg=2.25e6, sigma=0.059, deltaT=10, g=9.81, Csf=0.013, s=1, L=1`：`PrL=1.73641176471, PrV=0.9744, qNuc=143870.18158, hNuc=14387.018158, qCHF=1259934.65708, qFilm=1250.88262186, hFilm=125.088262186, qCond=65115.0658154, hCond=6511.50658154, ratioCHF=0.114188605553`。
+- 缺省 `Csf/s/L` 与显式孪生；Rohsenow `ΔT×2→q×8`、`ΔT×0.5→×0.125`、`Csf×2→/8`、`s×2→Pr⁻³`；Zuber 与 `ΔT` 无关、`hfg×2→×2`、`rhoV` 重算一致；Bromley `L×2/μV×2→hFilm·2^{−1/4}`、`hfg'` 含 `0.4cpVΔT`；Nusselt `hCond∝ΔT^{−1/4}, L^{−1/4}`、`qCond∝ΔT^{3/4}`；高 `rhoV` 状态重算。
+
+**边界**：池沸腾/膜状凝结经验关联式点元，不含 3D 壁面沸腾成核/气泡动力学、局部过冷/流向效应或与 VOF/CHT 求解器双向耦合。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

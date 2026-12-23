@@ -223,6 +223,8 @@
 **落点**：`src/3d/apps/combustionApp.cpp`、`combustionDetailedApp.cpp`、`src/3d/src/fields/`、`solvers/`。
 **步骤**：先详细机理组分输运（扩散+源项+温度耦合）；再做 EDC/flamelet 闭合；补点火/预混火焰速度/NOx/soot 各自 opt-in；验收：0D/1D 层流火焰速度/点火延迟/激波点燃等解析/文献锚、元素守恒、默认孪生。
 
+**进展（§5.589，COMBTEMP）**：温度耦合子项已交付稳态单步燃烧的温度反馈：`combustion{ thermal{ rho; cp; conductivity; heatRelease; } }` 将能量方程 `div(phi T)−div(α∇T)=(Q/cp)k(T)Yf Yo`（`α=κ/(ρcp)`）与逐格 `k(T)` 的物种求解做阻尼 0.5 Picard 联立，`temperatureValue` 给 Dirichlet 且至少一个 patch 必填，`combustion cell` 行尾追加 `T/source`、VTK 追加 `T/thermalSource`；日志 `combustion thermal: ... Tmin/Tmax/Tmean/source/iters/converged`。`verify.combustionThermal` 1049 项/10 拒收（40 格基例 `Tmax=1221.49556226 K, source=0.0167189879414`；逐格 `k(T)/rate/source` 与 5 点稳态物种+能量残差重算，`Q=0` 孪生 T=1200 且物种回到 legacy，Q×2 升温、κ×2 降温），燃烧 3/3 绿，在册 533→534。边界：仅单步全局反应、稳态局部 Picard（无瞬态、无详细机理/EDC/flamelet、无点火/火焰速度/NOx/soot），`rho/cp/κ/Q` 常数、无组分热容/焓流输运；P1-12 其余未动。
+
 ### P1-13 Fluent 传热与 CHT 残余
 **目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
 **落点**：`src/3d/apps/{chtApp,meltingApp,p1App,radiationDoS2sApp}.cpp`、`src/3d/src/solvers/`、`fields/`。

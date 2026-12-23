@@ -36,6 +36,36 @@ namespace cf
 /// the fuel equation is linear, div(u Y_f) - div(D grad Y_f) + k Y_o Y_f = 0,
 /// and at rest has the closed form Y_f(x) = C1 cosh(p x) + C2 sinh(p x) with
 /// p = sqrt(k Y_o / D) -- the anchor the checker reconstructs.
+/// 5.589 (COMBTEMP): opt-in steady energy coupling inside `combustion{ thermal{ ... } }`.
+/// The temperature is no longer a frozen uniform input: the energy equation
+///   div(phi T) - div(alpha grad T) = (heatRelease / cp) * k(T) Yf Yo,
+///   alpha = conductivity / (rho cp)
+/// is solved together with the species and T enters the Arrhenius rate per cell.
+/// `heatRelease` is the lower heating value [J/kg] and the source uses the same
+/// kinematic reaction rate as the species equations, so with cp fixed the
+/// adiabatic plug-flow invariant T + (heatRelease/cp) Yf is preserved cell by cell.
+struct CombustionThermalConfig
+{
+    bool enabled = false;
+    scalar rho = 0;          // kg/m3, finite positive
+    scalar cp = 0;           // J/(kg K), finite positive
+    scalar conductivity = 0; // W/(m K), finite nonnegative (0 disables conduction)
+    scalar heatRelease = 0;  // J/kg, finite nonnegative
+    void validate() const;
+};
+
+struct CombustionThermalResult
+{
+    Field<scalar> T;
+    Field<scalar> source; // K/s, (heatRelease/cp) * k(T) Yf Yo
+    scalar sourceTotal = 0; // integral source dV [K m3/s]
+    scalar Tmin = 0, Tmax = 0, Tmean = 0;
+    int iterations = 0;
+    bool converged = false;
+    scalar residual = 0;
+    scalar alpha = 0; // thermal diffusivity
+};
+
 struct CombustionConfig
 {
     bool enabled = false;
@@ -49,6 +79,7 @@ struct CombustionConfig
                                  // <0 means both species are solved coupled
     scalar fuelInlet = 0;        // Y_f value at patches declaring `fuelValue`
     scalar oxInlet = 0;          // Y_o value at patches declaring `oxValue`
+    CombustionThermalConfig thermal; // 5.589: opt-in temperature coupling
 
     scalar rateConstant() const; // k(T) = A exp(-Ea/(R T))
     void validate() const;
@@ -77,6 +108,20 @@ CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField&
                                  volScalarField& Yf, volScalarField& Yo,
                                  const CombustionConfig& cfg, const Schemes& schemes,
                                  bool fixedOxidiser);
+
+/// 5.589 (COMBTEMP): coupled steady species + energy Picard solve. `T` arrives
+/// with its patch BCs set by the app (caller ensures at least one fixed
+/// temperature patch so the steady energy problem is anchored); the routine
+/// writes the converged T and returns the reaction/species state evaluated at
+/// that T. Requires `cfg.thermal.enabled`. The legacy `solveCombustion` path is
+/// untouched when thermal is absent.
+CombustionResult solveCombustionThermal(const polyMesh& mesh,
+                                        const surfaceScalarField& phi,
+                                        volScalarField& Yf, volScalarField& Yo,
+                                        volScalarField& T,
+                                        const CombustionConfig& cfg,
+                                        const Schemes& schemes, bool fixedOxidiser,
+                                        CombustionThermalResult& thermalOut);
 
 /// Published Arrhenius rate constant k(T) = A exp(-Ea/(R T)). Exposed so a
 /// checker can grade the temperature dependence independently of the solver.

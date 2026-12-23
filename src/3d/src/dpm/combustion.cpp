@@ -20,6 +20,19 @@ scalar CombustionConfig::rateConstant() const
     return arrheniusRate(preExp, activationE, gasConstant, temperature);
 }
 
+void CombustionThermalConfig::validate() const
+{
+    if (!enabled) return;
+    if (!std::isfinite(rho) || !(rho > 0))
+        cfFatal("combustion: thermal rho must be finite and positive (kg/m3)");
+    if (!std::isfinite(cp) || !(cp > 0))
+        cfFatal("combustion: thermal cp must be finite and positive (J/kg/K)");
+    if (!std::isfinite(conductivity) || conductivity < 0)
+        cfFatal("combustion: thermal conductivity must be finite and nonnegative (W/m/K)");
+    if (!std::isfinite(heatRelease) || heatRelease < 0)
+        cfFatal("combustion: thermal heatRelease must be finite and nonnegative (J/kg)");
+}
+
 void CombustionConfig::validate() const
 {
     if (!std::isfinite(diffusivity) || !(diffusivity > 0))
@@ -40,6 +53,7 @@ void CombustionConfig::validate() const
         cfFatal("combustion: fuelInlet must be in [0,1]");
     if (!std::isfinite(oxInlet) || oxInlet < 0 || oxInlet > 1)
         cfFatal("combustion: oxInlet must be in [0,1]");
+    thermal.validate();
 }
 
 CombustionConfig readCombustionConfig(const Dictionary& caseDict)
@@ -57,6 +71,22 @@ CombustionConfig readCombustionConfig(const Dictionary& caseDict)
     cfg.fixedOxidiser = cd.getScalarOr("fixedOxidiser", -1.0);
     cfg.fuelInlet = cd.getScalarOr("fuelInlet", 0.0);
     cfg.oxInlet = cd.getScalarOr("oxInlet", 0.0);
+    if (cd.has("thermal"))
+    {
+        const Dictionary& td = cd.getDict("thermal");
+        for (const auto& key : td.keys())
+            if (key != "rho" && key != "cp" && key != "conductivity"
+                && key != "heatRelease")
+                cfFatal("combustion: thermal declares unknown key '" + key + "'");
+        cfg.thermal.enabled = true;
+        cfg.thermal.rho = td.getScalarOr("rho", 0.0);
+        cfg.thermal.cp = td.getScalarOr("cp", 0.0);
+        cfg.thermal.conductivity = td.getScalarOr("conductivity", 0.0);
+        cfg.thermal.heatRelease = td.getScalarOr("heatRelease", 0.0);
+        if (!td.has("rho")) cfFatal("combustion: thermal needs rho");
+        if (!td.has("cp")) cfFatal("combustion: thermal needs cp");
+        if (!td.has("heatRelease")) cfFatal("combustion: thermal needs heatRelease");
+    }
     cfg.validate();
     return cfg;
 }
@@ -92,16 +122,20 @@ int solveSpecies(fvMatrix& eqn, const polyMesh& mesh, volScalarField& Y,
 
 } // namespace
 
-CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField& phi,
-                                 volScalarField& Yf, volScalarField& Yo,
-                                 const CombustionConfig& cfg, const Schemes& schemes,
-                                 bool fixedOxidiser)
+namespace
+{
+
+CombustionResult solveCombustionWithK(const polyMesh& mesh,
+                                      const surfaceScalarField& phi,
+                                      volScalarField& Yf, volScalarField& Yo,
+                                      const CombustionConfig& cfg,
+                                      const Schemes& schemes, bool fixedOxidiser,
+                                      const Field<scalar>& kField)
 {
     cfg.validate();
     const label nC = mesh.nCells();
     const auto& vol = mesh.cellVolumes();
     const scalar D = cfg.diffusivity;
-    const scalar k = cfg.rateConstant();
     const scalar s = cfg.stoich;
 
     CombustionResult out;
@@ -120,7 +154,10 @@ CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField&
     {
         const scalar yo = cfg.fixedOxidiser;
         for (label c = 0; c < nC; ++c)
-            spF[static_cast<std::size_t>(c)] = k * yo * vol[static_cast<std::size_t>(c)];
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            spF[u] = kField[u] * yo * vol[u];
+        }
         fvMatrix eqnF(mesh, viewOf(Yf), "YfEqn");
         out.fuelIters = solveSpecies(eqnF, mesh, Yf, phi, schemes, D, spF, zero);
         out.Yf = Yf.internalField();
@@ -128,7 +165,7 @@ CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField&
         {
             const std::size_t u = static_cast<std::size_t>(c);
             out.Yo[u] = yo;
-            out.reactionRate[u] = k * out.Yf[u] * yo;
+            out.reactionRate[u] = kField[u] * out.Yf[u] * yo;
         }
     }
     else
@@ -145,8 +182,8 @@ CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField&
             for (label c = 0; c < nC; ++c)
             {
                 const std::size_t u = static_cast<std::size_t>(c);
-                spF[u] = k * yo[u] * vol[u];
-                spO[u] = s * k * yf[u] * vol[u];
+                spF[u] = kField[u] * yo[u] * vol[u];
+                spO[u] = s * kField[u] * yf[u] * vol[u];
             }
             fvMatrix eqnF(mesh, viewOf(Yf), "YfEqn");
             fvMatrix eqnO(mesh, viewOf(Yo), "YoEqn");
@@ -182,12 +219,132 @@ CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField&
     for (label c = 0; c < nC; ++c)
     {
         const std::size_t u = static_cast<std::size_t>(c);
-        out.reactionRate[u] = k * out.Yf[u] * out.Yo[u];
+        out.reactionRate[u] = kField[u] * out.Yf[u] * out.Yo[u];
         out.fuelConsumed += vol[u] * out.reactionRate[u];
         out.oxConsumed += s * vol[u] * out.reactionRate[u];
     }
     out.solved = true;
     return out;
+}
+
+} // namespace
+
+CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField& phi,
+                                 volScalarField& Yf, volScalarField& Yo,
+                                 const CombustionConfig& cfg, const Schemes& schemes,
+                                 bool fixedOxidiser)
+{
+    cfg.validate();
+    const Field<scalar> kField(static_cast<std::size_t>(mesh.nCells()),
+                               cfg.rateConstant());
+    return solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes, fixedOxidiser, kField);
+}
+
+CombustionResult solveCombustionThermal(const polyMesh& mesh,
+                                        const surfaceScalarField& phi,
+                                        volScalarField& Yf, volScalarField& Yo,
+                                        volScalarField& T,
+                                        const CombustionConfig& cfg,
+                                        const Schemes& schemes, bool fixedOxidiser,
+                                        CombustionThermalResult& thermalOut)
+{
+    cfg.validate();
+    if (!cfg.thermal.enabled)
+        cfFatal("combustion: solveCombustionThermal needs thermal{} enabled");
+    const label nC = mesh.nCells();
+    const auto& vol = mesh.cellVolumes();
+    const scalar alpha = cfg.thermal.conductivity / (cfg.thermal.rho * cfg.thermal.cp);
+    const scalar sourcePerRate = cfg.thermal.heatRelease / cfg.thermal.cp;
+
+    Field<scalar> Twork = T.internalField();
+    Field<scalar> kField(static_cast<std::size_t>(nC), 0.0);
+    Field<scalar> source(static_cast<std::size_t>(nC), 0.0);
+    Field<scalar> rhs(static_cast<std::size_t>(nC), 0.0);
+    CombustionResult res;
+    const int maxOuter = 200;
+    scalar rel = std::numeric_limits<scalar>::infinity();
+    int used = 0;
+    for (int outer = 1; outer <= maxOuter; ++outer)
+    {
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            kField[u] = arrheniusRate(cfg.preExp, cfg.activationE,
+                                      cfg.gasConstant, Twork[u]);
+        }
+        res = solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes,
+                                   fixedOxidiser, kField);
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            source[u] = sourcePerRate * res.reactionRate[u];
+            rhs[u] = source[u] * vol[u];
+        }
+        volScalarField Tsolve = T;
+        Tsolve.internalField() = Twork;
+        fvMatrix eqnT(mesh, viewOf(Tsolve), "TEqn");
+        eqnT.schemes() = schemes;
+        eqnT.schemes().relaxation = 1.0;
+        fvm::div(eqnT, phi.values(), schemes.div);
+        fvm::laplacian(eqnT, alpha, schemes.laplacian, -1);
+        for (label c = 0; c < nC; ++c)
+            eqnT.addRhs(c, 0, rhs[static_cast<std::size_t>(c)]);
+        const SolverReport rep = eqnT.solve(fvMatrix::Controls{1e-12, 20000, 2});
+        if (!rep.converged)
+            cfFatal("combustion: thermal energy solve did not converge ("
+                    + std::to_string(rep.iterations) + " iters, residual "
+                    + std::to_string(rep.finalResidual) + ")");
+        const Field<scalar> Tnew = eqnT.solution()[0];
+        scalar deltaT = 0, scaleT = 0;
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            deltaT = std::max(deltaT, std::abs(Tnew[u] - Twork[u]));
+            scaleT = std::max(scaleT, std::abs(Tnew[u]));
+            // damped update; fixed point is unchanged
+            Twork[u] = 0.5 * Twork[u] + 0.5 * Tnew[u];
+        }
+        rel = deltaT / std::max(scaleT, 1e-30);
+        used = outer;
+        if (rel <= 1e-9) break;
+    }
+    if (used >= maxOuter)
+        cfFatal("combustion: thermal Picard did not converge in "
+                + std::to_string(maxOuter) + " sweeps (residual "
+                + std::to_string(rel) + ")");
+    T.internalField() = Twork;
+    // Final consistent evaluation at the converged T.
+    for (label c = 0; c < nC; ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        kField[u] = arrheniusRate(cfg.preExp, cfg.activationE,
+                                  cfg.gasConstant, Twork[u]);
+    }
+    res = solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes,
+                               fixedOxidiser, kField);
+    thermalOut = CombustionThermalResult();
+    thermalOut.T = Twork;
+    thermalOut.source.assign(static_cast<std::size_t>(nC), 0.0);
+    thermalOut.alpha = alpha;
+    thermalOut.iterations = used;
+    thermalOut.converged = true;
+    thermalOut.residual = rel;
+    thermalOut.Tmin = thermalOut.Tmax = Twork[0];
+    thermalOut.Tmean = 0;
+    thermalOut.sourceTotal = 0;
+    for (label c = 0; c < nC; ++c)
+    {
+        const std::size_t u = static_cast<std::size_t>(c);
+        thermalOut.source[u] = sourcePerRate * res.reactionRate[u];
+        thermalOut.Tmin = std::min(thermalOut.Tmin, thermalOut.T[u]);
+        thermalOut.Tmax = std::max(thermalOut.Tmax, thermalOut.T[u]);
+        thermalOut.Tmean += thermalOut.T[u] * vol[u];
+        thermalOut.sourceTotal += thermalOut.source[u] * vol[u];
+    }
+    scalar totalV = 0;
+    for (const scalar v : vol) totalV += v;
+    thermalOut.Tmean /= totalV;
+    return res;
 }
 
 } // namespace cf

@@ -1,0 +1,64 @@
+// 5.589 (COMBTEMP): steady combustion with temperature feedback.
+//
+// 1D stagnant slab with fuel pinned at the left wall and consumed on the right,
+// oxidiser held fixed at 1. The energy equation is solved together with the
+// species and the per-cell temperature enters the Arrhenius rate:
+//   div(phi T) - div(alpha grad T) = (heatRelease/cp) k(T) Yf Yo,
+//   alpha = conductivity/(rho cp).
+// The checker re-evaluates the 5-point diffusion operator and the Arrhenius
+// rate from the printed per-cell T/Yf values and pins the coupled fixed point.
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (40 1 1);
+
+    xmin  { name left;   type wall;     }
+    xmax  { name right;  type wall;     }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type empty;    }
+    zmax  { name back;   type empty;    }
+}
+
+combustion
+{
+    diffusivity 1.0;
+    preExp 100.0;
+    activationE 50000.0;
+    gasConstant 8.314462618;
+    temperature 1200.0;
+    stoich 2.0;
+    fixedOxidiser 1.0;
+    fuelInlet 1.0;
+    oxInlet 1.0;
+
+    thermal
+    {
+        rho           1.0;
+        cp            1000.0;
+        conductivity  10.0;
+        heatRelease   5000.0;
+    }
+}
+
+velocity (0 0 0);
+
+patches
+{
+    left  { fuelValue 1.0; temperatureValue 1200.0; }
+    right { fuelValue 0.0; temperatureValue 1200.0; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      linear;
+}
+
+output
+{
+    vtk out_combustion_thermal.vtu;
+}

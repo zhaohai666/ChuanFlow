@@ -524,6 +524,16 @@ add_test(
         $<TARGET_FILE:chflow-3d-combustion>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionFixedOxidiser/case.dict)
 
+# 5.589 (COMBTEMP): steady combustion coupled to energy transport. Per-cell
+# k(T), rate and source are replayed from printed T/Yf, both 5-point steady
+# residuals are checked, and the zero-heat/legacy twins plus 10 refusals pinned.
+add_test(
+    NAME verify.combustionThermal
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_combustion_thermal.py
+        $<TARGET_FILE:chflow-3d-combustion>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionThermal/case.dict)
+
 # D8 increment 6: two-node QMOM for constant-kernel coagulation. Checker
 # replays the Smoluchowski moment ODEs, checks the closed form, verifies the
 # two-node quadrature reproduces all four moments and mass is conserved.

@@ -74,6 +74,8 @@ int main(int argc, char** argv)
 
         volScalarField Yf(mesh, "Yf", 0.0);
         volScalarField Yo(mesh, "Yo", 0.0);
+        volScalarField T(mesh, "T", cfg.temperature);
+        bool anyTempFixed = false;
         if (caseDict.has("patches"))
         {
             const Dictionary& ps = caseDict.getDict("patches");
@@ -85,22 +87,54 @@ int main(int argc, char** argv)
                                  pd.getScalarOr("fuelValue", 0.0));
                 Yo.setPatchValue(patch, pd.has("oxValue") ? "fixedValue" : "zeroGradient",
                                  pd.getScalarOr("oxValue", 0.0));
+                if (pd.has("temperatureValue"))
+                {
+                    const scalar Tv = pd.getScalar("temperatureValue");
+                    if (!std::isfinite(Tv) || !(Tv > 0))
+                        cfFatal("combustion: temperatureValue must be finite and positive");
+                    T.setPatchValue(patch, "fixedValue", Tv);
+                    anyTempFixed = true;
+                }
+                else
+                    T.setPatchValue(patch, "zeroGradient", 0.0);
             }
         }
+        if (cfg.thermal.enabled && !anyTempFixed)
+            cfFatal("combustion: thermal needs at least one patch temperatureValue");
 
         const bool fixedOx = cfg.fixedOxidiser >= 0;
         log::info("combustion model: k(T) ", num(cfg.rateConstant()), " 1/s, D ",
                   num(cfg.diffusivity), " s ", num(cfg.stoich), " T ",
                   num(cfg.temperature), " fixedOx ", fixedOx ? num(cfg.fixedOxidiser) : "no");
 
-        CombustionResult res = solveCombustion(mesh, phi, Yf, Yo, cfg,
-                                               loadSchemes(caseDict), fixedOx);
+        const Schemes schemes = loadSchemes(caseDict);
+        CombustionThermalResult thermalRes;
+        CombustionResult res = cfg.thermal.enabled
+            ? solveCombustionThermal(mesh, phi, Yf, Yo, T, cfg, schemes, fixedOx,
+                                     thermalRes)
+            : solveCombustion(mesh, phi, Yf, Yo, cfg, schemes, fixedOx);
+        if (cfg.thermal.enabled)
+        {
+            log::info("combustion thermal: rho ", num(cfg.thermal.rho), " cp ",
+                      num(cfg.thermal.cp), " conductivity ",
+                      num(cfg.thermal.conductivity), " heatRelease ",
+                      num(cfg.thermal.heatRelease), " alpha ", num(thermalRes.alpha),
+                      " Tmin ", num(thermalRes.Tmin), " Tmax ", num(thermalRes.Tmax),
+                      " Tmean ", num(thermalRes.Tmean), " source ",
+                      num(thermalRes.sourceTotal), " iters ", thermalRes.iterations,
+                      " converged ", thermalRes.converged ? 1 : 0);
+        }
 
         for (label c = 0; c < mesh.nCells(); ++c)
         {
             const std::size_t u = static_cast<std::size_t>(c);
-            log::info("combustion cell ", c, ": Yf ", num(res.Yf[u]), " Yo ",
-                      num(res.Yo[u]), " rate ", num(res.reactionRate[u]));
+            if (cfg.thermal.enabled)
+                log::info("combustion cell ", c, ": Yf ", num(res.Yf[u]), " Yo ",
+                          num(res.Yo[u]), " rate ", num(res.reactionRate[u]), " T ",
+                          num(thermalRes.T[u]), " source ", num(thermalRes.source[u]));
+            else
+                log::info("combustion cell ", c, ": Yf ", num(res.Yf[u]), " Yo ",
+                          num(res.Yo[u]), " rate ", num(res.reactionRate[u]));
         }
 
         // Boundary fluxes from the face BC linearisation, mirroring the P1 app.
@@ -169,6 +203,11 @@ int main(int argc, char** argv)
                 VtkWriter w(mesh);
                 w.addCellScalar("Yf", res.Yf);
                 w.addCellScalar("Yo", res.Yo);
+                if (cfg.thermal.enabled)
+                {
+                    w.addCellScalar("T", thermalRes.T);
+                    w.addCellScalar("thermalSource", thermalRes.source);
+                }
                 w.write(vtk);
             }
         }

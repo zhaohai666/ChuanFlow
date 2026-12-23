@@ -2428,6 +2428,24 @@ phaseStress { youngModulus 2.0e11; poissonRatio 0.3;
 - 无应力孪生（删 `phaseStress`）：`t`/`cell` 行与基例完全一致且无 stress 日志；`residualStrength=0` 孪生：`f_l=1` 的液相格 `svm≤1e-6`，基例液相因 `0.05` 残余强度保留非零应力；`referenceT=300` 孪生改变应力幅值与符号并与重算一致。
 - 拒收：未知键、缺 `youngModulus`、`E=0`、`ν=0.5`、`ν=−1`、`α<0`、`residualStrength<0`、`residualStrength>1` 共 8 条；熔化窄回归 3/3 绿，在册测试 532→**533**。
 
+### 5.589 COMBTEMP：稳态燃烧的组分-能量温度耦合
+
+**动机**（P1-12 详细机理组分输运的“扩散+源项+温度耦合”子项）：`chflow-3d-combustion` 此前只有冻结均匀温度的一向组分输运。本包在 `combustion{}` 内增加可选 `thermal{ rho; cp; conductivity; heatRelease; }`，每步把能量方程与组分 Picard 联立，温度场反过来进入逐格 Arrhenius 率；无 `thermal{}` 时原 stdout 逐字不变。
+
+**接口与方程**：
+```
+combustion { ... thermal { rho 1.0; cp 1000.0; conductivity 10.0; heatRelease 5000.0; } }
+patches { left { fuelValue 1.0; temperatureValue 1200.0; } right { ... } }
+```
+- 能量：`div(phi T) − div(α ∇T) = (Q/cp) k(T) Yf Yo`、`α=κ/(ρ cp)`；边界 `temperatureValue` 给 Dirichlet（必须至少一个 patch 声明），其余 zeroGradient；`T` 初值取 `combustion.temperature`。
+- 耦合：外层 Picard 以阻尼 0.5 更新 `T`，内层用当前 `T` 逐格 `k_i=A exp(−Ea/(R T_i))` 解 `Yf/Yo`，收敛判据相对温度变化 ≤1e-9；收敛后在最终 `T` 上再求一次组分/反应率保证一致。日志：`combustion thermal: rho .. cp .. conductivity .. heatRelease .. alpha .. Tmin .. Tmax .. Tmean .. source .. iters .. converged 1`；`combustion cell` 行尾追加 `T <K> source <K/s>`（仅 `thermal` 激活时）；VTK 追加 `T/thermalSource`。
+- 校验/拒收：`thermal` 未知键、缺 `rho/cp/heatRelease`、`rho≤0`、`cp≤0`、`conductivity<0`、`heatRelease<0`、`temperatureValue≤0`、无任何 `temperatureValue` patch 共 10 条响亮报错。
+
+**实测**（`verify.combustionThermal`，纯 stdlib `tests/check_combustion_thermal.py`，1049 项/10 拒收，0.23 s）：
+- `tests/cases/combustionThermal/case.dict`（40 格静止 1D 板，左/右 `fuelValue 1/0`、`temperatureValue 1200`，`A=100, Ea=50000, D=1, fixedOx=1`，`ρ=1, cp=1000, κ=10, Q=5000`，28 次 Picard）：`Tmin=1200.68595308 K`、`Tmax=1221.49556226 K`、`Tmean=1213.93758739 K`、`source=0.0167189879414 K·m³/s`；逐格从打印 `T/Yf/Yo` 独立重算 `k_i`、`rate`、`source`，并核对 5 点稳态物种/能量离散残差 ≤1e-4 相对尺度。
+- `heatRelease=0` 孪生：全格 `T=1200±1e-7`、`source=0`，组分结果与删除 `thermal{}` 的 legacy 路径一致；`Q` 加倍使 `Tmax` 升高且积分源增大；`conductivity` 加倍使 `Tmax` 降低。
+- 燃烧窄回归 3/3 绿（`combustionFixedOxidiser` / `combustionThermal` / `combustionDetailed`），在册测试 533→**534**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

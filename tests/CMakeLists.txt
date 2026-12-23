@@ -7399,3 +7399,12 @@ add_test(
         $<TARGET_FILE:chflow-3d-adapt-dt>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/adaptDt/case.dict)
 set_tests_properties(verify.adaptDt PROPERTIES TIMEOUT 60)
+# 5.611 DEMISTER: inertial demister grade efficiency.
+add_test(NAME verify.demisterGrade COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_demister_grade.py $<TARGET_FILE:chflow-3d-demister> ${CMAKE_CURRENT_SOURCE_DIR}/cases/demisterGrade/case.dict)
+set_tests_properties(verify.demisterGrade PROPERTIES TIMEOUT 60)
+# 5.612 THREEPHASE: water-cut oil-water-gas closure.
+add_test(NAME verify.threePhaseClosure COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_three_phase_closure.py $<TARGET_FILE:chflow-3d-three-phase> ${CMAKE_CURRENT_SOURCE_DIR}/cases/threePhaseClosure/case.dict)
+set_tests_properties(verify.threePhaseClosure PROPERTIES TIMEOUT 60)
+# 5.613 SLUGCATCH: transient slug catcher level/trip kernel.
+add_test(NAME verify.slugCatcherTank COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_slug_catcher_tank.py $<TARGET_FILE:chflow-3d-slug-catcher> ${CMAKE_CURRENT_SOURCE_DIR}/cases/slugCatcherTank/case.dict)
+set_tests_properties(verify.slugCatcherTank PROPERTIES TIMEOUT 60)

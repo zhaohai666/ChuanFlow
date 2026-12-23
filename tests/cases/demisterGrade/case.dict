@@ -1,0 +1,1 @@
+demister { rhoL 1000; rhoG 5; muG 1.5e-5; velocity 2; diameter 3e-5; thickness 0.01; d50 2e-5; slope 2; }

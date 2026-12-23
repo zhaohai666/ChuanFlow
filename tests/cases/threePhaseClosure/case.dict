@@ -1,0 +1,1 @@
+threePhase { waterCut 0.3; gasFraction 0.2; rhoO 850; rhoW 1000; rhoG 10; muO 0.005; muW 0.001; muG 1.5e-5; sigmaOW 0.025; sigmaOG 0.02; sigmaWG 0.07; }

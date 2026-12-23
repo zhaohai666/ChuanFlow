@@ -1,0 +1,1 @@
+slugCatcher { area 20; height 3; qIn 0.5; qOut 0.8; qOutMax 1.2; dt 0.1; steps 100; level0 1.0; slugVolume 10; slugDuration 2; }

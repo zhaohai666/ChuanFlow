@@ -203,3 +203,15 @@ target_link_libraries(chflow-3d-well-index PRIVATE cf_common)
 # 5.610 (ADAPDT): embedded Euler/Heun adaptive time-step controller kernel.
 add_executable(chflow-3d-adapt-dt adaptiveDtApp.cpp)
 target_link_libraries(chflow-3d-adapt-dt PRIVATE cf_common)
+
+# 5.611 (DEMISTER): inertial demister grade efficiency kernel.
+add_executable(chflow-3d-demister demisterApp.cpp)
+target_link_libraries(chflow-3d-demister PRIVATE cf_common)
+
+# 5.612 (THREEPHASE): oil-water-gas water-cut closure kernel.
+add_executable(chflow-3d-three-phase threePhaseApp.cpp)
+target_link_libraries(chflow-3d-three-phase PRIVATE cf_common)
+
+# 5.613 (SLUGCATCH): transient slug catcher level/trip kernel.
+add_executable(chflow-3d-slug-catcher slugCatcherApp.cpp)
+target_link_libraries(chflow-3d-slug-catcher PRIVATE cf_common)

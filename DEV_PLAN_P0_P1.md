@@ -157,6 +157,8 @@
 **落点**：`src/1d/src/compressor.cpp`、`surfaceFacilities.cpp`、`demister.cpp`、`separator.cpp`、`transient.cpp`（`station{}`）。
 **步骤**：① 湿气压缩修正按公开标准/文献二源核实后落 opt-in；② 聚结内件若无法二源核实则按纪律只登记边界（不伪造成交付），可先做已可核实的压降/效率；③ `station{}` 增可选内件：分离效率曲线、出口带液率、闪蒸气量，进 17 位 `station` 行扩展；④ 验收：与文献/闭式对照、质量守恒、默认孪生+拒收。
 
+**进展（§5.611，DEMISTER）**：P1-3 ③ 已交付 `chflow-3d-demister` 惯性除雾分级效率 `η=St^s/(St^s+St50^s)` 与动压尺度；`verify.demisterGrade` 33 项/17 拒收（基例 `St=0.666666666667, eta=0.835051546392`）。边界：单一惯性碰撞点元，不含丝网压降/聚并二次夹带或 `station{}` 接入；① 湿气压缩修正、② 聚结内件与 ④ 站场内件接线未动。
+
 **进展（§5.609，WELLINDEX）**：P1-6 ① 已交付 `chflow-3d-well-index`：`wellIndex{ kx; ky; dx; dy; dz; rw; [skin 0;] }` 按 Peaceman 各向异性 `r0` 公式与 `WI=2π√(kxky)dz/[ln(r0/rw)+skin]` 输出 `r0/kEff/kh/denom/WI`；`verify.wellIndex` 34 项/17 拒收（基例 `r0=20.10461528, WI=4.33059220015e-12`；各向同性 0.28dx/√2、k/dz 缩放、各向异性交换不变、skin/rw 单调、17 拒收）。边界：单直井中心块稳态，不含井储/摩阻/非中心井/多井干扰；P1-6 其余（相对渗透率/毛管/水锥、分段压裂、网格多井耦合、历史拟合）未动。
 
 ### P1-4 流动保障机理深度
@@ -170,6 +172,8 @@
 **目标**：在 OLGAS-steady 公开骨架与 TUFFP-steady 基础上补统一模型闭合与三相闭合关系。
 **落点**：`src/1d/include/cf/1d/BeggsBrill.h`、`src/1d/src/beggsBrill.cpp`、`network.cpp` 关联式枚举、`src/1d/src/xiaoHorizontal.cpp` 等。
 **步骤**：① 统一流型图与持液率/压降闭合骨架（明确哪些是公开机理、哪些是边界）；② 三相（油-水-气）闭合：含水率→混合黏度/密度/界面张力与油水滑移；③ 提供 `correlation` 新枚举/variant 并在 GUI/解析器同步；④ 验收：极限（WC=0/1 退化到两相）、单调性、守恒与外部/自洽锚；不能取得外部实验数据时如实记录（沿用 §9.6 口径）。
+
+**进展（§5.612，THREEPHASE）**：P1-5 ② 已交付 `chflow-3d-three-phase` 油水气含水率物性闭合（液相/混合密度、Arrhenius 黏度、表/界面张力加权）；`verify.threePhaseClosure` 40 项/26 拒收（基例 `rhoL=895, muL=0.0030851693136, rhoMix=718, muMix=0.00106326484332`；wc=0/1、fg=1 退化、单调与 26 拒收）。边界：加权物性点元，不含油水滑移/乳状液黏度、统一流型图与求解器关联式枚举；①③④ 未动。
 **风险**：数据可得性有限，优先做能二源核实/可单调验证的部分。
 
 ### P1-6 复杂井筒、完井与储层耦合
@@ -181,6 +185,8 @@
 **目标**：多分支网络/立管系统段塞路由；瞬态段塞捕集器（液位/联锁）。
 **落点**：`src/1d/src/twoFluid.cpp`（`slugCapture{}`/`slugTrack`）、`src/1d/src/transient.cpp`（`station{}` 捕集器内件）、`network` 瞬态网络节点混合。
 **步骤**：① 分支节点段塞守恒路由（体积/持液/频率传递规则）；② 立管严重段塞循环（低点捕获-上升-排放）扩展；③ 捕集器接瞬态两相流：入口段塞体积/频率驱动液位，联锁/排液阀；④ 验收：网络质量/体积守恒、段塞体积巡回、液位控制闭环与拒收。
+
+**进展（§5.613，SLUGCATCH）**：P1-7 ③ 已交付 `chflow-3d-slug-catcher` 瞬态捕集器液位积分/超位 trip 钳制/`qOutMax` 限流；`verify.slugCatcherTank` 33 项/19 拒收（基例 `finalLevel=1.35, finalVolume=27, maxLevel=1.47, tripSteps=0`；H=1.4 trip、排空非负、dt 减半不变、19 拒收）。边界：单容器集总体积-液位核，不含多分支段塞路由、压力/气液平衡或联锁阀控制律，未接入 `transient{}`/`station{}`；① 网络分支路由、② 立管严重段塞循环未动。
 
 ### P1-8 OLGA 流动保障双向强耦合
 **目标**：流动保障模块与全组分热力学、传热、沉积/剥离双向强耦合。

@@ -2623,6 +2623,24 @@ nox { T; O; OH; O2; N2; NO0; dt; steps; }
 
 **边界**：仅 0D 常 T/常自由基池准稳态 Zeldovich 点元（不含 O/OH 平衡、N2O 路径、瞬态反应器/火焰传播或 3D 组分输运耦合）。
 
+### 5.600 MESHDEFORM：结构化二维 Laplace 网格变形与质量度量点元
+
+**目标**：P1-14/P1-16 网格变形子项，独立 app `chflow-3d-mesh-deform` 对 `nx×ny` 结构化四边形网格按边界位移做加权 Jacobi Laplace 光顺（内部节点位移满足 `u=(1−ω)u+ω·avg(4 邻居)`），并输出四边形面积/最小归一化角正弦质量度量。
+
+**接口**：
+```
+meshDeform { nx; ny; mode translate|shear|bump; lx; ly; amplitude; iterations; omega; }
+```
+- 边界位移：`translate` 全部边界 `ux=amp`；`shear` 边界 `uy=amp·x/lx`；`bump` 仅顶边 `uy=amp·sin(πx/lx)`，初始内部位移为 0。
+- 日志：`meshDeform: nx .. ny .. mode .. lx .. ly .. amplitude .. iterations .. omega ..`、`maxDisp/meanDisp/centerX/centerY/maxResidual`、`minScaledJacobian/minCellArea/totalArea/exactArea/areaError`（`exactArea` 为分段线性边界多边形的精确面积）。
+- 拒收 19 条：缺块/缺键、未知 mode、`nx/ny` 非 `[2,200]` 整数、`lx/ly≤0`、`iterations` 非 `[0,1e6]` 整数、`ω∉(0,1]`、未知键。
+
+**实测**（`verify.meshDeform`，纯 stdlib `tests/check_mesh_deform.py`，70 项/19 拒收）：
+- 基例 `nx=8, ny=6, mode=bump, lx=ly=1, amp=0.1, iterations=5000, ω=1`：`centerY=0.0284676374955, centerX=0, maxDisp=0.0670931354709, meanDisp=0.0236525822086, maxResidual=0, minScaledJacobian=0.956193452635, minCellArea=0.0210207932416, totalArea=1.06284174365, areaError=0`。
+- 独立 Python Jacobi 位移/位移幅值与面积逐位一致；`shear` 精确线性场 `centerY=0.05`、`minScaledJacobian=1/√1.01=0.99503719021`、面积 1；`translate` 刚体位移且质量=1；`amp=0` 静止单位网格；`amp=−0.1` 镜像；`iterations=100, ω=0.7` 与 Python 部分收敛一致且残差 `2.008e-6`；1000 步残差归零；`amp=0.3` 仍正面积/正 Jacobian 且质量下降。
+
+**边界**：仅独立 2D 结构化四边形 Laplace 光顺与质量度量验证 app（不含弹性/超弹性 RBF/弹簧网格运动、局部重划、边界层棱柱生成或 3D 网格求解读取）。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

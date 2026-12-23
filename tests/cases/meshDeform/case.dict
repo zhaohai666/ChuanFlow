@@ -1,0 +1,1 @@
+meshDeform { nx 8; ny 6; mode bump; lx 1.0; ly 1.0; amplitude 0.1; iterations 5000; omega 1.0; }

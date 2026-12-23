@@ -159,3 +159,7 @@ target_link_libraries(chflow-3d-vof-dpm PRIVATE cf_common)
 # 5.599 (NOX): quasi-steady extended Zeldovich thermal-NO point kernel.
 add_executable(chflow-3d-nox noxApp.cpp)
 target_link_libraries(chflow-3d-nox PRIVATE cf_common)
+
+# 5.600 (MESHDEFORM): structured 2D Laplace mesh deformation + quad quality.
+add_executable(chflow-3d-mesh-deform meshDeformApp.cpp)
+target_link_libraries(chflow-3d-mesh-deform PRIVATE cf_common)

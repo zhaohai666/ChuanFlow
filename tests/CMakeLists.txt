@@ -7293,3 +7293,14 @@ add_test(
         $<TARGET_FILE:chflow-3d-nox>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/nox/case.dict)
 set_tests_properties(verify.nox PROPERTIES TIMEOUT 60)
+# 5.600 MESHDEFORM: structured 2D weighted-Jacobi Laplace mesh deformation with
+# quad quality metrics. Checker compares independent Python Jacobi, analytic
+# shear/translate fields, boundary area, negative/zero amplitude arms and 19
+# malformed declarations.
+add_test(
+    NAME verify.meshDeform
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_mesh_deform.py
+        $<TARGET_FILE:chflow-3d-mesh-deform>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/meshDeform/case.dict)
+set_tests_properties(verify.meshDeform PROPERTIES TIMEOUT 120)

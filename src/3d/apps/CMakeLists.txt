@@ -143,3 +143,7 @@ target_link_libraries(chflow-3d-fwh PRIVATE cf_common)
 # 5.595 (DPMPOP): 0D DPM droplet coalescence population balance (constant kernel).
 add_executable(chflow-3d-dpm-pop dpmPopulationApp.cpp)
 target_link_libraries(chflow-3d-dpm-pop PRIVATE cf_common)
+
+# 5.596 (DPMTAB): TAB droplet deformation / breakup ODE point kernel.
+add_executable(chflow-3d-dpm-tab dpmTabApp.cpp)
+target_link_libraries(chflow-3d-dpm-tab PRIVATE cf_common)

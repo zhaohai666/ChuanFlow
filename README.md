@@ -2552,6 +2552,24 @@ population { numberDensity N0; kernel K; dt dt; steps N; [classes M=32;] }
 
 **边界**：仅 0D 常核聚并离散总体平衡验证 app（无空间输运/速度差核/破碎、无 O'Rourke 碰撞效率），尚未接入 3D `dpm` 颗粒跟踪。
 
+### 5.596 DPMTAB：TAB 液滴变形/破碎模型点元
+
+**动机**（P1-11 DPM 多相残余的破碎子项）：补齐 Taylor–Analogy–Breakup (TAB) 液滴二次破碎模型。新增独立验证 app `chflow-3d-dpm-tab`：常相对速度下液滴变形量 `y(t)` 满足
+`y'' + A y' + B y = C`，`A=5μ_l/(ρ_l R²)`、`B=8σ/(ρ_l R³)`、`C=2ρ_g U²/(3ρ_l R²)`，初值 `y(0)=y'(0)=0`，RK4 积分至 `y≥yCrit` 记录破碎时间。
+
+**接口**：
+```
+tab { radius R; rhoL; rhoG; muL; sigma; vRel U; dt; steps; [yCrit 0.5;] }
+```
+- 日志：`dpmTab: A .. B .. C .. We .. ySteady ..`（`We=ρ_g U²·2R/σ`，`ySteady=C/B`）与 `yMax .. yFinal .. breakup true|false breakupTime .. tEnd ..`。
+- 拒收 12 条：无块、缺 `radius`/`sigma` 等必填键、非正 `radius/rhoL/rhoG/sigma/vRel/dt`、`muL<0`、`steps` 非正整数、`yCrit∉(0,1]`、未知键。
+
+**实测**（`verify.dpmTab`，纯 stdlib `tests/check_dpm_tab.py`，67 项/12 拒收）：
+- 基例 `R=1e-3, ρ_l=1000, ρ_g=1.2, μ_l=1e-3, σ=0.072, U=20 m/s`：`A=5, B=576000, C=320000, We=13.3333333333, ySteady=0.555555555556`，`yMax=0.500237646804, breakup=true, breakupTime=0.001942`；独立 Python 阻尼受迫振子闭式 + 二分阈值时刻 `t*=0.0019414415`（离散事件检测差 < 2e-6）。
+- 降速 `U=5`：`ySteady/16`，不破碎；`yCrit=1` 更晚破碎；粘度×2 使 A×2 且破碎推迟；表面张力×4 使 B×4、`ySteady/4`、不破碎；半径×2 使 B/8、C/4、We×2；气相密度×4 使 C×4、We×4 且更早破碎；dt 2e-6→1e-6→5e-7 破碎时刻收敛。
+
+**边界**：仅常相对速度 0D TAB 变形/破碎阈值验证 app（无速度场变化、无破碎后子滴分布、无碰撞/蒸发耦合），尚未接入 3D `dpm` 跟踪。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

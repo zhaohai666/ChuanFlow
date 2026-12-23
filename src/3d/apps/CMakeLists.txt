@@ -191,3 +191,7 @@ target_link_libraries(chflow-3d-edc PRIVATE cf_common)
 # 5.607 (BOILING): Rohsenow/Zuber/Bromley/Nusselt boiling-condensation kernel.
 add_executable(chflow-3d-boiling boilingApp.cpp)
 target_link_libraries(chflow-3d-boiling PRIVATE cf_common)
+
+# 5.608 (PRMIX): Peng-Robinson mixture EOS with kij and fugacity coefficients.
+add_executable(chflow-3d-pr-mix prMixApp.cpp)
+target_link_libraries(chflow-3d-pr-mix PRIVATE cf_common)

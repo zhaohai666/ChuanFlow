@@ -7375,3 +7375,11 @@ add_test(
         $<TARGET_FILE:chflow-3d-boiling>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/boiling/case.dict)
 set_tests_properties(verify.boiling PROPERTIES TIMEOUT 60)
+# 5.608 PRMIX: Peng-Robinson mixture EOS with kij and fugacity coefficients.
+add_test(
+    NAME verify.prMix
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pr_mix.py
+        $<TARGET_FILE:chflow-3d-pr-mix>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/prMix/case.dict)
+set_tests_properties(verify.prMix PROPERTIES TIMEOUT 60)

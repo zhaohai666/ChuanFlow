@@ -287,6 +287,8 @@
 
 **进展（§5.603，PREOS）**：P1-17 可压 PR 单组分 EOS 点元已交付 `chflow-3d-pr-eos`：`prEos{ Tc; Pc; omega; T; p; [phase gas|liquid;] }`，导数分段单调区间扫描+二分求 Z（gas 最大根/liquid 最小根），输出 `a,b,dAdT,A,B,Z,v,pCheck,relPError,zResidual,Hres,Sres,lnPhi`；`verify.prEos` 135 项/18 拒收（甲烷基例 `Z=0.997827938964, relPError=1.46e-16, Hres=−17.9704232347, lnPhi=−0.00217377422723`；临界近三重根、`p=1Pa` 理想极限、150K/1MPa gas/liquid 双根、250–500K Z 单调、Pc/ω 缩放）。边界：单组分点元，不含混合物 kij、Mathias-Copeman/Twu α、闪蒸与 3D 求解器物性路由；P1-17 其余未动。
 
+**进展（§5.608，PRMIX）**：P1-17 混合物 PR 子项已交付 `chflow-3d-pr-mix`：`prMix{ T; p; [phase;] components{ <name>{ Tc; Pc; omega; x; } } [kij (...)] }`，二次混合规则含二元 `kij`，输出混合物 `a/b/dAdT/A/B/Z/v`、`Hres/Sres` 与逐组分 `lnPhii`；`verify.prMix` 73 项/26 拒收（甲烷/乙烷基例 `a=0.329992526585, Z=0.800888736673, lnPhiMix=−0.191235547123`；`kij` 混合项解析、纯组分退化、气液双根、低压维里极限、换序不变、26 拒收）。边界：经典 α + 二次混合，不含 Twu/MC α、闪蒸 VLE 或 3D 物性路由；P1-17 其余未动。
+
 ### P1-18 Fluent 旗舰物理族尾项
 **目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。
 **落点**：新增 `src/3d/apps/` 对应 app 与 `src/3d/src/` 新模块。

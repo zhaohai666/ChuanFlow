@@ -2767,6 +2767,26 @@ boiling { rhoL; rhoV; muL; muV; kL; kV; cpL; cpV; hfg; sigma; deltaT; gravity;
 
 **边界**：池沸腾/膜状凝结经验关联式点元，不含 3D 壁面沸腾成核/气泡动力学、局部过冷/流向效应或与 VOF/CHT 求解器双向耦合。
 
+### 5.608 PRMIX：Peng-Robinson 混合物状态方程（kij + 组分逸度系数）
+
+**目标**：P1-17 ② 可压混合物 PR 子项，独立 app `chflow-3d-pr-mix` 提供多组分 PR 混合物 EOS：标准 α、二次混合规则与二元交互系数 `kij`，输出混合物参数、立方根 Z、偏差焓/熵以及逐组分逸度系数。
+
+**接口**：
+```
+prMix { T; p; [phase gas|liquid;]
+        components { <name> { Tc; Pc; omega; x; } ... }
+        [kij ( k11 k12 ... k21 ... );] }
+```
+- 单组分：`a_i=0.45724 R²Tci²/Pci·α_i`、`b_i=0.07780 RTci/Pci`、`α_i=[1+κ_i(1−√(T/Tci))]²`；混合：`a=ΣΣ x_i x_j√(a_i a_j)(1−k_ij)`、`b=Σx_i b_i`，导数 `da/dT` 用 `da_ij/dT=(1−k_ij)(a_i' a_j+a_i a_j')/(2√(a_i a_j))`。
+- 立方方程与单组分一致；气相取最大根、液相取最小根。`lnφ_i=b_i/b(Z−1)−ln(Z−B)−A/(2√2 B)[2Σj x_j a_ij/a−b_i/b]ln[(Z+(1+√2)B)/(Z+(1−√2)B)]`，`lnφ_mix=Σx_i lnφ_i`，`Hres=RT(Z−1)+(T da/dT−a)/(2√2 b)L`、`Sres=R ln(Z−B)+(da/dT)/(2√2 b)L`。
+- 要求各组件 `Tc/Pc>0`、`ω∈[−1,1]`、`x≥0` 且 `Σx=1`（误差 1e-9）、`kij` 为 `n×n` 对称、对角为 0、元素在 `[−1,1]`。
+
+**实测**（`verify.prMix`，纯 stdlib `tests/check_pr_mix.py`，73 项/26 拒收）：
+- 甲烷/乙烷 `x=(0.7,0.3)`、`T=250 K, p=3 MPa, kij=0.002, gas`：`a=0.329992526585, b=3.09225869117e-05, dAdT=−0.000615568207089, A=0.229127370807, B=0.0446295882234, Z=0.800888736673, v=0.00055491328852, relPError=−1.55e-16, zResidual=4.68e-17, Hres=−1241.38804801, Sres=−3.37553138425`；逐组分 `lnφ(CH4)=−0.103023574105, lnφ(C2H6)=−0.397063484165, lnφ_mix=−0.191235547123`；`Σx lnφ_i=lnφ_mix` 恒等式闭合至 1e-12。
+- 独立 Python 扫描求根对照；`kij=0` 孪生使 `a` 按 `2x1x2 k12√(a1a2)` 精确减小；纯组分退化为单流体 PR；`T=200 K, p=1 MPa` 气液双根（液相 Z≈0.0346，气相 Z≈0.878）；低压 `p=1 kPa` 与维里极限 `Z≈1+Bmix p/(RT)`、`lnφ_i≈(2Σx_j B_ij−Bmix)p/(RT)` 一致；组分换序后 `a` 不变、`lnφ` 随组分映射；`T↑→a↓`、`p↑→Z↓`。
+
+**边界**：仅混合物临界/亚临界单相点元（α 为经典 SOAVE 型，不含 Twu/Mathias-Copeman α 或闪蒸 VLE、无求解器物性路由）；`phase` 在两相区仅选择立方根，不做相平衡判定。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

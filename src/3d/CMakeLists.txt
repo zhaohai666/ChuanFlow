@@ -12,6 +12,7 @@ add_library(cf3d STATIC
     src/mesh/slidingMesh.cpp
     src/mesh/overset.cpp
     src/mesh/patchMapping.cpp
+    src/mesh/stlGeometry.cpp
     src/mesh/gmshMesh.cpp
     src/mesh/cellSet.cpp
     src/mesh/meshLoader.cpp

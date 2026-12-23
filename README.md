@@ -2463,6 +2463,24 @@ patchMap { donor { origin (x y z); u (..); v (..); nu N; nv N; [values ( ... );]
 - `tests/cases/patchMap/case.dict`（3×2 供体 `[0,1]²` 与 z=0.2 的 4×3 接收体，全覆）：`overlapArea=1`、`coverage=1`、`donorIntegral=receiverIntegral=3.5`、`donorBalance=0`、`receiverBalance=0`、`maxWeightErr=0`；独立 Python 裁剪逐面重算两向权重与覆盖。
 - 均匀 7.0 孪生全映射 7.0；线性场 `1+2x+3y` 两向积分精确 3.5；30° 旋转+缩放+平移臂为部分覆盖，`receiverIntegral=overlapIntegral`、`donorUncovered>0`、覆盖不超 1；供受体互换臂与单端 values 臂均通过；`verify.patchMap` 1/1 绿，在册测试 534→**535**。
 
+### 5.591 STLREPAIR：ASCII STL 几何修复与拓扑诊断
+
+**动机**（P1-14 CAD 导入/几何修复子项）：3D 管线此前只有 OpenFOAM/Gmsh 网格导入，缺少对 CAD 交付的三角面片 STL 的修复。本包新增独立几何工具 `chflow-3d-stl-repair` 与内核 `StlGeometry`：读入 ASCII STL 面片汤，做确定性修复流水线并报告拓扑/几何诊断；不改变既有任何 app 路径。
+
+**接口**：
+```
+stlRepair { input "<ascii.stl>"; tolerance 1e-6; [output "repaired.stl";] }
+```
+- 流水线：① 空间哈希 + 27 邻格按 `tolerance` 焊接重合顶点；② 丢弃退化面（焊后重复顶点或面积 ≤ `1e-14·max(1,l²)`）；③ 丢弃同顶点三元组重复面（任意绕向）；④ 逐连通分量跨共享边统一绕向，若分量为闭合流形则将其整体翻到正有向体积。
+- 日志：`stlRepair: input .. trianglesIn .. verticesRaw .. verticesWelded .. droppedDegenerate .. droppedDuplicate .. components .. openEdges .. nonManifoldEdges .. orientationFlips`；`stlRepair: geometry trianglesOut .. verticesUsed .. edges .. area .. volume .. bboxMin .. bboxMax`；`stlRepair: result closed .. watertight ..`；`closed` 定义为有面且 `openEdges==0 && nonManifoldEdges==0`。
+- 拒收（13 条响亮拒收）：缺 `input`/`tolerance`、tol≤0、未知键、无块、文件不存在、二进制 STL、空 STL、未闭合 facet、非有限坐标、未知令牌、缺 `normal` 等。
+
+**实测**（`verify.stlRepair`，纯 stdlib `tests/check_stl_repair.py`，416 项/13 拒收，0.34 s）：
+- 基例 `tests/cases/stlRepair/input.stl`（单位立方体 12 面拆分顶点 + 2 面反向 + 1 重复面 + 1 退化面）：14 入 → `verticesWelded=8, droppedDegenerate=1, droppedDuplicate=1, orientationFlips=2, trianglesOut=12, verticesUsed=8, edges=18, area=6, volume=1, bbox (0 0 0)..(1 1 1), closed=1`。
+- 已修复面片再修复幂等（0 丢弃、0 翻转、面积/体积不变）；干净立方体 0 翻转；全内翻立方体 12 面翻转后体积 +1；缺底盒 `openEdges=4, area=5`；双立方体 `components=2, volume=2, area=12`；抖动顶点在大 tol 下焊接、小 tol 下开裂；共边双四面体 `nonManifoldEdges=1`；平移立方体体积不变。独立 Python 复现整条流水线并逐项核对 app 日志，输出 STL 再解析检查无退化面且共享边绕向一致。
+
+**边界**：仅 ASCII STL 几何修复与诊断（焊接/去重/退化/绕向/拓扑/体积），不做三角化、CAD B-rep 解析、网格修复或求解器接入；P1-14 余项（网格质量修复/棱柱层/三角化）未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

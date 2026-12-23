@@ -1,0 +1,5 @@
+stlRepair {
+  input "input.stl";
+  tolerance 1e-6;
+  output "repaired.stl";
+}

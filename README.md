@@ -2408,6 +2408,26 @@ radiation { zones { zone0 { temperature 1500; emissivity 1.0; }
 - 双区黑孪生（1500/900 K，ε=1）：`qLeft` 与 `G` 与无 `zones` 旧 S2S 路径一致；双区灰孪生（ε=0.8/0.8）：热流精确降为黑体的 `1/1.5`；等温三区孪生（全 1000 K）：所有间隙/区净流为 0、`G=4σT⁴`。
 - 拒收：`model do` 挂 zones、单区、缺温度、零温度、ε=0、ε>1、未知键共 7 条；辐射窄回归 4/4 绿，主构建在册 531→**532**。
 
+### 5.588 MELTSTRESS：熔化相变热应力诊断
+
+**动机**（P1-13 完整相变应力子项）：5.588 前 `chflow-3d-melting` 只输出温度与液相率，没有相变/热膨胀应力。本包在 `meltingApp` 增可选顶层 `phaseStress{ youngModulus; poissonRatio; thermalExpansion; referenceT; [residualStrength;] }`，以约束平面应力热应力乘固/糊区强度因子输出逐格 `sxx/szz/svm`、帧 summary 及逐格日志，作为 opt-in 后处理诊断。
+
+**接口与公式**：
+```
+phaseStress { youngModulus 2.0e11; poissonRatio 0.3;
+              thermalExpansion 1.2e-5; referenceT 275.0;
+              [residualStrength 0.05;] }
+```
+- `strength=1−(1−residualStrength)f_l`（默认 `residualStrength=0`，液相无残余强度）；`sxx=szz=−E α(T−T_ref)/(1−ν)·strength`、`syy=0`、`svm=|sxx|`。
+- 每个 report 帧在 `t ...` 行后输出 `phaseStress: maxVm ... meanVm ... maxSxx ... minSxx ...`；当 `reportCells true` 时逐格输出 `stressCell i sxx ... syy ... szz ... svm ...`。VTK 输出启用时追加 `stressXX/stressZZ/stressVM`。
+- 校验/拒收：未知键；缺 `youngModulus/poissonRatio/thermalExpansion/referenceT`；`E≤0`、`ν∉(−1,0.5)`、`α<0`、`residualStrength∉[0,1]` 均响亮拒收。无 `phaseStress` 时 stdout 与原熔化路径一致。
+- 边界：约束平面应力诊断（不求解力学平衡、不回写动量/网格，不含三维应力张量与塑性/蠕变），并假设固相弹性常数不随温度变化；液相/糊区强度按线性混合因子折减。
+
+**实测**（`verify.meltingStress`，纯 stdlib `tests/check_melting_stress.py`，2228 项/8 拒收，0.20 s）：
+- `tests/cases/meltingStress/case.dict`（`E=2e11, ν=0.3, α=1.2e-5, T_ref=275, residual=0.05`，`dt=2.5e-4, endTime=0.002`）：末帧 `maxVm=48301659.2921 Pa`、`meanVm=12252197.1131 Pa`、`maxSxx=48301659.2921 Pa`、`minSxx=-3837383.34663 Pa`；每帧逐格 `sxx/syy/szz/svm` 与由打印 `T/fl` 独立重算一致（打印精度内 ≤1e-5）。
+- 无应力孪生（删 `phaseStress`）：`t`/`cell` 行与基例完全一致且无 stress 日志；`residualStrength=0` 孪生：`f_l=1` 的液相格 `svm≤1e-6`，基例液相因 `0.05` 残余强度保留非零应力；`referenceT=300` 孪生改变应力幅值与符号并与重算一致。
+- 拒收：未知键、缺 `youngModulus`、`E=0`、`ν=0.5`、`ν=−1`、`α<0`、`residualStrength<0`、`residualStrength>1` 共 8 条；熔化窄回归 3/3 绿，在册测试 532→**533**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

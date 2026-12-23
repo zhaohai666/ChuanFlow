@@ -1,0 +1,79 @@
+// 5.588 (MELTSTRESS): enthalpy-porosity melting with opt-in constrained
+// plane-stress thermal stress. The stress is a post-processing diagnostic:
+//   strength = 1 - (1 - residualStrength) f_l
+//   sxx = szz = -E alpha (T - referenceT)/(1 - nu) * strength, syy = 0
+//   svm = |sxx|
+// reportCells prints T/fl per cell and stressCell prints every cell stress so
+// tests/check_melting_stress.py can rebuild the fields from the case alone.
+block
+{
+    min   (0 0 0);
+    max   (0.001 0.01 0.001);
+    cells (1 40 1);
+
+    xmin  { name left;   type symmetry; }
+    xmax  { name right;  type symmetry; }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1e-5;
+
+patches
+{
+    left   { UType zeroGradient; p 0; pType fixedValue; }
+    right  { UType zeroGradient; pType zeroGradient; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; T 260; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; T 300; }
+}
+
+energy
+{
+    rho 1000;
+    cp 1000;
+    kappa 100;
+    initialT 275;
+    initialMode 1;
+    initialAmplitude -10;
+    initialAxis y;
+
+    phaseChange
+    {
+        latentHeat 50000;
+        solidusT 270;
+        liquidusT 280;
+        mushyConstant 10000;
+        mushyEpsilon 0.001;
+    }
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+reportCells true;
+
+phaseStress
+{
+    youngModulus 2.0e11;
+    poissonRatio 0.3;
+    thermalExpansion 1.2e-5;
+    referenceT 275.0;
+    residualStrength 0.05;
+}
+
+piso
+{
+    dt          0.00025;
+    endTime     0.002;
+    correctors  2;
+    continuityTol 1e-8;
+    reportEvery 4;
+    force       (0.1 0 0);
+}

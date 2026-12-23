@@ -71,6 +71,49 @@ static int appRun(int argc, char** argv)
     if (!props.phase.enabled)
         cfFatal("melting: energy{} needs a phaseChange sub-block");
 
+    // 5.588 (MELTSTRESS): opt-in constrained plane-stress thermal stress scaled
+    // by the solid/mushy strength factor (1 - (1 - residualStrength) f_l).
+    struct PhaseStressCfg
+    {
+        bool enabled = false;
+        scalar E = 0, nu = 0.3, alpha = 0, referenceT = 0, residual = 0;
+    } stressCfg;
+    if (caseDict.has("phaseStress"))
+    {
+        const Dictionary& sd = caseDict.getDict("phaseStress");
+        for (const std::string& key : sd.keys())
+            if (key != "youngModulus" && key != "poissonRatio"
+                && key != "thermalExpansion" && key != "referenceT"
+                && key != "residualStrength")
+                cfFatal("melting: phaseStress (youngModulus, poissonRatio,"
+                        " thermalExpansion, referenceT, residualStrength)"
+                        " declares unknown key '" + key + "'");
+        auto need = [&](const char* key) -> scalar
+        {
+            if (!sd.has(key))
+                cfFatal(std::string("melting: phaseStress needs ") + key);
+            return sd.getScalar(key);
+        };
+        stressCfg.enabled = true;
+        stressCfg.E = need("youngModulus");
+        stressCfg.nu = need("poissonRatio");
+        stressCfg.alpha = need("thermalExpansion");
+        stressCfg.referenceT = need("referenceT");
+        stressCfg.residual = sd.getScalarOr("residualStrength", 0.0);
+        if (!std::isfinite(stressCfg.E) || !(stressCfg.E > 0))
+            cfFatal("melting: phaseStress youngModulus must be finite and positive");
+        if (!std::isfinite(stressCfg.nu) || !(stressCfg.nu > -1)
+            || !(stressCfg.nu < 0.5))
+            cfFatal("melting: phaseStress poissonRatio must be in (-1, 0.5)");
+        if (!std::isfinite(stressCfg.alpha) || stressCfg.alpha < 0)
+            cfFatal("melting: phaseStress thermalExpansion must be finite and nonnegative");
+        if (!std::isfinite(stressCfg.referenceT))
+            cfFatal("melting: phaseStress referenceT must be finite");
+        if (!std::isfinite(stressCfg.residual) || stressCfg.residual < 0
+            || stressCfg.residual > 1)
+            cfFatal("melting: phaseStress residualStrength must be in [0, 1]");
+    }
+
     phi.correctBoundaryFlux(U);
 
     EnergyModel energy(mesh, phi, schemes, props, nu);
@@ -173,6 +216,46 @@ static int appRun(int argc, char** argv)
                     app3dturb::num(qCum).c_str(), app3dturb::num(uLiquid).c_str(),
                     app3dturb::num(uSolid).c_str(), app3dturb::num(flMin).c_str(),
                     app3dturb::num(flMax).c_str());
+        if (stressCfg.enabled)
+        {
+            scalar maxVm = 0, sumVm = 0, maxSxx = 0, minSxx = 0;
+            const auto& Tc = energy.temperature().internalField();
+            for (std::size_t c = 0; c < nC; ++c)
+            {
+                const scalar strength = std::max<scalar>(0.0,
+                    std::min<scalar>(1.0, 1.0 - (1.0 - stressCfg.residual) * fl[c]));
+                const scalar sxx = -stressCfg.E * stressCfg.alpha
+                    * (Tc[c] - stressCfg.referenceT)
+                    / (1.0 - stressCfg.nu) * strength;
+                const scalar svm = std::abs(sxx);
+                if (c == 0) { maxSxx = minSxx = sxx; }
+                maxVm = std::max(maxVm, svm);
+                sumVm += svm;
+                maxSxx = std::max(maxSxx, sxx);
+                minSxx = std::min(minSxx, sxx);
+            }
+            std::printf("phaseStress: maxVm %s meanVm %s maxSxx %s minSxx %s\n",
+                        app3dturb::num(maxVm).c_str(),
+                        app3dturb::num(sumVm / static_cast<scalar>(nC)).c_str(),
+                        app3dturb::num(maxSxx).c_str(),
+                        app3dturb::num(minSxx).c_str());
+            if (reportCells)
+            {
+                for (std::size_t c = 0; c < nC; ++c)
+                {
+                    const scalar strength = std::max<scalar>(0.0,
+                        std::min<scalar>(1.0, 1.0 - (1.0 - stressCfg.residual) * fl[c]));
+                    const scalar sxx = -stressCfg.E * stressCfg.alpha
+                        * (Tc[c] - stressCfg.referenceT)
+                        / (1.0 - stressCfg.nu) * strength;
+                    std::printf("stressCell %zu sxx %s syy %s szz %s svm %s\n",
+                                c, app3dturb::num(sxx).c_str(),
+                                app3dturb::num(0.0).c_str(),
+                                app3dturb::num(sxx).c_str(),
+                                app3dturb::num(std::abs(sxx)).c_str());
+                }
+            }
+        }
     };
 
     qPrev = patchHeat();
@@ -242,6 +325,26 @@ static int appRun(int argc, char** argv)
             w.addCellScalar("p", p.internalField());
             w.addCellScalar("T", energy.temperature().internalField());
             w.addCellScalar("liquidFraction", energy.liquidFraction());
+            if (stressCfg.enabled)
+            {
+                Field<scalar> sxx(nC, 0.0), szz(nC, 0.0), svm(nC, 0.0);
+                const auto& Tc = energy.temperature().internalField();
+                const auto& flv = energy.liquidFraction();
+                for (std::size_t c = 0; c < nC; ++c)
+                {
+                    const scalar strength = std::max<scalar>(0.0,
+                        std::min<scalar>(1.0, 1.0 - (1.0 - stressCfg.residual) * flv[c]));
+                    const scalar s = -stressCfg.E * stressCfg.alpha
+                        * (Tc[c] - stressCfg.referenceT)
+                        / (1.0 - stressCfg.nu) * strength;
+                    sxx[c] = s;
+                    szz[c] = s;
+                    svm[c] = std::abs(s);
+                }
+                w.addCellScalar("stressXX", sxx);
+                w.addCellScalar("stressZZ", szz);
+                w.addCellScalar("stressVM", svm);
+            }
             w.write(vtk);
         }
     }

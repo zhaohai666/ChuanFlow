@@ -228,7 +228,7 @@
 **落点**：`src/3d/apps/{chtApp,meltingApp,p1App,radiationDoS2sApp}.cpp`、`src/3d/src/solvers/`、`fields/`。
 **步骤**：逐项 opt-in；以解析传导/接触热阻/沸腾曲线为锚；验证能量守恒与默认孪生。
 
-**进展**：§5.569 CHTCONTACT 已交付接触热阻：`cht{ contactResistance Rc; }`（m²·K/W，有限 ≥0）在固-流界面插入 `q=(T_s−T_f)/Rc` 跳跃，串联热阻 `L_s/k_s+L_f/k_f+Rc`，1D 闭式 `Ts=466.666666667 K / Tf=433.333333333 K / q=133.333333333 W/m²`（Rc=0.25，Rc=0.5 单调臂），层内线性剖面逐格闭合、`Rc=0`/删键逐字节不变，app 新增 `cht contact` 行（仅 Rc>0），`verify.chtContact` 129 项/3 拒收，在册 514→515；P1-13 余项（壳导热、沸腾/冷凝 3D、多区辐射、完整相变应力）未动。
+**进展**：§5.569 CHTCONTACT 已交付接触热阻：`cht{ contactResistance Rc; }`（m²·K/W，有限 ≥0）在固-流界面插入 `q=(T_s−T_f)/Rc` 跳跃，串联热阻 `L_s/k_s+L_f/k_f+Rc`，1D 闭式 `Ts=466.666666667 K / Tf=433.333333333 K / q=133.333333333 W/m²`（Rc=0.25，Rc=0.5 单调臂），层内线性剖面逐格闭合、`Rc=0`/删键逐字节不变，app 新增 `cht contact` 行（仅 Rc>0），`verify.chtContact` 129 项/3 拒收，在册 514→515；**进展（§5.586，CHTSHELL）**：P1-13 壳导热子项已交付 `cht{ shellConduction{ layerN{ thickness; k; } } }`：按声明顺序从固体界面到流体侧串联 `R_shell=Σ t_i/k_i`（接触热阻排在其后），`R_tot=L_s/k_s+R_shell+Rc+L_f/k_f`、`T_f=T_s−q(R_shell+Rc)`、层外表面节点 `T_node,i=T_s−qΣ_{j≤i}t_j/k_j`；至少一层、仅 `thickness/k` 有限正、未知/缺键响亮拒收，无壳层 stdout 与 5.569 一致，仅壳层输出 `cht shell`/`cht shell node` 行。`verify.chtShell` 340 项/7 拒收（基例 `R_shell=0.015, q=132.013201321 W/m², Ts=466.99669967 K, Tf=432.01320132 K, nodes 466.336633663/465.01650165 K`；单层 `q=132.450331126`、反序仅改节点序、无壳回到 `q=133.333333333/Ts=466.666666667/Tf=433.333333333`、仅壳 `q=158.102766798`；拒收 7 条），CHT 3/3 绿，在册 530→531。边界：稳态串联薄壁热阻+层节点温度，不含壳热容/面内导热/三维壳网格；P1-13 余项（沸腾/冷凝 3D、多区辐射、完整相变应力）未动。
 
 ### P1-14 Fluent 网格、BC 与离散残余
 **目标**：CAD 导入/几何修复、边界层 prism 自动生成、原生多面体网格、非共形/映射界面、网格质量修复；非共形映射界面/跨 patch 映射、时间相关剖面、SIMPLE 稳态带回流控制 pressureOutlet。

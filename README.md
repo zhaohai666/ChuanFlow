@@ -2368,6 +2368,25 @@ heatTransfer { model evaporation; Tsat 373;
 - 拒收：`ranzMarshall` 挂 `components`、质量分数和≠1、单组件表、组件未知键、零挥发度、缺 `latentHeat` 共 6 条响亮拒收。
 - 回归：`verify.dpmHeat` 与新增项 2/2 绿；主构建在册 529→**530**。
 
+### 5.586 CHTSHELL：CHT 界面薄壁壳导热分层
+
+**动机**（P1-13 壳导热子项）：5.569 的 CHT 界面只有单点接触热阻。本包在 `cht{}` 下增 `shellConduction{ layer0{ thickness; k; } ... }`，按声明顺序（从固体界面到流体侧）把多层薄壁串联热阻 `R_shell=Σ t_i/k_i` 接到界面，接触热阻排在其后；无壳层路径与 5.569 逐字节相同。
+
+**接口**：
+```
+cht { contactResistance 0.25;
+      shellConduction { layer0 { thickness 0.01;  k 2.0; }
+                        layer1 { thickness 0.005; k 0.5; } } ... }
+```
+- 公式：`R_tot=L_s/k_s+R_shell+Rc+L_f/k_f`、`q=(T_L−T_R)/R_tot`、`T_s=T_L−q L_s/k_s`、`T_f=T_s−q(R_shell+Rc)`；第 `i` 层外表面温度 `T_node,i=T_s−q Σ_{j≤i} t_j/k_j`。两区仍为线性稳态导热，界面热流连续。
+- 校验/日志：`shellConduction` 至少一层；每层仅允许 `thickness/k` 两键且均有限正；未知键、缺键、负厚度、零/NaN 导热均响亮拒收。仅存在壳层时输出 `cht shell: layers N resistance ... solidT ... fluidT ... drop ...` 与 `cht shell node i: T ...`；无 `shellConduction` 时 stdout 与 5.569 一致。
+- 边界：稳态串联薄壁热阻与层间节点温度，不含壳层热容/瞬态、面内导热或三维壳网格；多区辐射/沸腾冷凝 3D/完整相变应力仍未动。
+
+**实测**（`verify.chtShell`，纯 stdlib `tests/check_cht_shell.py`，340 项/7 拒收，0.16 s）：
+- `tests/cases/chtShell/case.dict`（`Rc=0.25`，两层 `0.01/2 + 0.005/0.5 = 0.015`，`R_tot=1.515`）：`q=132.013201321 W/m²`、`Ts=466.99669967 K`、`Tf=432.01320132 K`、壳层节点 `466.336633663 K`、`465.01650165 K`；两区逐格线性剖面与界面通量连续闭合。
+- 单层孪生（`0.02 m, k=2`，`R_shell=0.01`）：`q=132.450331126 W/m²`；反序孪生（`0.005/0.5` 在前）：总阻与 `q/Ts/Tf` 不变但首节点温度改变；无壳层孪生回到 5.569：`q=133.333333333 W/m²`、`Ts=466.666666667 K`、`Tf=433.333333333 K` 且无 shell 日志；仅壳层/无接触孪生 `q=200/1.265=158.102766798 W/m²`。
+- 拒收：空 `shellConduction`、负厚度、零 `k`、NaN `k`、层未知键、缺 `thickness`、缺 `k` 共 7 条；`verify.chtTwoLayer`、`verify.chtContact` 与新增项 3/3 绿，主构建在册 530→**531**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

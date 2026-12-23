@@ -39,6 +39,17 @@ struct RegionConfig
     scalar initialT = 0;   // initial interface guess seed [K]
 };
 
+/// 5.586 (CHTSHELL): one thin shell-conduction layer at the solid-fluid
+/// interface, declared as `cht{ shellConduction{ layer0{ thickness; k; } ... } }`.
+/// The layers are arranged in declaration order from the solid interface to
+/// the fluid side and add R_shell = sum_i thickness_i / k_i to the series
+/// resistance (with the optional contactResistance after the shell).
+struct ChtShellLayer
+{
+    scalar thickness = 0; // m, > 0
+    scalar k = 0;         // W/(m K), > 0
+};
+
 struct ChtConfig
 {
     bool enabled = false;
@@ -55,6 +66,10 @@ struct ChtConfig
     // temperatures (T_s = T_i, T_f = T_i - q Rc). Rc = 0 (or absent) takes
     // the original single-T_i path unchanged.
     scalar contactResistance = 0.0;
+    // 5.586 (CHTSHELL): optional shell-conduction layers at the interface.
+    bool shellConductionDeclared = false;
+    std::vector<ChtShellLayer> shellLayers;
+    scalar shellResistance() const;
     void validate() const;
 };
 
@@ -78,6 +93,10 @@ struct ChtResult
     scalar solidInterfaceTemperature = 0; // Ts [K] (== T_i when Rc == 0)
     scalar fluidInterfaceTemperature = 0; // Tf = Ts - q Rc [K]
     scalar fluxMismatch = 0;          // |q_s - q_f| / scale at convergence
+    // 5.586 (CHTSHELL): total shell resistance and the temperature at the
+    // outer face (fluid side) of each layer, from solid interface outward.
+    scalar shellResistance = 0;
+    std::vector<scalar> shellNodeTemperatures;
     int outerIterations = 0;
     bool solved = false;
 };

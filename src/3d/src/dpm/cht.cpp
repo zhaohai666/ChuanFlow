@@ -8,6 +8,14 @@
 namespace cf
 {
 
+scalar ChtConfig::shellResistance() const
+{
+    scalar R = 0;
+    for (const ChtShellLayer& l : shellLayers)
+        if (l.thickness > 0 && l.k > 0) R += l.thickness / l.k;
+    return R;
+}
+
 void ChtConfig::validate() const
 {
     if (!std::isfinite(solid.k) || !(solid.k > 0))
@@ -27,6 +35,18 @@ void ChtConfig::validate() const
     if (!std::isfinite(contactResistance) || contactResistance < 0)
         cfFatal("cht: contactResistance must be finite and nonnegative"
                 " (m2 K/W)");
+    if (shellConductionDeclared && shellLayers.empty())
+        cfFatal("cht: shellConduction needs at least one layer");
+    for (std::size_t i = 0; i < shellLayers.size(); ++i)
+    {
+        const ChtShellLayer& l = shellLayers[i];
+        if (!std::isfinite(l.thickness) || !(l.thickness > 0))
+            cfFatal("cht: shellConduction layer " + std::to_string(i)
+                    + " thickness must be finite and positive (m)");
+        if (!std::isfinite(l.k) || !(l.k > 0))
+            cfFatal("cht: shellConduction layer " + std::to_string(i)
+                    + " k must be finite and positive (W/m K)");
+    }
 }
 
 ChtConfig readChtConfig(const Dictionary& caseDict)
@@ -51,6 +71,29 @@ ChtConfig readChtConfig(const Dictionary& caseDict)
     cfg.maxIterations = static_cast<int>(cd.getScalarOr("maxIterations", 50.0));
     cfg.relax = cd.getScalarOr("relax", 1.0);
     cfg.contactResistance = cd.getScalarOr("contactResistance", 0.0);
+    if (cd.has("shellConduction"))
+    {
+        cfg.shellConductionDeclared = true;
+        const Dictionary& sh = cd.getDict("shellConduction");
+        for (const std::string& name : sh.keys())
+        {
+            const Dictionary& ld = sh.getDict(name);
+            for (const std::string& key : ld.keys())
+                if (key != "thickness" && key != "k")
+                    cfFatal("cht: shellConduction layer '" + name
+                            + "' declares unknown key '" + key
+                            + "' (allowed: thickness, k)");
+            if (!ld.has("thickness"))
+                cfFatal("cht: shellConduction layer '" + name
+                        + "' needs thickness");
+            if (!ld.has("k"))
+                cfFatal("cht: shellConduction layer '" + name + "' needs k");
+            ChtShellLayer layer;
+            layer.thickness = ld.getScalar("thickness");
+            layer.k = ld.getScalar("k");
+            cfg.shellLayers.push_back(layer);
+        }
+    }
     cfg.validate();
     return cfg;
 }
@@ -134,9 +177,12 @@ ChtResult solveCht(const polyMesh& solidMesh, const polyMesh& fluidMesh,
     // different interface temperatures linked by the physical flux,
     // T_f = T_i - Rc * q_s(T_i). The secant still runs on the single unknown
     // T_i = T_s; Rc = 0 takes the original loop below byte-for-byte.
-    if (cfg.contactResistance > 0.0)
+    const scalar Rshell = cfg.shellResistance();
+    const scalar Rtotal = cfg.contactResistance + Rshell;
+    out.shellResistance = Rshell;
+    if (Rtotal > 0.0)
     {
-        const scalar Rc = cfg.contactResistance;
+        const scalar Rc = Rtotal;
         scalar ti = 0.5 * (cfg.solid.outerT + cfg.fluid.outerT);
         scalar tiPrev = ti;
         scalar fPrev = std::numeric_limits<scalar>::quiet_NaN();
@@ -185,6 +231,19 @@ ChtResult solveCht(const polyMesh& solidMesh, const polyMesh& fluidMesh,
             tiPrev = ti;
             fPrev = fNow;
             ti = ti + cfg.relax * (tiNext - ti);
+        }
+        // 5.586: temperatures at the outer face of each shell layer, from the
+        // solid-side interface outward using the converged solid->fluid flux.
+        if (!cfg.shellLayers.empty())
+        {
+            scalar cum = 0;
+            const scalar qs = out.solid.interfaceFlux;
+            out.shellNodeTemperatures.clear();
+            for (const ChtShellLayer& l : cfg.shellLayers)
+            {
+                cum += l.thickness / l.k;
+                out.shellNodeTemperatures.push_back(ti - cum * qs);
+            }
         }
         return out;
     }

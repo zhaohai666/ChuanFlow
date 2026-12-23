@@ -7010,6 +7010,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/chtContact/case.dict)
 set_tests_properties(verify.chtContact PROPERTIES TIMEOUT 120)
 
+# 5.586 (CHTSHELL): thin shell-conduction layers at the CHT interface.
+# shellConduction{ layer0{ thickness; k; } ... } adds R_shell=sum t_i/k_i in
+# series with solid/fluid/contact, reports layer-node temperatures, and keeps
+# the no-shell path byte-identical to 5.569.
+add_test(
+    NAME verify.chtShell
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_cht_shell.py
+        $<TARGET_FILE:chflow-3d-cht>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/chtShell/case.dict)
+set_tests_properties(verify.chtShell PROPERTIES TIMEOUT 120)
+
 # 5.571 (DPMRAD): optional DPM particle grey-body radiation
 # `dpm { heatTransfer { radiation { emissivity eps; ambientT Ta; } } }`.
 # Qrad = eps sigma A (Ta^4 - Tp^4), total Qdot = conv + Qrad, temperature

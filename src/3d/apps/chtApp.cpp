@@ -72,6 +72,18 @@ int main(int argc, char** argv)
                       " drop ", num(res.solidInterfaceTemperature
                                     - res.fluidInterfaceTemperature),
                       " flux ", num(res.solid.interfaceFlux));
+        if (!cfg.shellLayers.empty())
+        {
+            log::info("cht shell: layers ", cfg.shellLayers.size(),
+                      " resistance ", num(res.shellResistance),
+                      " solidT ", num(res.solidInterfaceTemperature),
+                      " fluidT ", num(res.fluidInterfaceTemperature),
+                      " drop ", num(res.solidInterfaceTemperature
+                                    - res.fluidInterfaceTemperature));
+            for (std::size_t i = 0; i < res.shellNodeTemperatures.size(); ++i)
+                log::info("cht shell node ", i, ": T ",
+                          num(res.shellNodeTemperatures[i]));
+        }
         log::info("cht flux: solid outer ", num(res.solid.outerFlux),
                   " solid iface ", num(res.solid.interfaceFlux),
                   " fluid iface ", num(res.fluid.interfaceFlux),

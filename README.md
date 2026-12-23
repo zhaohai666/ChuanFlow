@@ -2664,6 +2664,24 @@ quadrupole {
 
 **边界**：仅紧致远场点四极子（无近场 1/r²/1/r³ 项、无体积积分网格、无运动面/Doppler、无宽带噪声或与 3D 流场耦合）。
 
+### 5.602 BROADBAND：声压时程 FFT 单边谱与宽带噪声级点元
+
+**目标**：P1-18 宽带噪声子项，独立 app `chflow-3d-broadband` 对声压时程做去均值、基 2 迭代 FFT 与单边周期图，输出 RMS、总声压级 OASPL、峰值频率/峰值功率/峰值级与谱质心。
+
+**接口**：
+```
+broadband { sampleRate; pressure (p0 ... pN-1); [referencePressure 2e-5;] }
+```
+- 要求 `N` 为 2 的幂且 `8≤N≤2^22`；`df=fs/N`，周期图 `P_k=|X_k|²/N²`，单边 `P0, 2Pk, P_{N/2}`，Parseval 闭合 `Σ oneSided=mean(p−mean)²`。
+- 日志：`broadband: n .. sampleRate .. nyquist .. df .. mean .. referencePressure ..`、`rms/spl/powerTime/powerFreq/parsevalError`、`peakFreq/peakPower/peakLevel/centroid`。
+- 拒收 11 条：缺块/缺 `sampleRate`/缺 `pressure`、`sampleRate≤0`、`referencePressure≤0`、长度 <8 或非 2 的幂、未知键。
+
+**实测**（`verify.broadband`，纯 stdlib `tests/check_broadband.py`，58 项/11 拒收）：
+- 基例 `N=128, fs=12800, p=1·cos(2π·8n/N)+0.5·cos(2π·32n/N+0.7)`：`mean=−3.75e-13, rms=0.790569415042, spl=91.9382002602, powerTime=powerFreq=0.625, parsevalError=−1.11e-16, peakFreq=800, peakPower=0.5, peakLevel=90.9691001301, centroid=1280`。
+- 加 5 Pa 直流偏置：`mean=5` 且谱/RMS 不变；参考声压 ×10 使 SPL/峰值级降 20 dB；省略参考声压默认 2e-5；单频 amp=2/bin16 得 `rms=√2, peakFreq=centroid=1600, peakPower=2`；Nyquist 单频不乘 2；常数信号 AC 功率 0；`fs×2` 使频率/df 加倍而 RMS 不变；确定性伪随机信号与独立 Python naive DFT 的功率/质心/峰值 bin 一致。
+
+**边界**：仅声压时程信号处理点元（无时频小波/1/3 倍频程计权、无流动噪声源模型或与 3D 流场/声类比耦合）。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

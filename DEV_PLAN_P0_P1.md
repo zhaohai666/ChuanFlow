@@ -286,6 +286,8 @@
 **进展**：§5.559 FWH 已交付静止面 FW-H 声类比 app `chflow-3d-fwh`（`fwh{}` 球面时间表 + Farassat 1A，单极/偶极闭式锚 1e-4 量级、`verify.fwhAcoustics` 39 项/19 拒收；运动面、四极子体积项、宽带噪声与多相反应流串联未动）。
 
 **进展（§5.601，QUADRUPOLE）**：四极子子项已交付远场紧致 Lighthill 点四极子 app `chflow-3d-quadrupole`：`quadrupole{ c; output{tStart;tEnd;dt;} observers{positions(...);} qxx{time(...);value(...);} ... }`，对称张量六分量时间表 4 点 Lagrange 插值 + 延迟时间二阶差分，`p = r̂_i r̂_j Q_ij/(4πc²r)`；`verify.quadrupole` 47 项/23 拒收（`Qxx=cos(2π·100t)` 基例解析最大误差 `2.33e-5`，节点面/45° 直度/1/r/`Qyy`,`Qxy` 与线性叠加），在册 545→546。边界：仅紧致远场点源，无近场项/体积分网格/运动面 Doppler/宽带噪声与 3D 耦合；P1-18 其余未动。
+
+**进展（§5.602，BROADBAND）**：宽带噪声子项已交付声压时程基 2 FFT 单边谱点元 `chflow-3d-broadband`：`broadband{ sampleRate; pressure (...); [referencePressure 2e-5;] }`，去均值/FFT/Parseval 闭合，输出 RMS、OASPL、峰值频率/功率/级与谱质心；`verify.broadband` 58 项/11 拒收（双频基例 `rms=0.790569415042, spl=91.9382002602, peakFreq=800, centroid=1280, parsevalError=−1.11e-16`；DC/参考声压/单频/Nyquist/常数/fs 缩放/独立 naive DFT），在册 546→547。边界：仅声压时程信号处理，无 1/3 倍频程计权、流动噪声源模型或 3D 耦合；P1-18 其余未动。
 **步骤**：以独立 app + 经典基准（FW-H 单极子/偶极子解析解等）落地；多相反应流在 P1-11/P1-12 完成后串联；验收：解析锚、守恒、默认孪生。优先级排在最后，可按业务需求裁剪。
 
 ---

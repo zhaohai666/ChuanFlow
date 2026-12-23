@@ -7315,3 +7315,13 @@ add_test(
         $<TARGET_FILE:chflow-3d-quadrupole>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/quadrupole/case.dict)
 set_tests_properties(verify.quadrupole PROPERTIES TIMEOUT 120)
+# 5.602 BROADBAND: radix-2 FFT one-sided acoustic PSD, OASPL and centroid.
+# Checker validates analytic two-tone spectrum, DC removal, reference scaling,
+# Nyquist convention, fs scaling, naive-DFT cross-check and 11 refusals.
+add_test(
+    NAME verify.broadband
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_broadband.py
+        $<TARGET_FILE:chflow-3d-broadband>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/broadband/case.dict)
+set_tests_properties(verify.broadband PROPERTIES TIMEOUT 60)

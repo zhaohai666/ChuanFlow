@@ -2641,6 +2641,29 @@ meshDeform { nx; ny; mode translate|shear|bump; lx; ly; amplitude; iterations; o
 
 **边界**：仅独立 2D 结构化四边形 Laplace 光顺与质量度量验证 app（不含弹性/超弹性 RBF/弹簧网格运动、局部重划、边界层棱柱生成或 3D 网格求解读取）。
 
+### 5.601 QUADRUPOLE：远场紧致 Lighthill 四极子点源
+
+**目标**：P1-18 气动声学四极子体积项子项，独立 app `chflow-3d-quadrupole` 按紧致远场 Lighthill 类比 `p(x,t)=1/(4πc²r)·r̂_i r̂_j Q''_ij(t−r/c)` 计算点四极子声场，源强由 6 个对称张量分量的时间表给出（4 点 Lagrange 三次插值 + 输出网格四阶/边界二阶差分）。
+
+**接口**：
+```
+quadrupole {
+  c;
+  output { tStart; tEnd; dt; }
+  observers { positions (x y z ...); }
+  qxx { time (...); value (...); }  // qyy/qzz/qxy/qxz/qyz 可选，至少一个
+}
+```
+- 对称收缩：`Qxx rx²+Qyy ry²+Qzz rz²+2Qxy rx ry+2Qxz rx rz+2Qyz ry rz`。
+- 日志：`quadrupole observer <o> t <t> p <p>` 与 `quadrupole summary: observers .. samples ..`。
+- 拒收 23 条：缺块/缺 `c`、`c≤0`、缺 `output/observers/positions`、`tEnd≤tStart`、`dt≤0`、窗口 <5 点、positions 非 3 的倍数或观测点在原点、无源分量、表缺 time/value/样本 <3/长度不等/时间非递增/未知键、顶层未知键、延迟时间越界。
+
+**实测**（`verify.quadrupole`，纯 stdlib `tests/check_quadrupole.py`，47 项/23 拒收）：
+- 基例 `c=340, Qxx=cos(2π·100t), A=1, observers (10,0,0)/(0,10,0)/(7.071,7.071,0), t∈[0.035,0.045], dt=5e-5`：观察者 0 首值 `p=0.025363909744922728`、次值 `0.025018335168547026`，与解析 `−(Aω²/(4πc²r))cos(ω(t−r/c))` 全窗口最大绝对误差 `2.33e-5`；观察者 1 节点面恒为 0；45° 观察者恒为观察者 0 的 0.5 倍；同窗解析 RMS/窗口和吻合。
+- `r=5` 臂验证 `1/r` 幅值与延迟相位；`Qyy` 使 x 轴节点、y 轴等于 `Qxx` x 轴；`Qxy` 在 45° 为 `Qxx` 的 2 倍；`Qxx+Qyy` 线性叠加：x 轴不变、45° 加倍。
+
+**边界**：仅紧致远场点四极子（无近场 1/r²/1/r³ 项、无体积积分网格、无运动面/Doppler、无宽带噪声或与 3D 流场耦合）。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

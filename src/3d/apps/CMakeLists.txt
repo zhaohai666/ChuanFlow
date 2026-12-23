@@ -163,3 +163,7 @@ target_link_libraries(chflow-3d-nox PRIVATE cf_common)
 # 5.600 (MESHDEFORM): structured 2D Laplace mesh deformation + quad quality.
 add_executable(chflow-3d-mesh-deform meshDeformApp.cpp)
 target_link_libraries(chflow-3d-mesh-deform PRIVATE cf_common)
+
+# 5.601 (QUADRUPOLE): far-field compact Lighthill quadrupole point source.
+add_executable(chflow-3d-quadrupole quadrupoleApp.cpp)
+target_link_libraries(chflow-3d-quadrupole PRIVATE cf_common)

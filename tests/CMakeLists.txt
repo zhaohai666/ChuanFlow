@@ -7304,3 +7304,14 @@ add_test(
         $<TARGET_FILE:chflow-3d-mesh-deform>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/meshDeform/case.dict)
 set_tests_properties(verify.meshDeform PROPERTIES TIMEOUT 120)
+# 5.601 QUADRUPOLE: far-field compact Lighthill quadrupole point source.
+# Checker validates retarded harmonic analytic solution, directivity/nodal
+# planes, 1/r amplitude, qyy/qxy components, linear superposition, and 23
+# refused declarations.
+add_test(
+    NAME verify.quadrupole
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_quadrupole.py
+        $<TARGET_FILE:chflow-3d-quadrupole>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/quadrupole/case.dict)
+set_tests_properties(verify.quadrupole PROPERTIES TIMEOUT 120)

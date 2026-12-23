@@ -157,6 +157,8 @@
 **落点**：`src/1d/src/compressor.cpp`、`surfaceFacilities.cpp`、`demister.cpp`、`separator.cpp`、`transient.cpp`（`station{}`）。
 **步骤**：① 湿气压缩修正按公开标准/文献二源核实后落 opt-in；② 聚结内件若无法二源核实则按纪律只登记边界（不伪造成交付），可先做已可核实的压降/效率；③ `station{}` 增可选内件：分离效率曲线、出口带液率、闪蒸气量，进 17 位 `station` 行扩展；④ 验收：与文献/闭式对照、质量守恒、默认孪生+拒收。
 
+**进展（§5.609，WELLINDEX）**：P1-6 ① 已交付 `chflow-3d-well-index`：`wellIndex{ kx; ky; dx; dy; dz; rw; [skin 0;] }` 按 Peaceman 各向异性 `r0` 公式与 `WI=2π√(kxky)dz/[ln(r0/rw)+skin]` 输出 `r0/kEff/kh/denom/WI`；`verify.wellIndex` 34 项/17 拒收（基例 `r0=20.10461528, WI=4.33059220015e-12`；各向同性 0.28dx/√2、k/dz 缩放、各向异性交换不变、skin/rw 单调、17 拒收）。边界：单直井中心块稳态，不含井储/摩阻/非中心井/多井干扰；P1-6 其余（相对渗透率/毛管/水锥、分段压裂、网格多井耦合、历史拟合）未动。
+
 ### P1-4 流动保障机理深度
 **目标**：硫酸盐（重晶石/石膏）动力学结垢、H2S/NORSOK 腐蚀与流型修正、沥青质全组分沉积、冲刷 3D/弯头侵蚀。
 **落点**：`src/1d/src/twoFluid.cpp`（`scale{}`/`corrosionRate`/`asphalteneFraction`/`sandFraction`）、`src/1d/src/network.cpp`、`src/3d/src/dpm`（弯头侵蚀）。
@@ -189,6 +191,8 @@
 **目标**：全系统全隐式自适应刚性求解器（自适应时间步/误差控制）、OLGA 输出变量面补齐。
 **落点**：`src/1d/src/twoFluid.cpp`、`transient.cpp`、`output_variables.json`（若在仓库内，按实际路径）、GUI 监测树（`gui/frontend/dist/workspace.js` 等）。
 **步骤**：① 基于 P0-1 的余量估计做自适应 dt（嵌入式误差/步拒收，opt-in）；② 按 `output_variables.json` 缺口逐项补只读输出行（Jet pump/Global 已做一部分）；③ 验收：误差控制收敛阶、守恒、默认孪生、输出逐位不冲突。
+
+**进展（§5.610，ADAPDT）**：P1-9 ① 自适应时间步子项已交付 `chflow-3d-adapt-dt`：`adaptiveDt{ lambda; tEnd; dtInit; dtMin; dtMax; atol; rtol; [u0;] [safety;] [maxSteps;] }` 用 Euler/Heun 嵌入式误差+PI 步长控制/拒收/限幅；`verify.adaptDt` 38 项/20 拒收（基例 `steps=518, rejected=2, relError=5.03e-6, maxErrRatio=0.81`；λ=0/+1 锚、rtol 松紧、dtMax/safety 步数、u0 缩放、20 拒收）。边界：独立 `λu` 控制器点元，未接入 1D/3D 全系统求解器或输出面；P1-9 ② 输出变量补齐未动。
 
 ### P1-10 Fluent 湍流模型残余
 **目标**：v2-f、LRR/SSG RSM 变体、SAS、动态 Smagorinsky/WMLES；enhanced/scalable/y+ 自适应壁面函数与粗糙度。

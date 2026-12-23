@@ -1,0 +1,10 @@
+wellIndex
+{
+    kx 1e-13;
+    ky 4e-13;
+    dx 100;
+    dy 80;
+    dz 20;
+    rw 0.1;
+    skin 0.5;
+}

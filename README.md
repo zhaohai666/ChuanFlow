@@ -2787,6 +2787,34 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：仅混合物临界/亚临界单相点元（α 为经典 SOAVE 型，不含 Twu/Mathias-Copeman α 或闪蒸 VLE、无求解器物性路由）；`phase` 在两相区仅选择立方根，不做相平衡判定。
 
+### 5.609 WELLINDEX：Peaceman 各向异性井块等效半径与井指数
+
+**目标**：P1-6 ① 储层井筒耦合的半解析锚，独立 app `chflow-3d-well-index` 计算矩形各向异性网格块中心直井的 Peaceman 等效半径 `r0` 与井指数 `WI`（SI 单位）。
+
+**接口**：`wellIndex { kx; ky; dx; dy; dz; rw; [skin 0;] }`，`kx,ky` 为 m²、`dx,dy,dz,rw` 为 m；要求 `kx,ky,dx,dy,dz,rw>0`、`skin≥−2`、且 `r0>rw`、`ln(r0/rw)+skin>0`。
+
+**公式**：
+- `r0 = 0.28·√[(ky/kx)^{1/2}dx²+(kx/ky)^{1/2}dy²] / [(ky/kx)^{1/4}+(kx/ky)^{1/4}]`；各向同性正方形块退化为 `r0=0.28·dx/√2≈0.19799 dx`。
+- `k_eff=√(kx ky)`、`kh=k_eff·dz`、`WI=2π k_eff dz/[ln(r0/rw)+skin]`。
+
+**实测**（`verify.wellIndex`，纯 stdlib `tests/check_well_index.py`，34 项/17 拒收）：
+- 基例 `kx=1e-13, ky=4e-13, dx=100, dy=80, dz=20, rw=0.1, skin=0.5`：`r0=20.10461528, r0OverDx=0.2010461528, kEff=2e-13, kh=4e-12, denom=5.80353449762, WI=4.33059220015e-12, WIperKh=1.08264805004`。
+- 独立 Python 重算；各向同性 `r0=0.28dx/√2`；`k×2→WI×2`、`dz×2→WI×2`、`kx↔ky` 且 `dx↔dy` 交换不变；`skin↑→WI↓`、负表皮 `WI↑`、`rw↑→WI↑`；17 条拒收。
+
+**边界**：单直井居中 rectangular block 稳态 Peaceman 指数，不含井筒储集/摩阻、非中心井、角点/边缘井、多井干扰或储层网格求解。
+
+### 5.610 ADAPDT：嵌入式 Euler/Heun 自适应时间步控制器
+
+**目标**：P1-9 ① 自适应时间步子项，独立 app `chflow-3d-adapt-dt` 以 1 阶 Euler 与 2 阶 Heun 嵌入对估计局部误差，PI 式步长控制、步拒收与 `[dtMin,dtMax]` 限幅。
+
+**接口**：`adaptiveDt { lambda; tEnd; dtInit; dtMin; dtMax; atol; rtol; [u0 1;] [safety 0.9;] [maxSteps 100000;] }`，积分 `du/dt=λu`。误差 `err=|u_Heun−u_Euler|`、`tol=atol+rtol·max(|u|,|u_Heun|)`；接受时 `dt←clip(h·safety·max(err/tol,1e-16)^{−1/3},0.2,5)`，拒收时 `dt←max(dtMin,h·safety·(err/tol)^{−1/2})`（因子限幅 0.1–0.5）；`h=min(dt,tEnd−t)`。
+
+**实测**（`verify.adaptDt`，纯 stdlib `tests/check_adapt_dt.py`，38 项/20 拒收）：
+- 基例 `λ=−2, tEnd=1, dtInit=0.05, dtMin=1e-5, dtMax=0.1, atol=1e-7, rtol=1e-5`：`accepted=516, rejected=2, steps=518, tFinal=1, uFinal=0.135335963486, exact=0.135335283237, relError=5.02640385547e-06, maxErrRatio=0.81, dtUsedMin=0.0012851326005`。
+- `λ=0` 精确常数解零拒收；`λ=+1` 终值逼近 `e`；`rtol 1e-5→1e-8` 步数增加且误差下降，放宽 `rtol 1e-3` 步数减少；`dtMax=5e-4` 强制更多步；`safety 0.9→0.5` 步数 518→1247；`u0=±3` 线性缩放；20 条拒收（缺键、非正区间、`dtInit>dtMax`、`safety∈(0,1]`、`maxSteps` 超出等）。
+
+**边界**：单自由度 `λu` 误差控制器核，不是 1D/3D 全系统隐式求解器，不含嵌入式 RK 高阶对、误差估计器或守恒投影；接入两流体/网络步进仍未做。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

@@ -1,0 +1,10 @@
+adaptiveDt
+{
+    lambda -2.0;
+    tEnd 1.0;
+    dtInit 0.05;
+    dtMin 1e-5;
+    dtMax 0.1;
+    atol 1e-7;
+    rtol 1e-5;
+}

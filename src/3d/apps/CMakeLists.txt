@@ -195,3 +195,11 @@ target_link_libraries(chflow-3d-boiling PRIVATE cf_common)
 # 5.608 (PRMIX): Peng-Robinson mixture EOS with kij and fugacity coefficients.
 add_executable(chflow-3d-pr-mix prMixApp.cpp)
 target_link_libraries(chflow-3d-pr-mix PRIVATE cf_common)
+
+# 5.609 (WELLINDEX): Peaceman well-block equivalent radius / well index kernel.
+add_executable(chflow-3d-well-index wellIndexApp.cpp)
+target_link_libraries(chflow-3d-well-index PRIVATE cf_common)
+
+# 5.610 (ADAPDT): embedded Euler/Heun adaptive time-step controller kernel.
+add_executable(chflow-3d-adapt-dt adaptiveDtApp.cpp)
+target_link_libraries(chflow-3d-adapt-dt PRIVATE cf_common)

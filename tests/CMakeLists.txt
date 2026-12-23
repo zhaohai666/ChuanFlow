@@ -7383,3 +7383,19 @@ add_test(
         $<TARGET_FILE:chflow-3d-pr-mix>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/prMix/case.dict)
 set_tests_properties(verify.prMix PROPERTIES TIMEOUT 60)
+# 5.609 WELLINDEX: Peaceman anisotropic well-index kernel.
+add_test(
+    NAME verify.wellIndex
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_well_index.py
+        $<TARGET_FILE:chflow-3d-well-index>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/wellIndex/case.dict)
+set_tests_properties(verify.wellIndex PROPERTIES TIMEOUT 60)
+# 5.610 ADAPDT: embedded Euler/Heun adaptive time-step kernel.
+add_test(
+    NAME verify.adaptDt
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_adapt_dt.py
+        $<TARGET_FILE:chflow-3d-adapt-dt>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/adaptDt/case.dict)
+set_tests_properties(verify.adaptDt PROPERTIES TIMEOUT 60)

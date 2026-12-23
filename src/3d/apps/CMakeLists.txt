@@ -25,6 +25,9 @@ target_link_libraries(chflow-3d-ale PRIVATE cf3d)
 add_executable(chflow-3d-sliding-mesh slidingMeshApp.cpp)
 target_link_libraries(chflow-3d-sliding-mesh PRIVATE cf3d)
 
+add_executable(chflow-3d-patch-map patchMapApp.cpp)
+target_link_libraries(chflow-3d-patch-map PRIVATE cf3d)
+
 add_executable(chflow-3d-overset oversetApp.cpp)
 target_link_libraries(chflow-3d-overset PRIVATE cf3d)
 

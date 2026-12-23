@@ -2446,6 +2446,23 @@ patches { left { fuelValue 1.0; temperatureValue 1200.0; } right { ... } }
 - `heatRelease=0` 孪生：全格 `T=1200±1e-7`、`source=0`，组分结果与删除 `thermal{}` 的 legacy 路径一致；`Q` 加倍使 `Tmax` 升高且积分源增大；`conductivity` 加倍使 `Tmax` 降低。
 - 燃烧窄回归 3/3 绿（`combustionFixedOxidiser` / `combustionThermal` / `combustionDetailed`），在册测试 533→**534**。
 
+### 5.590 PATCHMAP：平面非共形 patch 的精确面积重叠映射
+
+**动机**（P1-14 跨 patch 映射/非共形映射界面子项）：此前 3D 网格只能在旋转环形 patch 上按方位角重叠传递，缺少任意平面 patch 对之间的非共形映射。本包新增独立点元/工具 `chflow-3d-patch-map` 与内核 `PatchMapping`：在接收面平面内把供体四边形投影并逐对做 Sutherland–Hodgman 凸多边形裁剪，以精确重叠面积构造双向映射权重；缺省无此块，既有 app 输出不变。
+
+**接口与公式**：
+```
+patchMap { donor { origin (x y z); u (..); v (..); nu N; nv N; [values ( ... );] }
+           receiver { origin (x y z); u (..); v (..); nu N; nv N; [values ( ... );] } }
+```
+- patch 为平行四边形平面网格 `x(i,j)=origin+(i/nu)u+(j/nv)v`；供体/接收平面法向必须平行（允许反向、面内任意平移/旋转/非共形加密）。面编号按 `j*nu+i`（i 快排）。
+- 重叠面积 `A_ij` 后：接收面平均值 `vR_j=Σ_i A_ij vD_i / aR`，反向 donor `vD_i=Σ_j A_ij vR_j / aD`；全覆时 `Σ_j aR vR_j=Σ_i aD vD_i` 积分严格守恒，部分覆盖显式报告 `donorUncovered`。
+- 日志：`patchMap: donorFaces.. receiverFaces.. donorArea.. receiverArea.. overlapArea.. donorCoverage.. receiverCoverage..`；逐面 `patchMap receiver j: area .. coverage .. [value ..]` / `patchMap donor i: ...”`；`patchMap summary: donorIntegral receiverIntegral donorBalance overlapIntegral donorUncovered receiverInput reverseIntegral receiverBalance maxWeightErr`。至少一端提供 `values`；拒收：非法 `nu/nv`（非正整数）、缺失 `origin/u/v`/分量数≠3、零/共线边、非平行平面、未知键、values 数量不符、两端均无 values 共 11 条响亮拒收。
+
+**实测**（`verify.patchMap`，纯 stdlib `tests/check_patch_map.py`，717 项/11 拒收，0.15 s）：
+- `tests/cases/patchMap/case.dict`（3×2 供体 `[0,1]²` 与 z=0.2 的 4×3 接收体，全覆）：`overlapArea=1`、`coverage=1`、`donorIntegral=receiverIntegral=3.5`、`donorBalance=0`、`receiverBalance=0`、`maxWeightErr=0`；独立 Python 裁剪逐面重算两向权重与覆盖。
+- 均匀 7.0 孪生全映射 7.0；线性场 `1+2x+3y` 两向积分精确 3.5；30° 旋转+缩放+平移臂为部分覆盖，`receiverIntegral=overlapIntegral`、`donorUncovered>0`、覆盖不超 1；供受体互换臂与单端 values 臂均通过；`verify.patchMap` 1/1 绿，在册测试 534→**535**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

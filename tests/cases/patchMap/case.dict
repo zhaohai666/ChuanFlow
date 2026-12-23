@@ -1,0 +1,25 @@
+// 5.590 (PATCHMAP): exact area-overlap mapping between a 3x2 donor patch and
+// a 4x3 receiver patch on parallel planes (offset along z). The checker clips
+// the projected quads independently, rebuilds both directional value maps,
+// verifies integral conservation and partition of unity, and pins 10 refusals.
+patchMap
+{
+    donor
+    {
+        origin (0 0 0);
+        u      (1 0 0);
+        v      (0 1 0);
+        nu     3;
+        nv     2;
+        values (1 2 3 4 5 6);
+    }
+    receiver
+    {
+        origin (0 0 0.2);
+        u      (1 0 0);
+        v      (0 1 0);
+        nu     4;
+        nv     3;
+        values (10 11 12 13 14 15 16 17 18 19 20 21);
+    }
+}

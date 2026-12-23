@@ -237,7 +237,7 @@
 **落点**：`src/3d/src/mesh/`、`src/3d/src/io/`、`src/3d/src/solvers/`、`src/3d/apps/{simpleFoamApp,pisoFoamApp,openFoamMeshApp}.cpp`。
 **步骤**：先低风险 BC/离散项（时间相关剖面、稳态 pressureOutlet 回流控制、跨 patch 映射）；再网格修复/棱柱层/CAD；每项独立锚（几何守恒、通量闭合、默认孪生）。
 
-**进展**：§5.560 PROFTIME 已交付时间相关剖面入口（`profile{ time{ t; factor; } }`，`U_face(t)=spatial×factor` 由 `chflow-piso-foam` 每步新时刻重写、SIMPLE 拒收；`verify.profileTime` 49 项/14 拒收，本机在册 505→506）；§5.561 SIMPLEOUT 已交付稳态 `type pressureOutlet` + `backflow` 回流控制（SIMPLE 预测通量阶段回灌、压力泊松按真实回流量闭合，正向与普通 outlet 孪生逐字节相同，反向 8/8 面闭合 3.3e-9/流量 −0.003，三臂回流单调改压力水平，14 拒收 + PISO 补拒 `UType profile`；`verify.simplePressureOutlet` 43 项/14 拒收，本机在册 506→507）；P1-14 余项（跨 patch 映射、网格修复/棱柱层/CAD）未动。
+**进展**：§5.560 PROFTIME 已交付时间相关剖面入口（`profile{ time{ t; factor; } }`，`U_face(t)=spatial×factor` 由 `chflow-piso-foam` 每步新时刻重写、SIMPLE 拒收；`verify.profileTime` 49 项/14 拒收，本机在册 505→506）；§5.561 SIMPLEOUT 已交付稳态 `type pressureOutlet` + `backflow` 回流控制（SIMPLE 预测通量阶段回灌、压力泊松按真实回流量闭合，正向与普通 outlet 孪生逐字节相同，反向 8/8 面闭合 3.3e-9/流量 −0.003，三臂回流单调改压力水平，14 拒收 + PISO 补拒 `UType profile`；`verify.simplePressureOutlet` 43 项/14 拒收，本机在册 506→507）；**进展（§5.590，PATCHMAP）**：跨 patch 映射子项已交付平面非共形 patch 精确面积重叠映射 `PatchMapping` + `chflow-3d-patch-map`：供体/接收平行四边形网格 `x=origin+(i/nu)u+(j/nv)v` 在接收平面投影后逐对做凸多边形裁剪得 `A_ij`，双向权重 `A_ij/a` 给出一致平均与全覆积分守恒，旋转/平移/非共形加密与部分覆盖显式报告 `donorUncovered`；11 条响亮拒收（非平行、零/共线边、nu/nv 非正、缺 origin、values 数不符、未知键、双端无值等）。`verify.patchMap` 717 项（3×2→4×3 基例 `donorIntegral=receiverIntegral=3.5, donorBalance=0`；均匀/线性/30°旋转部分覆盖/互换/单端 twins；独立 Python 裁剪逐面重算），在册 534→535。边界：仅平行平面平行四边形 patch 对的点元/独立 app，尚未接入求解器边界通量或非平面/三角曲面；P1-14 余项（网格修复/棱柱层/CAD）未动。
 
 ### P1-15 Fluent 线性代数与并行
 **目标**：稀疏直接解、几何多重网格、GPU 设备核、并行 AMG、动态负载均衡、MPI 覆盖面（VOF/Euler-Euler/可压/湍流/能量）。

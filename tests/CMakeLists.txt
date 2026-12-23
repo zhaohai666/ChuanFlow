@@ -426,6 +426,16 @@ add_test(
         $<TARGET_FILE:chflow-3d-sliding-mesh>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/slidingMesh/case.dict)
 
+# 5.590 (PATCHMAP): exact area-overlap mapping between two planar patches.
+# The checker clips projected quads independently, rebuilds both directional
+# maps, checks partition of unity/integral conservation and 11 refusals.
+add_test(
+    NAME verify.patchMap
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_patch_map.py
+        $<TARGET_FILE:chflow-3d-patch-map>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/patchMap/case.dict)
+
 # 5.501 (S2): overset hole cutting (background box hole) and fringe trilinear
 # donor interpolation of a rotating annular component; linear field exact,
 # quadratic field matches the trilinear prediction with nonzero exact error.

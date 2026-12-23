@@ -1,0 +1,6 @@
+wallFunction
+{
+    yPlus 30;
+    kappa 0.41;
+    B 5.2;
+}

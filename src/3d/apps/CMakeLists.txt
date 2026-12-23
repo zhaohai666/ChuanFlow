@@ -215,3 +215,8 @@ target_link_libraries(chflow-3d-three-phase PRIVATE cf_common)
 # 5.613 (SLUGCATCH): transient slug catcher level/trip kernel.
 add_executable(chflow-3d-slug-catcher slugCatcherApp.cpp)
 target_link_libraries(chflow-3d-slug-catcher PRIVATE cf_common)
+
+add_executable(chflow-3d-coupling couplingApp.cpp)
+target_link_libraries(chflow-3d-coupling PRIVATE cf_common)
+add_executable(chflow-3d-wall-function wallFunctionApp.cpp)
+target_link_libraries(chflow-3d-wall-function PRIVATE cf_common)

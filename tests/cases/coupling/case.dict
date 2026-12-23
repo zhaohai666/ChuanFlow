@@ -1,0 +1,9 @@
+coupling
+{
+    h 0.5;
+    eps 1e-9;
+    Ts0 350;
+    Tf0 290;
+    tol 1e-10;
+    maxIter 200;
+}

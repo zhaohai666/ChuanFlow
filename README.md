@@ -2839,6 +2839,22 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：单容器集总体积-液位核，不含多分支网络路由、压力/气液平衡或联锁阀控制律；未接入 `transient{}`/`station{}`。
 
+### 5.614 COUPLING：Aitken 加速双向传热强耦合点元
+
+**目标**：P1-8 多模块同场收敛子项，独立 app `chflow-3d-coupling`：`coupling{ h; eps; Ts0; Tf0; tol; maxIter; }`。固/流两侧能量耦合 `q=h(Ts−Tf)+ε(Ts⁴−Tf⁴)`、`Ts=Ts0−q`、`Tf=Tf0+q`（内层 200 次迭代闭合 `Tf`），外层对 `Ts` 做 Aitken 动态松弛（`ω_k=−ω_{k−1}r_{k−1}/(r_k−r_{k−1})`，限幅 ±2）至 `|r|<tol`；输出 `Ts/Tf/q/iters/omega/residual/energyBalance/converged`。
+- 基例 `h=0.5, eps=1e-9, Ts0=350, Tf0=290, tol=1e-10`：`Ts=333.259117288, Tf=306.740882712, q=16.7408827119, iters=6, omega=0.713695205402, residual=0, energyBalance=0`。
+- `verify.couplingAitken` 26 项/15 拒收：独立 Python 二分根重算 Ts/Tf/q；总温 `Ts+Tf=Ts0+Tf0` 守恒；`eps=0` 线性解析 `q=15, Ts=335, Tf=305`（3 迭代）；`h↓→q↓, Ts↑`；辐射抬升通量；收紧 tol 不减迭代；不收敛（maxIter=2）与 15 条声明拒收。
+
+**边界**：两节点 0D 热耦合+Aitken 外层点元，不含真实 1D/3D 场级热力学/沉积/相变多模块联立求解器，未接入 `twoFluid{}` 或全组分闪蒸反馈；P1-8 其余未动。
+
+### 5.615 WALLFN：Spalding 复合壁面律反演点元
+
+**目标**：P1-10 壁面函数族子项，独立 app `chflow-3d-wall-function`：`wallFunction{ yPlus; [kappa 0.41;] [B 5.2;] }`。Spalding 律 `y⁺=u⁺+[e^{κu⁺}−1−κu⁺−(κu⁺)²/2−(κu⁺)³/6]/E`（`E=e^{κB}`）以二分求 `u⁺(y⁺)`，并输出 `duPlusDyPlus`、`tauWScale=u⁺/y⁺`、对数律参考 `logLaw` 与残差。
+- 基例 `yPlus=30, kappa=0.41, B=5.2`：`E=8.43171338602, uPlus=12.7865158114, duPlusDyPlus=0.0200278516178, tauWScale=0.426217193713, logLaw=13.4956033699, residual=1.78e-14`。
+- `verify.wallFunctionSpalding` 20 项/8 拒收：独立 Python 二分重算；`u⁺` 根与导数、`E`、`tauWScale`；`y⁺=0.5` 黏性底层线性、`y⁺=1e4` 趋近对数律、单调且远场导数小；κ/B 改值与缺省 κ/B 一致；8 条声明拒收。
+
+**边界**：零压梯度平壁 Spalding 复合律点元，不含粗糙度、压力梯度/分离修正、可压缩壁面律或湍流模型场级 `yPlus` 机制接入；P1-10 其余（v2-f/RSM 变体/SAS/动态 Smagorinsky/WMLES）未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

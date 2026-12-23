@@ -7408,3 +7408,9 @@ set_tests_properties(verify.threePhaseClosure PROPERTIES TIMEOUT 60)
 # 5.613 SLUGCATCH: transient slug catcher level/trip kernel.
 add_test(NAME verify.slugCatcherTank COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_slug_catcher_tank.py $<TARGET_FILE:chflow-3d-slug-catcher> ${CMAKE_CURRENT_SOURCE_DIR}/cases/slugCatcherTank/case.dict)
 set_tests_properties(verify.slugCatcherTank PROPERTIES TIMEOUT 60)
+# 5.614 COUPLING: Aitken-accelerated bidirectional heat coupling.
+add_test(NAME verify.couplingAitken COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_coupling_aitken.py $<TARGET_FILE:chflow-3d-coupling> ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupling/case.dict)
+set_tests_properties(verify.couplingAitken PROPERTIES TIMEOUT 60)
+# 5.615 WALLFN: Spalding wall-law inversion.
+add_test(NAME verify.wallFunctionSpalding COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_wall_function_spalding.py $<TARGET_FILE:chflow-3d-wall-function> ${CMAKE_CURRENT_SOURCE_DIR}/cases/wallFunction/case.dict)
+set_tests_properties(verify.wallFunctionSpalding PROPERTIES TIMEOUT 60)

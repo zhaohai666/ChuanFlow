@@ -193,6 +193,8 @@
 **落点**：`src/1d/src/twoFluid.cpp`（wax/hydrate/asphaltene/scale/sand + thermal + composition/flashFeedback）。
 **步骤**：把沉积层热阻/有效内径反馈进传热与动量；相变/溶解耦合浓度场；多模块同场求解的顺序与收敛（Picard/Newton 外层）；验收：耦合守恒、对单向解有可测移动、默认孪生、拒收。
 
+**进展（§5.614，COUPLING）**：P1-8 多模块外层收敛子项已交付 `chflow-3d-coupling`（Aitken 动态松弛双向传热强耦合）；`verify.couplingAitken` 26 项/15 拒收（`Ts=333.259117288, Tf=306.740882712, q=16.7408827119, iters=6`，能量和守恒 `0`，eps=0 线性解析 335/305、不收敛拒收）。边界：两节点 0D 热耦合外层点元，不含 1D 沉积层/热阻/相变多模块联立求解，未接 `twoFluid{}`。
+
 ### P1-9 OLGA 数值与输出面
 **目标**：全系统全隐式自适应刚性求解器（自适应时间步/误差控制）、OLGA 输出变量面补齐。
 **落点**：`src/1d/src/twoFluid.cpp`、`transient.cpp`、`output_variables.json`（若在仓库内，按实际路径）、GUI 监测树（`gui/frontend/dist/workspace.js` 等）。
@@ -204,6 +206,8 @@
 **目标**：v2-f、LRR/SSG RSM 变体、SAS、动态 Smagorinsky/WMLES；enhanced/scalable/y+ 自适应壁面函数与粗糙度。
 **落点**：`src/3d/src/turbulence/`、`src/3d/include/cf/fvm/`、`src/3d/apps/{simpleFoamApp,pisoFoamApp,rsmApp,lesApp}.cpp`。
 **步骤**：逐模型 opt-in（枚举/新块），每个模型配经典基准（槽道/后台阶/周期山等）与文献/解析对照；壁面函数族接入 `yPlus` 现有机制；验收：守恒/有界、默认孪生、拒收、基准剖面带宽。
+
+**进展（§5.615，WALLFN）**：P1-10 壁面函数子项已交付 `chflow-3d-wall-function`（Spalding 复合壁面律二分反演 + 导数/τw 尺度/对数律参考）；`verify.wallFunctionSpalding` 20 项/8 拒收（基例 `uPlus=12.7865158114, duPlusDyPlus=0.0200278516178, tauWScale=0.426217193713`；y⁺=0.5 线性、1e4 趋近对数律、κ/B/缺省、8 拒收）。边界：零压梯度平壁点元，不含粗糙度/分离修正/可压缩壁面律，未接入求解器 `yPlus` 机制；v2-f/RSM/SAS/WMLES 未动。
 
 ### P1-11 Fluent 多相残余
 **目标**：VOF 可压/VOF-DPM 耦合/膜-相变交换/沸腾成核；Euler-Euler 湍流扩散/多相湍流耦合/PBM 在线耦合/界面锐化；DPM 多组分传质/燃烧/破碎聚并/碰壁侵蚀沉积/颗粒辐射/DEM/VOF↔DPM 杂交。

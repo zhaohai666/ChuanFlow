@@ -159,6 +159,8 @@
 
 **进展（§5.611，DEMISTER）**：P1-3 ③ 已交付 `chflow-3d-demister` 惯性除雾分级效率 `η=St^s/(St^s+St50^s)` 与动压尺度；`verify.demisterGrade` 33 项/17 拒收（基例 `St=0.666666666667, eta=0.835051546392`）。边界：单一惯性碰撞点元，不含丝网压降/聚并二次夹带或 `station{}` 接入；① 湿气压缩修正、② 聚结内件与 ④ 站场内件接线未动。
 
+**进展（§5.616，WETGAS）**：P1-3 ① 湿气压缩修正子项已交付 `chflow-3d-wet-gas-compression`（气液质量合成、混合密度/干度/液体积分数、等温气功+液增压功+效率）；`verify.wetGasCompression` 35 项/21 拒收（基例 `rhoMix=12.9353233831, gasQuality=0.615384615385, gasPower=2141057.81747, liquidPower=2666.66666667, totalPower=2143724.48413`；干气退化、压比/效率单调、液功率密度不变、21 拒收）。边界：等温理想气体+不可压液相集总功率点元，不含 REAL 物性/闪蒸、多变指数或夹带因子；② 聚结内件、④ 站场内件接线未动。
+
 **进展（§5.609，WELLINDEX）**：P1-6 ① 已交付 `chflow-3d-well-index`：`wellIndex{ kx; ky; dx; dy; dz; rw; [skin 0;] }` 按 Peaceman 各向异性 `r0` 公式与 `WI=2π√(kxky)dz/[ln(r0/rw)+skin]` 输出 `r0/kEff/kh/denom/WI`；`verify.wellIndex` 34 项/17 拒收（基例 `r0=20.10461528, WI=4.33059220015e-12`；各向同性 0.28dx/√2、k/dz 缩放、各向异性交换不变、skin/rw 单调、17 拒收）。边界：单直井中心块稳态，不含井储/摩阻/非中心井/多井干扰；P1-6 其余（相对渗透率/毛管/水锥、分段压裂、网格多井耦合、历史拟合）未动。
 
 ### P1-4 流动保障机理深度

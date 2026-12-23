@@ -2855,6 +2855,14 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：零压梯度平壁 Spalding 复合律点元，不含粗糙度、压力梯度/分离修正、可压缩壁面律或湍流模型场级 `yPlus` 机制接入；P1-10 其余（v2-f/RSM 变体/SAS/动态 Smagorinsky/WMLES）未动。
 
+### 5.616 WETGAS：湿气压缩功率与混合物性点元
+
+**目标**：P1-3 ① 湿气压缩修正子项，独立 app `chflow-3d-wet-gas-compression`：`wetGas{ p1; p2; T1; molecularWeight; qGas; qLiquid; rhoGas; rhoLiquid; efficiency; }`。质量合成 `mg=qGρG, ml=qLρL`，混合密度 `ρmix=(mg+ml)/(qG+qL)`、气质量分数 `quality=mg/(mg+ml)`、液体积分数 `lvf=qL/(qG+qL)`；等温理想气体压缩功 `Wg=mg R T1 ln(p2/p1)/η`、液相增压功 `Wl=qL(p2−p1)/η`、`Wtot=Wg+Wl`（输出质量流量、混合密度、气相干度、液体积分数、气/液/总功率）。
+- 基例 `p1=1e5, p2=5e5, T1=300, MW=20, qG=1, qL=0.005, ρG=8, ρL=1000, η=0.75`：`massGas=8, massLiquid=5, rhoMix=12.9353233831, gasQuality=0.615384615385, liquidVolumeFraction=0.00497512437811, gasPower=2141057.81747, liquidPower=2666.66666667, totalPower=2143724.48413`。
+- `verify.wetGasCompression` 35 项/21 拒收：独立重算；`qL=0` 干气退化（液功率 0、ρmix=ρG、quality=1）；液相使总功增加；压比升高总功增；`η=0.5` 总功 ×1.5；液功率对 `ρL` 不变（`ml∝ρL` 与 `1/ρL` 抵消）；21 条拒收。
+
+**边界**：等温理想气体+不可压液相集总功率点元，不含真实混合 PR/闪蒸物性、多变指数、湿气流量计修正/ASME MFC-19G 夹带因子或 `station{}`/压缩机地图接入；P1-3 其余（聚结内件/站场内件接线）未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

@@ -220,3 +220,6 @@ add_executable(chflow-3d-coupling couplingApp.cpp)
 target_link_libraries(chflow-3d-coupling PRIVATE cf_common)
 add_executable(chflow-3d-wall-function wallFunctionApp.cpp)
 target_link_libraries(chflow-3d-wall-function PRIVATE cf_common)
+
+add_executable(chflow-3d-wet-gas-compression wetGasCompressionApp.cpp)
+target_link_libraries(chflow-3d-wet-gas-compression PRIVATE cf_common)

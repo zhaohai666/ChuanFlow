@@ -7414,3 +7414,6 @@ set_tests_properties(verify.couplingAitken PROPERTIES TIMEOUT 60)
 # 5.615 WALLFN: Spalding wall-law inversion.
 add_test(NAME verify.wallFunctionSpalding COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_wall_function_spalding.py $<TARGET_FILE:chflow-3d-wall-function> ${CMAKE_CURRENT_SOURCE_DIR}/cases/wallFunction/case.dict)
 set_tests_properties(verify.wallFunctionSpalding PROPERTIES TIMEOUT 60)
+# 5.616 WETGAS: wet-gas compressor power closure.
+add_test(NAME verify.wetGasCompression COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_wet_gas_compression.py $<TARGET_FILE:chflow-3d-wet-gas-compression> ${CMAKE_CURRENT_SOURCE_DIR}/cases/wetGasCompression/case.dict)
+set_tests_properties(verify.wetGasCompression PROPERTIES TIMEOUT 60)

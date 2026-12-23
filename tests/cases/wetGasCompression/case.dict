@@ -1,0 +1,12 @@
+wetGas
+{
+    p1 1e5;
+    p2 5e5;
+    T1 300;
+    molecularWeight 20;
+    qGas 1.0;
+    qLiquid 0.005;
+    rhoGas 8.0;
+    rhoLiquid 1000;
+    efficiency 0.75;
+}

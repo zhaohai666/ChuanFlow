@@ -1,0 +1,10 @@
+dem {
+  radius 0.01;
+  density 2500;
+  stiffness 1e4;
+  restitution 0.6;
+  v0 1.0;
+  dt 1e-6;
+  steps 8000;
+  gap 0.5;
+}

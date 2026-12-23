@@ -37,6 +37,9 @@ target_link_libraries(chflow-3d-sparse-direct PRIVATE cf3d)
 add_executable(chflow-3d-geometric-multigrid geometricMultigridApp.cpp)
 target_link_libraries(chflow-3d-geometric-multigrid PRIVATE cf3d)
 
+add_executable(chflow-3d-dem demContactApp.cpp)
+target_link_libraries(chflow-3d-dem PRIVATE cf3d)
+
 add_executable(chflow-3d-overset oversetApp.cpp)
 target_link_libraries(chflow-3d-overset PRIVATE cf3d)
 

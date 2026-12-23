@@ -2517,6 +2517,24 @@ geometricMultigrid { m 31; [tolerance 1e-8; maxIter 100;] }
 
 **边界**：验证 app 的 2D 内部节点 Poisson 多重网格，尚未接入 `fvMatrix` 通用网格/压力方程，也未做块/非结构聚合多重网格；并行 AMG、GPU 内核与 MPI 覆盖仍待。
 
+### 5.594 DEMCONTACT：两球 DEM 法向接触（Kelvin–Voigt 弹簧-阻尼）
+
+**动机**（P1-11 DPM 多相残余的 DEM 子项）：补齐离散元颗粒法向接触模型。新增独立验证 app `chflow-3d-dem`：两等径球沿心连线对撞，按等效质量 `m*=m/2` 在相对坐标上积分 Kelvin–Voigt 法向力 `F=kδ+γ(−s')`（接触期 δ>0），阻尼由目标恢复系数标定 `ζ=−ln e/√(π²+ln²e)`、`γ=2ζ√(k m*)`。
+
+**接口**：
+```
+dem { radius R; density rho; stiffness k; restitution e; v0 v; dt dt; [steps N; gap g;] }
+```
+- 质量 `m=4/3πR³ρ`，`ω0=√(k/m*)`、`ωd=ω0√(1−ζ²)`；速度 Verlet 积分；初始球心距 `2R+gap·R`、相对速度 `−2v0`。
+- 日志：`dem: radius .. density .. mass .. reducedMass .. stiffness .. gamma .. zeta .. omega0 .. omegaD ..`、`dem: maxOverlap .. contactTime .. v1Post .. v2Post .. restitution .. momentumFinal .. energyRatio .. stepsDone ..`。
+- 拒收 13 条：无块、缺 `radius/density/stiffness/restitution/v0/dt`、非正 `radius/density/stiffness/v0/dt/steps`、`restitution∉(0,1]`、`gap<0`、未知键。
+
+**实测**（`verify.demContact`，纯 stdlib `tests/check_dem_contact.py`，63 项/13 拒收）：
+- 基例 `R=0.01, ρ=2500, k=1e4, e=0.6, v0=1, dt=1e-6, steps=8000`：`m=0.010471975512, m*=0.00523598775598, ζ=0.160493046664, γ=2.32265939828, ω0=1381.97659789, ωd=1364.06199507`；`maxOverlap=0.0011509459452, contactTime=0.002302, v1Post=−0.600246482615, restitution=0.600246482615, momentumFinal=0, energyRatio=0.360295839892`。
+- 弹性极限 `e=1`：ζ=γ=0、能量比 1、恢复系数 1；`e=0.2` 重叠与能量比显著下降；刚度×4 使 ω0×2、最大重叠与接触时间减半；密度×8 使 ω0/√8、最大重叠×√8；dt 2e-6→1e-6→5e-7 恢复系数误差单调缩小；`gap=0` 与基例一致。独立 Python 阻尼谐振子闭式核对最大重叠、接触时间、恢复系数与能量比。
+
+**边界**：仅两球法向 Kelvin–Voigt 接触的独立点元/验证 app（无切向 Mindlin 摩擦、无多球邻居搜索/容器、无 Hertz 非线性接触），尚未接入 `dpm` 颗粒跟踪；P1-11 仍余可压 VOF、VOF-DPM 耦合、DPM 破碎聚并、沸腾成核（3D）等。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

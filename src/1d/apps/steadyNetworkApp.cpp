@@ -1828,6 +1828,8 @@ int main(int argc, char** argv)
             if (f.jetState >= 0) line += " dpJet " + num(f.dpJet);
             // 5.463 (D1): the ESP rise on its own slot.
             if (f.dpEsp != 0) line += " dpEsp " + num(f.dpEsp);
+            // 5.645 (G1): MAP/PGL table lift on its own slot.
+            if (f.dpTableMachine != 0) line += " dpMap " + num(f.dpTableMachine);
             // 5.463 (D1): completion series drops (ICD / perforation / meter)
             // priced on the row's solved rate. Zero-read on a row without one.
             if (pipe.icdOn || pipe.perfOn || pipe.meterOn)

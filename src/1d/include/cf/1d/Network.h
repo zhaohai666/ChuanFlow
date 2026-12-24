@@ -443,6 +443,19 @@ struct NetworkPipe
     double espGvf = 0;            // declared GVF, [0,1) -- a row constant
     double espGasDensity = 0;     // kg/m3, required when espGvf > 0
 
+    // 5.645 (G1): a piecewise-linear machine curve read off the MultiphasePumpMap
+    // point element (MAP) or the PlungerGasLift schedule (PGL). The row swaps the
+    // lift curve for the flat/constant devices: lift(q) is in Pa (already a
+    // pressure rise) and must be STRICTLY DECREASING in q on every declared
+    // segment, so s = -d(lift)/dq > 0 is a positive conductance contribution.
+    // Parse refuses a non-monotone q grid or any segment with s <= 0. The
+    // segment slope is used as the analytic device conductance, so table kinks
+    // are priced on the segment the Newton point sits in, not smeared.
+    bool tableMachineOn = false;
+    std::string tableMachineModel; // "map"
+    std::vector<double> tableMachineQ;
+    std::vector<double> tableMachineLift;
+
     // 5.231 (H3): the separator AS a network row (the Separator.h point
     // element, now iterated). The row carries THREE nodes -- the inlet (the
     // pipe's `from`), the liquid outlet (the pipe's `to`) and the declared
@@ -1569,6 +1582,20 @@ public:
     {
         nodePressureFixed[nodeIndex(node)] = p;
     }
+    /// 5.645 (G1): pressure-dependent nodal source read off the PlungerGasLift
+    /// point element (PGL). A table of injection pressure (Pa abs at the node)
+    /// to injected rate (m3/s). Both grids strictly ascending; the parser gates
+    /// s = dq/dp > 0 on every segment (an artificial batch/flat segment with
+    /// s <= 0 is refused loud), and the Newton residual adds q(p) plus its
+    /// diagonal Jacobian dq/dp. Empty on every existing case, bit-identical.
+    struct PressureSource
+    {
+        label node = -1;
+        std::vector<double> p;
+        std::vector<double> q;
+    };
+    std::vector<PressureSource> pressureSources;
+    double pressureSourceRate(const PressureSource& ps, double p, double* dqdp = nullptr) const;
     void setNodeRate(const std::string& node, double q)
     {
         nodeExternalRate[nodeIndex(node)] += q;
@@ -1919,6 +1946,7 @@ struct PipeFlowResult
     double dpPcp = 0;           // Pa, the PCP's own contribution (5.191)
     double dpJet = 0;           // Pa, the jet pump's own rise (5.192)
     double dpEsp = 0;           // Pa, the ESP rise rho_mix g H(q) (5.463 D1)
+    double dpTableMachine = 0;  // Pa, 5.645 G1 MAP/PGL table lift (negative = lift)
     double jetFlowRatio = 0;    // r = q_s/q_n the row settled on (5.192)
     int jetState = -1;          // -1 none, 0 PUMPING, 1 NO-SUCTION, 2 FREE-JET
     // 5.231 (H3): the separator row's own statement -- the same numbers the

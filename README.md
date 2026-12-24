@@ -3138,6 +3138,29 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 
 **边界**：checker 是 1D 线性化鞍点原型 + Godunov 标量 holdup 的可行性取证，不含真实两流体六方程全耦合、相间传质/摩阻/能量、三维稀疏块预条件或并行版面；不修改 `twoFluid.cpp` 的任何生产路径。
 
+### 5.645 G1：MAP 泵图与 PGL 压源接入稳态网络行/节点雅可比（单调守门 + 段内斜率作电导，s ≤ 0 响亮拒收）
+
+**目标**：`FL批次-剩余任务提示词.md` 点名的 G1：MAP（多相泵图点元）/ PGL（柱塞气举点元）原先只在 `pointElementsApp` 出卡片，稳态网络行律与雅可比里没有它们；本件把两者真正接入 `solveSteadyNetwork` 的 Newton。
+
+**MAP 行（`pumpMap{}`）**：`NetworkPipe` 新增 `tableMachineOn/tableMachineQ/tableMachineLift`。解析期用 `MultiphasePumpMap` 点元本身在每个 `fnGrid` 速度线上求解（`operatingGvf` 处双线性切片），得到 `(q_j, dp_j)` 折线；门：q 网格严格递增、每段 `s = −d(lift)/dq > 0`（严格下降），否则 `cfFatal` 拒收（非单调 q 或平坦/人工表 `s ≤ 0`）。行律把 `lift(q)` 加进 `equipmentFlow` 的压升项并输出 `dpMap`；`analyticDeriv 1` 解析设备腿按 `dev_res −= dL/dq` 计该段斜率，摩擦/ march 腿仍保留原 FD 探针。符号/交叉门：与 `pumpHead/pcp/jetPump/esp/rodPump` 共用一条行机曲线，互斥。
+- 基例 `tests/cases/networkMapPgl/case.dict`（`gvfGrid (0 1)`, `fnGrid (1000 2000 3000)`, `operatingGvf 0.2`）：切片 q=`(0.00096, 0.00192, 0.00288)`、dp=`(280000, 186000, 96000)` Pa；闭环行解 `Q=0.00195836745014, dpMap=−182403.051549, devRes=93749999.999999985`（= 第二段 `s`），`condAnalytic=3.8663687233683715e-9` 对 `condFd=1.5339807878856414e-7`，`probeMarches=0, floorHits=0`，`dp=0`。
+**PGL 源（`pglSources{}`）**：`OneDNetwork::pressureSources` 为 `(node, pressureSweep, q(p))` 表；解析期以 `PlungerGasLift` 点元在 `pressureSweep` 的每个套压上重算 `windowRateReference`，要求压力严格递增且每段 `s=dq/dp>0`（batch/零率平台 `s=0` 与其他非单调表一律响亮拒收）。残差在节点平衡加注入 `q(p)`、Jacobian 对角加 `dq/dp`；表外按端点值夹持、斜率为 0。
+- 基例 PGL（`openWindow 0.001, liftPortDiameter 0.001, pressureSweep (8.5e6 9.0e6 9.5e6)`，全段阀限/开阀）：独立 Python 重推 `q=(0.01842846056, 0.01938712664, 0.02029391768)` m³/s；网络解 `node S p=9066449.79657`，`P2 Q=0.019507638801`，与 `q(p_S)` 相对差 `1e-8` 内，`P2 dp=566449.796565 = p_S−8.5e6`，8 次 Newton、残差 0。
+- **断言/拒收**：`tests/check_network_map_pgl.py`（`verify.networkMapPgl`）23 项检查 + **9 条响亮拒收**：MAP 平坦表（s=0）、MAP 非单调 q、缺 `operatingGvf`、缺 `dp`、MAP 与其他机曲线并存；PGL `pressureSweep` 非递增、全闭/零率平台（s=0）、跨开阀的零率段、单点 sweep。G2④ 的旧 MAP/PGL 拒收数字由本件重开并给出通过数字。
+
+**边界**：MAP 仅取 `operatingGvf` 处的 FN 切片（未把 GVF 作为未知量联动节点压力）；PGL 源表在端点夹持且未含阀记忆/瞬态循环；两者均按常数/单相网络行校验，未进黑油 march。
+
+### 5.646 G2/G3：摩擦腿 FD 边界、摘探针收敛一致与 L1 壁面通道拒收取证
+
+**G2（D2 未尽四项）**：
+- ① 摩擦/ march 腿仍无全闭式（跨流型/流态），保留中心差分；解析腿只加设备闭式斜率：print 的 `frSlope` 非零且与层流 Hagen-Poiseuille 导数 `dpF/Q` 重合到 `<1e-6`（基例 M1 `frSlope=6.518986e8`、`dpF/Q=6.518986e8`），解析设备腿 `probeMarches=0, floorHits=0`。
+- ②「摩擦项摘探针后收敛一致」已证：同一 deck 在 FD 全行探针（`analyticDeriv` 未写）与解析设备腿（`analyticDeriv 1`）两臂都 5 次 Newton、残差 0，**8 个节点压力最大相对差 0、4 条管 Q 最大相对差 0**。
+- ③ 黑油/两相/PVT marched 行、外挂 CfDevice 斜率仍按 5.463 边界拒收：解析期新增门，`analyticDeriv 1` 落在 `hasBlackOil || hasPvtFluid` 行或 `deviceOn` 行一律 `cfFatal`（checker 用黑油 deck 与 PVT deck 实测拒收）。气举阀喷嘴支不再走旧 PGL 拒收（已由 G1 的表+门替代）。
+- ④ MAP/PGL 已由 §5.645 重开并给出通过数字（不再沿用 §5.463 拒收）。
+**G3（L1 残余）**：壁面/JT/HX 的 `J_tp` 仍缺内部一维水力剖面伴随（`∂pᵢ/∂p_node`、`∂mᵢ/∂p`），黑油/live flash/EOS-JT 解析导数与 `ṁ/cp` 随温度重定价继续冻结；口径保持「响亮拒收，不得回退为放行」。checker 实测壁面松弛行仍被拒收：打印 `max |dJ| = 0.000003`（analytic 2.4e-5 / fd 2.1e-5）与 `not yet closed-form certified`，且无 `steady solved` 行（未步进）。
+
+**回归**：`tests/check_g2_g3_evidence.py`（`verify.networkG2G3`）14 项检查 + 3 条拒收；窄回归 `verify.deviceNetwork / verify.deviceAnalyticDeriv / verify.networkMapPgl / verify.networkG2G3 / verify.thermalMonolithic` **5/5 通过**；在册测试 588→**590**。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

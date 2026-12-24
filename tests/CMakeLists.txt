@@ -2617,6 +2617,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/deviceAnalytic/case.dict)
 
+# 5.645 (G1): MAP pump map and PGL pressure source on the steady network
+# (monotone table gate, segment slope as analytic conductance / source Jacobian).
+add_test(
+    NAME verify.networkMapPgl
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_network_map_pgl.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/networkMapPgl/case.dict)
+
+# 5.646 (G2/G3): friction-leg boundary, probe-free parity and L1 refusal.
+add_test(
+    NAME verify.networkG2G3
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_g2_g3_evidence.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/deviceAnalytic/case.dict)
+
 # 5.74 / A2 gel strength and sub-threshold creep in the transient row: the
 # gel arm opens exactly on the latch recursion's predicted layer (22 layers
 # after the plain twin -- the restart pressure as calendar), the creep arms

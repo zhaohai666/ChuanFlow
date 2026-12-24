@@ -12,6 +12,8 @@
 
 #include "cf/1d/BeggsBrill.h"
 #include "cf/1d/GasLiftValve.h"
+#include "cf/1d/MultiphasePumpMap.h"
+#include "cf/1d/PlungerGasLift.h"
 #include "cf/1d/RodPump.h"
 #include "cf/1d/Separator.h"
 #include "cf/1d/SolverGates.h"
@@ -830,6 +832,53 @@ double machineHeadSlope(const NetworkPipe& p, double q, double rho)
          + jetHeadSlope(p, q, rho);
 }
 
+// 5.645 (G1): piecewise-linear MAP/PGL machine lift and its segment slope.
+// The parse-time gate guarantees q strictly ascending and lift strictly
+// decreasing, so the segment slope is always negative and s = -dL/dq > 0.
+void tableLiftAt(const NetworkPipe& p, double q, double& lift, double& slope)
+{
+    const auto& Q = p.tableMachineQ;
+    const auto& L = p.tableMachineLift;
+    if (Q.size() < 2)
+    {
+        lift = 0.0;
+        slope = 0.0;
+        return;
+    }
+    std::size_t i = 0;
+    if (q <= Q.front())
+    {
+        i = 0;
+    }
+    else if (q >= Q.back())
+    {
+        i = Q.size() - 2;
+    }
+    else
+    {
+        auto it = std::upper_bound(Q.begin(), Q.end(), q);
+        i = static_cast<std::size_t>(it - Q.begin()) - 1;
+    }
+    slope = (L[i + 1] - L[i]) / (Q[i + 1] - Q[i]);
+    lift = L[i] + slope * (q - Q[i]);
+}
+
+double tableLift(const NetworkPipe& p, double q)
+{
+    if (!p.tableMachineOn) return 0.0;
+    double lift = 0.0, slope = 0.0;
+    tableLiftAt(p, q, lift, slope);
+    return lift;
+}
+
+double tableLiftSlope(const NetworkPipe& p, double q)
+{
+    if (!p.tableMachineOn) return 0.0;
+    double lift = 0.0, slope = 0.0;
+    tableLiftAt(p, q, lift, slope);
+    return slope;
+}
+
 /// The Reynolds number a rheology is reported with.
 ///
 /// Newtonian (nothing declared): rho u d / mu. Yielded with an index: the
@@ -1238,6 +1287,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
                        - fluid.rho * kGravity
                              * machineHeadOf(pipe, 0.0, fluid.rho)
                        - espRise(0.0)
+                       - tableLift(pipe, 0.0)
                        - dpTotal <= 0.0;
     auto g = [&](double x) // residual along the chosen branch, |q| = x >= 0
     {
@@ -1249,6 +1299,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
              + fluid.rho * kGravity * pipe.elevation
              - fluid.rho * kGravity * machineHeadOf(pipe, x, fluid.rho)
              - espRise(x)
+             - tableLift(pipe, x)
             - dpTotal;
     };
 
@@ -1258,7 +1309,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
                                    fluid.rho * kGravity
                                      * (std::abs(pipe.elevation)
                                         + machineHeadOf(pipe, 0.0, fluid.rho))
-                                   + espRise(0.0));
+                                   + espRise(0.0) + tableLift(pipe, 0.0));
     const double xSeed = std::max(1e-3 * pipeArea(pipe), 1e-8);
     double xLo = 0.0, fLo = g(0.0);
 
@@ -2116,6 +2167,9 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
         const EspRow er = espRowOf(pipe, out.flowRate, fluid.rho);
         out.dpEsp = -er.rise;
     }
+    // 5.645 (G1): MAP/PGL piecewise table lift, priced on the solved rate.
+    if (pipe.tableMachineOn)
+        out.dpTableMachine = -tableLift(pipe, std::abs(out.flowRate));
     out.reynolds = r.reynolds;
     out.frictionFactor = r.friction;
     out.transition = yieldedTransitionOf(pipe, fluid, std::abs(out.flowRate));
@@ -2183,6 +2237,8 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
         const EspRow er = espRowOf(pipe, out.flowRate, fluid.rho);
         dev_res -= er.dRiseDq;
     }
+    if (pipe.tableMachineOn)
+        dev_res -= tableLiftSlope(pipe, qAbs);
     const double dgdq = fr_slope + dev_res;
     out.frSlopeDbg = fr_slope;
     out.devResDbg = dev_res;
@@ -2301,6 +2357,23 @@ pvt::BlackOilFluid OneDNetwork::effectiveBlackOil(const NetworkPipe& pipe) const
 // attached - every case that has ever run and every unrepriced row of a tracked case
 // - this returns the network's own declared fluid by reference, so the pvt call
 // sites below change nothing but which reference they read.
+// 5.645 (G1): PGL pressure-dependent source table read. Strictly ascending
+// pressure grid; the parse gate has already rejected any segment slope <= 0.
+double OneDNetwork::pressureSourceRate(const PressureSource& ps, double p,
+                                       double* dqdp) const
+{
+    const auto& P = ps.p;
+    const auto& Q = ps.q;
+    if (P.size() < 2) { if (dqdp) *dqdp = 0.0; return 0.0; }
+    if (p <= P.front()) { if (dqdp) *dqdp = 0.0; return Q.front(); }
+    if (p >= P.back()) { if (dqdp) *dqdp = 0.0; return Q.back(); }
+    auto it = std::upper_bound(P.begin(), P.end(), p);
+    const std::size_t i = static_cast<std::size_t>(it - P.begin()) - 1;
+    const double slope = (Q[i + 1] - Q[i]) / (P[i + 1] - P[i]);
+    if (dqdp) *dqdp = slope;
+    return Q[i] + slope * (p - P[i]);
+}
+
 const PvtFluid& OneDNetwork::effectivePvtFluid(const NetworkPipe& pipe) const
 {
     return pipe.pvtZone ? *pipe.pvtZone : pvtFluid;
@@ -2593,6 +2666,23 @@ double evaluateHydraulic(const OneDNetwork& net,
         {
             if (unk[i] >= 0) r[static_cast<std::size_t>(unk[i])] += net.nodeExternalRate[i];
         }
+        // 5.645 (G1): pressure-dependent nodal injection from the PGL table.
+        // Residual sign matches sources{} (+ injection); the Jacobian adds
+        // dq/dp on the node diagonal.
+        for (const auto& ps : net.pressureSources)
+        {
+            const std::size_t kNode = static_cast<std::size_t>(ps.node);
+            if (ps.node < 0 || kNode >= n) continue;
+            double dqdp = 0.0;
+            const double qs = net.pressureSourceRate(ps, pAll[kNode], &dqdp);
+            const label b = unk[kNode];
+            if (b >= 0)
+            {
+                r[static_cast<std::size_t>(b)] += qs;
+                if (withJacobian)
+                    j[static_cast<std::size_t>(b)][static_cast<std::size_t>(b)] += dqdp;
+            }
+        }
         if (withJacobian)
         {
             for (std::size_t i = 0; i < static_cast<std::size_t>(nFree); ++i)
@@ -2706,6 +2796,8 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
     for (const NetworkPipe& pipe : net.pipes)
 // 5.246: a valve's rate duty is a source of the same size
         if (!std::isnan(pipe.fcvFlow)) totalIn += std::abs(pipe.fcvFlow);
+    for (const auto& ps : net.pressureSources)
+        if (!ps.q.empty()) totalIn += std::abs(ps.q.back());
     double qScale = std::max(totalIn, 1e-300);
 
     // Newton on free-node pressures
@@ -7979,6 +8071,71 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                         + "|): the homogeneous mixture must be a row"
                         " constant, not a slip/flash solution");
         }
+        // 5.645 (G1): MAP pump map brought onto the network row as a
+        // piecewise-linear lift curve. The curve is sliced at operatingGvf
+        // from the MultiphasePumpMap point element itself (one solve per FN
+        // grid line); q must be strictly ascending and lift strictly
+        // decreasing, so every segment contributes s = -dL/dq > 0.
+        if (pd.has("pumpMap"))
+        {
+            const Dictionary& md = pd.getDict("pumpMap");
+            if (p.pumpHead > 0 || p.pcpOn || p.jetOn || p.espOn
+                || p.rodPlungerDiameter > 0)
+                cfFatal("steadyNetwork: pipe '" + name + "' declares a"
+                        " pumpMap beside another machine: one row carries one"
+                        " machine curve");
+            MultiphasePumpMap m;
+            if (!md.has("gvfGrid") || !md.has("fnGrid") || !md.has("flow")
+                || !md.has("dp"))
+                cfFatal("steadyNetwork: pipe '" + name + "' pumpMap needs"
+                        " gvfGrid, fnGrid, flow and dp");
+            m.gvfGrid = md.getScalarList("gvfGrid");
+            m.fnGrid = md.getScalarList("fnGrid");
+            m.flow = md.getScalarList("flow");
+            m.dp = md.getScalarList("dp");
+            if (md.has("power"))
+                m.power = md.getScalarList("power");
+            else
+                m.power.assign(m.flow.size(), 0.0);
+            m.operatingGvf = md.getScalarOr("operatingGvf", -1.0);
+            if (!(m.operatingGvf >= 0.0 && m.operatingGvf <= 1.0))
+                cfFatal("steadyNetwork: pipe '" + name + "' pumpMap needs"
+                        " operatingGvf in [0,1]");
+            p.tableMachineOn = true;
+            p.tableMachineModel = "map";
+            p.tableMachineQ.clear();
+            p.tableMachineLift.clear();
+            for (double fn : m.fnGrid)
+            {
+                m.operatingFn = fn;
+                const MultiphasePumpMapSolution sol = multiphasePumpMapSolve(m);
+                if (sol.gasLocked || !(sol.pressureRise > 0.0))
+                    cfFatal("steadyNetwork: pipe '" + name + "' pumpMap is"
+                            " gas-locked at an FN grid line: no monotone lift"
+                            " curve exists");
+                p.tableMachineQ.push_back(sol.flow);
+                p.tableMachineLift.push_back(sol.pressureRise);
+            }
+            if (p.tableMachineQ.size() < 2)
+                cfFatal("steadyNetwork: pipe '" + name + "' pumpMap needs at"
+                        " least 2 FN points for a curve");
+            for (std::size_t i = 1; i < p.tableMachineQ.size(); ++i)
+            {
+                const double s = -(p.tableMachineLift[i]
+                                   - p.tableMachineLift[i - 1])
+                               / (p.tableMachineQ[i]
+                                  - p.tableMachineQ[i - 1]);
+                if (!(p.tableMachineQ[i] > p.tableMachineQ[i - 1]))
+                    cfFatal("steadyNetwork: pipe '" + name + "' pumpMap flow"
+                            " is not strictly ascending along FN: a monotone"
+                            " row conductance needs a strictly increasing q"
+                            " grid");
+                if (!(s > 0.0))
+                    cfFatal("steadyNetwork: pipe '" + name + "' pumpMap"
+                            " segment slope s <= 0: an artificial or flat"
+                            " map table is refused (no positive conductance)");
+            }
+        }
         // 5.463 (D1): completion series drops on the row bore. These are
         // resistances (not machines), so several may stack on one line; the
         // parameters are checked here and the laws are priced in the row law.
@@ -10164,6 +10321,23 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         pig.pigStuck = net.pigging.stuck;
     }
 
+    // 5.646 (G2): the analytic device leg is certified only on constant-
+    // property rows. Black-oil / two-phase / PVT marched rows, and rows with
+    // an external CfDevice slope, keep the 5.463 loud-refusal boundary
+    // (their march / plug-in slope is not closed-form here).
+    for (const NetworkPipe& pchk : net.pipes)
+    {
+        if (!pchk.analyticDeriv) continue;
+        if (net.hasBlackOil || net.hasPvtFluid)
+            cfFatal("steadyNetwork: pipe '" + pchk.name + "' declares"
+                    " analyticDeriv on a black-oil/two-phase/pvt marched row:"
+                    " that slope is not certified (5.463 refusal boundary)");
+        if (pchk.deviceOn)
+            cfFatal("steadyNetwork: pipe '" + pchk.name + "' declares"
+                    " analyticDeriv with an external device: the CfDevice slope"
+                    " is outside the closed-form leg (5.463 refusal boundary)");
+    }
+
     if (caseDict.has("sources"))
     {
         const Dictionary& src = caseDict.getDict("sources");
@@ -10171,6 +10345,66 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         {
             const Dictionary& sd = src.getDict(name);
             net.setNodeRate(sd.getWord("node"), sd.getScalar("rate"));
+        }
+    }
+
+    // 5.645 (G1): PGL pressure-dependent nodal injection. Each entry names a
+    // node and a sweep of casing surface pressures; the PlungerGasLift point
+    // element is evaluated at each pressure, yielding the window rate table
+    // q(p). Both grids must be strictly ascending and every segment slope
+    // s = dq/dp > 0 (the batch/plateau arm has s = 0 and is refused loud, as
+    // the G1 closure path requires for an artificial table).
+    if (caseDict.has("pglSources"))
+    {
+        const Dictionary& psrc = caseDict.getDict("pglSources");
+        for (const std::string& name : psrc.keys())
+        {
+            const Dictionary& d = psrc.getDict(name);
+            OneDNetwork::PressureSource ps;
+            if (!d.has("node") || !d.has("pressureSweep"))
+                cfFatal("steadyNetwork: pglSources '" + name + "' needs node"
+                        " and pressureSweep");
+            ps.node = net.nodeIndex(d.getWord("node"));
+            ps.p = d.getScalarList("pressureSweep");
+            if (ps.p.size() < 2)
+                cfFatal("steadyNetwork: pglSources '" + name + "' pressureSweep"
+                        " needs at least 2 pressures");
+            PlungerGasLift pgl;
+            pgl.gasVolumePerCycle = d.getScalarOr("gasVolumePerCycle", 0.0);
+            pgl.referencePressure = d.getScalarOr("referencePressure", 101325.0);
+            pgl.gasDensityAtReference = d.getScalarOr("gasDensityAtReference", 0.0);
+            pgl.cyclePeriod = d.getScalarOr("cyclePeriod", 0.0);
+            pgl.openWindow = d.getScalarOr("openWindow", 0.0);
+            pgl.releaseDepth = d.getScalarOr("releaseDepth", 0.0);
+            pgl.casingSurfacePressure = d.getScalarOr("casingSurfacePressure", 0.0);
+            pgl.tubingSurfacePressure = d.getScalarOr("tubingSurfacePressure", 0.0);
+            pgl.liquidDensity = d.getScalarOr("liquidDensity", 0.0);
+            pgl.valve.domePressure = d.getScalarOr("liftDomePressure", 0.0);
+            pgl.valve.areaRatio = d.getScalarOr("liftAreaRatio", 0.0);
+            pgl.valve.springPressure = d.getScalarOr("liftSpringPressure", 0.0);
+            const double portD = d.getScalarOr("liftPortDiameter", 0.0);
+            pgl.valve.portArea = 0.25 * M_PI * portD * portD;
+            pgl.valve.dischargeCoeff = d.getScalarOr("liftDischargeCoeff", 0.0);
+            pgl.valve.kappa = d.getScalarOr("liftKappa", 0.0);
+            ps.q.clear();
+            for (double pc : ps.p)
+            {
+                pgl.casingSurfacePressure = pc;
+                const PlungerGasLiftSchedule sc = plungerGasLiftSolve(pgl);
+                ps.q.push_back(sc.windowRateReference);
+            }
+            for (std::size_t i = 1; i < ps.p.size(); ++i)
+            {
+                if (!(ps.p[i] > ps.p[i - 1]))
+                    cfFatal("steadyNetwork: pglSources '" + name + "'"
+                            " pressureSweep must be strictly ascending");
+                if (!(ps.q[i] > ps.q[i - 1]))
+                    cfFatal("steadyNetwork: pglSources '" + name + "' rate is"
+                            " not strictly increasing along pressure: a flat"
+                            " batch/plateau or artificial table with s <= 0 is"
+                            " refused (no positive source conductance)");
+            }
+            net.pressureSources.push_back(ps);
         }
     }
 

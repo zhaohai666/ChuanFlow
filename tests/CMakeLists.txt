@@ -7495,3 +7495,6 @@ set_tests_properties(verify.sepGrade PROPERTIES TIMEOUT 60)
 # 5.642 HALODIFF: 1D periodic halo-exchange diffusion parity anchor.
 add_test(NAME verify.haloDiffusion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_halo_diffusion.py $<TARGET_FILE:chflow-3d-halo-diffusion> ${CMAKE_CURRENT_SOURCE_DIR}/cases/haloDiffusion/case.dict)
 set_tests_properties(verify.haloDiffusion PROPERTIES TIMEOUT 60)
+# 5.644 FL7: feasibility dossier for implicit holdup block-saddle (size/sparsity/dense/CFL).
+add_test(NAME verify.fl7Feasibility COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_fl7_feasibility.py)
+set_tests_properties(verify.fl7Feasibility PROPERTIES TIMEOUT 120)

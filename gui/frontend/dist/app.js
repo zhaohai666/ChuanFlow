@@ -48,7 +48,11 @@ import { wellControlPanel, riskPanel } from './safety.js';
 import {
   templateTarget, isPartialFidelity, isSteadyComparable, THREE_D_FAMILY, COUPLED_FAMILY,
 } from './templates.js';
-import { applyThreeDSetup, meshQuality } from './mesh3d.js';
+import {
+  applyThreeDSetup, meshQuality, blockMeshCase, prismLayerGmsh,
+  applyDecompose, partitionPreview, splitSeriesPaths, naturalVtuSort,
+  compareVtuScalars,
+} from './mesh3d.js';
 import {
   REGIME_NAMES, REGIME_COLORS, mapPoint, regimeHit, regimeMapDrawCommands,
   beggsBrillPattern,
@@ -188,6 +192,8 @@ const state = {
   coupledEdge: null,
   vtu: null,
   vtuSeq: 0,
+  vtuSeries: null,
+  compare: null,
   colorMode: 'none',
   fieldMode: 'p',
   view3d: { yaw: 0, pitch: 0, clipAxis: 'none', clipFrac: 0.5, clipNormal: [1, 0, 0], vectors: false, streamlines: false, iso: { on: false, frac: 0.5 }, contours: { on: false, levels: 5 } },
@@ -2275,6 +2281,10 @@ async function loadVtu() {
       appendLog(`[vtu] 解析失败：${path}`);
       return;
     }
+    stopSeriesPlayback();
+    state.vtuSeries = null;
+    updateSeriesUi();
+    clearCompare(true, false);
     state.vtu = vtu;
     state.streamlineCache = null;
     state.vortCache = null;
@@ -2355,7 +2365,10 @@ function renderField() {
       ? cellP
       : cellU.map((u) => Math.hypot(u[0], u[1], u[2]));
   }
-  const [lo, hi] = fieldRange(values);
+  if (state.compare && state.compare.diff && state.compare.diff.length === values.length) {
+    values = state.compare.diff;
+  }
+  let [lo, hi] = fieldRange(values);
   const v3 = state.view3d;
   const yaw = (v3.yaw * Math.PI) / 180;
   const pitch = (v3.pitch * Math.PI) / 180;
@@ -2565,12 +2578,15 @@ function renderField() {
   }
 
   const FIELD_NAMES = { p: '压力 p', u: '流速 |U|', vort: '涡量 |ω|', q: 'Q 判据' };
-  const fieldName = state.fieldMode.startsWith('field:')
+  const baseFieldName = state.fieldMode.startsWith('field:')
     ? state.fieldMode.slice(6)
     : (FIELD_NAMES[state.fieldMode] || state.fieldMode);
+  const diffMode = Boolean(state.compare && state.compare.diff);
+  const fieldName = diffMode ? `差值 A−B · ${baseFieldName}` : baseFieldName;
   const unit = state.fieldMode === 'p' ? unitLabel('pressure', state.units)
     : state.fieldMode === 'vort' ? '1/s'
-      : state.fieldMode === 'q' ? '1/s²' : 'm/s';
+      : state.fieldMode === 'q' ? '1/s²'
+        : state.fieldMode.startsWith('field:') ? '—' : 'm/s';
   const conv = state.fieldMode === 'p'
     ? (v) => toDisplay(v, 'pressure', state.units)
     : (v) => v;
@@ -2589,6 +2605,7 @@ function renderField() {
     (v3.streamlines ? ` · 流线 ${streamCount}` : '') +
     (v3.iso.on ? ` · 等值面 ${isoCount} 片 @ ${Number(isoLevel.toPrecision(4))} ${unit}` : '') +
     (v3.contours.on ? ` · 等值线 ${contourLines} 段（${v3.contours.levels} 层）` : '') +
+    (diffMode ? ` · A/B 对比 max|Δ| ${state.compare.maxAbs.toPrecision(4)} RMS ${state.compare.rms.toPrecision(4)}` : '') +
     isoNote;
   recordReports();
 }
@@ -2801,6 +2818,260 @@ $('meshQualityBtn')?.addEventListener('click', () => {
     + `长宽比 均值 ${q.meanAspect.toFixed(2)} / 最大 ${q.maxAspect.toFixed(2)}，`
     + `坏单元 ${q.badCells}（零体积 ${q.zeroVolumeCells}），分布 [<=2:${q.aspectHistogram[0]}, 2-5:${q.aspectHistogram[1]}, 5-10:${q.aspectHistogram[2]}, 10-20:${q.aspectHistogram[3]}, >20:${q.aspectHistogram[4]}]`;
 });
+// ---------------------------------------------------------------------------
+// 5.658: 3D geometry / block mesh generation, prism Gmsh export, parallel
+// region partition, field time-series playback and A/B comparison bindings.
+// ---------------------------------------------------------------------------
+function parseTriple(text, fallback = [0, 0, 0]) {
+  const a = String(text || '').split(/[\s,]+/).filter(Boolean).map(Number);
+  return a.length === 3 && a.every(Number.isFinite) ? a : [...fallback];
+}
+
+function updateSeriesUi() {
+  const info = $('seriesInfo');
+  const frame = $('seriesFrame');
+  const play = $('seriesPlayBtn');
+  if (!info) return;
+  const s = state.vtuSeries;
+  if (!s) {
+    info.textContent = '0/0';
+    if (frame) { frame.max = '0'; frame.value = '0'; }
+    if (play) { play.disabled = true; play.textContent = '▶ 播放'; }
+    return;
+  }
+  if (frame) { frame.max = String(Math.max(0, s.paths.length - 1)); frame.value = String(s.idx); }
+  info.textContent = `${s.idx + 1}/${s.paths.length}`;
+  if (play) {
+    play.disabled = s.paths.length < 2;
+    play.textContent = s.playing ? '⏸ 暂停' : '▶ 播放';
+  }
+}
+
+function stopSeriesPlayback() {
+  const s = state.vtuSeries;
+  if (s) {
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = null;
+    s.playing = false;
+  }
+  updateSeriesUi();
+}
+
+async function loadSeriesFrame(index) {
+  const s = state.vtuSeries;
+  if (!s || !s.paths.length) return;
+  const i = Math.max(0, Math.min(s.paths.length - 1, index));
+  const token = (s.token = (s.token || 0) + 1);
+  try {
+    let vtu = s.cache.get(i);
+    if (!vtu) {
+      const text = await invoke('read_text_file', { path: s.paths[i] });
+      vtu = parseVtu(text);
+      if (!vtu || !vtu.cells.length) throw new Error(`VTU 解析失败: ${s.paths[i]}`);
+      s.cache.set(i, vtu);
+    }
+    if (state.vtuSeries !== s || token !== s.token) return;
+    s.idx = i;
+    clearCompare(true, false);
+    state.vtu = vtu;
+    state.streamlineCache = null;
+    state.vortCache = null;
+    populateFieldOptions(vtu);
+    renderField();
+    updateSeriesUi();
+    setStatus(`时程帧 ${i + 1}/${s.paths.length}：${s.paths[i].split('/').pop()}`, 'ok');
+  } catch (e) {
+    stopSeriesPlayback();
+    setStatus(`时程帧读取失败：${e}`, 'error');
+    appendLog(`[series] 读取失败：${e}`);
+  }
+}
+
+function scheduleSeriesTick() {
+  const s = state.vtuSeries;
+  if (!s || !s.playing) return;
+  const delay = Math.max(50, Number($('seriesDelay')?.value) || 500);
+  s.timer = setTimeout(async () => {
+    if (!s.playing || state.vtuSeries !== s) return;
+    const next = (s.idx + 1) % s.paths.length;
+    await loadSeriesFrame(next);
+    if (s.playing && state.vtuSeries === s) scheduleSeriesTick();
+  }, delay);
+}
+
+async function loadSeries() {
+  stopSeriesPlayback();
+  const raw = $('vtuSeriesPath').value.trim();
+  if (!raw) {
+    setStatus('时程路径为空：输入 VTU 目录或用逗号/换行分隔的路径列表。', 'error');
+    return;
+  }
+  let paths = [];
+  try {
+    const listed = await invoke('list_vtu_series', { path: raw });
+    if (Array.isArray(listed) && listed.length) paths = naturalVtuSort(listed);
+  } catch { /* plain browser / path list: fall back to splitting the text */ }
+  if (!paths.length) paths = naturalVtuSort(splitSeriesPaths(raw));
+  if (!paths.length) {
+    setStatus('时程路径为空：未找到 VTU 帧。', 'error');
+    return;
+  }
+  const s = { paths, idx: 0, playing: false, timer: null, cache: new Map(), token: 0 };
+  state.vtuSeries = s;
+  updateSeriesUi();
+  await loadSeriesFrame(0);
+  setStatus(`已载入时程 ${paths.length} 帧（${paths[0]} …）。`, 'ok');
+  appendLog(`[series] 载入 ${paths.length} 帧 VTU`);
+}
+
+const DEFAULT_COMPARE_TEXT = '多算例对比：载入 A 场后输入 B 的 VTU，点「对比 A/B」按当前渲染场计算 A−B 差值统计并渲染差值场。';
+function clearCompare(resetReport = false, rerender = true) {
+  const had = Boolean(state.compare);
+  state.compare = null;
+  const btn = $('compareExitBtn');
+  if (btn) btn.hidden = true;
+  const rep = $('compareReport');
+  if (resetReport && rep) rep.textContent = DEFAULT_COMPARE_TEXT;
+  if (rerender && had) renderField();
+}
+
+$('loadSeriesBtn')?.addEventListener('click', loadSeries);
+$('seriesPlayBtn')?.addEventListener('click', () => {
+  const s = state.vtuSeries;
+  if (!s || s.paths.length < 2) return;
+  if (s.playing) { stopSeriesPlayback(); return; }
+  s.playing = true;
+  updateSeriesUi();
+  scheduleSeriesTick();
+});
+$('seriesFrame')?.addEventListener('change', (e) => {
+  stopSeriesPlayback();
+  loadSeriesFrame(Number(e.target.value) || 0);
+});
+
+$('compareBtn')?.addEventListener('click', async () => {
+  const rep = $('compareReport');
+  if (!state.vtu) {
+    if (rep) rep.textContent = '多算例对比：先载入 A 场 VTU。';
+    setStatus('尚无 A 场数据，无法对比。', 'error');
+    return;
+  }
+  const pathB = $('compareVtuPath').value.trim();
+  if (!pathB) {
+    if (rep) rep.textContent = '多算例对比：请输入 B 的 VTU 路径。';
+    setStatus('对比路径为空。', 'error');
+    return;
+  }
+  try {
+    const textB = await invoke('read_text_file', { path: pathB });
+    const vtuB = parseVtu(textB);
+    if (!vtuB || !vtuB.cells.length) throw new Error('B 的 VTU 解析失败');
+    const res = compareVtuScalars(state.vtu, vtuB, state.fieldMode);
+    if (!res.ok) {
+      state.compare = null;
+      if (rep) rep.textContent = `对比失败：${res.reason}`;
+      setStatus(`对比失败：${res.reason}`, 'error');
+      appendLog(`[compare] 失败：${res.reason}`);
+      return;
+    }
+    state.compare = { ...res, pathB };
+    if ($('compareExitBtn')) $('compareExitBtn').hidden = false;
+    if (rep) {
+      rep.textContent = `对比 A/B（${state.fieldMode}）：${res.n} 单元 · max|A−B|=${res.maxAbs.toPrecision(6)} · `
+        + `RMS=${res.rms.toPrecision(6)} · L2=${res.l2.toPrecision(6)} · `
+        + `A 范围 [${res.minA.toPrecision(5)}, ${res.maxA.toPrecision(5)}] · B 范围 [${res.minB.toPrecision(5)}, ${res.maxB.toPrecision(5)}] · `
+        + `均值 A=${res.meanA.toPrecision(6)} / B=${res.meanB.toPrecision(6)}（Δ=${res.meanDiff.toPrecision(5)}）`;
+    }
+    renderField();
+    setStatus(`对比完成：${res.n} 单元，max|A−B|=${res.maxAbs.toPrecision(4)}。`, 'ok');
+    appendLog(`[compare] ${pathB} · max|Δ| ${res.maxAbs.toExponential(4)} RMS ${res.rms.toExponential(4)}`);
+  } catch (e) {
+    if (rep) rep.textContent = `对比失败：${e}`;
+    setStatus(`对比失败：${e}`, 'error');
+  }
+});
+$('compareExitBtn')?.addEventListener('click', () => clearCompare(true, true));
+
+// --- geometry / block mesh form -------------------------------------------
+$('genBlockCaseBtn')?.addEventListener('click', () => {
+  const min = parseTriple($('geoMin').value, [0, 0, 0]);
+  const max = parseTriple($('geoMax').value, [4, 0.2, 0.1]);
+  const cells = parseTriple($('geoCells').value, [20, 4, 1]);
+  const inletU = parseTriple($('geoInletU').value, [0.1, 0, 0]);
+  if (!(max[0] > min[0] && max[1] > min[1] && max[2] > min[2])) {
+    if ($('meshGenReport')) $('meshGenReport').textContent = '块网格生成失败：max 必须严格大于 min。';
+    setStatus('块网格几何范围非法：max 必须严格大于 min。', 'error');
+    return;
+  }
+  const nu = Number($('geoNu').value);
+  const output = $('geoOutVtk').value.trim() || 'out_3d_generated.vtu';
+  const text = blockMeshCase({ min, max, cells, inletU, nu, output });
+  $('caseText').value = text;
+  active3DEngine = 'threeDSimple';
+  if ($('threeDEngineSel')) $('threeDEngineSel').value = 'threeDSimple';
+  if ($('threeDExePath')) $('threeDExePath').value = engines.threeDSimple || engines.threeD;
+  const total = Math.max(1, Math.round(cells[0])) * Math.max(1, Math.round(cells[1])) * Math.max(1, Math.round(cells[2]));
+  if ($('meshGenReport')) {
+    $('meshGenReport').textContent = `已生成 3D 块网格算例：cells (${cells.join(' ')}) = ${total} 单元，`
+      + `入口 U (${inletU.join(' ')})，ν=${nu}，输出 ${output}；已切到「SIMPLE 稳态」族成员，点 ▶ 3D 可直接运行。`;
+  }
+  switchTab('dict');
+  setStatus(`已生成 3D 块网格算例（${total} 单元）并写入 case 字典。`, 'ok');
+  appendLog(`[mesh-gen] block ${min.join(',')} – ${max.join(',')} cells ${cells.join('x')}`);
+});
+
+$('genPrismMshBtn')?.addEventListener('click', async () => {
+  const rep = $('prismGenReport');
+  try {
+    const min = parseTriple($('geoMin').value, [0, 0, 0]);
+    const max = parseTriple($('geoMax').value, [4, 0.2, 0.1]);
+    const res = prismLayerGmsh({
+      min, max,
+      nx: Number($('prismNx').value),
+      ny: Number($('prismNy').value),
+      nLayers: Number($('prismLayers').value),
+      firstHeight: Number($('prismFirst').value),
+      growthRatio: Number($('prismGrowth').value),
+    });
+    const path = $('prismOutPath').value.trim() || '/tmp/chflow_prism_layer.msh';
+    await invoke('write_text_file', { path, content: res.text });
+    if (rep) {
+      rep.textContent = `已生成棱柱层 Gmsh 2.2：${res.nodes} 节点 / ${res.prisms} 个六节点 prism，`
+        + `总厚 ${Number(res.thickness.toPrecision(6))}，写入 ${path}。可在 mesh { file "${path}"; format gmsh; } 中引用。`;
+    }
+    setStatus(`棱柱层网格已生成：${path}（${res.prisms} prisms）。`, 'ok');
+    appendLog(`[mesh-gen] prism ${path} nodes ${res.nodes} prisms ${res.prisms} thickness ${res.thickness}`);
+  } catch (e) {
+    if (rep) rep.textContent = `棱柱层生成失败：${e.message || e}`;
+    setStatus(`棱柱层生成失败：${e.message || e}`, 'error');
+  }
+});
+
+// --- parallel region partition ---------------------------------------------
+function refreshPartitionReport(extra = '') {
+  const cells = parseTriple($('partCells').value, [20, 4, 1]);
+  const domains = parseTriple($('partDomains').value, [2, 1, 1]);
+  const p = partitionPreview(cells, domains);
+  const rep = $('partitionReport');
+  if (rep) {
+    const perRank = p.ranks.map((r, i) => `r${i}(${r.ix},${r.iy},${r.iz}):${r.cells}`).join(' · ');
+    rep.textContent = `区域划分：cells (${p.cells.join(' ')}) × domains (${p.domains.join(' ')}) = ${p.ranks.length} rank，`
+      + `合计 ${p.total} 单元；${perRank}${extra ? ' · ' + extra : ''}`;
+  }
+  return { cells, domains, preview: p };
+}
+$('partitionPreviewBtn')?.addEventListener('click', () => refreshPartitionReport());
+$('partitionApplyBtn')?.addEventListener('click', () => {
+  const { domains, preview } = refreshPartitionReport('已写入 decompose');
+  const ta = $('caseText');
+  if (!ta) return;
+  ta.value = applyDecompose(ta.value, domains);
+  setStatus(`已写入 decompose 区域划分：domains (${domains.join(' ')})，${preview.ranks.length} rank。`, 'ok');
+  appendLog(`[partition] decompose domains ${domains.join(' ')} ranks ${preview.ranks.length}`);
+});
+$('partCells')?.addEventListener('input', () => refreshPartitionReport());
+$('partDomains')?.addEventListener('input', () => refreshPartitionReport());
+
 
 $('fieldMode').addEventListener('change', (e) => {
   state.fieldMode = e.target.value;

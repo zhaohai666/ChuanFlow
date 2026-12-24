@@ -23,6 +23,7 @@ pub fn run() {
             commands::stop_job,
             commands::read_text_file,
             commands::write_text_file,
+            commands::list_vtu_series,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run ChuanFlow GUI");

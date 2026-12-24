@@ -7560,3 +7560,9 @@ set_tests_properties(verify.zoneTracking PROPERTIES TIMEOUT 120)
 # 5.656-5.657 P1-14: prism-layer mesh generation + nonconforming fvMatrix solve.
 add_test(NAME verify.meshFrontEnd COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_mesh_front_end.py $<TARGET_FILE:chflow-3d-prism-layer> $<TARGET_FILE:chflow-3d-nonconforming> $<TARGET_FILE:chflow-simple-foam>)
 set_tests_properties(verify.meshFrontEnd PROPERTIES TIMEOUT 120)
+
+# 5.658 GUI 3D geometry/mesh generation (frontend helpers -> real 3D SIMPLE).
+if(CHFLOW_GUI_NODE)
+    add_test(NAME verify.guiMeshFrontend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_gui_mesh_gen.py ${CHFLOW_GUI_NODE} ${PROJECT_SOURCE_DIR}/gui/frontend/dist/mesh3d.js $<TARGET_FILE:chflow-simple-foam>)
+    set_tests_properties(verify.guiMeshFrontend PROPERTIES TIMEOUT 120)
+endif()

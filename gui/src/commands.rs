@@ -1337,6 +1337,31 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("failed to read '{path}': {e}"))
 }
 
+/// List `.vtu` frames in a directory (sorted; the frontend applies natural
+/// numeric ordering). A plain file path is accepted as a one-frame series.
+#[tauri::command]
+pub fn list_vtu_series(path: String) -> Result<Vec<String>, String> {
+    let p = Path::new(&path);
+    if p.is_file() {
+        return Ok(vec![path_text(p)]);
+    }
+    let rd = std::fs::read_dir(p).map_err(|e| format!("failed to list '{path}': {e}"))?;
+    let mut out = Vec::new();
+    for ent in rd.flatten() {
+        let ep = ent.path();
+        if ep.is_file()
+            && ep.extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("vtu"))
+                .unwrap_or(false)
+        {
+            out.push(path_text(&ep));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Write a UTF-8 text file (project JSON, exported case dict).
 #[tauri::command]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
@@ -2856,6 +2881,27 @@ mod tests {
         let back = read_text_file(path.to_string_lossy().into_owned()).expect("read works");
         assert_eq!(back, "{\"model\":1}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn list_vtu_series_filters_and_sorts_vtu_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "chflow_gui_series_{}",
+            unique_tmp_id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for name in ["flow_2.vtu", "flow_10.vtu", "notes.txt"] {
+            std::fs::write(dir.join(name), "x").expect("write");
+        }
+        let got = list_vtu_series(dir.to_string_lossy().into_owned()).expect("list works");
+        assert_eq!(got.len(), 2, "only .vtu files are listed: {got:?}");
+        assert!(got.iter().any(|p| p.ends_with("flow_2.vtu")));
+        assert!(got.iter().any(|p| p.ends_with("flow_10.vtu")));
+        assert!(got.iter().all(|p| !p.ends_with("notes.txt")));
+        let one = list_vtu_series(dir.join("flow_2.vtu").to_string_lossy().into_owned())
+            .expect("single file works");
+        assert_eq!(one.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -112,6 +112,8 @@ import {
 } from '../frontend/dist/templates.js';
 import {
   upsertPatchBlock, applyThreeDSetup, meshQuality,
+  blockMeshCase, prismLayerGmsh, applyDecompose, partitionPreview,
+  splitSeriesPaths, naturalVtuSort, compareScalarArrays, compareVtuScalars,
 } from '../frontend/dist/mesh3d.js';
 import {
   beggsBrillPattern,
@@ -4534,4 +4536,104 @@ test('5.651 mesh3d: cell volume, aspect ratio and bad-cell histogram', () => {
   assert.ok(q3.maxAspect > 10);
   assert.equal(q3.badCells, 1);
   assert.equal(meshQuality(null), null);
+});
+
+test('5.658 mesh3d: 3D geometry/block mesh case + prism Gmsh generation', () => {
+  const text = blockMeshCase({
+    min: [0, 0, 0], max: [4, 0.2, 0.1], cells: [20, 4, 1],
+    inletU: [0.1, 0, 0], nu: 0.01, output: 'probe.vtu',
+  });
+  assert.ok(text.includes('block\n{'));
+  assert.ok(text.includes('min   (0 0 0);'));
+  assert.ok(text.includes('max   (4 0.2 0.1);'));
+  assert.ok(text.includes('cells (20 4 1);'));
+  assert.ok(text.includes('xmin { name inlet;  type inlet;  }'));
+  assert.ok(text.includes('xmax { name outlet; type outlet; }'));
+  assert.ok(/schemes\s*\{[\s\S]*ddt\s+steady;/.test(text));
+  assert.ok(/simple\s*\{[\s\S]*maxIterations 300;/.test(text));
+  assert.ok(text.includes('vtk "probe.vtu";'));
+  // all six boundary faces have entries in patches
+  for (const p of ['inlet', 'outlet', 'bottom', 'top', 'front', 'back']) {
+    assert.ok(new RegExp(`\\n    ${p}\\s*\\{`).test(text), `missing patch ${p}`);
+  }
+
+  const m = prismLayerGmsh({
+    min: [0, 0, 0], max: [1, 0.5, 0.1], nx: 4, ny: 2, nLayers: 3,
+    firstHeight: 0.01, growthRatio: 1.2,
+  });
+  assert.equal(m.nodes, 60);
+  assert.equal(m.prisms, 48);
+  assert.ok(Math.abs(m.thickness - 0.0364) < 1e-12);
+  assert.ok(m.text.startsWith('$MeshFormat\n2.2 0 8\n$EndMeshFormat'));
+  const elemLines = m.text.split('$Elements\n')[1].split('$EndElements')[0].trim().split('\n');
+  assert.equal(Number(elemLines[0]), 48);
+  assert.equal(elemLines.slice(1).filter((l) => l.split(' ')[1] === '6').length, 48);
+  // over-thick inflation is clipped to the box height
+  const clipped = prismLayerGmsh({
+    min: [0, 0, 0], max: [1, 1, 0.05], nx: 1, ny: 1, nLayers: 3,
+    firstHeight: 0.05, growthRatio: 2,
+  });
+  assert.ok(Math.abs(clipped.thickness - 0.05) < 1e-12);
+  assert.ok(Math.abs(clipped.zLevels.at(-1) - 0.05) < 1e-12);
+  assert.throws(() => prismLayerGmsh({ growthRatio: 0.5 }), /growthRatio/);
+});
+
+test('5.658 mesh3d: parallel region partition decompose upsert + preview', () => {
+  const src = 'block { cells (20 4 1); }\nnu 0.01;\n';
+  const once = applyDecompose(src, [2, 2, 1]);
+  assert.ok(once.includes('decompose\n{\n    domains (2 2 1);\n}'));
+  const twice = applyDecompose(once, [4, 1, 1]);
+  assert.equal((twice.match(/\ndecompose\s*\{/g) || []).length, 1);
+  assert.ok(twice.includes('domains (4 1 1);'));
+  const p = partitionPreview([20, 4, 1], [2, 2, 1]);
+  assert.equal(p.ranks.length, 4);
+  assert.equal(p.total, 80);
+  assert.ok(p.ranks.every((r) => r.cells === 20));
+  assert.equal(partitionPreview([5, 3, 1], [2, 2, 1]).total, 15);
+});
+
+test('5.658 mesh3d: VTU series path ordering and A/B scalar comparison', () => {
+  const paths = splitSeriesPaths('b/flow_10.vtu, b/flow_2.vtu\nb/flow_2.vtu; b/a.vtu');
+  assert.equal(paths.length, 3);
+  const sorted = naturalVtuSort(paths);
+  assert.deepEqual(sorted, ['b/a.vtu', 'b/flow_2.vtu', 'b/flow_10.vtu']);
+
+  const c = compareScalarArrays('p', [1, 2, 4], [1, 1, 2]);
+  assert.equal(c.ok, true);
+  assert.deepEqual(c.diff, [0, 1, 2]);
+  assert.equal(c.maxAbs, 2);
+  assert.ok(Math.abs(c.rms - Math.sqrt(5 / 3)) < 1e-12);
+  assert.ok(Math.abs(c.l2 - Math.sqrt(5)) < 1e-12);
+  assert.ok(Math.abs(c.meanA - 7 / 3) < 1e-12);
+  assert.ok(Math.abs(c.meanB - 4 / 3) < 1e-12);
+  assert.equal(compareScalarArrays('p', [1], [1, 2]).ok, false);
+  assert.equal(compareScalarArrays('p', [1, NaN], [1, 2]).ok, false);
+
+  const mk = (p, u, extra = {}) => ({
+    points: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }],
+    cells: [[0, 1]],
+    cellP: p,
+    cellU: u,
+    scalars: extra,
+  });
+  const A = mk([1, 3], [[1, 0, 0], [2, 0, 0]], { T: [300, 310] });
+  const B = mk([1, 1], [[1, 0, 0], [0, 0, 0]], { T: [300, 306] });
+  const cp = compareVtuScalars(A, B, 'p');
+  assert.equal(cp.ok, true);
+  assert.equal(cp.maxAbs, 2);
+  const cu = compareVtuScalars(A, B, 'u');
+  assert.equal(cu.ok, true);
+  assert.ok(Math.abs(cu.maxAbs - 2) < 1e-12);
+  const ct = compareVtuScalars(A, B, 'field:T');
+  assert.equal(ct.maxAbs, 4);
+  // vort/q are view-only and refuse comparison
+  assert.equal(compareVtuScalars(A, B, 'vort').ok, false);
+  // differing cell count or topology is refused with a reason
+  const C = mk([1, 3], [[1, 0, 0], [2, 0, 0]]);
+  C.cells = [[0, 1], [0, 1]];
+  C.cellP = [1, 3];
+  assert.equal(compareVtuScalars(A, C, 'p').ok, false);
+  const D = mk([1, 3], [[1, 0, 0], [2, 0, 0]]);
+  D.points[1].x = 1.001;
+  assert.match(compareVtuScalars(A, D, 'p').reason, /坐标不一致/);
 });

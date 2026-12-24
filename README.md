@@ -3235,6 +3235,16 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - 实测 `coarseCount=4, fine=(1×8), D=1, left=1, right=0`：**132 次迭代收敛，`jump=0, residual=8.47801828705e-11`**；粗块 4 单元 `[0.9375,0.8125,0.6875,0.5625]`，细块实际 `nx=8, ny=2` 共 16 单元，每 y 行 8 个轴向值 `[0.46875..0.03125]`。`tests/check_mesh_front_end.py`（`verify.meshFrontEnd`）共 **11 项/0 失败/2 拒收**（含棱柱生成/读取与非共形求解/拒收）。
 - 边界：平面 1:2 单界面扩散验证，不是通用任意切割三维非结构非共形 FVM；采用界面 trace 的显式通量平衡迭代而非整体 Schur 耦合，不含并行通信或 AMR 回填；与已有 `verify.nonConforming` 点元并存，默认路径不变。
 
+### 5.658 GUI 补齐：3D 几何/网格生成、区域划分表单、时程动画与多算例对比
+
+- **3D 几何与块网格生成**：`mesh3d.js` 新增 `blockMeshCase({min,max,cells,inletU,nu,output})`，从几何盒 + 单元数生成可直接运行的 3D SIMPLE 字典（`block` 六面 + `patches` + `schemes` + `simple` + `output`）；字典页新增「3D 几何与网格生成」面板，点击「生成 3D 块网格算例」写入 `caseText` 并切到 `SIMPLE 稳态` 族成员。实测默认 `4×0.2×0.1 / 20×4×1`：**80 单元、22 次迭代收敛**（`continuity=0.0117502, momentum=8.39442e-5`），写出 17,770 B VTU。
+- **棱柱层 Gmsh 导出**：同面板支持 `firstHeight/growthRatio/nLayers` 与底面 `nx/ny`，`prismLayerGmsh` 按 C++ `PrismLayerMesh` 同构生成 Gmsh 2.2 六节点三角化棱柱（超厚自动线性缩放到盒高），通过 `write_text_file` 直接写 `.msh`。实测 `4×0.2×0.1 / 20×4 / 3 层`：**420 节点 / 480 prism / 总厚 0.0182**；生成的 `.msh` 被 `chflow-simple-foam` 以 `prism 480` 读入并跑完 `SIMPLE done`。同时修复 `findDictBlock` 在 `;` 后匹配块会吞掉换行、导致重复 upsert 粘连 token 的问题。
+- **区域划分表单**：新增 `partitionPreview(cells,domains)` 与 `applyDecompose(text,domains)`；字典页「3D 区域划分（并行域 decompose）」表单输入 `cells` 与 `domains (dx dy dz)`，实时预览各 rank `(ix,iy,iz)` 单元数与合计，并把 `decompose { domains (...); }` upsert 进当前 case 字典（重复写入保持单块，复用 `chflow-3d-parallel` 读取的既有字段）。
+- **VTU 时程动画**：场视图新增时程栏（目录/路径列表、载入、帧滑条、间隔 ms、播放/暂停）；Rust 新命令 `list_vtu_series` 扫描目录内 `.vtu`（过滤非 vtu、单文件可作单帧），JS `naturalVtuSort` 做自然数字排序（`flow_2` 在 `flow_10` 前）。帧按需读入并缓存，播放循环按设定间隔逐帧更新场、图例会重历史（`recordReports`）与帧号 `i/N`；新载入单场会停止播放并清空时程。
+- **多算例对比**：场视图新增「对比算例 B（VTU）」栏与「对比 A/B / 退出对比」；`compareVtuScalars` 先校验顶点数、单元数、坐标（`max Δ ≤ 1e-9`）与连接关系一致，再对 `p`、`|U|` 或标量场 `field:<name>` 逐单元求 `A−B`，输出 `max|A−B| / RMS / L2 / A/B 范围 / 均值与均值差`，并将主画布渲染为差值场（图例标「差值 A−B」、`fieldInfo` 加对比摘要）。拓扑不一致、`vort/q` 等视图专属场拒绝对比并给出原因。
+- **验证**：`gui.frontend` 新增 3 组单测（243/243 通过：块网格字典字段、棱柱节点/单元/厚度/截断与拒收、`decompose` upsert/region 预览、时程路径排序、标量统计/拓扑拒收）；`gui.unit` 新增 Rust `list_vtu_series` 过滤/单文件单测（全部通过）；新增 CTest `verify.guiMeshFrontend`（6 项：前端生成棱柱、计数/厚度、块网格 80 单元收敛出 VTU、棱柱 Gmsh 进求解器 `prism 480`），在册 **598→599**；全量 599/599 通过（见 §12 与本轮日志）。
+- **边界**：块网格表单只生成结构化矩形通道（非任意 CAD/多块拼接）；棱柱 Gmsh 为矩形底面的三角化棱柱（与 §5.656 C++ 生成器同构，不含曲面/非结构底面）；区域划分是结构化 `decompose` 并行域表单，不是任意 cellZone 集合编辑器；时程逐帧缓存无上限，超长序列受内存约束，且依赖桌面侧 `read_text_file`/`list_vtu_series`；A/B 对比要求两场网格拓扑与单元顺序一致，只支持 `p/|U|/标量`，不含空间插值/超算多算例并排表格导出。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

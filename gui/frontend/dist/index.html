@@ -219,6 +219,31 @@
               <span class="sep"></span>
               <button id="meshQualityBtn">网格质量</button>
             </div>
+            <!-- 5.658: time-series playback and A/B case comparison on the 3D field view -->
+            <div class="canvas-toolbar" id="fieldSeriesBar">
+              <label class="grow">时程 VTU 目录 / 路径列表
+                <input id="vtuSeriesPath" type="text" spellcheck="false"
+                       placeholder="目录（自动扫描 .vtu）或逗号/换行分隔的 VTU 路径" />
+              </label>
+              <button id="loadSeriesBtn">载入时程</button>
+              <label>帧
+                <input id="seriesFrame" type="range" min="0" max="0" value="0" step="1" style="width:130px" />
+              </label>
+              <span id="seriesInfo" class="hint">0/0</span>
+              <label>间隔 ms
+                <input id="seriesDelay" type="number" value="500" min="50" step="50" style="width:72px" />
+              </label>
+              <button id="seriesPlayBtn" disabled>▶ 播放</button>
+            </div>
+            <div class="canvas-toolbar" id="fieldCompareBar">
+              <label class="grow">对比算例 B（VTU）
+                <input id="compareVtuPath" type="text" spellcheck="false"
+                       placeholder="同一网格的另一算例 VTU 绝对路径" />
+              </label>
+              <button id="compareBtn">对比 A/B</button>
+              <button id="compareExitBtn" hidden>退出对比</button>
+            </div>
+            <p class="hint" id="compareReport">多算例对比：载入 A 场后输入 B 的 VTU，点「对比 A/B」按当前渲染场计算 A−B 差值统计并渲染差值场。</p>
             <p class="hint" id="meshQualityReport">网格质量：载入场 VTU 后点击「网格质量」，统计单元体积与长宽比。</p>
             <canvas id="fieldCanvas" class="field-canvas" role="img" aria-label="3D 场渲染（数值见右侧图例与日志）"></canvas>
             <div class="field-legend">
@@ -602,6 +627,62 @@
                   <div class="actions">
                     <button id="setupApplyBtn" class="primary">写入离散与求解设置</button>
                   </div>
+                </div>
+              </div>
+            </details>
+
+            <!-- 5.658: 3D geometry / block mesh generation + prism-layer Gmsh export -->
+            <details class="fa-panel" id="threeDMeshPanel">
+              <summary>3D 几何与网格生成（块网格 · 棱柱层 Gmsh）</summary>
+              <div class="dict-grid">
+                <div class="dict-col">
+                  <label class="field"><span>几何盒 min (x y z) / max (x y z)</span>
+                    <input id="geoMin" type="text" value="0 0 0" spellcheck="false" style="width:110px" />
+                    <input id="geoMax" type="text" value="4 0.2 0.1" spellcheck="false" style="width:110px" /></label>
+                  <label class="field"><span>网格单元数 cells (nx ny nz)</span>
+                    <input id="geoCells" type="text" value="20 4 1" spellcheck="false" style="width:110px" /></label>
+                  <label class="field"><span>入口速度 / 运动黏度 ν / 输出 VTU</span>
+                    <input id="geoInletU" type="text" value="0.1 0 0" spellcheck="false" style="width:110px" />
+                    <input id="geoNu" type="number" value="0.01" step="any" style="width:80px" />
+                    <input id="geoOutVtk" type="text" value="out_3d_generated.vtu" spellcheck="false" style="width:150px" /></label>
+                  <div class="actions">
+                    <button id="genBlockCaseBtn" class="primary">生成 3D 块网格算例</button>
+                  </div>
+                  <p class="hint" id="meshGenReport">块网格：由几何盒 + 单元数生成可运行的 3D SIMPLE 算例字典（block / patches / schemes / simple / output）。</p>
+                </div>
+                <div class="dict-col">
+                  <label class="field"><span>棱柱层首层高 / 增长率 / 层数</span>
+                    <input id="prismFirst" type="number" value="0.01" step="any" style="width:84px" />
+                    <input id="prismGrowth" type="number" value="1.2" step="0.05" style="width:72px" />
+                    <input id="prismLayers" type="number" value="3" step="1" style="width:64px" /></label>
+                  <label class="field"><span>底面 nx / ny / 输出 .msh 路径</span>
+                    <input id="prismNx" type="number" value="4" step="1" style="width:64px" />
+                    <input id="prismNy" type="number" value="2" step="1" style="width:64px" />
+                    <input id="prismOutPath" type="text" value="/tmp/chflow_prism_layer.msh" spellcheck="false" style="width:210px" /></label>
+                  <div class="actions">
+                    <button id="genPrismMshBtn">生成棱柱层 Gmsh 文件</button>
+                  </div>
+                  <p class="hint" id="prismGenReport">棱柱层：按上面几何盒底面三角化并生成 Gmsh 2.2 六节点 prism 网格，可被 3D 求解器 mesh 块直接读入。</p>
+                </div>
+              </div>
+            </details>
+
+            <!-- 5.658: parallel region partition (structured domain decomposition) -->
+            <details class="fa-panel" id="partitionPanel">
+              <summary>3D 区域划分（并行域 decompose）</summary>
+              <div class="dict-grid">
+                <div class="dict-col">
+                  <label class="field"><span>总网格单元 cells (nx ny nz)</span>
+                    <input id="partCells" type="text" value="20 4 1" spellcheck="false" style="width:120px" /></label>
+                  <label class="field"><span>并行域划分 domains (dx dy dz)</span>
+                    <input id="partDomains" type="text" value="2 2 1" spellcheck="false" style="width:120px" /></label>
+                  <div class="actions">
+                    <button id="partitionPreviewBtn">预览各 rank 单元数</button>
+                    <button id="partitionApplyBtn" class="primary">写入 decompose 块</button>
+                  </div>
+                </div>
+                <div class="dict-col">
+                  <p class="hint" id="partitionReport">区域划分：结构化块按 domains 均匀切分为并行 rank 分区，预览每 rank 单元数后写入 case 字典的 decompose{} 块。</p>
                 </div>
               </div>
             </details>

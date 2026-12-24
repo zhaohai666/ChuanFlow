@@ -193,6 +193,7 @@
 **步骤**：① 分支节点段塞守恒路由（体积/持液/频率传递规则）；② 立管严重段塞循环（低点捕获-上升-排放）扩展；③ 捕集器接瞬态两相流：入口段塞体积/频率驱动液位，联锁/排液阀；④ 验收：网络质量/体积守恒、段塞体积巡回、液位控制闭环与拒收。
 
 **进展（§5.613，SLUGCATCH）**：P1-7 ③ 已交付 `chflow-3d-slug-catcher` 瞬态捕集器液位积分/超位 trip 钳制/`qOutMax` 限流；`verify.slugCatcherTank` 33 项/19 拒收（基例 `finalLevel=1.35, finalVolume=27, maxLevel=1.47, tripSteps=0`；H=1.4 trip、排空非负、dt 减半不变、19 拒收）。边界：单容器集总体积-液位核，不含多分支段塞路由、压力/气液平衡或联锁阀控制律，未接入 `transient{}`/`station{}`；① 网络分支路由、② 立管严重段塞循环未动。
+**进展（§5.630，SLUGROUTE）**：P1-7 ① 分支节点路由子项已交付 `chflow-3d-slug-route`（节点持液率、总段塞率/数浓度、按 split 守恒分配 qL/qG/flow/freq）；`verify.slugRoute` 26 项/12 拒收（基例 `totalQ=10, holdup=0.3, totalFreq=0.6, slugConcentration=0.06`，出口 `(1.2,2.8,4,0.24)/(1.8,4.2,6,0.36)`，balance=0；12 拒收）。边界：集总节点守恒路由点元，不含瞬态压力波/立管严重段塞循环/网络联立；P1-7 ② 未动。
 
 ### P1-8 OLGA 流动保障双向强耦合
 **目标**：流动保障模块与全组分热力学、传热、沉积/剥离双向强耦合。
@@ -214,6 +215,7 @@
 **步骤**：逐模型 opt-in（枚举/新块），每个模型配经典基准（槽道/后台阶/周期山等）与文献/解析对照；壁面函数族接入 `yPlus` 现有机制；验收：守恒/有界、默认孪生、拒收、基准剖面带宽。
 
 **进展（§5.615，WALLFN）**：P1-10 壁面函数子项已交付 `chflow-3d-wall-function`（Spalding 复合壁面律二分反演 + 导数/τw 尺度/对数律参考）；`verify.wallFunctionSpalding` 20 项/8 拒收（基例 `uPlus=12.7865158114, duPlusDyPlus=0.0200278516178, tauWScale=0.426217193713`；y⁺=0.5 线性、1e4 趋近对数律、κ/B/缺省、8 拒收）。边界：零压梯度平壁点元，不含粗糙度/分离修正/可压缩壁面律，未接入求解器 `yPlus` 机制；v2-f/RSM/SAS/WMLES 未动。
+**进展（§5.629，DYNSMAG）**：P1-10 动态 Smagorinsky 子项已交付 `chflow-3d-dynamic-smag`（Lilly 动态系数 Cs²/有符号 Cs，一维周期两分量场盒式测试滤波）；`verify.dynamicSmag` 27 项/10 拒收（基例 `Cs2=0.23864680816, Cs=0.488514900653, num=48.625536206, den=203.755233858`；速度缩放/平移不变、delta/testRatio 臂、反散射臂、10 拒收）。边界：1D 代数系数点元，不含 3D 张量场或 LES 求解器接线；v2-f/RSM/SAS/WMLES 未动。
 
 ### P1-11 Fluent 多相残余
 **目标**：VOF 可压/VOF-DPM 耦合/膜-相变交换/沸腾成核；Euler-Euler 湍流扩散/多相湍流耦合/PBM 在线耦合/界面锐化；DPM 多组分传质/燃烧/破碎聚并/碰壁侵蚀沉积/颗粒辐射/DEM/VOF↔DPM 杂交。
@@ -260,6 +262,7 @@
 
 **进展（§5.606，EDC）**：EDC 子项已交付 Magnussen 细结构尺度+0D 部分搅拌反应器点元 `chflow-3d-edc`：`edc{ rho; mu; k; epsilon; preExponential; activationTemperature; heatRelease; cp; YfIn; YoIn; Tin; Yf0; Yo0; T0; [stoich;] dt; steps; }`，`tauStar=Ctau√(ν/ε), gammaStar=Cxi(νε/k²)^0.25`，RK4 积分单步化学+储库混合；`verify.edc` 109 项/30 拒收（基例 `tauStar=0.00182552589683, gammaStar=0.202171183757, T=1010.44975074`；独立 Python RK4、k/ε/ρ/μ 尺度律、混合解析松弛、s=2 守恒不变量、dt 收敛、A/Tin 单调与 30 拒收）。边界：0D 单步 PSR/EDC 尺度，不含 3D 湍流-化学输运、详细机理或 flamelet/PDF；P1-12 其余未动。
 **进展（§5.622，FLAMESPD）**：P1-12 预混火焰速度子项已交付 `chflow-3d-flame-speed`（Metghalchi–Keck `SL0/α/β/T^α/p^β` 相关式）；`verify.flameSpeed` 30 项/17 拒收（基例 `SL0=33.33264, alpha=2.18, beta=−0.16, SL=116.756186535`；φM 峰值、显式指数、温压缩放、17 拒收）。边界：经验相关式点元，不含详细机理/Markstein/3D 火焰面；P1-12 其余未动。
+**进展（§5.628，BETAPDF）**：P1-12 flamelet/PDF 首增量已交付 `chflow-3d-beta-pdf`（假定 β-PDF 参数 a/b/logBeta/矩/均值处密度）；`verify.betaPdf` 26 项/11 拒收（基例 `a=b=2.625, logBeta=−2.80870854634, pdfAtMean=1.74364928902`；对称/不对称/方差单调、11 拒收）。边界：单标量 PDF 点元，不含正交求积/火焰面方程或 3D 燃烧接线。
 
 ### P1-13 Fluent 传热与 CHT 残余
 **目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
@@ -315,6 +318,7 @@
 
 **进展（§5.608，PRMIX）**：P1-17 混合物 PR 子项已交付 `chflow-3d-pr-mix`：`prMix{ T; p; [phase;] components{ <name>{ Tc; Pc; omega; x; } } [kij (...)] }`，二次混合规则含二元 `kij`，输出混合物 `a/b/dAdT/A/B/Z/v`、`Hres/Sres` 与逐组分 `lnPhii`；`verify.prMix` 73 项/26 拒收（甲烷/乙烷基例 `a=0.329992526585, Z=0.800888736673, lnPhiMix=−0.191235547123`；`kij` 混合项解析、纯组分退化、气液双根、低压维里极限、换序不变、26 拒收）。边界：经典 α + 二次混合，不含 Twu/MC α、闪蒸 VLE 或 3D 物性路由；P1-17 其余未动。
 **进展（§5.620，FLASH）**：P1-17 闪蒸 VLE 子项已交付 `chflow-3d-flash-rr`（Rachford-Rice 二分 + 逐组分 x/y）；`verify.flashRR` 21 项/10 拒收（基例 `beta=0.857142857143, sumX=1, sumY=1, residual=−1.11e-16`；全液/全气/K=1/二元解析、10 拒收）。边界：常 K 等温闪蒸点元，不含 EOS 逸度迭代/Twu α/3D 场级耦合。
+**进展（§5.627，ALPHA）**：P1-17 α 臂已交付 `chflow-3d-alpha-fn`（Mathias–Copeman 与 Twu α(T) 及解析导数）；`verify.alphaFn` 26 项/13 拒收（基例 MC `α=0.867188993125`、Twu `α=0.846944819764`；临界 α=1、亚临界、ω=0、c3 缺省/变化、13 拒收）。边界：单组分 α 点元，不含 PR 逸度组装/混合物 kij/3D 路由。
 
 ### P1-18 Fluent 旗舰物理族尾项
 **目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。

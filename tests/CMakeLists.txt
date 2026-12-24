@@ -7447,3 +7447,15 @@ set_tests_properties(verify.fracCond PROPERTIES TIMEOUT 60)
 # 5.626 LOADBAL: recursive coordinate bisection load partition.
 add_test(NAME verify.loadBalance COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_load_balance.py $<TARGET_FILE:chflow-3d-load-balance> ${CMAKE_CURRENT_SOURCE_DIR}/cases/loadBalance/case.dict)
 set_tests_properties(verify.loadBalance PROPERTIES TIMEOUT 60)
+# 5.627 ALPHA: Mathias-Copeman / Twu alpha functions.
+add_test(NAME verify.alphaFn COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_alpha_fn.py $<TARGET_FILE:chflow-3d-alpha-fn> ${CMAKE_CURRENT_SOURCE_DIR}/cases/alphaFnMC/case.dict ${CMAKE_CURRENT_SOURCE_DIR}/cases/alphaFnTwu/case.dict)
+set_tests_properties(verify.alphaFn PROPERTIES TIMEOUT 60)
+# 5.628 BETAPDF: presumed beta PDF moments.
+add_test(NAME verify.betaPdf COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_beta_pdf.py $<TARGET_FILE:chflow-3d-beta-pdf> ${CMAKE_CURRENT_SOURCE_DIR}/cases/betaPdf/case.dict)
+set_tests_properties(verify.betaPdf PROPERTIES TIMEOUT 60)
+# 5.629 DYNSMAG: dynamic Smagorinsky coefficient.
+add_test(NAME verify.dynamicSmag COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_dynamic_smag.py $<TARGET_FILE:chflow-3d-dynamic-smag> ${CMAKE_CURRENT_SOURCE_DIR}/cases/dynamicSmag/case.dict)
+set_tests_properties(verify.dynamicSmag PROPERTIES TIMEOUT 60)
+# 5.630 SLUGROUTE: branch junction holdup/slug-rate conservation.
+add_test(NAME verify.slugRoute COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_slug_route.py $<TARGET_FILE:chflow-3d-slug-route> ${CMAKE_CURRENT_SOURCE_DIR}/cases/slugRoute/case.dict)
+set_tests_properties(verify.slugRoute PROPERTIES TIMEOUT 60)

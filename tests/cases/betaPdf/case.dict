@@ -1,0 +1,5 @@
+betaPdf
+{
+    mean 0.5;
+    variance 0.04;
+}

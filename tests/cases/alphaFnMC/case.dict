@@ -1,0 +1,9 @@
+alphaFn
+{
+    model mathiasCopeman;
+    Tc 190.564;
+    T 250;
+    c1 0.5;
+    c2 0.2;
+    c3 0.1;
+}

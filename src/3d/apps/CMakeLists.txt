@@ -253,3 +253,15 @@ target_link_libraries(chflow-3d-frac-cond PRIVATE cf_common)
 
 add_executable(chflow-3d-load-balance loadBalanceApp.cpp)
 target_link_libraries(chflow-3d-load-balance PRIVATE cf_common)
+
+add_executable(chflow-3d-alpha-fn alphaFnApp.cpp)
+target_link_libraries(chflow-3d-alpha-fn PRIVATE cf_common)
+
+add_executable(chflow-3d-beta-pdf betaPdfApp.cpp)
+target_link_libraries(chflow-3d-beta-pdf PRIVATE cf_common)
+
+add_executable(chflow-3d-dynamic-smag dynamicSmagApp.cpp)
+target_link_libraries(chflow-3d-dynamic-smag PRIVATE cf_common)
+
+add_executable(chflow-3d-slug-route slugRouteApp.cpp)
+target_link_libraries(chflow-3d-slug-route PRIVATE cf_common)

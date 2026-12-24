@@ -2944,6 +2944,38 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：一维加权序列的 RCB 划分点元，不含三维单元图/通讯边权、增量迁移或 MPI 重分区通信；P1-15 其余（并行 AMG/GPU/MPI 覆盖）未动。
 
+### 5.627 ALPHA：Mathias–Copeman / Twu α(T) 点元
+
+**目标**：P1-17 混合物 PR α 臂，独立 app `chflow-3d-alpha-fn`：`alphaFn{ model mathiasCopeman|twu; Tc; T; ... }`。MC：`α=[1+c1(1−√Tr)+c2(1−√Tr)²+c3(1−√Tr)³]²`（`c3` 缺省 0）；Twu：`α=α0+ω(α1−α0)`，`αk=Tr^{Nk(Mk−1)}exp[Lk(1−Tr^{Nk·Mk})]`；同时输出解析 `dAlphaDT`。
+- 基例 MC `Tc=190.564,T=250,c1=0.5,c2=0.2,c3=0.1`：`α=0.867188993125, dAlphaDT=−0.00191217338871`；Twu `L0=0.5,M0=0.9,N0=1,L1=0.7,M1=0.9,N1=1,ω=0.011`：`α=0.846944819764, dAlphaDT=−0.00229330714495`。
+- `verify.alphaFn` 26 项/13 拒收：两模型独立复算与有限差分导数；`T=Tc → α=1`；亚临界 `α>1`；MC `c3` 缺省/变化；Twu `ω=0` 退化至 α0；缺键/未知模型/非正参数等 13 拒收。
+
+**边界**：单组分 α(T) 与导数点元，不含 PR 逸度组装、混合物 kij 或 3D/1D 物性路由；P1-17 其余（3D 场级耦合）未动。
+
+### 5.628 BETAPDF：假定 β-PDF 参数/矩点元
+
+**目标**：P1-12 flamelet/PDF 子项首增量，独立 app `chflow-3d-beta-pdf`：`betaPdf{ mean; variance; }`。`s=mean(1−mean)/variance−1`，`a=mean·s, b=(1−mean)·s`，输出 `maxVariance/a/b/logBeta/meanCheck/varianceCheck/pdfAtMean`。
+- 基例 `mean=0.5, variance=0.04`：`a=b=2.625, logBeta=−2.80870854634, meanCheck=0.5, varianceCheck=0.04, pdfAtMean=1.74364928902`。
+- `verify.betaPdf` 26 项/11 拒收：独立 `lgamma` 复算；`mean=0.3/var=0.02` 不对称、方差收紧/放宽单调、近均匀大方差；均值出界/方差≥maxVariance 等 11 拒收。
+
+**边界**：单标量假定 β-PDF 参数/密度点元（无正交求积与火焰面方程），不接 flamelet 表或 3D 燃烧求解器；P1-12 其余（详细机理输运/soot）未动。
+
+### 5.629 DYNSMAG：Lilly 动态 Smagorinsky 系数点元
+
+**目标**：P1-10 动态 Smagorinsky 子项，独立 app `chflow-3d-dynamic-smag`：`dynamicSmag{ dx; delta; testRatio; u (...); v (...); }`。一维周期两分量场，盒式测试滤波（宽 `W` 取奇整数），`Mij=2Δ²(\widetilde{|S|Sij}−(Δtest/Δ)²|\tilde S|\tilde Sij)`、`Lij=\widetilde{u_i u_j}−\tilde u_i\tilde u_j`，`Cs²=ΣL:M/ΣM:M`，输出 `Cs2/Cs/num/den` 与 L/M 均值。
+- 基例 n=32、`dx=0.03125, delta=0.0625, testRatio=2`（W=5）：`Cs2=0.23864680816, Cs=0.488514900653, num=48.625536206, den=203.755233858`。
+- `verify.dynamicSmag` 27 项/10 拒收：独立 Python 滤波/中心差分重算；速度 ×2（`num×16`、`Cs2` 不变）、常值平移不变、`delta` 改宽重算、`testRatio=1`、反散射臂 `Cs2<0` 有符号 `Cs`；零收缩/滤波宽超周期/长度不符等 10 拒收。
+
+**边界**：一维周期两分量流场的动态系数代数点元，不含三维张量场、隐式/离散测试滤波一致性、WMLES 或 LES 求解器接线；P1-10 其余（v2-f/RSM/SAS）未动。
+
+### 5.630 SLUGROUTE：分支节点持液率与段塞频率守恒路由点元
+
+**目标**：P1-7 ① 分支节点路由子项，独立 app `chflow-3d-slug-route`：`slugRoute{ qL (...); qG (...); freq (...); split (...); }`。节点 `QL=ΣqL, QG=ΣqG, Q=QL+QG`、`holdup=QL/Q`、总段塞率 `F=Σfreq`、段塞数浓度 `c=F/Q`；按 `split` 分配各出口 `qLk=w_k QL, qGk=w_k QG, qk=w_k Q, fk=w_k F`，逐行报告守恒残差。
+- 基例 `qL=(1,2), qG=(4,3), freq=(0.5,0.1), split=(0.4,0.6)`：`totalQL=3, totalQG=7, totalQ=10, holdup=0.3, totalFreq=0.6, slugConcentration=0.06`；出口 `(1.2,2.8,4,0.24)` 与 `(1.8,4.2,6,0.36)`，`balance=0`。
+- `verify.slugRoute` 26 项/12 拒收：单支恒等、等分半流、零频、三出口、纯液/纯气臂；长度不符/负流量/`split` 和≠1/零总流量等 12 拒收。
+
+**边界**：集总节点相分率与段塞计数守恒路由点元，不含分支管段瞬态压力波、立管严重段塞循环或与 `transient{}`/`network` 节点联立；P1-7 ② 未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

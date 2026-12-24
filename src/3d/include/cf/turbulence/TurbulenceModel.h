@@ -64,6 +64,11 @@ struct TurbulenceConfig
     scalar onsetWidth = -1;
     scalar gammaRate = 4.0;
     scalar gammaInlet = 1.0;
+    /// 5.649 (P1-10) field-level dynamic Smagorinsky / WMLES parameters.
+    scalar testRatio = 2.0;
+    scalar wmlesCdes = 0.5;
+    scalar wmlesAplus = 26.0;
+    scalar wmlesKappa = 0.41;
 
     /// A missing `turbulence` block means laminar.
     static TurbulenceConfig fromCase(const Dictionary& caseDict);
@@ -188,6 +193,12 @@ protected:
     /// refill eps_ from the current k and dissipation variable; called at the
     /// end of correctTurbulence, after the transports have run
     virtual void updateTurbDissipation() = 0;
+    /// 5.649 (P1-10): field-level hook for models that replace the k/epsilon
+    /// transport entirely (RSM LRR/SSG, dynamic Smagorinsky, WMLES). Runs after
+    /// the strain rate and wall layer are evaluated; true means the subclass
+    /// has already refreshed nut/nuEffFace/k/diss and the base transport is
+    /// skipped.
+    virtual bool fieldLevelUpdate(scalar dt) { (void)dt; return false; }
     /// 5.498 hook: advance model-specific transported fields that the k and
     /// dissipation equations read in the same iteration (gamma and Re_theta of
     /// the transition model). Runs after the wall layer and before solveK.

@@ -48,6 +48,7 @@ import { wellControlPanel, riskPanel } from './safety.js';
 import {
   templateTarget, isPartialFidelity, isSteadyComparable, THREE_D_FAMILY, COUPLED_FAMILY,
 } from './templates.js';
+import { applyThreeDSetup, meshQuality } from './mesh3d.js';
 import {
   REGIME_NAMES, REGIME_COLORS, mapPoint, regimeHit, regimeMapDrawCommands,
   beggsBrillPattern,
@@ -2747,6 +2748,60 @@ $('exportReportMdBtn').addEventListener('click', () => {
 });
 
 $('loadVtuBtn').addEventListener('click', loadVtu);
+
+// 5.651: 3D setup forms write real blocks into the case dictionary textarea.
+function collect3dForm(kind) {
+  if (kind === 'bc') {
+    return {
+      patch: $('bcPatch').value.trim(),
+      u: $('bcU').value,
+      p: Number($('bcP').value),
+      alpha: Number($('bcAlpha').value),
+    };
+  }
+  if (kind === 'turb') {
+    return {
+      model: $('turbModel').value,
+      intensity: Number($('turbIntensity').value),
+      testRatio: Number($('turbTestRatio').value),
+      cdes: Number($('turbCdes').value),
+      aplus: Number($('turbAplus').value),
+    };
+  }
+  return {
+    ddt: $('discDdt').value.trim(),
+    div: $('discDiv').value.trim(),
+    laplacian: $('discLap').value.trim(),
+    grad: $('discGrad').value.trim(),
+    solverKind: $('solverKind').value,
+    linearSolver: $('linSolver').value,
+    maxIterations: Number($('solverMaxIter').value),
+    linearTol: Number($('solverTol').value),
+    dt: Number($('solverDt').value),
+    endTime: Number($('solverEnd').value),
+  };
+}
+function write3dSetup(kind, label) {
+  const ta = $('caseText');
+  if (!ta) return;
+  const next = applyThreeDSetup(ta.value, collect3dForm(kind));
+  ta.value = next;
+  setStatus(`已写入${label}到 case 字典。`, 'ok');
+  appendLog(`[3d-setup] ${label} 已写入 case 字典`);
+}
+$('bcApplyBtn')?.addEventListener('click', () => write3dSetup('bc', '边界条件'));
+$('turbApplyBtn')?.addEventListener('click', () => write3dSetup('turb', '湍流设置'));
+$('setupApplyBtn')?.addEventListener('click', () => write3dSetup('solver', '离散与求解设置'));
+$('meshQualityBtn')?.addEventListener('click', () => {
+  const q = meshQuality(state.vtu);
+  const el = $('meshQualityReport');
+  if (!el) return;
+  if (!q) { el.textContent = '网格质量：尚未载入场 VTU。'; return; }
+  el.textContent = `网格质量：${q.cells} 单元，体积 [${q.minVolume.toExponential(3)}, ${q.maxVolume.toExponential(3)}]（均值 ${q.meanVolume.toExponential(3)}），`
+    + `长宽比 均值 ${q.meanAspect.toFixed(2)} / 最大 ${q.maxAspect.toFixed(2)}，`
+    + `坏单元 ${q.badCells}（零体积 ${q.zeroVolumeCells}），分布 [<=2:${q.aspectHistogram[0]}, 2-5:${q.aspectHistogram[1]}, 5-10:${q.aspectHistogram[2]}, 10-20:${q.aspectHistogram[3]}, >20:${q.aspectHistogram[4]}]`;
+});
+
 $('fieldMode').addEventListener('change', (e) => {
   state.fieldMode = e.target.value;
   renderField();

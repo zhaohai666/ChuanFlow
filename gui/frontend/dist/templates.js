@@ -32,6 +32,13 @@ export const THREE_D_FAMILY = [
   { key: 'threeDLes', bin: 'chflow-3d-les', template: 'lesSgs', label: 'LES 亚格子模型' },
   { key: 'threeDMelting', bin: 'chflow-3d-melting', template: 'meltingFront', label: '熔化前沿（相变）' },
   { key: 'threeDCavitation', bin: 'chflow-3d-cavitation', template: 'cavitationVenturi', label: 'Venturi 空化' },
+  { key: 'threeDEulerEuler', bin: 'chflow-3d-euler-euler', template: '3dEulerEulerPvt', label: 'Euler-Euler 双流体（PVT 两相）' },
+  { key: 'threeDRsm', bin: 'chflow-3d-rsm', template: 'rsmShear', label: 'RSM 雷诺应力（LRR）' },
+  { key: 'threeDCht', bin: 'chflow-3d-cht', template: 'chtTwoLayer', label: 'CHT 共轭传热' },
+  { key: 'threeDSliding', bin: 'chflow-3d-sliding-mesh', template: 'slidingMesh', label: '滑移网格' },
+  { key: 'threeDOverset', bin: 'chflow-3d-overset', template: 'overset', label: 'Overset 重叠网格' },
+  { key: 'threeDFsi', bin: 'chflow-3d-fsi', template: 'fsi', label: 'FSI 流固耦合' },
+  { key: 'threeDAle', bin: 'chflow-3d-ale', template: 'aleTranslation', label: 'ALE 动网格' },
 ];
 
 const THREE_D_BY_TEMPLATE = new Map(

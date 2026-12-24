@@ -216,7 +216,10 @@
                        value="/tmp/chflow_gui_plane_export.csv" />
               </label>
               <button id="exportPlaneCsvBtn">导出剖面 CSV</button>
+              <span class="sep"></span>
+              <button id="meshQualityBtn">网格质量</button>
             </div>
+            <p class="hint" id="meshQualityReport">网格质量：载入场 VTU 后点击「网格质量」，统计单元体积与长宽比。</p>
             <canvas id="fieldCanvas" class="field-canvas" role="img" aria-label="3D 场渲染（数值见右侧图例与日志）"></canvas>
             <div class="field-legend">
               <span id="legendLo">—</span>
@@ -542,6 +545,67 @@
                 <pre id="status" class="status">字典编辑：应用后模型/画布/项目树同步刷新。</pre>
               </div>
             </div>
+            <!-- 5.651: 3D setup forms (boundary / turbulence / discretisation / solver) -->
+            <details class="fa-panel" id="threeDSetupPanel">
+              <summary>3D 物理与求解设置（边界 · 湍流 · 离散 · 求解）</summary>
+              <div class="dict-grid">
+                <div class="dict-col">
+                  <label class="field"><span>边界 patch 名</span>
+                    <input id="bcPatch" type="text" value="left" spellcheck="false" /></label>
+                  <label class="field"><span>边界 U (ux uy uz)</span>
+                    <input id="bcU" type="text" value="0 0 0" spellcheck="false" /></label>
+                  <label class="field"><span>边界 p / alpha</span>
+                    <input id="bcP" type="number" value="0" step="any" />
+                    <input id="bcAlpha" type="number" value="0" step="any" /></label>
+                  <label class="field"><span>湍流模型（主求解器场级）</span>
+                    <select id="turbModel">
+                      <option value="kOmegaSST">kOmegaSST</option>
+                      <option value="kEpsilon">kEpsilon</option>
+                      <option value="realizableKE">realizableKE</option>
+                      <option value="lrrRsm">lrrRsm（LRR 雷诺应力）</option>
+                      <option value="ssgRsm">ssgRsm（SSG 雷诺应力）</option>
+                      <option value="dynamicSmagorinsky">dynamicSmagorinsky</option>
+                      <option value="wmles">wmles</option>
+                    </select></label>
+                  <label class="field"><span>湍流强度 / testRatio / Cdes / Aplus</span>
+                    <input id="turbIntensity" type="number" value="0.05" step="0.01" style="width:72px" />
+                    <input id="turbTestRatio" type="number" value="2" step="0.1" style="width:64px" />
+                    <input id="turbCdes" type="number" value="0.5" step="0.05" style="width:64px" />
+                    <input id="turbAplus" type="number" value="26" step="1" style="width:64px" /></label>
+                  <div class="actions">
+                    <button id="bcApplyBtn">写入边界条件</button>
+                    <button id="turbApplyBtn">写入湍流设置</button>
+                  </div>
+                </div>
+                <div class="dict-col">
+                  <label class="field"><span>离散：ddt / div / laplacian / grad</span>
+                    <input id="discDdt" type="text" value="Euler" style="width:80px" />
+                    <input id="discDiv" type="text" value="upwind" style="width:100px" />
+                    <input id="discLap" type="text" value="corrected" style="width:100px" />
+                    <input id="discGrad" type="text" value="corrected" style="width:100px" /></label>
+                  <label class="field"><span>求解器 / 线性解 / 最大迭代 / 容差</span>
+                    <select id="solverKind" style="width:90px">
+                      <option value="simple">simple</option>
+                      <option value="piso">piso</option>
+                    </select>
+                    <select id="linSolver" style="width:100px">
+                      <option value="diagonal">diagonal</option>
+                      <option value="gmres">gmres</option>
+                      <option value="direct">direct</option>
+                      <option value="gmg">gmg</option>
+                    </select>
+                    <input id="solverMaxIter" type="number" value="300" style="width:72px" />
+                    <input id="solverTol" type="number" value="0.00000001" step="1e-9" style="width:100px" /></label>
+                  <label class="field"><span>时间步长 dt / 终止时间 endTime</span>
+                    <input id="solverDt" type="number" value="0.002" step="any" style="width:90px" />
+                    <input id="solverEnd" type="number" value="0.04" step="any" style="width:90px" /></label>
+                  <div class="actions">
+                    <button id="setupApplyBtn" class="primary">写入离散与求解设置</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+
             <!-- E3: multi-segment schedule timeline editor. valveSchedule{}
                  lives inside a pipes entry, sourceSchedule{} at the top level;
                  both price K(t)/rate(t) piecewise-linearly with equal-t STEP

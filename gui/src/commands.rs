@@ -1490,6 +1490,13 @@ pub const THREE_D_FAMILY: &[(&str, &str, &str, &str)] = &[
     ("threeDLes", "chflow-3d-les", "lesSgs", "LES 亚格子模型"),
     ("threeDMelting", "chflow-3d-melting", "meltingFront", "熔化前沿（相变）"),
     ("threeDCavitation", "chflow-3d-cavitation", "cavitationVenturi", "Venturi 空化"),
+    ("threeDEulerEuler", "chflow-3d-euler-euler", "3dEulerEulerPvt", "Euler-Euler 双流体（PVT 两相）"),
+    ("threeDRsm", "chflow-3d-rsm", "rsmShear", "RSM 雷诺应力（LRR）"),
+    ("threeDCht", "chflow-3d-cht", "chtTwoLayer", "CHT 共轭传热"),
+    ("threeDSliding", "chflow-3d-sliding-mesh", "slidingMesh", "滑移网格"),
+    ("threeDOverset", "chflow-3d-overset", "overset", "Overset 重叠网格"),
+    ("threeDFsi", "chflow-3d-fsi", "fsi", "FSI 流固耦合"),
+    ("threeDAle", "chflow-3d-ale", "aleTranslation", "ALE 动网格"),
 ];
 
 /// One 3D family entry handed to the frontend: the persistent engine key,
@@ -1793,6 +1800,13 @@ pub fn resolve_case_templates() -> Vec<TemplateEntry> {
         ("lesSgs", "3D LES 亚格子输运"),
         ("meltingFront", "3D 熔化前沿（相变）"),
         ("cavitationVenturi", "3D Venturi 空化"),
+        ("3dEulerEulerPvt", "3D Euler-Euler 双流体（PVT 两相）"),
+        ("rsmShear", "3D RSM 雷诺应力（LRR）"),
+        ("chtTwoLayer", "3D CHT 共轭传热（两层面板）"),
+        ("slidingMesh", "3D 滑移网格（旋转环空）"),
+        ("overset", "3D Overset 重叠网格"),
+        ("fsi", "3D FSI 流固耦合（弹性壁）"),
+        ("aleTranslation", "3D ALE 动网格（刚体平移 GCL）"),
         // §5.281 族（批 17/17b/18）：油嘴 / API 油嘴 / 多相泵图点元，
         // 每个都对应一条 CTest 已验证算例（verify.twoPhaseChokes /
         // verify.apiChokes / verify.multiphasePumpMap），点元引擎消费其闭式物理。
@@ -2517,7 +2531,7 @@ mod tests {
         // transient multi-edge; the steady single-edge coupled1d3d predates them)
         // + 3 §5.281 point-element templates (twoPhaseChokes / apiChokes /
         // multiphasePumpMap, batches 17/17b/18).
-        assert_eq!(templates.len(), 26);
+        assert_eq!(templates.len(), 33);
         for t in &templates {
             assert!(
                 Path::new(&t.path).exists(),
@@ -2547,7 +2561,7 @@ mod tests {
     fn three_d_family_resolves_binaries_and_verified_cases() {
         let family = resolve_three_d_family();
         assert_eq!(family.len(), THREE_D_FAMILY.len());
-        assert_eq!(family.len(), 11);
+        assert_eq!(family.len(), 18);
         // keys are unique and the PISO entry leads the family
         let mut keys: Vec<&str> = family.iter().map(|e| e.key.as_str()).collect();
         assert_eq!(keys[0], "threeD");

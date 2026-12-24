@@ -111,6 +111,9 @@ import {
   COUPLED_FAMILY,
 } from '../frontend/dist/templates.js';
 import {
+  upsertPatchBlock, applyThreeDSetup, meshQuality,
+} from '../frontend/dist/mesh3d.js';
+import {
   beggsBrillPattern,
   mapPoint,
   regimeHit,
@@ -1179,7 +1182,7 @@ test('workspace: parseTwoFluidFrames 帧与逐格键值', () => {
 // ---------------------------------------------------------------------------
 
 test('templates: 模板目标页与保真度标注', () => {
-  assert.equal(TEMPLATE_IDS.length, 26);
+  assert.equal(TEMPLATE_IDS.length, 33);
   assert.deepEqual(templateTarget('twoFluidTerrainSlug'), { tab: 'slug', kind: 'slug' });
   assert.deepEqual(templateTarget('coupled1d3d'), { tab: 'coupled', kind: 'coupled', engine: 'coupled' });
   assert.deepEqual(templateTarget('nodalVogel'), { tab: 'nodal', kind: 'nodal' });
@@ -3990,7 +3993,7 @@ test('templates: SIMPLE 模板绝不指向 PISO（引擎/模板匹配护栏）',
 });
 
 test('templates: 3D 族覆盖全部接入 app（10 个新成员）', () => {
-  assert.equal(THREE_D_FAMILY.length, 11);
+  assert.equal(THREE_D_FAMILY.length, 18);
   const expected = {
     threeDSimple: 'poiseuilleChannel',
     threeDVof: 'vofDroplet',
@@ -4002,6 +4005,13 @@ test('templates: 3D 族覆盖全部接入 app（10 个新成员）', () => {
     threeDLes: 'lesSgs',
     threeDMelting: 'meltingFront',
     threeDCavitation: 'cavitationVenturi',
+    threeDEulerEuler: '3dEulerEulerPvt',
+    threeDRsm: 'rsmShear',
+    threeDCht: 'chtTwoLayer',
+    threeDSliding: 'slidingMesh',
+    threeDOverset: 'overset',
+    threeDFsi: 'fsi',
+    threeDAle: 'aleTranslation',
   };
   for (const [key, tpl] of Object.entries(expected)) {
     const e = THREE_D_FAMILY.find((x) => x.key === key);
@@ -4453,4 +4463,75 @@ test('buildMonitorTree / monitorSeriesValues: 喷射泵组与全局组（5.475�
     [undefined, undefined]);
   assert.deepEqual(monitorSeriesValues(T.samples, 'global:RMLGT'), [1000, 999]);
   assert.deepEqual(monitorSeriesValues(T.samples, 'global:NINTGR'), [0, 10]);
+});
+
+
+test('5.651 mesh3d: 3D setup forms upsert boundary / turbulence / schemes / solver', () => {
+  const src = `block { cells (2 2 1); }
+
+schemes
+{
+    div upwind;
+    laplacian corrected;
+}
+
+simple
+{
+    maxIterations 300;
+}
+
+patches
+{
+    left { U (0 0 0); p 0; alphaType fixedValue; alpha 0; }
+    right { U (0 0 0); pType zeroGradient; }
+}
+`;
+  const turb = applyThreeDSetup(src, { model: 'ssgRsm', intensity: 0.05 });
+  assert.ok(/turbulence\s*\{[\s\S]*model ssgRsm;/.test(turb));
+  assert.ok(turb.includes('model ssgRsm;'));
+  const disc = applyThreeDSetup(turb, {
+    ddt: 'Euler', div: 'linear', laplacian: 'corrected', grad: 'corrected',
+    solverKind: 'simple', linearSolver: 'gmg', maxIterations: 120, linearTol: 1e-9,
+  });
+  assert.ok(/schemes\s*\{[\s\S]*div linear;/.test(disc));
+  assert.ok(/schemes\s*\{[\s\S]*grad corrected;/.test(disc));
+  assert.ok(/simple\s*\{[\s\S]*linearSolver gmg;/.test(disc));
+  assert.ok(/simple\s*\{[\s\S]*maxIterations 120;/.test(disc));
+  assert.ok(disc.includes('turbulence'));
+  assert.equal((disc.match(/\nschemes\s*\{/g) || []).length, 1);
+  assert.equal((disc.match(/\nturbulence\s*\{/g) || []).length, 1);
+  const bc = applyThreeDSetup(disc, { patch: 'right', u: [1, 0, 0], p: 2, alpha: 0.5 });
+  assert.ok(bc.includes('right { U (1 0 0); p 2; alphaType fixedValue; alpha 0.5; }'));
+  assert.equal((bc.match(/\npatches\s*\{/g) || []).length, 1);
+  const wm = applyThreeDSetup(bc, { model: 'wmles', cdes: 0.6, aplus: 30 });
+  assert.ok(wm.includes('Cdes 0.6;') && wm.includes('Aplus 30;'));
+  const dsm = applyThreeDSetup(bc, { model: 'dynamicSmagorinsky', testRatio: 2.5 });
+  assert.ok(dsm.includes('testRatio 2.5;'));
+});
+
+test('5.651 mesh3d: cell volume, aspect ratio and bad-cell histogram', () => {
+  // one 1x2x0.5 box (aspect 4) with explicit quad faces
+  const pts = [
+    { x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 1, y: 2, z: 0 }, { x: 0, y: 2, z: 0 },
+    { x: 0, y: 0, z: 0.5 }, { x: 1, y: 0, z: 0.5 }, { x: 1, y: 2, z: 0.5 }, { x: 0, y: 2, z: 0.5 },
+  ];
+  const faces = [
+    [0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4],
+    [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7],
+  ];
+  const q = meshQuality({ points: pts, cells: [[0, 1, 2, 3, 4, 5, 6, 7]], cellFaces: [faces] });
+  assert.ok(Math.abs(q.minVolume - 1) < 1e-12);
+  assert.ok(Math.abs(q.meanVolume - 1) < 1e-12);
+  assert.ok(Math.abs(q.maxAspect - 4) < 1e-12);
+  assert.equal(q.badCells, 0);
+  assert.deepEqual(q.aspectHistogram, [0, 1, 0, 0, 0]);
+  // fallback without faces uses the bounding box (same box volume)
+  const q2 = meshQuality({ points: pts, cells: [[0, 1, 2, 3, 4, 5, 6, 7]], cellFaces: [] });
+  assert.ok(Math.abs(q2.meanVolume - 1) < 1e-12);
+  // a sliver box has aspect > 10 and counts as bad
+  const thin = pts.map((p) => ({ ...p, z: p.z * 0.05 }));
+  const q3 = meshQuality({ points: thin, cells: [[0, 1, 2, 3, 4, 5, 6, 7]], cellFaces: [] });
+  assert.ok(q3.maxAspect > 10);
+  assert.equal(q3.badCells, 1);
+  assert.equal(meshQuality(null), null);
 });

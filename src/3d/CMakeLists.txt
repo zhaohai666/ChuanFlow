@@ -23,6 +23,7 @@ add_library(cf3d STATIC
     src/fields/volFields.cpp
     src/discrete/fvMatrix.cpp
     src/discrete/amgPreconditioner.cpp
+    src/discrete/geometricMGPreconditioner.cpp
     src/discrete/interpolate.cpp
     src/discrete/divScheme.cpp
     src/discrete/laplacianScheme.cpp

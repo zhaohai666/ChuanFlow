@@ -6353,6 +6353,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleDirect/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/startedChannel/case.dict)
 
+# 5.648 (P1-15): geometric multigrid V-cycle as an opt-in fvMatrix pressure
+# preconditioner; diagonal default stays untouched.
+add_test(
+    NAME verify.linearGmg
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_linear_gmg.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleDirect/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/startedChannel/case.dict)
+set_tests_properties(verify.linearGmg PROPERTIES TIMEOUT 120)
+
 # 5.490 (NATGM): the native restarted GMRES(m) + ILU(0) stack behind
 # `linearSolver gmres|gmresIlu`. The undeclared path stays pinned to main by a
 # stdout sha256; a declared `diagonal` is byte-identical once the report lines
@@ -7527,3 +7539,11 @@ set_tests_properties(verify.haloDiffusion PROPERTIES TIMEOUT 60)
 # 5.644 FL7: feasibility dossier for implicit holdup block-saddle (size/sparsity/dense/CFL).
 add_test(NAME verify.fl7Feasibility COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_fl7_feasibility.py)
 set_tests_properties(verify.fl7Feasibility PROPERTIES TIMEOUT 120)
+# 5.649 FIELD-TURB: LRR/SSG RSM, dynamic Smagorinsky and WMLES promoted to
+# main-solver field-level turbulence models.
+add_test(NAME verify.fieldTurbulence COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_field_turbulence.py $<TARGET_FILE:chflow-simple-foam> ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleDirect/case.dict)
+set_tests_properties(verify.fieldTurbulence PROPERTIES TIMEOUT 120)
+# 5.650 VOF-FIELD: field-level VOF-DPM drag source and Wood compressible
+# pressure storage in chflow-vof.
+add_test(NAME verify.vofFieldCoupling COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_field_coupling.py $<TARGET_FILE:chflow-vof> ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDroplet/case.dict)
+set_tests_properties(verify.vofFieldCoupling PROPERTIES TIMEOUT 120)

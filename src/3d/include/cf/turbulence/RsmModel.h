@@ -52,6 +52,18 @@ public:
         scalar relaxation = 0.7;
         scalar k0 = 1e-2;   // initial turbulent kinetic energy
         scalar eps0 = 1e-3; // initial dissipation rate
+        /// 5.649: optional upper bound on nut (0 = unbounded, the standalone
+        /// homogeneous-shear default). The main solver sets this to keep the
+        /// stress feedback from running away on wall-bounded steady sweeps.
+        scalar nutLimit = 0;
+        /// 5.649: optional absolute bound on every stress component (0 = off).
+        scalar stressLimit = 0;
+        /// 5.649: optional linear solver word for the stress/epsilon systems
+        /// (empty = legacy native default).
+        std::string linearSolver;
+        /// 5.649 (P1-10): pressure-strain closure "lrr" (default, bit for
+        /// bit the old path) or "ssg" (Speziale-Sarkar-Gatski quadratic).
+        std::string pressureStrain = "lrr";
 
         static Config fromCase(const Dictionary& caseDict);
         void validate() const;
@@ -135,6 +147,8 @@ private:
 
     static constexpr scalar kFloor = 1e-12;
     static constexpr scalar dissFloor = 1e-12;
+    Field<Vector> gradU_[3];
+
     static constexpr scalar linearTol = 1e-9;
     static constexpr int linearMaxIter = 2000;
 };

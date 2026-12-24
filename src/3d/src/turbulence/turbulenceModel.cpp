@@ -16,6 +16,7 @@
 #include "cf/turbulence/KOmega.h"
 #include "cf/turbulence/KOmegaSST.h"
 #include "cf/turbulence/SpalartAllmaras.h"
+#include "cf/turbulence/FieldTurbulence.h"
 #include "cf/turbulence/TransitionModel.h"
 
 namespace cf
@@ -44,6 +45,11 @@ void TurbulenceConfig::validate() const
     }
     if (!(gammaInlet >= 0 && gammaInlet <= 1))
         cfFatal("turbulence: gammaInlet must be in [0, 1]");
+    if (!(testRatio >= 1.0) || !std::isfinite(testRatio))
+        cfFatal("turbulence: testRatio must be finite and >= 1");
+    if (!(wmlesCdes > 0) || !(wmlesAplus > 0) || !(wmlesKappa > 0)
+        || !std::isfinite(wmlesCdes + wmlesAplus + wmlesKappa))
+        cfFatal("turbulence: Cdes, Aplus and kappa must be positive finite");
 }
 
 TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
@@ -60,6 +66,10 @@ TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
     cfg.onsetWidth = td.getScalarOr("onsetWidth", cfg.onsetWidth);
     cfg.gammaRate = td.getScalarOr("gammaRate", cfg.gammaRate);
     cfg.gammaInlet = td.getScalarOr("gammaInlet", cfg.gammaInlet);
+    cfg.testRatio = td.getScalarOr("testRatio", cfg.testRatio);
+    cfg.wmlesCdes = td.getScalarOr("Cdes", cfg.wmlesCdes);
+    cfg.wmlesAplus = td.getScalarOr("Aplus", cfg.wmlesAplus);
+    cfg.wmlesKappa = td.getScalarOr("kappa", cfg.wmlesKappa);
     cfg.validate();
     return cfg;
 }
@@ -149,10 +159,33 @@ std::unique_ptr<RansModel> RansModel::create(const polyMesh& mesh,
         m->init();
         return m;
     }
+    // 5.649 (P1-10): field-level LRR/SSG RSM and dynamic Smag/WMLES.
+    if (cfg.model == "lrrRsm" || cfg.model == "lrr" || cfg.model == "rsmLrr"
+        || cfg.model == "ssgRsm" || cfg.model == "ssg" || cfg.model == "rsmSsg")
+    {
+        const bool ssg = cfg.model == "ssgRsm" || cfg.model == "ssg"
+                         || cfg.model == "rsmSsg";
+        auto m = std::make_unique<RsmFieldModel>(mesh, U, phi, nu, schemes, cfg, ssg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "dynamicSmagorinsky" || cfg.model == "dynamicSmag")
+    {
+        auto m = std::make_unique<LesFieldModel>(mesh, U, phi, nu, schemes, cfg, false);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "wmles")
+    {
+        auto m = std::make_unique<LesFieldModel>(mesh, U, phi, nu, schemes, cfg, true);
+        m->init();
+        return m;
+    }
     cfFatal("turbulence: unknown model '" + cfg.model
             + "' (laminar | kEpsilon | kEpsilonRealizable | kEpsilonRNG"
               " | kOmegaSST | kOmega | kOmegaBSL | des | ddes | iddes"
-              " | gammaTransition | gammaReTheta | spalartAllmaras)");
+              " | gammaTransition | gammaReTheta | spalartAllmaras"
+              " | lrrRsm | ssgRsm | dynamicSmagorinsky | wmles)");
 }
 
 // ------------------------------------------------------------------
@@ -432,6 +465,7 @@ void RansModel::correctTurbulence(scalar dt)
 {
     computeStrainRate();
     computeWallLayer();
+    if (fieldLevelUpdate(dt)) return;
     preSolve(dt);
     if (hasDissipation())
     {

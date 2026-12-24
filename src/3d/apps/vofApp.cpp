@@ -191,6 +191,78 @@ struct SurfaceTension
     SigmaFromP sigmaModel;
 };
 
+/// 5.650 (P1-11): Wood compressibility storage for the VOF pressure equation.
+/// betaK = rhoMix * (alpha/(rhoL cL^2) + (1-alpha)/(rhoG cG^2)) is the
+/// kinematic coefficient of div(U) = -betaK Dp/Dt; PISO adds C = betaK V/dt
+/// to the diagonal of the pressure equation. The momentum equation keeps the
+/// one-fluid density/nu of surfaceTension{}; this closes the pressure storage
+/// term, not a full compressible energy/mass EOS.
+struct CompressibleVof
+{
+    bool enabled = false;
+    scalar rhoL = 1000, rhoG = 1, cL = 1500, cG = 340;
+};
+
+CompressibleVof loadCompressible(const Dictionary& caseDict)
+{
+    CompressibleVof c;
+    if (!caseDict.has("compressible")) return c;
+    c.enabled = true;
+    const Dictionary& d = caseDict.getDict("compressible");
+    for (const auto& k : d.keys())
+        if (k != "rhoL" && k != "rhoG" && k != "cL" && k != "cG")
+            cfFatal("vof: compressible unknown key '" + k + "'");
+    c.rhoL = d.getScalar("rhoL"); c.rhoG = d.getScalar("rhoG");
+    c.cL = d.getScalar("cL"); c.cG = d.getScalar("cG");
+    if (!(c.rhoL > 0 && c.rhoG > 0 && c.cL > 0 && c.cG > 0)
+        || !std::isfinite(c.rhoL + c.rhoG + c.cL + c.cG))
+        cfFatal("vof: compressible rhoL/rhoG/cL/cG must be positive finite");
+    return c;
+}
+
+/// 5.650 (P1-11): field-level VOF-DPM two-way drag source. Each cell carries
+/// `particlesPerCell` droplets (radius, rhoP) with their own velocity field
+/// `Up`; Schiller-Naumann drag exchanges momentum with the VOF gas fraction
+/// (1-alpha). The gas acceleration is added to PISO's cellForce, so the VOF
+/// pressure-velocity step responds to the droplets cell by cell instead of
+/// the 0D single-cell model of §5.598.
+struct VofDpmSource
+{
+    bool enabled = false;
+    scalar particlesPerCell = 0;
+    scalar rhoP = 1000;
+    scalar radius = 1e-4;
+    Vector slip = Vector::zero();
+};
+
+VofDpmSource loadVofDpm(const Dictionary& caseDict)
+{
+    VofDpmSource p;
+    if (!caseDict.has("vofDpm"))
+    {
+        if (caseDict.has("dpm")) cfFatal("vof: use vofDpm{} (the vofApp field source), not dpm{}");
+        return p;
+    }
+    p.enabled = true;
+    const Dictionary& d = caseDict.getDict("vofDpm");
+    for (const auto& k : d.keys())
+        if (k != "particlesPerCell" && k != "rhoP" && k != "radius" && k != "slip")
+            cfFatal("vof: vofDpm unknown key '" + k + "'");
+    p.particlesPerCell = d.getScalar("particlesPerCell");
+    p.rhoP = d.getScalar("rhoP");
+    p.radius = d.getScalar("radius");
+    if (d.has("slip"))
+    {
+        const auto l = d.getScalarList("slip");
+        if (l.size() != 3) cfFatal("vof: vofDpm slip needs 3 numbers");
+        p.slip = Vector{l[0], l[1], l[2]};
+    }
+    if (!(p.particlesPerCell > 0 && p.rhoP > 0 && p.radius > 0)
+        || !std::isfinite(p.particlesPerCell + p.rhoP + p.radius))
+        cfFatal("vof: vofDpm particlesPerCell/rhoP/radius must be positive finite");
+    return p;
+}
+
 /// 5.481 (PVTMP): with a case-level `properties{}` block the fluid numbers are
 /// no longer typed here: the block flashes the composition at its own (T, p)
 /// and supplies sigma (Weinaug-Katz), the liquid reference density rhoL and
@@ -963,6 +1035,10 @@ int main(int argc, char** argv)
                     " continuityTol); the fluid numbers themselves come from"
                     " properties{}");
         SurfaceTension st = loadSurfaceTension(caseDict, hasProperties);
+        const CompressibleVof cv = loadCompressible(caseDict);
+        const VofDpmSource dpmSrc = loadVofDpm(caseDict);
+        if ((cv.enabled || dpmSrc.enabled) && !st.enabled)
+            cfFatal("vof: compressible{} and vofDpm{} need surfaceTension{} (momentum mode)");
         if (!transport && !st.enabled)
             cfFatal("vof: case needs velocity{} to drive the transport or surfaceTension{} to drive the momentum");
         if (transport && st.enabled)
@@ -1357,6 +1433,45 @@ int main(int argc, char** argv)
                       " advect ", st.advect ? "true" : "false",
                       " kappa ", num(kBand), " max |f| ", num(fMax));
 
+            const label nCmom = mesh.nCells();
+            Field<scalar> betaK(static_cast<std::size_t>(nCmom), 0.0);
+            auto refreshBetaK = [&]() {
+                if (!cv.enabled) return;
+                const scalar invCL2 = 1.0 / (cv.cL * cv.cL);
+                const scalar invCG2 = 1.0 / (cv.cG * cv.cG);
+                for (label c = 0; c < nCmom; ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    const scalar al = std::min(std::max(alpha.internalField()[u], 0.0), 1.0);
+                    const scalar rhoMix = al * cv.rhoL + (1.0 - al) * cv.rhoG;
+                    const scalar beta = al / (cv.rhoL * cv.cL * cv.cL)
+                                      + (1.0 - al) / (cv.rhoG * cv.cG * cv.cG);
+                    betaK[u] = rhoMix * beta;
+                }
+            };
+            refreshBetaK();
+            if (cv.enabled)
+            {
+                scalar bMin = betaK[0], bMax = betaK[0];
+                for (const scalar b : betaK) { bMin = std::min(bMin, b); bMax = std::max(bMax, b); }
+                log::info("vof compressible: rhoL ", num(cv.rhoL), " rhoG ", num(cv.rhoG),
+                          " cL ", num(cv.cL), " cG ", num(cv.cG),
+                          " betaK [", num(bMin), ", ", num(bMax), "]");
+            }
+            Field<Vector> upCell;
+            Field<Vector> dpmAccel(static_cast<std::size_t>(nCmom), Vector::zero());
+            if (dpmSrc.enabled)
+            {
+                upCell.resize(static_cast<std::size_t>(nCmom));
+                for (label c = 0; c < nCmom; ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    upCell[u] = U.internalField()[u] + dpmSrc.slip;
+                }
+                log::info("vof dpm: particlesPerCell ", num(dpmSrc.particlesPerCell),
+                          " rhoP ", num(dpmSrc.rhoP), " radius ", num(dpmSrc.radius));
+            }
+
             PisoControls ctl;
             ctl.dt = dt;
             ctl.correctors = st.correctors;
@@ -1364,6 +1479,7 @@ int main(int argc, char** argv)
             ctl.linearTol = vc.tol;
             ctl.linearMaxIter = vc.maxIter;
             ctl.cellForce = &force;
+            if (cv.enabled) ctl.compressibility = &betaK;
 
             PisoStepResult last;
             SolverReport transport;
@@ -1373,8 +1489,56 @@ int main(int argc, char** argv)
             Field<scalar> alphaOldOld;
             scalar dtAlpha = 0.0;
             long alphaBdf2 = 0, alphaSteps = 0;
+            const scalar kPi = 3.14159265358979323846;
             for (int step = 1; step <= nSteps; ++step)
             {
+                Field<Vector> forceStep = force;
+                if (dpmSrc.enabled)
+                {
+                    const scalar areaP = kPi * dpmSrc.radius * dpmSrc.radius;
+                    const scalar mp = 4.0 / 3.0 * kPi * dpmSrc.radius * dpmSrc.radius
+                                      * dpmSrc.radius * dpmSrc.rhoP;
+                    const auto& volC = mesh.cellVolumes();
+                    scalar dragMax = 0, slipMax = 0;
+                    for (label c = 0; c < nCmom; ++c)
+                    {
+                        const std::size_t u = static_cast<std::size_t>(c);
+                        const Vector slip = U.internalField()[u] - upCell[u];
+                        const scalar aslip = mag(slip);
+                        slipMax = std::max(slipMax, aslip);
+                        scalar K = 0.0;
+                        if (aslip > 1e-12)
+                        {
+                            const scalar Re = 2.0 * dpmSrc.radius * aslip / st.nu;
+                            const scalar Cd = Re <= 1000.0
+                                ? 24.0 / Re * (1.0 + 0.15 * std::pow(Re, 0.687)) : 0.44;
+                            K = 0.5 * Cd * st.rho * areaP * aslip;
+                        }
+                        const scalar nPart = dpmSrc.particlesPerCell;
+                        const scalar alphaGas = 1.0 - std::min(std::max(alpha.internalField()[u], 0.0), 1.0);
+                        if (alphaGas > 1e-6 && volC[u] > 0)
+                        {
+                            // gas acceleration from the drag of all droplets in the cell
+                            dpmAccel[u] = -(nPart * K / (st.rho * alphaGas * volC[u])) * slip;
+                            dragMax = std::max(dragMax, mag(dpmAccel[u]));
+                        }
+                        else
+                        {
+                            dpmAccel[u] = Vector::zero();
+                        }
+                        // semi-implicit particle velocity update over this step
+                        const scalar fac = std::min(dt * K / mp, 1.0);
+                        upCell[u] = (upCell[u] + fac * U.internalField()[u]) / (1.0 + fac);
+                        forceStep[u] = force[u] + dpmAccel[u];
+                    }
+                    ctl.cellForce = &forceStep;
+                    if (step == nSteps)
+                        log::info("vof dpm: slipMax ", num(slipMax), " dragAccelMax ", num(dragMax));
+                }
+                else
+                {
+                    ctl.cellForce = &force;
+                }
                 last = solveTransientIncompressiblePiso(mesh, U, p, phi, st.nu, schemes, ctl);
                 if (st.advect)
                 {
@@ -1389,6 +1553,7 @@ int main(int argc, char** argv)
                     ++alphaSteps;
                     alphaOldOld = alphaLevel;
                     dtAlpha = dt;
+                    refreshBetaK();
                 }
                 if (pc.enabled) advancePhaseChange(static_cast<scalar>(step) * dt);
                 if (st.advect || pc.enabled)

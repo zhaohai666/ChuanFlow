@@ -141,6 +141,13 @@ struct PisoControls
     /// leaves it at) keeps the step byte-for-byte the unit-density projection.
     const Field<scalar>* cellInvRho = nullptr;
 
+    /// 5.650 (P1-11): per-cell kinematic Wood compressibility `rho_mix * beta`
+    /// [s^2/m^2] adding the pressure storage C = betaK V/dt to the pressure
+    /// equation (div U = -betaK Dp/Dt, p is the kinematic pressure m^2/s^2).
+    /// Null keeps every existing step bit for bit. Only the non-variable-density
+    /// path is supported; combining it with densityEos is refused.
+    const Field<scalar>* compressibility = nullptr;
+
     /// 5.415 (T11): per-cell EXTENSIVE source added to the right-hand side of
     /// the pressure equation, the projection target div(u) = source/V. The
     /// axisymmetric wedge needs it because the constraint in cylindrical

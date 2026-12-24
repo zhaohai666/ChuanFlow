@@ -65,9 +65,10 @@ struct Schemes
 inline void checkLinearSolverWord(const std::string& w, const std::string& where)
 {
     if (!w.empty() && w != "amg" && w != "diagonal" && w != "gmres"
-        && w != "gmresIlu" && w != "direct")
+        && w != "gmresIlu" && w != "direct" && w != "gmg"
+        && w != "geometricMultigrid")
         cfFatal(where + ": unknown linearSolver '" + w + "'"
-                " (expected amg|diagonal|gmres|gmresIlu|direct)");
+                " (expected amg|diagonal|gmres|gmresIlu|direct|gmg)");
 }
 
 /// 5.418 (W4): defined in AmgPreconditioner.h; a solver loop may hand one

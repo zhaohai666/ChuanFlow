@@ -8,6 +8,7 @@
 #include "cf/common/SparseDirect.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/AmgPreconditioner.h"
+#include "cf/fvm/GeometricMGPreconditioner.h"
 #include "cf/fvm/Reconstruction.h"
 
 namespace cf
@@ -89,9 +90,16 @@ SolverReport fvMatrix::solve(const Controls& ctl)
     // symmetric equations. No Krylov tolerance or iteration cap: the matrix
     // is factorised once per pass and each right-hand side is one back-solve.
     const bool direct = ctl.linearSolver == "direct";
+    // 5.648 (P1-15): geometric V-cycle preconditioner on structured/rectilinear
+    // cell-centre grids; same CG branch and pressure-only scope as AMG.
+    const bool gmg = ctl.linearSolver == "gmg"
+                     || ctl.linearSolver == "geometricMultigrid";
     const bool reportLinear = !ctl.linearSolver.empty();
     if (amg && !preferCG_)
         cfFatal("fvMatrix '" + name_ + "': linearSolver amg needs the symmetric"
+                " CG branch, but the equation is marked non-symmetric");
+    if (gmg && !preferCG_)
+        cfFatal("fvMatrix '" + name_ + "': linearSolver gmg needs the symmetric"
                 " CG branch, but the equation is marked non-symmetric");
     // restart length 120 (capped by the cell count): on the channel pressure
     // Poisson ILU(0)-GMRES(30) stalls at ~1600 steps while 120 converges in
@@ -126,6 +134,20 @@ SolverReport fvMatrix::solve(const Controls& ctl)
         amgOwned.resize(static_cast<std::size_t>(unknown_.nComp));
         amgPtr.assign(static_cast<std::size_t>(unknown_.nComp), nullptr);
         amgSetups.assign(static_cast<std::size_t>(unknown_.nComp), 0);
+    }
+
+    // 5.648 (P1-15): one geometric MG hierarchy per component (same reuse
+    // contract as AMG; built on first use, reused across non-orth passes).
+    std::vector<std::unique_ptr<GeometricMGPreconditioner>> gmgOwned;
+    std::vector<const GeometricMGPreconditioner*> gmgPtr;
+    std::vector<int> gmgSetups;
+    std::vector<bool> gmgStructured;
+    if (gmg)
+    {
+        gmgOwned.resize(static_cast<std::size_t>(unknown_.nComp));
+        gmgPtr.assign(static_cast<std::size_t>(unknown_.nComp), nullptr);
+        gmgSetups.assign(static_cast<std::size_t>(unknown_.nComp), 0);
+        gmgStructured.assign(static_cast<std::size_t>(unknown_.nComp), false);
     }
 
     // 5.490 (NATGM): one ILU(0) factorisation per component for this solve.
@@ -225,7 +247,50 @@ SolverReport fvMatrix::solve(const Controls& ctl)
             }
             else if (preferCG_)
             {
-                if (amg)
+                if (gmg)
+                {
+                    const std::size_t cu = static_cast<std::size_t>(comp);
+                    if (!gmgPtr[cu])
+                    {
+                        std::vector<Vector> centres;
+                        const auto& cc = mesh_.cellCentres();
+                        centres.assign(cc.begin(), cc.end());
+                        auto built = std::make_unique<GeometricMGPreconditioner>(
+                            matrices_[cu], centres);
+                        ++gmgSetups[cu];
+                        gmgStructured[cu] = built->structured();
+                        gmgOwned[cu] = std::move(built);
+                        gmgPtr[cu] = gmgOwned[cu].get();
+                        if (!gmgStructured[cu])
+                            log::warn("gmg: comp ", comp,
+                                      " mesh is not a structured/rectilinear grid,"
+                                      " fallback to native diagonal CG");
+                    }
+                    if (gmgStructured[cu])
+                    {
+                        rep = solveCGPreconditioned(matrices_[cu], rhs_[cu], x_[cu],
+                                                    ctl.tol, ctl.maxIter, gmgPtr[cu]);
+                        if (!rep.converged)
+                        {
+                            Field<scalar> xDiag = xOld;
+                            const SolverReport drep =
+                                solveCG(matrices_[cu], rhs_[cu], xDiag, ctl.tol, ctl.maxIter);
+                            log::info("gmg: iterations ", rep.iterations,
+                                      " (diagonal ", drep.iterations, ") fallback");
+                            if (drep.converged || drep.finalResidual < rep.finalResidual)
+                            {
+                                x_[cu] = xDiag;
+                                rep = drep;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        rep = solveCG(matrices_[cu], rhs_[cu], x_[cu],
+                                      ctl.tol, ctl.maxIter);
+                    }
+                }
+                else if (amg)
                 {
                     const std::size_t cu = static_cast<std::size_t>(comp);
                     if (!amgPtr[cu])
@@ -313,6 +378,18 @@ SolverReport fvMatrix::solve(const Controls& ctl)
             log::info("amg: comp ", comp, " setups ", amgSetups[cu],
                       " levels ", amgPtr[cu]->levels(),
                       " coarsest ", amgPtr[cu]->coarsestSize(),
+                      " passes ", passes);
+        }
+    }
+    if (gmg)
+    {
+        for (int comp = 0; comp < unknown_.nComp; ++comp)
+        {
+            const std::size_t cu = static_cast<std::size_t>(comp);
+            log::info("gmg: comp ", comp, " setups ", gmgSetups[cu],
+                      " levels ", gmgPtr[cu]->levels(),
+                      " coarsest ", gmgPtr[cu]->coarsestSize(),
+                      " structured ", gmgStructured[cu] ? 1 : 0,
                       " passes ", passes);
         }
     }

@@ -3167,6 +3167,29 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - 新增基例 `tests/cases/poiseuilleDirect/case.dict`（20×4×1 通道，`linearSolver direct`）与纯 stdlib 检查器 `tests/check_linear_direct.py`（ctest `verify.linearDirect`）：SIMPLE direct 85 次收敛、255 条 `direct: pass ... iterations 1` 报告、最大残差 2.085e-13、无 fallback，与 `linearSolver diagonal` 孪生 `U max=0.110104`、`p range=(0.0211706, 0.845143)` 一致；PISO 短算例（4×8×1、`endTime 0.006`）direct 3 步 9 条报告、最大残差 <1e-10、`worstContinuity=8.47e-21` 与 diagonal 孪生相同；未知词 `bogus` 仍解码期拒绝（rc=1）。15 项检查 + 1 拒收，在册测试 590→591。
 - 边界：`SparseDirectSolver` 为纯 C++ map/向量部分主元 LU，面向中小规模验证系统（80 格算例 0.20 s）；未做大规模填充/内存/墙钟性能认证，不宣称替代迭代解；AMG 与 GPU 按用户约束不在本包。
 
+
+### 5.648 P1-15：几何多重网格接入 fvMatrix 压力方程（`linearSolver gmg`）
+
+- 新增 `src/3d/include/cf/fvm/GeometricMGPreconditioner.h` 与 `src/3d/src/discrete/geometricMGPreconditioner.cpp`：对结构化/直角坐标网格做 2×2×2 聚合，Galerkin 粗层 `PᵀAP`、2 次对称 Gauss-Seidel 平滑、最粗层 ≤8 未知量稠密消元；非结构化网格回退对角 CG。`FvMatrix.h` 白名单增加 `gmg`/`geometricMultigrid`，`fvMatrix.cpp` 在 `preferCG_` 分支接入 `solveCGPreconditioned`；默认与 `diagonal` 路径不变，日志 `gmg: comp 0 setups 1 levels 3 coarsest 5 structured 1 passes 3`。未触碰 AMG/GPU。
+- 新增 `tests/check_linear_gmg.py`（ctest `verify.linearGmg`）：SIMPLE 20×4 通道 85 次收敛（`U max=0.110104`、`p range 0.0211706..0.845143`，与 diagonal 一致），PISO 4×8 短算例通过，别名/未知词拒收；11 项检查 + 1 拒收，在册测试 591→592。
+- 边界：聚合仅覆盖结构化/直角坐标 5 点型网格，非结构网格自动回退对角 CG；粗层稠密消元面向小规模粗网格，不含并行/MPI 几何 MG；并行 AMG 与 GPU 仍按约束不开启。
+
+### 5.649 P1-10：LRR/SSG RSM、动态 Smagorinsky、WMLES 提升为主求解器场级模型
+
+- 新增 `src/3d/include/cf/turbulence/FieldTurbulence.h` 与 `src/3d/src/turbulence/fieldTurbulence.cpp`：`RsmFieldModel` 包装既有 `RsmModel` 并在主求解器每步调用场级更新；`LesFieldModel` 实现动态 Smagorinsky（面加权 test-filter + Germano-Lilly 局部/全局 `Cs²` 夹持）与 WMLES（`ℓ=min(κy(1−e^{−y⁺/A⁺}), C_desΔ)`）。`TurbulenceModel.h` 增加 `fieldLevelUpdate(dt)` 虚钩子及 `testRatio`/`wmlesCdes`/`wmlesAplus`/`wmlesKappa` 配置；`RansModel::create` 支持 `lrrRsm`/`ssgRsm`/`dynamicSmagorinsky`/`wmles` 及 `lrr`/`ssg`/`dynamicSmag` 别名；`RsmModel` 增 SSG 二次压力-应变、`nutLimit`/`stressLimit`/线性求解词配置，默认独立路径不变。
+- 新增 `tests/check_field_turbulence.py`（ctest `verify.fieldTurbulence`）：20×4 通道四模型均收敛到泊肃叶范围（`ssgRsm U=0.110102`、`dynamicSmagorinsky U=0.110105`、`wmles U=0.110104`、`lrrRsm U=0.10993`，p 范围与 `diagonal` 孪生一致），别名接受、未知模型/非法 testRatio/Cdes 拒收；14 项检查 + 3 拒收。边界：LRR 入口应力瞬态早期仍会出现少量 `REqn` 线性残余告警（无 NaN、最终场收敛），不宣称全工况鲁棒性认证；SAS/v2-f 与壁面函数反演仍为点元。在册测试 592→593。
+- 场级 VOF 耦合见 §5.650，GUI 引擎族见 §5.651。
+
+### 5.650 P1-11：VOF↔DPM 场级源项与可压 VOF 压力方程接线
+
+- `PisoSolver.h/.cpp` 增加 `compressibility` 指针：非 varDen 压力方程加入 Wood 可压存储项 `C=β_K V/dt` 的对角与 `C p_start` 右端，并报告含存储项的连续性残差；与 `densityEos`/ALE 互斥拒收。`vofApp.cpp` 新增 `compressible{ rhoL rhoG cL cG }` 与 `vofDpm{ particlesPerCell rhoP radius slip }` 解析；mom 模式每步由体积分数混合 `β_K` 传入压力方程，并按单元维护颗粒速度场 `Up`、Schiller–Naumann 双向曳力与半隐式更新，源项经 `forceStep`/`cellForce` 进入动量，日志 `vof dpm: slipMax ... dragAccelMax ...`。
+- 新增 `tests/check_vof_field_coupling.py`（ctest `verify.vofFieldCoupling`）：40×40 液滴基例 `pIn=0.510507`，可压臂 `pIn=0.398628`、`cont=8.37e-15`、质量守恒误差 0，VOF-DPM 臂 `pIn=0.514335` 且滑移/曳力加速度非零；16 项检查 + 5 拒收。边界：Wood 可压为单方程压力存储项（不升阶为全可压双曲求解），VOF-DPM 为每单元曳力源（不含蒸发/升力/虚拟质量/颗粒-界面解析映射），DPM 破碎聚并/DEM 仍为点元。在册测试 593→594。
+
+### 5.651 GUI：3D 引擎族扩充、3D 设置表单与网格质量视图
+
+- `gui/src/commands.rs` 的 `THREE_D_FAMILY` 由 11 扩到 18，新增 `threeDEulerEuler`（`3dEulerEulerPvt`）、`threeDRsm`（`rsmShear`）、`threeDCht`（`chtTwoLayer`）、`threeDSliding`（`slidingMesh`）、`threeDOverset`（`overset`）、`threeDFsi`（`fsi`）、`threeDAle`（`aleTranslation`）；模板表由 26 同步到 33，`gui/frontend/dist/templates.js` 与 `TEMPLATE_IDS` 同步。前端新增 `gui/frontend/dist/mesh3d.js`（字典块读写、3D 设置应用与网格质量报告），`index.html`/`app.js` 增加 3D 边界、湍流模型、离散格式、求解控制、线性求解器表单以及网格质量按钮/报告区；`gui/tests/frontend.test.mjs` 同步断言。
+- `gui.unit` 与 `gui.frontend` 通过（240 项前端测试 0 失败）。边界：表单做字典文本/补丁块写入与已有网格统计，不提供 3D 几何/网格生成；高级湍流/离散键仍可经字典编辑覆盖，未做所有 3D 求解器字段的完整 schema 校验。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

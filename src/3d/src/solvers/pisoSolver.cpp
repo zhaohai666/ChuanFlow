@@ -85,6 +85,9 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                     " the pseudo-time term is priced on V/dtau, not rho V/dtau,"
                     " so a converged inner loop would relax a different"
                     " equation; run without dualTime{}");
+        if (ctl.compressibility)
+            cfFatal("PISO: variable-density momentum and Wood compressibility"
+                    " are two different pressure closures; pick one");
         if (ctl.porous || ctl.mrf || ctl.cellForce || ctl.continuitySource
             || ctl.cellInvRho || ctl.meshVertexVel || ctl.cellVolumesOld)
             cfFatal("PISO: variable-density momentum does not carry porous"
@@ -158,6 +161,9 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             log::info("PISO: ALE gcl residual max ", res.gclResidualMax);
         }
     }
+    if (ctl.compressibility && ctl.meshVertexVel)
+        cfFatal("PISO: Wood compressibility storage is not coupled with ALE"
+                " mesh motion");
     const Field<Vector>* fmvp = ctl.meshVertexVel ? &faceMeshVel : nullptr;
 
     if (turb) turb->correctTurbulence(ctl.dt);
@@ -275,6 +281,12 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         }
         pStart = p.internalField();
     }
+    if (!varDen && ctl.compressibility && ctl.compressibility->size()
+            != static_cast<std::size_t>(nC))
+        cfFatal("PISO: compressibility field carries "
+                + std::to_string(ctl.compressibility->size())
+                + " cells for a mesh of " + std::to_string(nC));
+    if (!varDen && ctl.compressibility) pStart = p.internalField();
     // the buoyancy of the temperature the previous step left behind; it rides
     // into HbyA with the other forces, so it reaches the flux the same way
     const Field<Vector>* buoy = energy ? energy->buoyancyForce() : nullptr;
@@ -718,6 +730,19 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         else
         {
             fvm::laplacianFace(pEqn, rAUf, schemes.laplacian, -1);
+            if (ctl.compressibility)
+            {
+                for (label c = 0; c < nC; ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    const scalar C = (*ctl.compressibility)[u] * vol[u] / ctl.dt;
+                    if (C > 0.0)
+                    {
+                        pEqn.addDiag(c, 0, C);
+                        pEqn.addRhs(c, 0, C * pStart[u]);
+                    }
+                }
+            }
         }
         for (label c = 0; c < nC; ++c)
         {
@@ -790,6 +815,17 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                     storage[u] = vdStorage[u] * (p.internalField()[u] - pStart[u]);
             }
             res.continuityError = continuityError(mesh, phiMass, &storage);
+        }
+        else if (ctl.compressibility)
+        {
+            Field<scalar> storage(static_cast<std::size_t>(nC), 0.0);
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar C = (*ctl.compressibility)[u] * vol[u] / ctl.dt;
+                storage[u] = C * (p.internalField()[u] - pStart[u]);
+            }
+            res.continuityError = continuityError(mesh, phi, &storage);
         }
         else
         {

@@ -277,3 +277,15 @@ target_link_libraries(chflow-3d-wmles PRIVATE cf_common)
 
 add_executable(chflow-3d-battery-thermal batteryThermalApp.cpp)
 target_link_libraries(chflow-3d-battery-thermal PRIVATE cf_common)
+
+add_executable(chflow-3d-ergun-bed ergunBedApp.cpp)
+target_link_libraries(chflow-3d-ergun-bed PRIVATE cf_common)
+
+add_executable(chflow-3d-ssg-rsm ssgRsmApp.cpp)
+target_link_libraries(chflow-3d-ssg-rsm PRIVATE cf_common)
+
+add_executable(chflow-3d-rad-surface radSurfaceApp.cpp)
+target_link_libraries(chflow-3d-rad-surface PRIVATE cf_common)
+
+add_executable(chflow-3d-plasma-ion plasmaIonApp.cpp)
+target_link_libraries(chflow-3d-plasma-ion PRIVATE cf_common)

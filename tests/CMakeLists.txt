@@ -7471,3 +7471,15 @@ set_tests_properties(verify.wmles PROPERTIES TIMEOUT 60)
 # 5.634 BATTTHERM: lumped Bernardi battery heat and closed-form temperature.
 add_test(NAME verify.batteryThermal COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_battery_thermal.py $<TARGET_FILE:chflow-3d-battery-thermal> ${CMAKE_CURRENT_SOURCE_DIR}/cases/batteryThermal/case.dict)
 set_tests_properties(verify.batteryThermal PROPERTIES TIMEOUT 60)
+# 5.635 ERGUNBED: Ergun packed-bed / coalescer pressure drop.
+add_test(NAME verify.ergunBed COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_ergun_bed.py $<TARGET_FILE:chflow-3d-ergun-bed> ${CMAKE_CURRENT_SOURCE_DIR}/cases/ergunBed/case.dict)
+set_tests_properties(verify.ergunBed PROPERTIES TIMEOUT 60)
+# 5.636 SSG: Speziale-Sarkar-Gatski pressure-strain tensor.
+add_test(NAME verify.ssgRsm COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_ssg_rsm.py $<TARGET_FILE:chflow-3d-ssg-rsm> ${CMAKE_CURRENT_SOURCE_DIR}/cases/ssg/case.dict)
+set_tests_properties(verify.ssgRsm PROPERTIES TIMEOUT 60)
+# 5.637 RADSURF: gray diffuse surface radiation network.
+add_test(NAME verify.radSurface COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_rad_surface.py $<TARGET_FILE:chflow-3d-rad-surface> ${CMAKE_CURRENT_SOURCE_DIR}/cases/radSurface/case.dict)
+set_tests_properties(verify.radSurface PROPERTIES TIMEOUT 60)
+# 5.638 PLASMAION: quasineutral plasma Debye/frequency/Bohm point kernel.
+add_test(NAME verify.plasmaIon COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_plasma_ion.py $<TARGET_FILE:chflow-3d-plasma-ion> ${CMAKE_CURRENT_SOURCE_DIR}/cases/plasmaIon/case.dict)
+set_tests_properties(verify.plasmaIon PROPERTIES TIMEOUT 60)

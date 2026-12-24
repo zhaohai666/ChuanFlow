@@ -1,0 +1,9 @@
+ergunBed
+{
+    viscosity 1e-3;
+    density 800;
+    velocity 0.1;
+    length 0.5;
+    porosity 0.4;
+    particleDiameter 0.001;
+}

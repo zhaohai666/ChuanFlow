@@ -1,0 +1,8 @@
+radSurface
+{
+    n 2;
+    areas (1 1);
+    temps (1000 500);
+    emissivities (0.8 0.6);
+    viewFactors (0 1 1 0);
+}

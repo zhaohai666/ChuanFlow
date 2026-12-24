@@ -1,0 +1,11 @@
+scale
+{
+    k 1e-10;
+    order 1;
+    T 298.15;
+    Tref 298.15;
+    KspRef 1.1e-10;
+    deltaH 26000;
+    ionA 1e-5;
+    ionB 1e-4;
+}

@@ -7417,3 +7417,18 @@ set_tests_properties(verify.wallFunctionSpalding PROPERTIES TIMEOUT 60)
 # 5.616 WETGAS: wet-gas compressor power closure.
 add_test(NAME verify.wetGasCompression COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_wet_gas_compression.py $<TARGET_FILE:chflow-3d-wet-gas-compression> ${CMAKE_CURRENT_SOURCE_DIR}/cases/wetGasCompression/case.dict)
 set_tests_properties(verify.wetGasCompression PROPERTIES TIMEOUT 60)
+# 5.617 SULFATE: sulfate scale Ksp + kinetics.
+add_test(NAME verify.sulfateScale COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_sulfate_scale.py $<TARGET_FILE:chflow-3d-sulfate-scale> ${CMAKE_CURRENT_SOURCE_DIR}/cases/sulfateScale/case.dict)
+set_tests_properties(verify.sulfateScale PROPERTIES TIMEOUT 60)
+# 5.618 RELPERM: Brooks-Corey relative permeability.
+add_test(NAME verify.brooksCorey COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_brooks_corey.py $<TARGET_FILE:chflow-3d-rel-perm> ${CMAKE_CURRENT_SOURCE_DIR}/cases/relPerm/case.dict)
+set_tests_properties(verify.brooksCorey PROPERTIES TIMEOUT 60)
+# 5.619 VOFCOMP: compressible VOF Wood sound speed.
+add_test(NAME verify.vofCompressible COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_compressible.py $<TARGET_FILE:chflow-3d-vof-comp> ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofComp/case.dict)
+set_tests_properties(verify.vofCompressible PROPERTIES TIMEOUT 60)
+# 5.620 FLASH: Rachford-Rice isothermal flash.
+add_test(NAME verify.flashRR COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_flash_rr.py $<TARGET_FILE:chflow-3d-flash-rr> ${CMAKE_CURRENT_SOURCE_DIR}/cases/flashRR/case.dict)
+set_tests_properties(verify.flashRR PROPERTIES TIMEOUT 60)
+# 5.621 PRISM: boundary-layer prism stack.
+add_test(NAME verify.prismLayer COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_prism_layer.py $<TARGET_FILE:chflow-3d-prism-layer> ${CMAKE_CURRENT_SOURCE_DIR}/cases/prismLayer/case.dict)
+set_tests_properties(verify.prismLayer PROPERTIES TIMEOUT 60)

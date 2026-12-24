@@ -223,3 +223,18 @@ target_link_libraries(chflow-3d-wall-function PRIVATE cf_common)
 
 add_executable(chflow-3d-wet-gas-compression wetGasCompressionApp.cpp)
 target_link_libraries(chflow-3d-wet-gas-compression PRIVATE cf_common)
+
+add_executable(chflow-3d-sulfate-scale sulfateScaleApp.cpp)
+target_link_libraries(chflow-3d-sulfate-scale PRIVATE cf_common)
+
+add_executable(chflow-3d-rel-perm relPermApp.cpp)
+target_link_libraries(chflow-3d-rel-perm PRIVATE cf_common)
+
+add_executable(chflow-3d-vof-comp vofCompApp.cpp)
+target_link_libraries(chflow-3d-vof-comp PRIVATE cf_common)
+
+add_executable(chflow-3d-flash-rr flashRRApp.cpp)
+target_link_libraries(chflow-3d-flash-rr PRIVATE cf_common)
+
+add_executable(chflow-3d-prism-layer prismLayerApp.cpp)
+target_link_libraries(chflow-3d-prism-layer PRIVATE cf_common)

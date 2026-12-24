@@ -2863,6 +2863,46 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：等温理想气体+不可压液相集总功率点元，不含真实混合 PR/闪蒸物性、多变指数、湿气流量计修正/ASME MFC-19G 夹带因子或 `station{}`/压缩机地图接入；P1-3 其余（聚结内件/站场内件接线）未动。
 
+### 5.617 SULFATE：硫酸盐结垢 van't Hoff Ksp 与动力学点元
+
+**目标**：P1-4 ① 硫酸盐动力学结垢子项，独立 app `chflow-3d-sulfate-scale`：`scale{ k; order; T; Tref; KspRef; deltaH; ionA; ionB; }`。van't Hoff `Ksp(T)=KspRef·exp[−ΔH/R(1/T−1/Tref)]`、`IAP=a_A a_B`、`Ω=IAP/Ksp`、`SI=log10 Ω`，过饱和速率 `r=k(Ω−1)^n`（`Ω≤1` 为 0）。
+- 基例 `k=1e-10, order=1, T=Tref=298.15, KspRef=1.1e-10, deltaH=26000, aA=1e-5, aB=1e-4`：`Ksp=1.1e-10, IAP=1e-9, omega=9.09090909091, SI=0.958607314842, rate=8.09090909091e-10`。
+- `verify.sulfateScale` 27 项/16 拒收：独立重算；欠饱和/平衡 `rate=0`；正 ΔH 升温 Ksp↑、Ω↓；`order=2` 速率 `×(Ω−1)`；`k×2` 速率 ×2；16 条声明拒收。
+
+**边界**：单矿物单点 Ksp/活度积/速率点元，不含活度系数模型（Pitzer/Debye-Hückel）、矿物竞争/共用离子、壁面沉积层或 `scale{}` 求解器接入；P1-4 其余 ②③ 未动。
+
+### 5.618 RELPERM：Brooks-Corey 相对渗透率与毛管压力点元
+
+**目标**：P1-6 ① 储层模型子项，独立 app `chflow-3d-rel-perm`：`relPerm{ sw; swirr; sor; krwMax; kroMax; nw; no; pe; lambda; }`。`Se=(sw−swirr)/(1−swirr−sor)`、`krw=krwMax·Se^nw`、`kro=kroMax·(1−Se)^no`、`Pc=pe·Se^(−1/λ)`；要求 `sw∈[swirr,1−sor]`。
+- 基例 `sw=0.5, swirr=0.2, sor=0.2, krwMax=0.25, kroMax=0.8, nw=2, no=2, pe=2, lambda=0.5`：`Se=0.5, krw=0.0625, kro=0.2, Pc=8`。
+- `verify.brooksCorey` 29 项/20 拒收：独立重算；`sw=swirr→krw=0, kro=kroMax`；`sw=1−sor→kro=0, krw=krwMax`；`sw↑→krw↑, kro↓, Pc↓`；`nw=3`；20 条拒收。
+
+**边界**：二相 Brooks-Corey 点元，不含三相对渗透率（Stone）、滞后、毛管压力-饱和度历史或储层网格/井筒耦合；P1-6 其余（分段压裂/井筒-储层/历史拟合）未动。
+
+### 5.619 VOFCOMP：可压 VOF 混合物声速/压缩性点元
+
+**目标**：P1-11 可压 VOF 子项，独立 app `chflow-3d-vof-comp`：`vofComp{ alpha; rhoL; rhoG; cL; cG; p; }`。混合密度 `ρ=αρL+(1−α)ρG`，Wood 压缩性 `β=α/(ρL cL²)+(1−α)/(ρG cG²)`，`K=1/β`，`c=1/√(ρβ)`。
+- 基例 `alpha=0.5, rhoL=1000, rhoG=1.2, cL=1480, cG=340, p=1e5`：`rhoMix=500.6, compressibility=3.60461119845e-06, bulkModulus=277422.430588, soundSpeed=23.5410247305`。
+- `verify.vofCompressible` 25 项/15 拒收：独立重算；`α=0` 纯气（ρ=ρG, c=cG）、`α=1` 纯液（ρ=ρL, c=cL）；`α↑→ρ↑, c↓, K↑`；`cG×2→c,K↑`；Wood 恒等式 `1/(ρc²)=β`；15 条拒收。
+
+**边界**：均相平衡 Wood 声速点元（未含相间滑移/声弛豫），不含可压 VOF 求解器密度-压力推进或相界传质；P1-11 其余（VOF-DPM/EE 湍流扩散/PBM 在线/DPM 多组分/破碎聚并/DEM）未动。
+
+### 5.620 FLASH：Rachford-Rice 等温闪蒸点元
+
+**目标**：P1-17 闪蒸 VLE 子项，独立 app `chflow-3d-flash-rr`：`flash{ z (...); K (...); }`。`F(β)=Σ z_i(K_i−1)/(1+β(K_i−1))`，二分求 `β∈[0,1]`（端点退化全液/全气），输出 `beta/sumX/sumY/residual` 与逐组分 `x_i=z_i/(1+β(K_i−1))`、`y_i=K_i x_i`。
+- 基例 `z=(0.5,0.3,0.2), K=(4,1,0.25)`：`beta=0.857142857143, sumX=1, sumY=1, residual=−1.11e-16, x=(0.14,0.3,0.56), y=(0.56,0.3,0.14)`。
+- `verify.flashRR` 21 项/10 拒收：RR 残差/物料和；全液 `K<1→β=0`；全气 `K>1→β=1, y=z`；`K=1` 奇异；二元对称解析 `β=0.5, x=(0.25,0.75), y=(0.75,0.25)`；`z` 和≠1、长度不符、非正 `z/K` 等 10 条拒收。
+
+**边界**：常 `K` 等温闪蒸点元，不含 EOS 逸度系数迭代、Twu α、多相闪蒸或 3D PVT 场级耦合；P1-17 其余未动。
+
+### 5.621 PRISM：边界层棱柱 inflation 层堆叠点元
+
+**目标**：P1-14 棱柱层子项，独立 app `chflow-3d-prism-layer`：`prism{ firstHeight; growthRatio; nLayers; }`。逐层累加几何增长 `h_i=h_1 r^(i−1)`，输出 `totalThickness=Σh_i`、`lastHeight`、`meanHeight`、`avgGrowth=r^((n−1)/2)`。
+- 基例 `firstHeight=1e-5, growthRatio=1.2, nLayers=5`：`totalThickness=7.4416e-05, lastHeight=2.0736e-05, meanHeight=1.48832e-05, avgGrowth=1.44`。
+- `verify.prismLayer` 20 项/11 拒收：独立求和；闭式 `h1(r^n−1)/(r−1)`；`r=1` 等厚；`n=1` 单层；`n/r` 单调；`r<1`、非整数/过大层数等 11 条拒收。
+
+**边界**：一维几何层厚计算点元，不含实际棱柱网格生成、质量/正交性检查、曲率边界或求解器网格导出；P1-14 其余未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

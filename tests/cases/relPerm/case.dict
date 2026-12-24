@@ -1,0 +1,12 @@
+relPerm
+{
+    sw 0.5;
+    swirr 0.2;
+    sor 0.2;
+    krwMax 0.25;
+    kroMax 0.8;
+    nw 2;
+    no 2;
+    pe 2.0;
+    lambda 0.5;
+}

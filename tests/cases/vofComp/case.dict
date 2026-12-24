@@ -1,0 +1,9 @@
+vofComp
+{
+    alpha 0.5;
+    rhoL 1000;
+    rhoG 1.2;
+    cL 1480;
+    cG 340;
+    p 1e5;
+}

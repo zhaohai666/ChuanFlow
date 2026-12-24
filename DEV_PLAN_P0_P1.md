@@ -169,6 +169,7 @@
 **步骤**：① 硫酸盐动力学（经典速率式+Ksp(T)+活度，二源核实）扩 `scale{ model ... }`；② H2S/NORSOK 腐蚀模型与流型修正（对照 de Waard 既有路径）；③ 沥青质全组分沉积（组成依赖，接闪蒸/扩散-沉积）；④ 弯头/3D 侵蚀（DPM 颗粒侵角模型或 1D 弯头经验式，二源核实）。
 **验收**：发表动力学锚/极限退化、守恒、默认孪生、拒收列表。
 **进展**：§5.578 DPMECRC 已交付 ④ 弯头/3D 侵蚀的 DPM 侵角模型首增量：`wallInteraction.erosion{ model eCrc; hardness BH; shapeFactor Fs; [coefficient C; exponent n;] }` 按 `θ=atan2(v_N,√(V_p²−v_N²))` 与 E/CRC 五阶 `F(θ)=5.40θ−10.11θ²+10.93θ³−6.33θ⁴+1.42θ⁵` 计算 `yield=C·BH^(−0.59)·Fs·V_p^n·F(θ)`（`C` 缺省 2.17e-7、`n` 缺省 2.41），默认 `normal` 路径与 impact 日志逐字不变；`verify.dpmECrc` 204 项/11 拒收（base 掠射角 `θ=1.3734 rad`/`eroded=8.46518400097e-11`，硬度/形状/C-n/掠射/正碰/legacy 孪生），在册 522→523。边界：轴对齐平面单次撞击、常 BH/Fs、无弯头几何/颗粒-颗粒/DEM、侵蚀量不回灌连续相；①–③ 未动。
+**进展（§5.617，SULFATE）**：P1-4 ① 硫酸盐动力学结垢已交付 `chflow-3d-sulfate-scale`（van't Hoff Ksp + 活度积 IAP/Ω/SI + 过饱和速率 `k(Ω−1)^n`）；`verify.sulfateScale` 27 项/16 拒收（基例 `omega=9.09090909091, SI=0.958607314842, rate=8.09090909091e-10`；欠饱和/平衡零速率、升温 Ksp↑、order/k 标度、16 拒收）。边界：单点 Ksp/活度积核，不含活度系数/多矿物竞争/沉积层或 1D `scale{}` 接入；② H2S/NORSOK、③ 沥青质未动。
 
 ### P1-5 统一/三相机理多相模型
 **目标**：在 OLGAS-steady 公开骨架与 TUFFP-steady 基础上补统一模型闭合与三相闭合关系。
@@ -182,6 +183,8 @@
 **目标**：分段压裂网络、相对渗透率/水锥、井筒-储层网格耦合、储层历史拟合。
 **落点**：`src/1d/src/nodal.cpp`、`nodeAnalysis.cpp`、`network.cpp`、`historyMatch.cpp`，必要时新增 `src/1d/src/reservoir.cpp` 与头文件；3D 侧井筒耦合可复用 `src/coupling`。
 **步骤**：① 储层模型：相对渗透率表、毛管压力、水锥/水体能量、Peaceman 井指数；② 分段压裂：多段井/裂缝导流能力网络（沿用多分支井 §5.157 口径）；③ 井筒-储层耦合（扩展 §5.536 单链→网格/多井）；④ 历史拟合器接入储层参数；⑤ 验收：解析/半解析锚、物质平衡、默认孪生、拒收。
+
+**进展（§5.618，RELPERM）**：P1-6 ① 相对渗透率/毛管压力子项已交付 `chflow-3d-rel-perm`（Brooks-Corey Se/krw/kro/Pc）；`verify.brooksCorey` 29 项/20 拒收（基例 `Se=0.5, krw=0.0625, kro=0.2, Pc=8`；swirr/sor 端点、单调、nw、20 拒收）。边界：二相点元，不含三相 Stone/滞后/水锥或井筒-储层耦合；分段压裂/网格耦合/历史拟合未动。
 
 ### P1-7 段塞路由与瞬态段塞捕集器
 **目标**：多分支网络/立管系统段塞路由；瞬态段塞捕集器（液位/联锁）。
@@ -216,6 +219,7 @@
 **落点**：`src/3d/src/multiphase/`（`EulerEuler`、`Plic.h`）、`src/3d/src/dpm/`、`src/3d/include/cf/fvm/Dpm.h`、`src/3d/apps/{vofApp,eulerEulerApp,dpmApp,mixturePbmApp,qmomApp}.cpp`。
 **步骤**：按子项拆小包（每包一个 opt-in 键 + 一个 checker）：先 interface sharpening（T18 已确认两侧均无压缩项）与 PBM 在线耦合；再做可压 VOF 与 VOF-DPM 耦合；DPM 逐步补传质/碰壁/辐射/DEM；每包验证质量/动量守恒与默认孪生。
 **风险**：工作量大，需严格切片，禁止一次大改。
+**进展（§5.619，VOFCOMP）**：P1-11 可压 VOF 子项已交付 `chflow-3d-vof-comp`（Wood 均相混合密度/压缩性/体积模量/声速）；`verify.vofCompressible` 25 项/15 拒收（基例 `rhoMix=500.6, soundSpeed=23.5410247305, bulkModulus=277422.430588`；α=0/1 纯相极限、单调、cG 标度、Wood 恒等、15 拒收）。边界：点元声速闭式，不含可压 VOF 求解器推进/相界传质；VOF-DPM/EE 湍流扩散/PBM 在线/DPM 多组分/破碎聚并/DEM 未动。
 **进展（§5.558，FL4）**：Euler-Euler 界面锐化与大小泡双群已交付（`interfaceSharpening{ cAlpha; }` 显式 Weller/Zalesak 压缩通量；`fields{ alphaProfile{} }` tanh 解析初值；`sizeGroups{}` 两组数密度随气相通量输运 + 逐格显式破碎/聚并限幅 + 按群 Schiller-Naumann 曳力；`solvePhaseMomentum` 缺失相冻结行；checkpoint 携带 `sizeGroups` meta 与 `nSmall/nLarge`；`verify.eulerEulerInterface` 93 项/16 拒收，在册测试 518→519）；P1-11 其余项（可压 VOF、VOF-DPM 耦合、膜-相变、沸腾成核、EE 湍流扩散/多相湍流、PBM 在线耦合、DPM 多组分/破碎聚并/辐射/DEM）未动。
 **进展（§5.571，DPMRAD）**：P1-11 颗粒辐射子项已交付：`dpm{ heatTransfer{ radiation{ emissivity; ambientT; } } }` 灰体净交换 `Qrad=εσA(Tamb⁴−Tp⁴)`，总 `Qdot=conv+Qrad`，温度推进改为隐式 Euler 有界二分根（`evaporation` 到 `Tsat` 后 `mDot=max(0,hA(Tg−Tsat)+Qrad(Tsat))/L`）；默认无辐射 deck 仍走 5.500 闭式指数。`verify.dpmRadiation` 1343 项/10 拒收（辐射升温 trace 492.156973202 K vs 无辐射 300 K；蒸发结束 0.0019 s vs 0.0022 s），在册 515→516。P1-11 仍余可压 VOF、VOF-DPM 耦合、沸腾成核、EE 湍流扩散/多相湍流、PBM 在线耦合、DPM 多组分/破碎聚并/碰壁/DEM。
 **进展（§5.572，FILMEVAP）**：P1-11 膜-相变子项已交付独立液膜定热流蒸发：`film{ evaporation{ heatFlux; latentHeat; } }` 在 5.499 守恒扫掠后按 `m=q/L` 扣减湿面厚度（`min(δ,dt q/(ρL))`），干面停止蒸发；日志增配置/逐步 `evapVol/evapMass/cumMass/balanceErr/dryFaces` 与 summary。`verify.vofFilmEvap` 129 项/10 拒收（静止 16 面精确干涸 `evapVol=1e-5/evapMass=0.01`，排水带 4 步 `balanceErr≤2.3e-16`、`evapVol=6.25823435043e-7`），原 `verify.vofPhaseChange` 绿，在册 516→517。边界：独立液膜无气相耦合、无膜内温度场；P1-11 仍余可压 VOF、VOF-DPM、沸腾成核、EE 湍流扩散/多相湍流、PBM 在线耦合、DPM 多组分/破碎聚并/DEM。
@@ -270,6 +274,7 @@
 **步骤**：先低风险 BC/离散项（时间相关剖面、稳态 pressureOutlet 回流控制、跨 patch 映射）；再网格修复/棱柱层/CAD；每项独立锚（几何守恒、通量闭合、默认孪生）。
 
 **进展**：§5.560 PROFTIME 已交付时间相关剖面入口（`profile{ time{ t; factor; } }`，`U_face(t)=spatial×factor` 由 `chflow-piso-foam` 每步新时刻重写、SIMPLE 拒收；`verify.profileTime` 49 项/14 拒收，本机在册 505→506）；§5.561 SIMPLEOUT 已交付稳态 `type pressureOutlet` + `backflow` 回流控制（SIMPLE 预测通量阶段回灌、压力泊松按真实回流量闭合，正向与普通 outlet 孪生逐字节相同，反向 8/8 面闭合 3.3e-9/流量 −0.003，三臂回流单调改压力水平，14 拒收 + PISO 补拒 `UType profile`；`verify.simplePressureOutlet` 43 项/14 拒收，本机在册 506→507）；**进展（§5.590，PATCHMAP）**：跨 patch 映射子项已交付平面非共形 patch 精确面积重叠映射 `PatchMapping` + `chflow-3d-patch-map`：供体/接收平行四边形网格 `x=origin+(i/nu)u+(j/nv)v` 在接收平面投影后逐对做凸多边形裁剪得 `A_ij`，双向权重 `A_ij/a` 给出一致平均与全覆积分守恒，旋转/平移/非共形加密与部分覆盖显式报告 `donorUncovered`；11 条响亮拒收（非平行、零/共线边、nu/nv 非正、缺 origin、values 数不符、未知键、双端无值等）。`verify.patchMap` 717 项（3×2→4×3 基例 `donorIntegral=receiverIntegral=3.5, donorBalance=0`；均匀/线性/30°旋转部分覆盖/互换/单端 twins；独立 Python 裁剪逐面重算），在册 534→535。边界：仅平行平面平行四边形 patch 对的点元/独立 app，尚未接入求解器边界通量或非平面/三角曲面；**进展（§5.591，STLREPAIR）**：CAD 几何修复子项已交付 `StlGeometry` + `chflow-3d-stl-repair`：ASCII STL 面片汤按容差空间哈希焊接、剔除退化/重复面、连接分量跨共享边统一绕向并对闭合分量负体积翻正，报告开放边/非流形边/分量/面积/体积并可输出修复后 STL；`verify.stlRepair` 416 项/13 拒收（单位立方体 14 入→12 出 `area=6, volume=1, closed=1`，全内翻翻正、缺面开放边 4、双体 2 分量、共边四面体非流形边 1、幂等与独立 Python 重算）。边界：仅三角面片修复，不含 B-rep/CAD 三角化、网格质量修复与边界层棱柱；P1-14 余项（网格质量修复/棱柱层/三角化）未动。
+**进展（§5.621，PRISM）**：P1-14 棱柱层子项已交付 `chflow-3d-prism-layer`（几何增长层厚总厚/末层/均值）；`verify.prismLayer` 20 项/11 拒收（基例 `totalThickness=7.4416e-05, lastHeight=2.0736e-05`；r=1/n=1/闭式/单调、11 拒收）。边界：层厚几何点元，不含棱柱网格生成/质量检查/求解器导出；网格质量修复/三角化未动。
 
 **进展（§5.600，MESHDEFORM）**：P1-16 自动网格变形子项已交付 2D 结构化四边形加权 Jacobi Laplace 光顺点元 `chflow-3d-mesh-deform`：`meshDeform{ nx; ny; mode translate|shear|bump; lx; ly; amplitude; iterations; omega; }`，输出位移统计、四边形 `minScaledJacobian/minCellArea` 与分段线性边界精确面积闭合；`verify.meshDeform` 70 项/19 拒收（bump 基例 `centerY=0.0284676374955, minScaledJacobian=0.956193452635, areaError=0`；shear 解析场、translate 刚体、零/负幅值、欠松弛部分收敛、独立 Python Jacobi），在册 544→545。边界：独立 2D 点元，不含弹性/RBF/弹簧运动、局部重划、棱柱层或 3D 求解器读取；P1-14 余项（网格质量修复/棱柱层/三角化）与 P1-16 其余未动。
 
@@ -304,6 +309,7 @@
 **进展（§5.603，PREOS）**：P1-17 可压 PR 单组分 EOS 点元已交付 `chflow-3d-pr-eos`：`prEos{ Tc; Pc; omega; T; p; [phase gas|liquid;] }`，导数分段单调区间扫描+二分求 Z（gas 最大根/liquid 最小根），输出 `a,b,dAdT,A,B,Z,v,pCheck,relPError,zResidual,Hres,Sres,lnPhi`；`verify.prEos` 135 项/18 拒收（甲烷基例 `Z=0.997827938964, relPError=1.46e-16, Hres=−17.9704232347, lnPhi=−0.00217377422723`；临界近三重根、`p=1Pa` 理想极限、150K/1MPa gas/liquid 双根、250–500K Z 单调、Pc/ω 缩放）。边界：单组分点元，不含混合物 kij、Mathias-Copeman/Twu α、闪蒸与 3D 求解器物性路由；P1-17 其余未动。
 
 **进展（§5.608，PRMIX）**：P1-17 混合物 PR 子项已交付 `chflow-3d-pr-mix`：`prMix{ T; p; [phase;] components{ <name>{ Tc; Pc; omega; x; } } [kij (...)] }`，二次混合规则含二元 `kij`，输出混合物 `a/b/dAdT/A/B/Z/v`、`Hres/Sres` 与逐组分 `lnPhii`；`verify.prMix` 73 项/26 拒收（甲烷/乙烷基例 `a=0.329992526585, Z=0.800888736673, lnPhiMix=−0.191235547123`；`kij` 混合项解析、纯组分退化、气液双根、低压维里极限、换序不变、26 拒收）。边界：经典 α + 二次混合，不含 Twu/MC α、闪蒸 VLE 或 3D 物性路由；P1-17 其余未动。
+**进展（§5.620，FLASH）**：P1-17 闪蒸 VLE 子项已交付 `chflow-3d-flash-rr`（Rachford-Rice 二分 + 逐组分 x/y）；`verify.flashRR` 21 项/10 拒收（基例 `beta=0.857142857143, sumX=1, sumY=1, residual=−1.11e-16`；全液/全气/K=1/二元解析、10 拒收）。边界：常 K 等温闪蒸点元，不含 EOS 逸度迭代/Twu α/3D 场级耦合。
 
 ### P1-18 Fluent 旗舰物理族尾项
 **目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。

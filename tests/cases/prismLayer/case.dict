@@ -1,0 +1,6 @@
+prism
+{
+    firstHeight 1e-5;
+    growthRatio 1.2;
+    nLayers 5;
+}

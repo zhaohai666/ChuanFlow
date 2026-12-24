@@ -56,6 +56,12 @@ void TurbulenceConfig::validate() const
     if (!(v2fCmu > 0) || !(v2fC1 > 0) || !(v2fC2 >= 0) || !(v2fCt > 0)
         || !(v2fCl > 0) || !std::isfinite(v2fCmu + v2fC1 + v2fC2 + v2fCt + v2fCl))
         cfFatal("turbulence: v2f constants must be finite (positive except C2)");
+    // Validate the family at parse/validate time; unknown words must not reach
+    // the wall loop.
+    try { (void)parseWallFamily(wallFunctionFamily); }
+    catch (const std::exception& e) { cfFatal(e.what()); }
+    if (!wallFunction && wallFunctionFamily != "standard")
+        cfFatal("turbulence: wallFunctionFamily requires wallFunction true");
 }
 
 TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
@@ -95,6 +101,7 @@ TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
             cfg.wallFunction = v != 0;
         }
     }
+    cfg.wallFunctionFamily = td.getWordOr("wallFunctionFamily", cfg.wallFunctionFamily);
     cfg.sasC = td.getScalarOr("sasC", cfg.sasC);
     cfg.v2fCmu = td.getScalarOr("v2fCmu", cfg.v2fCmu);
     cfg.v2fC1 = td.getScalarOr("v2fC1", cfg.v2fC1);
@@ -397,7 +404,8 @@ void RansModel::computeWallLayer()
         const Vector un = n * dot(up, n);
         const scalar parallel = mag(up - un);
 
-        const WallState ws = wallState(parallel, wallDist_[i], nu_);
+        const WallState ws = wallStateWith(parallel, wallDist_[i], nu_,
+                                           parseWallFamily(cfg_.wallFunctionFamily));
         uTau_[i] = ws.uTau;
         yPlus_[i] = ws.yPlus;
         // The laminar model reports the y+ its mesh produces but must leave the

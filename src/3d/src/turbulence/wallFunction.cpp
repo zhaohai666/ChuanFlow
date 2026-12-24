@@ -1,5 +1,7 @@
 #include "cf/turbulence/WallFunction.h"
+#include <stdexcept>
 
+#include <algorithm>
 #include <cmath>
 
 namespace cf
@@ -88,6 +90,65 @@ scalar thermalTPlus(scalar yPlus, scalar Pr, scalar Prt, scalar yPlusSublayer)
     if (yPlus <= yPlusSublayer) return Pr * yPlus;
     return Prt / turb::kappa * std::log(turb::logE * yPlus)
          + Prt * jayatillekeP(Pr, Prt);
+}
+
+scalar reichardtUPlus(scalar yPlus)
+{
+    if (yPlus <= 0) return 0.0;
+    const scalar k = turb::kappa;
+    const scalar y11 = yPlus / 11.0;
+    return std::log(1.0 + k * yPlus) / k
+         + 7.8 * (1.0 - std::exp(-y11) - y11 * std::exp(-yPlus / 3.0));
+}
+
+WallFamily parseWallFamily(const std::string& word)
+{
+    if (word == "standard") return WallFamily::Standard;
+    if (word == "enhanced" || word == "enhancedWallTreatment") return WallFamily::Enhanced;
+    if (word == "scalable" || word == "scalableWallFunction") return WallFamily::Scalable;
+    throw std::runtime_error("wallFunctionFamily: unknown family '" + word
+                             + "' (expected standard | enhanced | scalable)");
+}
+
+const char* wallFamilyName(WallFamily f)
+{
+    switch (f)
+    {
+        case WallFamily::Standard: return "standard";
+        case WallFamily::Enhanced: return "enhanced";
+        case WallFamily::Scalable: return "scalable";
+    }
+    return "standard";
+}
+
+WallState wallStateWith(scalar uParallel, scalar y, scalar nu, WallFamily family)
+{
+    if (family == WallFamily::Standard) return wallState(uParallel, y, nu);
+    WallState s;
+    if (!(uParallel > 0) || !(y > 0) || !(nu > 0)) return s;
+    const scalar a = uParallel * y / nu;
+    auto g = [&](scalar up)
+    {
+        const scalar yp = a / up;
+        if (family == WallFamily::Enhanced) return up - reichardtUPlus(yp);
+        // Scalable log law: u+ = ln(E max(y+, y+_limit)) / kappa.
+        const scalar ypEff = std::max(yp, 11.06);
+        return up - std::log(turb::logE * ypEff) / turb::kappa;
+    };
+    scalar lo = 1e-9, hi = std::max(1.0, a + 1.0);
+    while (g(hi) < 0) hi *= 2.0;
+    for (int i = 0; i < 120 && hi - lo > 1e-13 * hi; ++i)
+    {
+        const scalar mid = 0.5 * (lo + hi);
+        if (g(mid) > 0) hi = mid;
+        else lo = mid;
+    }
+    const scalar uPlus = 0.5 * (lo + hi);
+    s.uTau = uParallel / uPlus;
+    s.yPlus = a / uPlus;
+    s.nut = s.uTau * s.uTau * y / uParallel - nu;
+    if (s.nut < 0) s.nut = 0;
+    return s;
 }
 
 WallState wallState(scalar uParallel, scalar y, scalar nu)

@@ -17,6 +17,9 @@ add_library(cf3d STATIC
     src/mesh/cellSet.cpp
     src/mesh/meshLoader.cpp
     src/mesh/prismLayerMesh.cpp
+    src/mesh/meshQualityCheck.cpp
+    src/mesh/polyhedralAmr.cpp
+    src/solvers/structuralDynamics.cpp
     src/mesh/nonConformingSolver.cpp
     src/mesh/openFoamMesh.cpp
     src/parallel/domainDecomposition.cpp
@@ -43,6 +46,9 @@ add_library(cf3d STATIC
     src/solvers/pressureCorrection.cpp
     src/solvers/compressibleFlow.cpp
     src/solvers/simpleSolver.cpp
+    src/solvers/solverDiagnostics.cpp
+    src/solvers/acoustics.cpp
+    src/solvers/spatialPbm.cpp
     src/solvers/porousZone.cpp
     src/solvers/mrfZone.cpp
     src/solvers/fsi.cpp

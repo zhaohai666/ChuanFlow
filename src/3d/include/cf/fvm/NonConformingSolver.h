@@ -13,6 +13,11 @@ struct NonConformingOptions
     double rightValue = 0.0;
     double tol = 1e-10;
     int maxIter = 200;
+    /// 5.659 (P1-14): assemble the interface Dirichlet-to-Neumann Schur
+    /// complement over every coarse interface face and solve it monolithically
+    /// instead of the alternating trace update. The fine face trace is the
+    /// containing coarse face value (mortar projection by face centre).
+    bool schur = false;
 };
 struct NonConformingResult
 {

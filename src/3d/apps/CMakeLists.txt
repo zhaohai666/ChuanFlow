@@ -109,6 +109,18 @@ if(MPI_CXX_FOUND)
     # 5.448: the transient PISO step on the same distributed machinery --
     # rank-local momentum/HbyA stencils, Sendrecv halos, and the full-p
     # Poisson on the shared solveDistCG of mpiDistCG.h.
+    add_executable(chflow-3d-mpi-physics mpiPhysicsApp.cpp)
+    target_compile_definitions(chflow-3d-mpi-physics PRIVATE CF_HAVE_MPI)
+    target_include_directories(chflow-3d-mpi-physics PRIVATE
+        ${MPI_CXX_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(chflow-3d-mpi-physics PRIVATE cf3d cf_common MPI::MPI_CXX)
+
+    add_executable(chflow-3d-mpi-nonconforming mpiNonConformingApp.cpp)
+    target_compile_definitions(chflow-3d-mpi-nonconforming PRIVATE CF_HAVE_MPI)
+    target_include_directories(chflow-3d-mpi-nonconforming PRIVATE
+        ${MPI_CXX_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(chflow-3d-mpi-nonconforming PRIVATE cf3d cf_common MPI::MPI_CXX)
+
     add_executable(chflow-3d-mpi-piso mpiPisoSolverApp.cpp)
     target_compile_definitions(chflow-3d-mpi-piso PRIVATE CF_HAVE_MPI)
     target_include_directories(chflow-3d-mpi-piso PRIVATE
@@ -230,8 +242,14 @@ target_link_libraries(chflow-3d-sulfate-scale PRIVATE cf_common)
 add_executable(chflow-3d-rel-perm relPermApp.cpp)
 target_link_libraries(chflow-3d-rel-perm PRIVATE cf_common)
 
+add_executable(chflow-3d-structure structuralDynamicsApp.cpp)
+target_link_libraries(chflow-3d-structure PRIVATE cf3d cf_common)
+
+add_executable(chflow-3d-poly-amr polyhedralAmrApp.cpp)
+target_link_libraries(chflow-3d-poly-amr PRIVATE cf3d cf_common)
+
 add_executable(chflow-3d-vof-comp vofCompApp.cpp)
-target_link_libraries(chflow-3d-vof-comp PRIVATE cf_common)
+target_link_libraries(chflow-3d-vof-comp PRIVATE cf3d cf_pvt cf_common)
 
 add_executable(chflow-3d-flash-rr flashRRApp.cpp)
 target_link_libraries(chflow-3d-flash-rr PRIVATE cf_common)

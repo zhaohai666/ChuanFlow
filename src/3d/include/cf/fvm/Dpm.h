@@ -188,6 +188,12 @@ struct DpmConfig
         scalar coalescenceKernel = 0.0; // >0 enables contact coalescence
         scalar demStiffness = 0.0; // N/m, >0 enables DEM contact impulse
         scalar demRestitution = 1.0; // (0,1]
+        /// 5.659 (P1-11): continuous daughter trajectories and multi-step
+        /// soft-sphere DEM time integration. Both are opt-in so the historical
+        /// post-processing closure stays byte-identical when omitted.
+        bool continuousBreakup = false;
+        int continuousSteps = 4; // drag/body steps for daughters after a split
+        int demSteps = 1;        // substeps of Kelvin-Voigt contact force
     } population;
 
     void validate() const;
@@ -312,6 +318,8 @@ struct DpmResult
     int breakupCount = 0;
     int coalescenceCount = 0;
     int demContacts = 0;
+    int continuousSplits = 0;
+    int demSubSteps = 0;
     scalar demMaxOverlap = 0;
     std::vector<scalar> pbmMoments; // M0..M3 over tracked particles / domain volume
     scalar pbmNodes[2] = {0, 0};

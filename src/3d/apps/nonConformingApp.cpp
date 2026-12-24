@@ -15,7 +15,7 @@ int main(int argc,char** argv){
   const Dictionary cd=Dictionary::parseFile(argv[1]);
   if(!cd.has("nonConforming")) cfFatal("nonConforming: needs a nonConforming{} declaration");
   const Dictionary& d=cd.getDict("nonConforming");
-  for(const auto& k:d.keys()) if(k!="coarseCount"&&k!="coarse"&&k!="fine"&&k!="solve"&&k!="diffusivity"&&k!="leftValue"&&k!="rightValue"&&k!="tol"&&k!="maxIter") cfFatal("nonConforming: unknown key '"+k+"'");
+  for(const auto& k:d.keys()) if(k!="coarseCount"&&k!="coarse"&&k!="fine"&&k!="solve"&&k!="diffusivity"&&k!="leftValue"&&k!="rightValue"&&k!="tol"&&k!="maxIter"&&k!="schur") cfFatal("nonConforming: unknown key '"+k+"'");
   if(!d.has("coarseCount")||!d.has("coarse")||!d.has("fine")) cfFatal("nonConforming: needs coarseCount, coarse and fine");
   double nc=d.getScalar("coarseCount");
   if(!std::isfinite(nc)||std::floor(nc)!=nc||nc<1||nc>100000) cfFatal("nonConforming: coarseCount must be a positive integer");
@@ -48,8 +48,13 @@ int main(int argc,char** argv){
     o.rightValue=d.getScalarOr("rightValue",o.rightValue);
     o.tol=d.getScalarOr("tol",o.tol);
     o.maxIter=static_cast<int>(d.getScalarOr("maxIter",o.maxIter));
+    if(d.has("schur")){
+     auto sw=d.getWord("schur");
+     if(sw!="true"&&sw!="false") cfFatal("nonConforming: schur must be true or false");
+     o.schur=(sw=="true");
+    }
     const NonConformingResult r=solveNonConformingDiffusion(o);
-    std::cout<<"nonConforming solver: iterations "<<r.iterations<<" converged "<<(r.converged?1:0)<<" jump "<<num(r.interfaceJump)<<" residual "<<num(r.fluxResidual)<<"\n";
+    std::cout<<"nonConforming solver: iterations "<<r.iterations<<" converged "<<(r.converged?1:0)<<" jump "<<num(r.interfaceJump)<<" residual "<<num(r.fluxResidual)<<" schur "<<(o.schur?1:0)<<"\n";
     for(std::size_t i=0;i<r.coarse.size();++i) std::cout<<"nonConforming solver coarse "<<i<<" "<<num(r.coarse[i])<<"\n";
     for(std::size_t i=0;i<r.fine.size();++i) std::cout<<"nonConforming solver fine "<<i<<" "<<num(r.fine[i])<<"\n";
    }

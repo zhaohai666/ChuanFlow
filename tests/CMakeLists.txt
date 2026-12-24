@@ -7566,3 +7566,33 @@ if(CHFLOW_GUI_NODE)
     add_test(NAME verify.guiMeshFrontend COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_gui_mesh_gen.py ${CHFLOW_GUI_NODE} ${PROJECT_SOURCE_DIR}/gui/frontend/dist/mesh3d.js $<TARGET_FILE:chflow-simple-foam>)
     set_tests_properties(verify.guiMeshFrontend PROPERTIES TIMEOUT 120)
 endif()
+
+# 5.659 P1-9/10/11/14/18: solver diagnostics, wall-function family, mesh-quality
+# gate, field PBM transport and acoustic time sampling in SIMPLE/PISO.
+add_test(NAME verify.p1DiagnosticsAcoustics COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_p1_diag_acoustics_659.py
+    $<TARGET_FILE:chflow-simple-foam> $<TARGET_FILE:chflow-piso-foam>
+    ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleDirect/case.dict
+    ${CMAKE_CURRENT_SOURCE_DIR}/cases/startedChannel/case.dict)
+set_tests_properties(verify.p1DiagnosticsAcoustics PROPERTIES TIMEOUT 180)
+
+# 5.659 P1-11/14/17: DPM continuous daughters + multi-step DEM, Peng-Robinson
+# phase arms, curved-surface prism layers and monolithic non-conforming Schur.
+add_test(NAME verify.p1PrDpmMesh COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_p1_pr_dpm_mesh_659.py
+    $<TARGET_FILE:chflow-vof> $<TARGET_FILE:chflow-3d-vof-comp>
+    $<TARGET_FILE:chflow-3d-euler-euler> $<TARGET_FILE:chflow-3d-dpm>
+    $<TARGET_FILE:chflow-3d-prism-layer> $<TARGET_FILE:chflow-3d-nonconforming>
+    ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDroplet/case.dict
+    ${CMAKE_CURRENT_SOURCE_DIR}/cases/3dEulerEuler/case.dict)
+set_tests_properties(verify.p1PrDpmMesh PROPERTIES TIMEOUT 180)
+
+# 5.659 P1-16: general 3D structural dynamics + mixed-interface polyhedral AMR.
+if(TARGET chflow-3d-structure AND TARGET chflow-3d-poly-amr)
+    add_test(NAME verify.p1StructurePolyAmr COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_p1_struct_mpi_659.py
+        $<TARGET_FILE:chflow-3d-structure> $<TARGET_FILE:chflow-3d-poly-amr>
+        $<TARGET_FILE:chflow-3d-mpi-nonconforming> $<TARGET_FILE:chflow-3d-mpi-physics>
+        ${MPIEXEC_EXECUTABLE})
+    set_tests_properties(verify.p1StructurePolyAmr PROPERTIES TIMEOUT 240)
+endif()

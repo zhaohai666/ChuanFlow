@@ -1,5 +1,6 @@
 #include "cf/fvm/PrismLayerMesh.h"
 #include "cf/common/Error.h"
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <vector>
@@ -73,4 +74,73 @@ double writePrismLayerGmsh(const PrismLayerOptions& opt)
     f << "$EndElements\n";
     return total;
 }
+
+double writeSurfacePrismLayerGmsh(const SurfacePrismOptions& opt)
+{
+    if (opt.vertices.size() < 3 || opt.triangles.empty())
+        cfFatal("surfacePrism: need at least 3 vertices and one triangle");
+    if (opt.nLayers < 1 || !(opt.firstHeight > 0) || !(opt.growthRatio >= 1)
+        || !std::isfinite(opt.firstHeight + opt.growthRatio))
+        cfFatal("surfacePrism: nLayers >= 1, firstHeight > 0, growthRatio >= 1");
+    const std::size_t nV = opt.vertices.size();
+    for (const auto& t : opt.triangles)
+        for (int k = 0; k < 3; ++k)
+            if (t[k] < 0 || static_cast<std::size_t>(t[k]) >= nV)
+                cfFatal("surfacePrism: triangle vertex index out of range");
+    // area-weighted vertex normals
+    std::vector<Vector> normal(nV, Vector::zero());
+    for (const auto& t : opt.triangles)
+    {
+        const Vector e1 = opt.vertices[static_cast<std::size_t>(t[1])]
+                        - opt.vertices[static_cast<std::size_t>(t[0])];
+        const Vector e2 = opt.vertices[static_cast<std::size_t>(t[2])]
+                        - opt.vertices[static_cast<std::size_t>(t[0])];
+        const Vector n = 0.5 * cross(e1, e2);
+        for (int k = 0; k < 3; ++k) normal[static_cast<std::size_t>(t[k])] += n;
+    }
+    for (std::size_t i = 0; i < nV; ++i)
+    {
+        const scalar m = mag(normal[i]);
+        if (!(m > 1e-30)) cfFatal("surfacePrism: degenerate vertex normal at vertex "
+                                   + std::to_string(i));
+        normal[i] = normal[i] / m;
+    }
+    std::vector<double> zs(static_cast<std::size_t>(opt.nLayers) + 1, 0.0);
+    double h = opt.firstHeight, total = 0.0;
+    for (int k = 0; k < opt.nLayers; ++k)
+    {
+        total += h;
+        zs[static_cast<std::size_t>(k) + 1] = total;
+        h *= opt.growthRatio;
+    }
+    auto nid = [&](std::size_t v, int k) -> int
+    {
+        return 1 + static_cast<int>(v) + static_cast<int>(nV) * k;
+    };
+    std::ofstream f(opt.output);
+    if (!f) cfFatal("surfacePrism: cannot open output '" + opt.output + "'");
+    f << "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n";
+    f << (nV * static_cast<std::size_t>(opt.nLayers + 1)) << "\n";
+    for (int k = 0; k <= opt.nLayers; ++k)
+        for (std::size_t i = 0; i < nV; ++i)
+        {
+            const Vector p = opt.vertices[i] + normal[i] * zs[static_cast<std::size_t>(k)];
+            f << nid(i, k) << " " << p.x << " " << p.y << " " << p.z << "\n";
+        }
+    f << "$EndNodes\n$Elements\n";
+    f << (opt.triangles.size() * static_cast<std::size_t>(opt.nLayers)) << "\n";
+    int eid = 1;
+    for (int k = 0; k < opt.nLayers; ++k)
+        for (const auto& t : opt.triangles)
+        {
+            const std::size_t a = static_cast<std::size_t>(t[0]);
+            const std::size_t b = static_cast<std::size_t>(t[1]);
+            const std::size_t c = static_cast<std::size_t>(t[2]);
+            f << eid++ << " 6 2 0 0 " << nid(a, k) << " " << nid(b, k) << " " << nid(c, k)
+              << " " << nid(a, k + 1) << " " << nid(b, k + 1) << " " << nid(c, k + 1) << "\n";
+        }
+    f << "$EndElements\n";
+    return total;
+}
+
 } // namespace cf

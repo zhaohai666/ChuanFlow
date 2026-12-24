@@ -10,6 +10,9 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/SimpleSolver.h"
+#include "cf/fvm/SolverDiagnostics.h"
+#include "cf/fvm/SpatialPbm.h"
+#include "cf/fvm/MeshQualityCheck.h"
 #include "cf/fvm/PorousZone.h"
 #include "cf/fvm/MrfZone.h"
 #include "FluidProperties.h"
@@ -45,8 +48,13 @@ int main(int argc, char** argv)
     try
     {
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
+        const DiagnosticsConfig diag = diagnosticsFromCase(caseDict);
+        const SpatialPbmConfig pbmCfg = spatialPbmFromCase(caseDict);
+        SpatialPbmResult pbmRes;
+        if (diag.version) log::info("version: ", chflowVersion());
 
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
+        (void)applyMeshQualityGate(mesh, meshQualityGateFromCase(caseDict));
         log::info("mesh: ", mesh.nCells(), " cells, ", mesh.nPatches(), " patches");
 
         // 5.409 (T14): same rule as the transient app -- either the case names a
@@ -404,6 +412,50 @@ int main(int argc, char** argv)
         }
 
         if (turb) app::logWallReport(*turb);
+        if (pbmCfg.enabled)
+        {
+            pbmRes = solveSpatialPbm(mesh, phi, pbmCfg);
+            log::info("pbmTransport: steps ", pbmCfg.steps, " M0 integral ",
+                      num(pbmRes.volumeIntegralM0), " M1 initial ", num(pbmRes.massInitial),
+                      " final ", num(pbmRes.massFinal), " massError ", num(pbmRes.massError));
+        }
+        if (diag.adaptive.enabled)
+        {
+            const scalar co = maxCourant(mesh, phi, 1.0);
+            log::info("adaptiveDt: finalCo ", num(co),
+                      " maxCo ", num(diag.adaptive.maxCo),
+                      " suggestedDt ", num(nextAdaptiveDt(diag.adaptive, 1.0, co)));
+        }
+        if (diag.errorEstimate)
+        {
+            ErrorStats es;
+            Field<scalar> src = p.internalField();
+            if (diag.errorField == "U")
+            {
+                src = Field<scalar>(static_cast<std::size_t>(mesh.nCells()), 0.0);
+                for (std::size_t c = 0; c < src.size(); ++c) src[c] = mag(U.internalField()[c]);
+            }
+            (void)jumpErrorIndicator(mesh, src, es);
+            log::info("errorEstimate field=", diag.errorField, " mean ", num(es.mean),
+                      " p95 ", num(es.p95), " max ", num(es.max));
+        }
+        if (diag.forceCoeffs)
+        {
+            for (const auto& pn : diag.forcePatches)
+            {
+                const ForceCoeffs fc = computeForceCoeffs(mesh, U, p, nu, turb.get(), pn,
+                                                           diag.rho, diag.freestream,
+                                                           diag.liftDir, diag.aRef);
+                log::info("forceCoeffs patch ", pn, " Cd ", num(fc.cd), " Cl ", num(fc.cl),
+                          " Fx ", num(fc.force.x), " Fy ", num(fc.force.y),
+                          " Fz ", num(fc.force.z), " area ", num(fc.area));
+            }
+        }
+        if (diag.yPlus)
+        {
+            const YPlusStats ys = wallYPlusStats(mesh, U, nu, turb.get());
+            log::info("yPlus: faces ", ys.faces, " mean ", num(ys.mean), " max ", num(ys.max));
+        }
         if (energy.model) energy.logBalance();
 
         scalar uMax = 0;
@@ -454,6 +506,9 @@ int main(int argc, char** argv)
             const std::string vtk = od.getWordOr("vtk", "");
             if (!vtk.empty())
             {
+                app::WallFields wallFields;
+                Field<scalar> errorField;
+                Field<scalar> yPlusDiagField;
                 VtkWriter w(mesh);
                 w.addCellVector("U", U.internalField());
                 if (pRgh)
@@ -466,6 +521,36 @@ int main(int argc, char** argv)
                     w.addCellScalar("p", p.internalField());
                 }
                 if (turb) app::writeTurbulence(w, *turb);
+                if (turb)
+                {
+                    wallFields = app::computeWallFields(mesh, *turb);
+                    w.addCellScalar("yPlus", wallFields.yPlus);
+                    w.addCellScalar("wallShear", wallFields.wallShear);
+                }
+                if (diag.errorEstimate)
+                {
+                    ErrorStats es;
+                    Field<scalar> src = p.internalField();
+                    if (diag.errorField == "U")
+                    {
+                        src = Field<scalar>(static_cast<std::size_t>(mesh.nCells()), 0.0);
+                        for (std::size_t c = 0; c < src.size(); ++c) src[c] = mag(U.internalField()[c]);
+                    }
+                    errorField = jumpErrorIndicator(mesh, src, es);
+                    w.addCellScalar("errorIndicator", errorField);
+                }
+                if (diag.yPlus && !turb)
+                {
+                    yPlusDiagField = wallYPlusField(mesh, U, nu, nullptr);
+                    w.addCellScalar("yPlus", yPlusDiagField);
+                }
+                if (pbmCfg.enabled && pbmRes.moments.size() == 4)
+                {
+                    w.addCellScalar("M0", pbmRes.moments[0]);
+                    w.addCellScalar("M1", pbmRes.moments[1]);
+                    w.addCellScalar("M2", pbmRes.moments[2]);
+                    w.addCellScalar("M3", pbmRes.moments[3]);
+                }
                 if (energy.model) energy.write(w);
                 w.write(vtk);
             }

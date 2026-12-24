@@ -27,6 +27,7 @@
 #include "cf/multiphase/EulerEuler.h"
 
 #include "MultiphaseProperties.h"
+#include "PrPhaseArm.h"
 
 using namespace cf;
 
@@ -74,8 +75,24 @@ eulerEuler::FluidProps loadFluid(const Dictionary& caseDict, MultiphaseState& mp
     if (!hasFluid) cfFatal("eulerEuler: case has no fluid{} block");
     const Dictionary& fd = caseDict.getDict("fluid");
     eulerEuler::FluidProps p;
-    p.rhoG = fd.getScalar("rhoG");
-    p.rhoL = fd.getScalar("rhoL");
+    if (fd.has("pr"))
+    {
+        if (fd.has("rhoG") || fd.has("rhoL"))
+            cfFatal("eulerEuler: fluid{} declares pr{} and explicit phase "
+                    "densities; keep one source");
+        const compressible::PrPhaseArm arm =
+            compressible::PrPhaseArm::fromDict(fd.getDict("pr"), "eulerEuler fluid");
+        p.rhoG = arm.rhoG;
+        p.rhoL = arm.rhoL;
+        log::info("eulerEuler: pr phase arm T ", num(arm.T), " p ", num(arm.p),
+                  " rhoG ", num(arm.rhoG), " rhoL ", num(arm.rhoL),
+                  " cG ", num(arm.cG), " cL ", num(arm.cL));
+    }
+    else
+    {
+        p.rhoG = fd.getScalar("rhoG");
+        p.rhoL = fd.getScalar("rhoL");
+    }
     p.muG = fd.getScalar("muG");
     p.muL = fd.getScalar("muL");
     return p;

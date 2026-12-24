@@ -53,7 +53,38 @@ inline void logWallReport(const RansModel& model)
         return;
     }
     log::info("turbulence: u_tau=", model.meanFrictionVelocity(),
-              " y+ mean=", model.meanWallYPlus(), " max=", model.maxWallYPlus());
+              " y+ mean=", model.meanWallYPlus(), " max=", model.maxWallYPlus(),
+              " wallFunctionFamily=", model.config().wallFunctionFamily);
+}
+
+/// 5.659 (P1-10): wall-function quantities as cell fields on the wall patch
+/// owners: yPlus (max over adjacent wall faces) and kinematic wall shear
+/// uTau^2 = tau_w/rho. Non-wall cells stay zero. Works for every family and
+/// for wallFunction false (resolved y+ diagnostics still come from WallState).
+/// VtkWriter references these fields, so the caller keeps the returned holder
+/// alive until the writer's write() call (do not add temporaries directly).
+struct WallFields
+{
+    Field<scalar> yPlus;
+    Field<scalar> wallShear;
+};
+
+inline WallFields computeWallFields(const polyMesh& mesh, const RansModel& model)
+{
+    WallFields wf;
+    wf.yPlus.assign(static_cast<std::size_t>(mesh.nCells()), 0.0);
+    wf.wallShear.assign(static_cast<std::size_t>(mesh.nCells()), 0.0);
+    const auto& yp = model.wallYPlus();
+    const auto& ut = model.wallUTau();
+    const auto& faces = model.wallFaces();
+    for (std::size_t i = 0; i < faces.size(); ++i)
+    {
+        const label c = mesh.owner()[faces[i]];
+        if (yp[i] > wf.yPlus[c]) wf.yPlus[c] = yp[i];
+        const scalar tau = ut[i] * ut[i];
+        if (tau > wf.wallShear[c]) wf.wallShear[c] = tau;
+    }
+    return wf;
 }
 
 /// k, the dissipation variable and nut, so a case can be inspected in ParaView

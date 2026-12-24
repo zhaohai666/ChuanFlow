@@ -1,5 +1,8 @@
 #pragma once
+#include <array>
 #include <string>
+#include <vector>
+
 #include "cf/common/Vector.h"
 
 namespace cf
@@ -24,4 +27,21 @@ struct PrismLayerOptions
 
 /// Returns total inflated thickness (sum of all layer heights).
 double writePrismLayerGmsh(const PrismLayerOptions& opt);
+
+/// 5.659 (P1-14): general curved-surface prism layer writer. The input is a
+/// triangulated surface (e.g. imported CAD/STL surface) with vertex positions
+/// and triangle indices. Per-vertex normals are area-weighted from the
+/// incident triangles; every triangle is extruded through nLayers geometric
+/// heights along the vertex normals into 6-node prisms. Curved/planar CAD
+/// patches both reduce to the same surface+normal representation.
+struct SurfacePrismOptions
+{
+    std::vector<Vector> vertices;
+    std::vector<std::array<int, 3>> triangles;
+    int nLayers = 3;
+    double firstHeight = 0.01;
+    double growthRatio = 1.2;
+    std::string output = "surfacePrism.msh";
+};
+double writeSurfacePrismLayerGmsh(const SurfacePrismOptions& opt);
 } // namespace cf

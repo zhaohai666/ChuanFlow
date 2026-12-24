@@ -30,6 +30,8 @@
 #include "cf/pvt/SurfaceTension.h"
 
 #include "MultiphaseProperties.h"
+#include "PrPhaseArm.h"
+#include "cf/fvm/VofCompressible.h"
 
 using namespace cf;
 
@@ -201,6 +203,8 @@ struct CompressibleVof
 {
     bool enabled = false;
     scalar rhoL = 1000, rhoG = 1, cL = 1500, cG = 340;
+    bool prArm = false;
+    compressible::PrPhaseArm pr;
 };
 
 CompressibleVof loadCompressible(const Dictionary& caseDict)
@@ -210,10 +214,24 @@ CompressibleVof loadCompressible(const Dictionary& caseDict)
     c.enabled = true;
     const Dictionary& d = caseDict.getDict("compressible");
     for (const auto& k : d.keys())
-        if (k != "rhoL" && k != "rhoG" && k != "cL" && k != "cG")
+        if (k != "rhoL" && k != "rhoG" && k != "cL" && k != "cG" && k != "pr")
             cfFatal("vof: compressible unknown key '" + k + "'");
-    c.rhoL = d.getScalar("rhoL"); c.rhoG = d.getScalar("rhoG");
-    c.cL = d.getScalar("cL"); c.cG = d.getScalar("cG");
+    if (d.has("pr"))
+    {
+        c.prArm = true;
+        c.pr = compressible::PrPhaseArm::fromDict(d.getDict("pr"), "vof compressible");
+        c.rhoL = c.pr.rhoL; c.rhoG = c.pr.rhoG;
+        c.cL = c.pr.cL; c.cG = c.pr.cG;
+        for (const char* k : {"rhoL", "rhoG", "cL", "cG"})
+            if (d.has(k))
+                cfFatal("vof: compressible pr{} and explicit phase properties "
+                        "conflict; declare one source");
+    }
+    else
+    {
+        c.rhoL = d.getScalar("rhoL"); c.rhoG = d.getScalar("rhoG");
+        c.cL = d.getScalar("cL"); c.cG = d.getScalar("cG");
+    }
     if (!(c.rhoL > 0 && c.rhoG > 0 && c.cL > 0 && c.cG > 0)
         || !std::isfinite(c.rhoL + c.rhoG + c.cL + c.cG))
         cfFatal("vof: compressible rhoL/rhoG/cL/cG must be positive finite");
@@ -1443,10 +1461,21 @@ int main(int argc, char** argv)
                 {
                     const std::size_t u = static_cast<std::size_t>(c);
                     const scalar al = std::min(std::max(alpha.internalField()[u], 0.0), 1.0);
-                    const scalar rhoMix = al * cv.rhoL + (1.0 - al) * cv.rhoG;
-                    const scalar beta = al / (cv.rhoL * cv.cL * cv.cL)
-                                      + (1.0 - al) / (cv.rhoG * cv.cG * cv.cG);
-                    betaK[u] = rhoMix * beta;
+                    scalar rhoL = cv.rhoL, rhoG = cv.rhoG, cL = cv.cL, cG = cv.cG;
+                    if (cv.prArm)
+                    {
+                        // field-level pressure -> real-gas vapour state: the
+                        // solver pressure is kinematic, so pThermo is the
+                        // declared operating pressure plus rhoMix * p.
+                        const scalar rhoTmp = al * cv.rhoL + (1.0 - al) * cv.rhoG;
+                        const scalar pThermo = std::max(cv.pr.p + rhoTmp * p.internalField()[u],
+                                                        cv.pr.p * 1e-6);
+                        rhoG = cv.pr.rhoVapourAt(pThermo, cG);
+                        rhoL = cv.pr.rhoL;
+                        cL = cv.pr.cL;
+                    }
+                    const WoodMixtureState ws = woodMixtureState(al, rhoL, rhoG, cL, cG);
+                    betaK[u] = ws.rhoMix * ws.beta;
                 }
             };
             refreshBetaK();
@@ -1454,9 +1483,11 @@ int main(int argc, char** argv)
             {
                 scalar bMin = betaK[0], bMax = betaK[0];
                 for (const scalar b : betaK) { bMin = std::min(bMin, b); bMax = std::max(bMax, b); }
-                log::info("vof compressible: rhoL ", num(cv.rhoL), " rhoG ", num(cv.rhoG),
-                          " cL ", num(cv.cL), " cG ", num(cv.cG),
-                          " betaK [", num(bMin), ", ", num(bMax), "]");
+                log::info("vof compressible: rhoL ", num(cv.rhoL),
+                          " rhoG ", num(cv.rhoG), " cL ", num(cv.cL),
+                          " cG ", num(cv.cG), " eos ",
+                          cv.prArm ? "pengRobinson" : "wood");
+                log::info("vof compressible: betaK [", num(bMin), ", ", num(bMax), "]");
             }
             Field<Vector> upCell;
             Field<Vector> dpmAccel(static_cast<std::size_t>(nCmom), Vector::zero());

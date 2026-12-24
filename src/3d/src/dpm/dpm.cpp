@@ -187,6 +187,9 @@ void DpmConfig::validate() const
         if (!(population.demRestitution > 0 && population.demRestitution <= 1)
             || !std::isfinite(population.demRestitution))
             cfFatal("dpm: population demRestitution must be in (0,1]");
+        if (population.continuousSteps < 1 || population.demSteps < 1
+            || population.continuousSteps > 100000 || population.demSteps > 10000)
+            cfFatal("dpm: population continuousSteps/demSteps must be positive integers");
     }
     if (drag != "schillerNaumann")
         cfFatal("dpm: drag law '" + drag + "' is not implemented; this increment"
@@ -401,6 +404,15 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
         cfg.population.coalescenceKernel = pd.getScalarOr("coalescenceKernel", cfg.population.coalescenceKernel);
         cfg.population.demStiffness = pd.getScalarOr("demStiffness", cfg.population.demStiffness);
         cfg.population.demRestitution = pd.getScalarOr("demRestitution", cfg.population.demRestitution);
+        if (pd.has("continuousBreakup"))
+        {
+            const std::string w = pd.getWord("continuousBreakup");
+            if (w == "true" || w == "yes" || w == "on") cfg.population.continuousBreakup = true;
+            else if (w == "false" || w == "no" || w == "off") cfg.population.continuousBreakup = false;
+            else cfFatal("dpm: population continuousBreakup must be a boolean word");
+        }
+        cfg.population.continuousSteps = static_cast<int>(pd.getScalarOr("continuousSteps", cfg.population.continuousSteps));
+        cfg.population.demSteps = static_cast<int>(pd.getScalarOr("demSteps", cfg.population.demSteps));
     }
     cfg.validate();
     return cfg;
@@ -966,6 +978,49 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                 ++out.breakupCount;
             }
         }
+        // 5.659 (P1-11): continuous daughter trajectories. Every particle
+        // present after the breakup check is advanced through drag + body
+        // acceleration for continuousSteps, with further breakup events
+        // spawning daughters that join the same active list and are stepped
+        // in later continuous steps (not a one-shot end-of-trajectory branch).
+        if (pc.continuousBreakup)
+        {
+            for (int cs = 0; cs < pc.continuousSteps; ++cs)
+            {
+                const std::size_t nStep = out.particles.size();
+                for (std::size_t pi = 0; pi < nStep && out.particles.size() < 100000; ++pi)
+                {
+                    DpmParticle& p = out.particles[pi];
+                    if ((p.status != DpmStatus::active && p.status != DpmStatus::expired)
+                        || !(p.diameter > 0) || !(p.mass > 0)) continue;
+                    p.cell = locateDpmCell(mesh, p.x);
+                    const Vector uFluid = uCells[static_cast<std::size_t>(p.cell)];
+                    const Vector drag = particleDragAcceleration(
+                        uFluid, p.u, cfg.carrierRho, p.rhoParticle, p.diameter, mu);
+                    const Vector body = (1.0 - cfg.carrierRho / p.rhoParticle) * cfg.gravity;
+                    p.u = p.u + cfg.dt * (drag + body);
+                    p.x = p.x + cfg.dt * p.u;
+                    p.age += cfg.dt;
+                    const scalar rel = mag(uFluid - p.u);
+                    const scalar we = cfg.carrierRho * rel * rel * p.diameter / pc.surfaceTension;
+                    if (we > pc.breakupWe)
+                    {
+                        const scalar childD = p.diameter * std::pow(0.5, 1.0 / 3.0);
+                        const scalar childM = 0.5 * p.mass;
+                        p.diameter = childD;
+                        p.mass = childM;
+                        DpmParticle child = p;
+                        child.id = id++;
+                        child.x = p.x + Vector{childD * 1.1, 0.0, 0.0};
+                        child.u = p.u + Vector{-0.05 * rel, 0.0, 0.0};
+                        child.age = 0;
+                        out.particles.push_back(child);
+                        ++out.breakupCount;
+                        ++out.continuousSplits;
+                    }
+                }
+            }
+        }
         // Coalescence and DEM contact: pairwise on active particles in the same
         // cell.  A pair that overlaps either merges (coalescenceKernel > 0) or
         // receives the normal Kelvin-Voigt impulse (demStiffness > 0).
@@ -1002,12 +1057,38 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
                     const scalar overlap = rSum - dist;
                     out.demMaxOverlap = std::max(out.demMaxOverlap, overlap);
                     const scalar vRel = dot(b.u - a.u, n);
-                    if (vRel < 0)
+                    const scalar mEff = (a.mass * b.mass) / std::max(a.mass + b.mass, 1e-30);
+                    if (pc.demSteps <= 1)
                     {
-                        const scalar mEff = (a.mass * b.mass) / std::max(a.mass + b.mass, 1e-30);
-                        const scalar impulse = -(1.0 + pc.demRestitution) * mEff * vRel;
-                        a.u = a.u - n * (impulse / std::max(a.mass, 1e-30));
-                        b.u = b.u + n * (impulse / std::max(b.mass, 1e-30));
+                        if (vRel < 0)
+                        {
+                            const scalar impulse = -(1.0 + pc.demRestitution) * mEff * vRel;
+                            a.u = a.u - n * (impulse / std::max(a.mass, 1e-30));
+                            b.u = b.u + n * (impulse / std::max(b.mass, 1e-30));
+                        }
+                    }
+                    else
+                    {
+                        // 5.659 (P1-11): multi-step soft-sphere Kelvin-Voigt
+                        // contact: Fn = max(0, k*overlap - gamma*vRel) with
+                        // gamma = 2 beta sqrt(k mEff),
+                        // beta = -ln(e)/sqrt(pi^2+ln^2(e)).
+                        const scalar e = pc.demRestitution;
+                        const scalar lne = (e < 1.0) ? std::log(e) : 0.0;
+                        const scalar beta = lne < 0.0
+                            ? -lne / std::sqrt(3.14159265358979323846 * 3.14159265358979323846 + lne * lne)
+                            : 0.0;
+                        const scalar gamma = 2.0 * beta * std::sqrt(pc.demStiffness * mEff);
+                        const scalar subDt = cfg.dt / static_cast<scalar>(pc.demSteps);
+                        for (int sub = 0; sub < pc.demSteps; ++sub)
+                        {
+                            const scalar vr = dot(b.u - a.u, n);
+                            const scalar fn = std::max(0.0, pc.demStiffness * overlap - gamma * vr);
+                            const scalar imp = fn * subDt;
+                            a.u = a.u - n * (imp / std::max(a.mass, 1e-30));
+                            b.u = b.u + n * (imp / std::max(b.mass, 1e-30));
+                        }
+                        out.demSubSteps += pc.demSteps;
                     }
                     ++out.demContacts;
                 }

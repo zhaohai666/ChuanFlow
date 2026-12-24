@@ -73,6 +73,8 @@ struct TurbulenceConfig
     /// established wall-function path, false leaves nut_wall=0 and skips the
     /// algebraic log-layer replacement so a wall-resolved mesh can be run.
     bool wallFunction = true;
+    /// 5.659 (P1-10): wall-function family (standard | enhanced | scalable).
+    std::string wallFunctionFamily = "standard";
     /// SAS (Scale-Adaptive Simulation) coefficient (default 0.11).
     scalar sasC = 0.11;
     /// v2-f elliptic relaxation constants.
@@ -170,6 +172,7 @@ public:
 
     /// Wall faces in a fixed order: every boundary face of the patches whose
     /// mesh type is "wall". The arrays below share that order.
+    const TurbulenceConfig& config() const { return cfg_; }
     const std::vector<label>& wallFaces() const { return wallFaces_; }
     const Field<scalar>& wallUTau() const { return uTau_; }
     const Field<scalar>& wallYPlus() const { return yPlus_; }

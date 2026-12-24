@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include "cf/common/Labels.h"
 
 namespace cf
@@ -48,6 +50,17 @@ struct WallState
 /// Zero tangential speed, zero distance or zero viscosity give the trivial
 /// state (no shear to report).
 WallState wallState(scalar uParallel, scalar y, scalar nu);
+
+/// 5.659 (P1-10): wall-function family selector.
+///   standard  - Spalding all-y+ composite (the historical default)
+///   enhanced  - Reichardt composite law blending viscous sublayer and log layer
+///   scalable  - log law clipped at y+_limit = 11.06 so coarse/resolved cells
+///               cannot drive the log argument to the viscous limit
+enum class WallFamily { Standard, Enhanced, Scalable };
+WallFamily parseWallFamily(const std::string& word);
+const char* wallFamilyName(WallFamily f);
+scalar reichardtUPlus(scalar yPlus);
+WallState wallStateWith(scalar uParallel, scalar y, scalar nu, WallFamily family);
 
 /// Jayatilleke's thermal log-layer resistance P (dimensionless): the additive
 /// intercept the temperature log law carries when the molecular Prandtl number

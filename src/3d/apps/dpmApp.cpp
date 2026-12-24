@@ -322,6 +322,9 @@ int main(int argc, char** argv)
                       " demContacts ", result.demContacts,
                       " demMaxOverlap ", num(result.demMaxOverlap),
                       " pbmQuadrature ", result.pbmQuadratureOk ? 1 : 0);
+            if (cfg.population.continuousBreakup || cfg.population.demSteps > 1)
+                log::info("dpm population advanced: continuousSplits ",
+                          result.continuousSplits, " demSubSteps ", result.demSubSteps);
             if (!result.pbmMoments.empty())
                 log::info("dpm pbm moments: M0 ", num(result.pbmMoments[0]),
                           " M1 ", num(result.pbmMoments[1]),

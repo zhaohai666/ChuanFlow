@@ -1,4 +1,5 @@
 #include <cmath>
+#include <filesystem>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -11,6 +12,9 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/PisoSolver.h"
+#include "cf/fvm/SolverDiagnostics.h"
+#include "cf/fvm/MeshQualityCheck.h"
+#include "cf/fvm/Acoustics.h"
 #include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/PorousZone.h"
 #include "cf/fvm/MrfZone.h"
@@ -49,8 +53,11 @@ int main(int argc, char** argv)
     try
     {
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
+        DiagnosticsConfig diag = diagnosticsFromCase(caseDict);
+        if (diag.version) log::info("version: ", chflowVersion());
 
         polyMesh mesh = MeshLoader::fromCase(caseDict, argv[1]);
+        (void)applyMeshQualityGate(mesh, meshQualityGateFromCase(caseDict));
         // The face split and the total volume are printed because a periodic
         // direction changes both: its two side patches disappear, the wrap
         // faces become internal, and the mesh must still hold exactly the box
@@ -505,6 +512,8 @@ int main(int argc, char** argv)
         // pressure alone, exactly as before.
         if (ctl.props && energy.model) ctl.temperature = energy.model->temperatureField();
 
+        const AcousticConfig acousticCfg = acousticsFromCase(caseDict);
+        AcousticSampler acoustics(acousticCfg, mesh);
         scalar t = 0;
         int step = 0, maxCorrectors = 0, maxBackflow = 0, bdfSteps = 0;
         scalar worstContinuity = 0;
@@ -521,9 +530,13 @@ int main(int argc, char** argv)
         // exactly the Euler start-up the scheme wants.
         Field<Vector> levelBeforeOld;
         scalar dtPrev = 0.0;
+        scalar adaptiveDt = ctl.dt;
+        scalar nextOutput = diag.outputTime ? diag.outputInterval : 0.0;
+        label outputIndex = 0;
+        const label nCellOut = mesh.nCells();
         while (t < endTime - 1e-12 * std::max(1.0, endTime))
         {
-            const scalar dt = std::min(ctl.dt, endTime - t);
+            const scalar dt = std::min(adaptiveDt, endTime - t);
             PisoControls stepCtl = ctl;
             stepCtl.dt = dt;
             const Field<Vector> levelOld = U.internalField();
@@ -558,6 +571,50 @@ int main(int argc, char** argv)
             levelBeforeOld = levelOld;
             dtPrev = dt;
             t += dt;
+            if (acousticCfg.enabled) acoustics.sample(t, p, U);
+            if (diag.adaptive.enabled)
+            {
+                const scalar co = maxCourant(mesh, phi, dt);
+                const scalar dtOld = adaptiveDt;
+                adaptiveDt = nextAdaptiveDt(diag.adaptive, adaptiveDt, co);
+                if (step < 5 || std::abs(adaptiveDt - dtOld) > 1e-12 * adaptiveDt)
+                    log::info("adaptiveDt: step ", step, " t ", num(t), " co ", num(co),
+                              " dt ", num(dt), " nextDt ", num(adaptiveDt));
+            }
+            if (diag.forceCoeffs)
+            {
+                for (const auto& pn : diag.forcePatches)
+                {
+                    const ForceCoeffs fc = computeForceCoeffs(mesh, U, p, nu, turb.get(), pn,
+                                                               diag.rho, diag.freestream,
+                                                               diag.liftDir, diag.aRef);
+                    diag.forceAccum += fc.force * dt;
+                }
+                diag.timeAccum += dt;
+                diag.samples += 1;
+            }
+            if (diag.outputTime && t >= nextOutput - 1e-12 * std::max(1.0, nextOutput))
+            {
+                try { std::filesystem::create_directories(diag.outputDir); }
+                catch (const std::exception& e)
+                { cfFatal(std::string("outputTime: cannot create directory: ") + e.what()); }
+                std::ostringstream os;
+                os << diag.outputDir << "/t_" << std::setw(6) << std::setfill('0')
+                   << outputIndex++ << ".vtu";
+                app::WallFields wallFields;
+                VtkWriter w(mesh);
+                w.addCellVector("U", U.internalField());
+                w.addCellScalar("p", p.internalField());
+                if (turb)
+                {
+                    if (turb->dissipationName() != "none") app::writeTurbulence(w, *turb);
+                    wallFields = app::computeWallFields(mesh, *turb);
+                    w.addCellScalar("yPlus", wallFields.yPlus);
+                    w.addCellScalar("wallShear", wallFields.wallShear);
+                }
+                w.write(os.str());
+                nextOutput += diag.outputInterval;
+            }
             ++step;
             if (!timeProfiles.empty())
             {
@@ -763,6 +820,53 @@ int main(int argc, char** argv)
                       " pTrueRange ", num(pTrueMax - pTrueMin));
         }
 
+        if (acousticCfg.enabled)
+        {
+            const AcousticSummary as = acoustics.finish();
+            log::info("acoustics: samples ", as.samples, " fwhRms ", num(as.fwhRms),
+                      " quadRms ", num(as.quadRms), " broadbandSPL ", num(as.broadbandSpl),
+                      " peakFreq ", num(as.peakFreq), " output ", acousticCfg.outputDir);
+        }
+        if (diag.adaptive.enabled)
+            log::info("adaptiveDt: final dt ", num(adaptiveDt), " maxCo ", num(diag.adaptive.maxCo));
+        if (diag.forceCoeffs)
+        {
+            const scalar dynT = 0.5 * diag.rho * mag(diag.freestream) * mag(diag.freestream) * diag.aRef;
+            const Vector avgF = diag.timeAccum > 0 ? diag.forceAccum / diag.timeAccum : Vector{0, 0, 0};
+            const Vector uHat = mag(diag.freestream) > 0 ? diag.freestream / mag(diag.freestream) : Vector{1, 0, 0};
+            const Vector lHat = mag(diag.liftDir) > 0 ? diag.liftDir / mag(diag.liftDir) : Vector{0, 1, 0};
+            if (dynT > 0)
+                log::info("forceCoeffs: timeAvg samples ", diag.samples, " time ", num(diag.timeAccum),
+                          " Cd ", num(dot(avgF, uHat) / dynT), " Cl ", num(dot(avgF, lHat) / dynT));
+            for (const auto& pn : diag.forcePatches)
+            {
+                const ForceCoeffs fc = computeForceCoeffs(mesh, U, p, nu, turb.get(), pn,
+                                                           diag.rho, diag.freestream,
+                                                           diag.liftDir, diag.aRef);
+                log::info("forceCoeffs patch ", pn, " final Cd ", num(fc.cd), " Cl ", num(fc.cl),
+                          " Fx ", num(fc.force.x), " Fy ", num(fc.force.y),
+                          " Fz ", num(fc.force.z), " area ", num(fc.area));
+            }
+        }
+        if (diag.errorEstimate)
+        {
+            ErrorStats es;
+            Field<scalar> src = p.internalField();
+            if (diag.errorField == "U")
+            {
+                src = Field<scalar>(static_cast<std::size_t>(mesh.nCells()), 0.0);
+                for (std::size_t c = 0; c < src.size(); ++c) src[c] = mag(U.internalField()[c]);
+            }
+            (void)jumpErrorIndicator(mesh, src, es);
+            log::info("errorEstimate field=", diag.errorField, " mean ", num(es.mean),
+                      " p95 ", num(es.p95), " max ", num(es.max));
+        }
+        if (diag.yPlus)
+        {
+            const YPlusStats ys = wallYPlusStats(mesh, U, nu, turb.get());
+            log::info("yPlus: faces ", ys.faces, " mean ", num(ys.mean), " max ", num(ys.max));
+        }
+
         if (caseDict.has("output"))
         {
             const Dictionary& od = caseDict.getDict("output");
@@ -781,6 +885,9 @@ int main(int argc, char** argv)
                     for (std::size_t c = 0; c < muOut.size(); ++c)
                         muOut[c] = props->rhoCell()[c] * props->nuCell()[c];
                 }
+                app::WallFields wallFields;
+                Field<scalar> errorField;
+                Field<scalar> yPlusDiagField;
                 const auto addFields = [&](auto& w) {
                     w.addCellVector("U", U.internalField());
                     if (pRgh)
@@ -805,6 +912,29 @@ int main(int argc, char** argv)
                     // variable and nut for real.
                     if (turb && turb->dissipationName() != "none")
                         app::writeTurbulence(w, *turb);
+                    if (turb)
+                    {
+                        wallFields = app::computeWallFields(mesh, *turb);
+                        w.addCellScalar("yPlus", wallFields.yPlus);
+                        w.addCellScalar("wallShear", wallFields.wallShear);
+                    }
+                    if (diag.errorEstimate)
+                    {
+                        ErrorStats es;
+                        Field<scalar> src = p.internalField();
+                        if (diag.errorField == "U")
+                        {
+                            src = Field<scalar>(static_cast<std::size_t>(mesh.nCells()), 0.0);
+                            for (std::size_t c = 0; c < src.size(); ++c) src[c] = mag(U.internalField()[c]);
+                        }
+                        errorField = jumpErrorIndicator(mesh, src, es);
+                        w.addCellScalar("errorIndicator", errorField);
+                    }
+                    if (diag.yPlus && !turb)
+                    {
+                        yPlusDiagField = wallYPlusField(mesh, U, nu, nullptr);
+                        w.addCellScalar("yPlus", yPlusDiagField);
+                    }
                     if (energy.model) energy.write(w);
                 };
                 if (!vtk.empty())

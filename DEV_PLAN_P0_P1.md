@@ -216,6 +216,7 @@
 
 **进展（§5.615，WALLFN）**：P1-10 壁面函数子项已交付 `chflow-3d-wall-function`（Spalding 复合壁面律二分反演 + 导数/τw 尺度/对数律参考）；`verify.wallFunctionSpalding` 20 项/8 拒收（基例 `uPlus=12.7865158114, duPlusDyPlus=0.0200278516178, tauWScale=0.426217193713`；y⁺=0.5 线性、1e4 趋近对数律、κ/B/缺省、8 拒收）。边界：零压梯度平壁点元，不含粗糙度/分离修正/可压缩壁面律，未接入求解器 `yPlus` 机制；v2-f/RSM/SAS/WMLES 未动。
 **进展（§5.629，DYNSMAG）**：P1-10 动态 Smagorinsky 子项已交付 `chflow-3d-dynamic-smag`（Lilly 动态系数 Cs²/有符号 Cs，一维周期两分量场盒式测试滤波）；`verify.dynamicSmag` 27 项/10 拒收（基例 `Cs2=0.23864680816, Cs=0.488514900653, num=48.625536206, den=203.755233858`；速度缩放/平移不变、delta/testRatio 臂、反散射臂、10 拒收）。边界：1D 代数系数点元，不含 3D 张量场或 LES 求解器接线；v2-f/RSM/SAS/WMLES 未动。
+**进展（§5.633，WMLES）**：P1-10 WMLES 子项已交付 `chflow-3d-wmles`（van Driest 阻尼混合长度 `min(κy(1−e^{−y+/A+}), CdesΔ)` 与 ν_t=l²|S|）；`verify.wmles` 51 项/15 拒收（基例 `y+=200, damping=0.999543676099, lRans=0.00819625814402, lLes=0.0325, branch=rans, nuT=0.000671786475633`；低/高 y+、LES 分支、标度、16 拒收）。边界：局部代数点元，不含 IDDES/DDES 屏蔽或 LES 求解器接线；v2-f/RSM/SAS 未动。
 
 ### P1-11 Fluent 多相残余
 **目标**：VOF 可压/VOF-DPM 耦合/膜-相变交换/沸腾成核；Euler-Euler 湍流扩散/多相湍流耦合/PBM 在线耦合/界面锐化；DPM 多组分传质/燃烧/破碎聚并/碰壁侵蚀沉积/颗粒辐射/DEM/VOF↔DPM 杂交。
@@ -263,6 +264,7 @@
 **进展（§5.606，EDC）**：EDC 子项已交付 Magnussen 细结构尺度+0D 部分搅拌反应器点元 `chflow-3d-edc`：`edc{ rho; mu; k; epsilon; preExponential; activationTemperature; heatRelease; cp; YfIn; YoIn; Tin; Yf0; Yo0; T0; [stoich;] dt; steps; }`，`tauStar=Ctau√(ν/ε), gammaStar=Cxi(νε/k²)^0.25`，RK4 积分单步化学+储库混合；`verify.edc` 109 项/30 拒收（基例 `tauStar=0.00182552589683, gammaStar=0.202171183757, T=1010.44975074`；独立 Python RK4、k/ε/ρ/μ 尺度律、混合解析松弛、s=2 守恒不变量、dt 收敛、A/Tin 单调与 30 拒收）。边界：0D 单步 PSR/EDC 尺度，不含 3D 湍流-化学输运、详细机理或 flamelet/PDF；P1-12 其余未动。
 **进展（§5.622，FLAMESPD）**：P1-12 预混火焰速度子项已交付 `chflow-3d-flame-speed`（Metghalchi–Keck `SL0/α/β/T^α/p^β` 相关式）；`verify.flameSpeed` 30 项/17 拒收（基例 `SL0=33.33264, alpha=2.18, beta=−0.16, SL=116.756186535`；φM 峰值、显式指数、温压缩放、17 拒收）。边界：经验相关式点元，不含详细机理/Markstein/3D 火焰面；P1-12 其余未动。
 **进展（§5.628，BETAPDF）**：P1-12 flamelet/PDF 首增量已交付 `chflow-3d-beta-pdf`（假定 β-PDF 参数 a/b/logBeta/矩/均值处密度）；`verify.betaPdf` 26 项/11 拒收（基例 `a=b=2.625, logBeta=−2.80870854634, pdfAtMean=1.74364928902`；对称/不对称/方差单调、11 拒收）。边界：单标量 PDF 点元，不含正交求积/火焰面方程或 3D 燃烧接线。
+**进展（§5.632，FLAMELETCHI）**：P1-12 flamelet 标量耗散子项已交付 `chflow-3d-flamelet-chi`（tanh 混合层解析 Z/∇Z/χ 与 β-PDF 权重）；`verify.flameletChi` 45 项/14 拒收（基例 `chiMax=0.00625, chiSt=0.00441, etaSt=−0.423648930194, pdfAtSt=2.6748722436`；zSt=0.5 峰值、对称/单调、D/δ 标度、14 拒收）。边界：常密度混合层点元，不含火焰面方程/详细机理/3D 接线。
 
 ### P1-13 Fluent 传热与 CHT 残余
 **目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
@@ -286,6 +288,7 @@
 
 **进展（§5.605，MASS6）**：P1-16 完整 6×6 附加质量子项已交付椭球势流积分+Lamb 系数点元 `chflow-3d-added-mass6`：`addedMass6{ rho; axes (a b c); [offset (rx ry rz);] [rotation (axis_x axis_y axis_z angle);] }`，输出 36 项对称矩阵 `[[M,−MS],[SM,SᵀMS]]`、Lamb `k`、Jacobian 特征值；`verify.addedMass6` 256 项/18 拒收（基例 `k=0.201058488198 0.479289795977 1.03499779467, symmetryError=0, minEigenvalue=0`；球体 `k=0.500000000067`、旋转椭球闭式、90° 旋转交换、纯偏移解析、联合旋转动能不变、ρ/axes 缩放）。边界：椭球平动附加质量+参考点偏移平行轴耦合，不含自身转动附加惯量、记忆项或 3D 应力双向耦合；P1-16 其余未动。
 **进展（§5.623，AMRBALANCE）**：P1-16 AMR 子项首增量已交付 `chflow-3d-amr-balance`（一维 dyadic 叶层级 2:1 平衡迭代、体积/层级计数）；`verify.amrBalance` 19 项/9 拒收（基例 `levels (2 3 3 1)` → `before=1, after=0, iterations=1, cells=5, volume=1`；多层级联/单根/均匀/9 拒收）。边界：一维层级平衡点元，不含 3D octree 邻接搜索/数据回填/网格生成。
+**进展（§5.631，NONCONF）**：P1-16 多块/并行非一致界面首增量已交付 `chflow-3d-nonconforming`（2:1 粗/细面双向守恒投影与不一致度）；`verify.nonConforming` 37 项/12 拒收（基例 `c2f=(1 1 2 2 3 3), f2c=(1 2 3)`、`residual=0/mismatch=0`；线性精确、常数保持、缩放/反号、非匹配臂、12 拒收）。边界：1D 等宽界面点元，不含 3D 多块拓扑/并行通信或求解器接线。
 
 ### P1-15 Fluent 线性代数与并行
 **目标**：稀疏直接解、几何多重网格、GPU 设备核、并行 AMG、动态负载均衡、MPI 覆盖面（VOF/Euler-Euler/可压/湍流/能量）。
@@ -331,6 +334,7 @@
 **进展（§5.602，BROADBAND）**：宽带噪声子项已交付声压时程基 2 FFT 单边谱点元 `chflow-3d-broadband`：`broadband{ sampleRate; pressure (...); [referencePressure 2e-5;] }`，去均值/FFT/Parseval 闭合，输出 RMS、OASPL、峰值频率/功率/级与谱质心；`verify.broadband` 58 项/11 拒收（双频基例 `rms=0.790569415042, spl=91.9382002602, peakFreq=800, centroid=1280, parsevalError=−1.11e-16`；DC/参考声压/单频/Nyquist/常数/fs 缩放/独立 naive DFT），在册 546→547。边界：仅声压时程信号处理，无 1/3 倍频程计权、流动噪声源模型或 3D 耦合；P1-18 其余未动。
 
 **进展（§5.604，MOVINGMONO）**：P1-18 运动面单极点元已交付 `chflow-3d-moving-source`：`movingSource{ rho; c; frequency; amplitude; motion static|linear|circular; speed; [radius;] observer (x y z); t; }`，Newton 解延迟时间，计算 `M_r, Mdot_r, doppler` 与含加速度/近场项声压；`verify.movingSource` 99 项/23 拒收（基例 `te=0.0170403420554, R=4.40628370116, M_r=−0.12559105105, Mdot_r=−4.27695230032, p=−0.0283989352143, residual=4.86e-17`；静止闭式、直线逼近/远离解析、圆轨 z 轴退化、加速度项>1e-4、线性缩放/镜像/频率）。边界：单点运动单极子，无有限面积分、偶极/四极运动面或 3D 流场耦合；P1-18 其余未动。
+**进展（§5.634，BATTTHERM）**：P1-18 电池集总热子项已交付 `chflow-3d-battery-thermal`（Bernardi 不可逆+可逆生热与闭式温升/稳态/τ/能量残差）；`verify.batteryThermal` 52 项/16 拒收（基例 `qTotal=2.49075, steadyState=303.181818182, tau=2020.2020202, finalTemp=302.334957103, energyResidual=−2.46e-11`；绝热/充电/冷却、标度、独立 RK4、16 拒收）。边界：单节点集总点元，不含电化学/多节点热网络或 3D 模组耦合；P1-18 其余未动。
 **步骤**：以独立 app + 经典基准（FW-H 单极子/偶极子解析解等）落地；多相反应流在 P1-11/P1-12 完成后串联；验收：解析锚、守恒、默认孪生。优先级排在最后，可按业务需求裁剪。
 
 ---

@@ -1,0 +1,13 @@
+batteryThermal
+{
+    current 10;
+    ocv 3.7;
+    voltage 3.6;
+    temp 298.15;
+    dOcvDT -5e-4;
+    mass 1.0;
+    cp 1000;
+    hA 0.5;
+    ambient 298.15;
+    time 3600;
+}

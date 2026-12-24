@@ -7459,3 +7459,15 @@ set_tests_properties(verify.dynamicSmag PROPERTIES TIMEOUT 60)
 # 5.630 SLUGROUTE: branch junction holdup/slug-rate conservation.
 add_test(NAME verify.slugRoute COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_slug_route.py $<TARGET_FILE:chflow-3d-slug-route> ${CMAKE_CURRENT_SOURCE_DIR}/cases/slugRoute/case.dict)
 set_tests_properties(verify.slugRoute PROPERTIES TIMEOUT 60)
+# 5.631 NONCONF: 2:1 coarse/fine interface conservative transfer.
+add_test(NAME verify.nonConforming COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_nonconforming.py $<TARGET_FILE:chflow-3d-nonconforming> ${CMAKE_CURRENT_SOURCE_DIR}/cases/nonConforming/case.dict)
+set_tests_properties(verify.nonConforming PROPERTIES TIMEOUT 60)
+# 5.632 FLAMELETCHI: tanh mixing layer scalar dissipation and beta-PDF weight.
+add_test(NAME verify.flameletChi COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_flamelet_chi.py $<TARGET_FILE:chflow-3d-flamelet-chi> ${CMAKE_CURRENT_SOURCE_DIR}/cases/flameletChi/case.dict)
+set_tests_properties(verify.flameletChi PROPERTIES TIMEOUT 60)
+# 5.633 WMLES: hybrid RANS-LES wall-model length scale with van Driest damping.
+add_test(NAME verify.wmles COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_wmles.py $<TARGET_FILE:chflow-3d-wmles> ${CMAKE_CURRENT_SOURCE_DIR}/cases/wmles/case.dict)
+set_tests_properties(verify.wmles PROPERTIES TIMEOUT 60)
+# 5.634 BATTTHERM: lumped Bernardi battery heat and closed-form temperature.
+add_test(NAME verify.batteryThermal COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_battery_thermal.py $<TARGET_FILE:chflow-3d-battery-thermal> ${CMAKE_CURRENT_SOURCE_DIR}/cases/batteryThermal/case.dict)
+set_tests_properties(verify.batteryThermal PROPERTIES TIMEOUT 60)

@@ -265,3 +265,15 @@ target_link_libraries(chflow-3d-dynamic-smag PRIVATE cf_common)
 
 add_executable(chflow-3d-slug-route slugRouteApp.cpp)
 target_link_libraries(chflow-3d-slug-route PRIVATE cf_common)
+
+add_executable(chflow-3d-nonconforming nonConformingApp.cpp)
+target_link_libraries(chflow-3d-nonconforming PRIVATE cf_common)
+
+add_executable(chflow-3d-flamelet-chi flameletChiApp.cpp)
+target_link_libraries(chflow-3d-flamelet-chi PRIVATE cf_common)
+
+add_executable(chflow-3d-wmles wmlesApp.cpp)
+target_link_libraries(chflow-3d-wmles PRIVATE cf_common)
+
+add_executable(chflow-3d-battery-thermal batteryThermalApp.cpp)
+target_link_libraries(chflow-3d-battery-thermal PRIVATE cf_common)

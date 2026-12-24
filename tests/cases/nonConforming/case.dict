@@ -1,0 +1,6 @@
+nonConforming
+{
+    coarseCount 3;
+    coarse (1 2 3);
+    fine (0.5 1.5 2.5 1.5 4 2);
+}

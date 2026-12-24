@@ -1,0 +1,8 @@
+flameletChi
+{
+    D 2e-5;
+    delta 0.02;
+    zSt 0.3;
+    zMean 0.35;
+    zVar 0.02;
+}

@@ -1,0 +1,11 @@
+wmles
+{
+    kappa 0.41;
+    Cdes 0.65;
+    Aplus 26;
+    delta 0.05;
+    y 0.02;
+    uTau 0.1;
+    nu 1e-5;
+    strainRate 10;
+}

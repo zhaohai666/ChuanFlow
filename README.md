@@ -2976,6 +2976,38 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：集总节点相分率与段塞计数守恒路由点元，不含分支管段瞬态压力波、立管严重段塞循环或与 `transient{}`/`network` 节点联立；P1-7 ② 未动。
 
+### 5.631 NONCONF：2:1 非一致界面守恒插值点元
+
+**目标**：P1-16 多块/并行非一致界面首增量，独立 app `chflow-3d-nonconforming`：`nonConforming{ coarseCount; coarse (...); fine (...); }`（粗面网格 `N`、细面网格 `2N`，等宽 2:1）。细网格取父格值 `c2f[k]=coarse[k/2]`；粗网格取子格面平均 `f2c[j]=(fine[2j]+fine[2j+1])/2`；两侧按面长积分报告 `sums ... residual` 与界面不一致度 `mismatch=Σ|coarse[j]−f2c[j]|`。
+- 基例 `coarse=(1 2 3), fine=(0.5 1.5 2.5 1.5 4 2)`：`c2f=(1 1 2 2 3 3)`、`f2c=(1 2 3)`，两向 `sums 6 6 residual 0`、`mismatch=0`。
+- `verify.nonConforming` 37 项/12 拒收：线性场 `f2c` 精确、常数保持、放大/反号、单/双 patch、不匹配细面 `mismatch=3` 仍守恒、负/零/大值；长度/计数/非有限等 12 拒收。
+
+**边界**：一维等宽 2:1 界面插值守恒点元，不含 3D 多块拓扑、一般多面体/并行通信或求解器接口接线；P1-16 其余（多块/并行非一致界面集成）未动。
+
+### 5.632 FLAMELETCHI：tanh 混合层标量耗散与 β-PDF 权重点元
+
+**目标**：P1-12 flamelet/PDF 第二增量，独立 app `chflow-3d-flamelet-chi`：`flameletChi{ D; delta; zSt; zMean; zVar; }`。混合层 `Z(η)=0.5(1+tanh η)`（`η=(x−x0)/(2δ)`），解析梯度 `dZ/dx=sech²η/(4δ)`、标量耗散 `χ=2D(dZ/dx)²=D sech⁴η/(8δ²)`，在 `ηSt=atanh(2zSt−1)` 求 `χSt`；同时按 β-PDF 给 `a/b/logBeta/betaMean/pdfAtSt`。
+- 基例 `D=2e-5, δ=0.02, zSt=0.3, zMean=0.35, zVar=0.02`：`ηSt=−0.423648930194, sech2=0.84, chiMax=0.00625, chiSt=0.00441, chiRatio=0.7056, dZdxMax=12.5, dZdxSt=10.5`；`a=3.63125, b=6.74375, logBeta=−6.20050677043, betaMean=0.35, pdfAtSt=2.6748722436`。
+- `verify.flameletChi` 45 项/14 拒收：`zSt=0.5` 峰值、0.1/0.9 对称、趋 0.5 单调、边界小耗散、`D` 线性/`δ⁻²` 缩放、独立 β-PDF 重算、`D` 梯度解析/数值一致；参数越界/缺键等 14 拒收。
+
+**边界**：常密度 tanh 混合层标量耗散与单标量 β-PDF 点元，不含火焰面方程求解、详细机理/soot 或 3D 燃烧接线；P1-12 其余（详细机理输运/soot）未动。
+
+### 5.633 WMLES：壁面模化 LES 混合长度与 van Driest 阻尼点元
+
+**目标**：P1-10 WMLES 子项，独立 app `chflow-3d-wmles`：`wmles{ kappa; Cdes; Aplus; delta; y; uTau; nu; strainRate; }`。`y+=uτy/ν`，`damping=1−exp(−y+/A+)`，`lRans=κy·damping`，`lLes=CdesΔ`，`l=min(lRans,lLes)`，`ν_t=l²|S|`，并给 `rans/les` 分支。
+- 基例 `κ=0.41, Cdes=0.65, A+=26, Δ=0.05, y=0.02, uτ=0.1, ν=1e-5, S=10`：`y+=200, damping=0.999543676099, lRansRaw=0.0082, lRans=0.00819625814402, lLes=0.0325, length=0.00819625814402, branch=rans, nuT=0.000671786475633`。
+- `verify.wmles` 51 项/15 拒收：低 y+ 线性阻尼渐近、大 y 切 LES、小 Δ 切 LES、`Cdes/Δ/κ/S` 线性或平方标度、`A+/ν/uτ` 影响、等价边界、y 单调封顶、独立复算；15 组非法参数拒收（含 nan）。
+
+**边界**：局部代数混合长度点元，不含 IDDES/DDES 屏蔽函数、隐式亚格子应力或 LES/WMLES 求解器接线；P1-10 其余（v2-f/RSM/SAS）未动。
+
+### 5.634 BATTTHERM：电池集总 Bernardi 生热与闭式温升点元
+
+**目标**：P1-18 电池热子项，独立 app `chflow-3d-battery-thermal`：`batteryThermal{ current; ocv; voltage; temp; dOcvDT; mass; cp; hA; ambient; time; }`。Bernardi 生热 `qIrrev=I(Uoc−V)`、`qRev=−I·T·dUoc/dT`；集总能量 `mcp dT/dt=(−I·dUoc/dT−hA)T+I(Uoc−V)+hA·Tamb` 以闭式指数解积分，给稳态温度/时间常数/能量残差；`a=0` 走线性分支。
+- 基例 `I=10 A, Uoc=3.7 V, V=3.6 V, T0=298.15 K, dU/dT=−5e-4, m=1 kg, cp=1000, hA=0.5 W/K, Tamb=298.15 K, t=3600 s`：`qIrrev=1, qRev=1.49075, qTotal=2.49075, a=−0.495, b=150.075, mcp=1000, steadyState=303.181818182, tau=2020.2020202, finalTemp=302.334957103, deltaT=4.18495710325, energyResidual=−2.46e-11`。
+- `verify.batteryThermal` 52 项/16 拒收：`t=0`、零电流冷却、绝热线性/指数臂、充电/正熵系数符号、`dU/dT=0`、质量/`hA`/时间/环境温度标度、独立 RK4 复核；负质量/零温度/负时间/非有限等 16 拒收。
+
+**边界**：单节点集总热模型与常参数 Bernardi 生热点元，不含电化学/老化/多节点热网络或 3D 电池模组耦合；P1-18 其余（等离子/多相反应流完整链路）未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

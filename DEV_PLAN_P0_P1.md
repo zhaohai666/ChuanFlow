@@ -185,6 +185,7 @@
 **步骤**：① 储层模型：相对渗透率表、毛管压力、水锥/水体能量、Peaceman 井指数；② 分段压裂：多段井/裂缝导流能力网络（沿用多分支井 §5.157 口径）；③ 井筒-储层耦合（扩展 §5.536 单链→网格/多井）；④ 历史拟合器接入储层参数；⑤ 验收：解析/半解析锚、物质平衡、默认孪生、拒收。
 
 **进展（§5.618，RELPERM）**：P1-6 ① 相对渗透率/毛管压力子项已交付 `chflow-3d-rel-perm`（Brooks-Corey Se/krw/kro/Pc）；`verify.brooksCorey` 29 项/20 拒收（基例 `Se=0.5, krw=0.0625, kro=0.2, Pc=8`；swirr/sor 端点、单调、nw、20 拒收）。边界：二相点元，不含三相 Stone/滞后/水锥或井筒-储层耦合；分段压裂/网格耦合/历史拟合未动。
+**进展（§5.625，FRACCOND）**：P1-6 ② 分段压裂子项首增量已交付 `chflow-3d-frac-cond`（`Fcd=kf·wf/(k·xf)`、Prats 有效半径 `rWe=xf/2` 与井指数比 `ln(re/rw)/ln(re/rWe)`）；`verify.fracCond` 27 项/16 拒收（基例 `Fcd=0.1, rWe=25, piRatio=3.65526142822`；线性缩放、单调方向、16 拒收）。边界：稳态点元/无限导流等效半径，不含有限导流伪表皮、多段裂缝干扰或储层网格耦合。
 
 ### P1-7 段塞路由与瞬态段塞捕集器
 **目标**：多分支网络/立管系统段塞路由；瞬态段塞捕集器（液位/联锁）。
@@ -258,6 +259,7 @@
 **进展（§5.599，NOX）**：NOx 子项已交付准稳态扩展 Zeldovich 热力 NO 点元 `chflow-3d-nox`：三步 Arrhenius 速率、`Nss=r1/(k2O2+k3OH)`、`dNO/dt=2r1` 与 N 瞬态闭式；`verify.nox` 70 项/18 拒收（基例 `k1=838.171461742, lambda=143173059.449, nSteady=4.09797782821e-09, NOFinal=0.000117339906666`；短时瞬态、T=2100/1800、O/N2/NO0、O2/OH 分支、O=0 与退化池拒收），在册 543→544。边界：仅常 T/常自由基池 0D 点元，无 O/OH 平衡/N2O/3D 输运耦合；P1-12 其余未动。
 
 **进展（§5.606，EDC）**：EDC 子项已交付 Magnussen 细结构尺度+0D 部分搅拌反应器点元 `chflow-3d-edc`：`edc{ rho; mu; k; epsilon; preExponential; activationTemperature; heatRelease; cp; YfIn; YoIn; Tin; Yf0; Yo0; T0; [stoich;] dt; steps; }`，`tauStar=Ctau√(ν/ε), gammaStar=Cxi(νε/k²)^0.25`，RK4 积分单步化学+储库混合；`verify.edc` 109 项/30 拒收（基例 `tauStar=0.00182552589683, gammaStar=0.202171183757, T=1010.44975074`；独立 Python RK4、k/ε/ρ/μ 尺度律、混合解析松弛、s=2 守恒不变量、dt 收敛、A/Tin 单调与 30 拒收）。边界：0D 单步 PSR/EDC 尺度，不含 3D 湍流-化学输运、详细机理或 flamelet/PDF；P1-12 其余未动。
+**进展（§5.622，FLAMESPD）**：P1-12 预混火焰速度子项已交付 `chflow-3d-flame-speed`（Metghalchi–Keck `SL0/α/β/T^α/p^β` 相关式）；`verify.flameSpeed` 30 项/17 拒收（基例 `SL0=33.33264, alpha=2.18, beta=−0.16, SL=116.756186535`；φM 峰值、显式指数、温压缩放、17 拒收）。边界：经验相关式点元，不含详细机理/Markstein/3D 火焰面；P1-12 其余未动。
 
 ### P1-13 Fluent 传热与 CHT 残余
 **目标**：沸腾/冷凝、固-流接触热阻/壳导热、多区辐射换热、完整相变应力。
@@ -275,10 +277,12 @@
 
 **进展**：§5.560 PROFTIME 已交付时间相关剖面入口（`profile{ time{ t; factor; } }`，`U_face(t)=spatial×factor` 由 `chflow-piso-foam` 每步新时刻重写、SIMPLE 拒收；`verify.profileTime` 49 项/14 拒收，本机在册 505→506）；§5.561 SIMPLEOUT 已交付稳态 `type pressureOutlet` + `backflow` 回流控制（SIMPLE 预测通量阶段回灌、压力泊松按真实回流量闭合，正向与普通 outlet 孪生逐字节相同，反向 8/8 面闭合 3.3e-9/流量 −0.003，三臂回流单调改压力水平，14 拒收 + PISO 补拒 `UType profile`；`verify.simplePressureOutlet` 43 项/14 拒收，本机在册 506→507）；**进展（§5.590，PATCHMAP）**：跨 patch 映射子项已交付平面非共形 patch 精确面积重叠映射 `PatchMapping` + `chflow-3d-patch-map`：供体/接收平行四边形网格 `x=origin+(i/nu)u+(j/nv)v` 在接收平面投影后逐对做凸多边形裁剪得 `A_ij`，双向权重 `A_ij/a` 给出一致平均与全覆积分守恒，旋转/平移/非共形加密与部分覆盖显式报告 `donorUncovered`；11 条响亮拒收（非平行、零/共线边、nu/nv 非正、缺 origin、values 数不符、未知键、双端无值等）。`verify.patchMap` 717 项（3×2→4×3 基例 `donorIntegral=receiverIntegral=3.5, donorBalance=0`；均匀/线性/30°旋转部分覆盖/互换/单端 twins；独立 Python 裁剪逐面重算），在册 534→535。边界：仅平行平面平行四边形 patch 对的点元/独立 app，尚未接入求解器边界通量或非平面/三角曲面；**进展（§5.591，STLREPAIR）**：CAD 几何修复子项已交付 `StlGeometry` + `chflow-3d-stl-repair`：ASCII STL 面片汤按容差空间哈希焊接、剔除退化/重复面、连接分量跨共享边统一绕向并对闭合分量负体积翻正，报告开放边/非流形边/分量/面积/体积并可输出修复后 STL；`verify.stlRepair` 416 项/13 拒收（单位立方体 14 入→12 出 `area=6, volume=1, closed=1`，全内翻翻正、缺面开放边 4、双体 2 分量、共边四面体非流形边 1、幂等与独立 Python 重算）。边界：仅三角面片修复，不含 B-rep/CAD 三角化、网格质量修复与边界层棱柱；P1-14 余项（网格质量修复/棱柱层/三角化）未动。
 **进展（§5.621，PRISM）**：P1-14 棱柱层子项已交付 `chflow-3d-prism-layer`（几何增长层厚总厚/末层/均值）；`verify.prismLayer` 20 项/11 拒收（基例 `totalThickness=7.4416e-05, lastHeight=2.0736e-05`；r=1/n=1/闭式/单调、11 拒收）。边界：层厚几何点元，不含棱柱网格生成/质量检查/求解器导出；网格质量修复/三角化未动。
+**进展（§5.624，MESHQUAL）**：P1-14 网格质量修复子项已交付 `chflow-3d-mesh-quality`（2D 三角形最小角/半径比度量 + 严格改善最小角的内部边翻转修复）；`verify.meshQuality` 22 项/10 拒收（基例正方形 `minAngleDeg=45, maxRadiusRatio=2.41421356237`；翻转臂 `2.9357→17.1857°`、翻边 1 次、面积守恒、10 拒收）。边界：2D 三角网格点元，不含 3D 多面体质量/节点光顺/求解器导出。
 
 **进展（§5.600，MESHDEFORM）**：P1-16 自动网格变形子项已交付 2D 结构化四边形加权 Jacobi Laplace 光顺点元 `chflow-3d-mesh-deform`：`meshDeform{ nx; ny; mode translate|shear|bump; lx; ly; amplitude; iterations; omega; }`，输出位移统计、四边形 `minScaledJacobian/minCellArea` 与分段线性边界精确面积闭合；`verify.meshDeform` 70 项/19 拒收（bump 基例 `centerY=0.0284676374955, minScaledJacobian=0.956193452635, areaError=0`；shear 解析场、translate 刚体、零/负幅值、欠松弛部分收敛、独立 Python Jacobi），在册 544→545。边界：独立 2D 点元，不含弹性/RBF/弹簧运动、局部重划、棱柱层或 3D 求解器读取；P1-14 余项（网格质量修复/棱柱层/三角化）与 P1-16 其余未动。
 
 **进展（§5.605，MASS6）**：P1-16 完整 6×6 附加质量子项已交付椭球势流积分+Lamb 系数点元 `chflow-3d-added-mass6`：`addedMass6{ rho; axes (a b c); [offset (rx ry rz);] [rotation (axis_x axis_y axis_z angle);] }`，输出 36 项对称矩阵 `[[M,−MS],[SM,SᵀMS]]`、Lamb `k`、Jacobian 特征值；`verify.addedMass6` 256 项/18 拒收（基例 `k=0.201058488198 0.479289795977 1.03499779467, symmetryError=0, minEigenvalue=0`；球体 `k=0.500000000067`、旋转椭球闭式、90° 旋转交换、纯偏移解析、联合旋转动能不变、ρ/axes 缩放）。边界：椭球平动附加质量+参考点偏移平行轴耦合，不含自身转动附加惯量、记忆项或 3D 应力双向耦合；P1-16 其余未动。
+**进展（§5.623，AMRBALANCE）**：P1-16 AMR 子项首增量已交付 `chflow-3d-amr-balance`（一维 dyadic 叶层级 2:1 平衡迭代、体积/层级计数）；`verify.amrBalance` 19 项/9 拒收（基例 `levels (2 3 3 1)` → `before=1, after=0, iterations=1, cells=5, volume=1`；多层级联/单根/均匀/9 拒收）。边界：一维层级平衡点元，不含 3D octree 邻接搜索/数据回填/网格生成。
 
 ### P1-15 Fluent 线性代数与并行
 **目标**：稀疏直接解、几何多重网格、GPU 设备核、并行 AMG、动态负载均衡、MPI 覆盖面（VOF/Euler-Euler/可压/湍流/能量）。
@@ -289,6 +293,7 @@
 **进展（§5.592，SPARSEDIRECT）**：原生稀疏直接解子项已交付 `SparseDirectSolver`（`cf_common`，CSR→行映射稀疏 LU + 部分选主元、奇异检测、可复用因子、L/U/填充比诊断）与验证 app `chflow-3d-sparse-direct`（5 点 Poisson 制造解 `sin(πx)sin(πy)`、3×3 强制换行测试、`singularRow` 奇异拒收）；`verify.sparseDirect` 60 项/8 拒收（8×8 `nnzA=208, nnzLU=503, residual=8.33e-16, maxError=0.016115886347`；4/8/16/32 二阶收敛；10×6 与独立稠密解一致）。边界：独立内核与验证 app，尚未接入 `fvMatrix` 压力方程/通用求解路径；几何多重网格、并行 AMG、GPU 内核与 MPI 覆盖仍待。
 
 **进展（§5.593，GEOMG）**：几何多重网格子项已交付 `GeometricMultigrid`（`cf_common`，2D 5 点 Poisson 内部节点网格 V-cycle：2+2 次 ω=2/3 阻尼 Jacobi、满权重限制×4 Galerkin 粗残差、双线性延拓、coarsest 稠密直接解）与验证 app `chflow-3d-geometric-multigrid`；`verify.geometricMultigrid` 67 项/10 拒收（m=31 基例 9 轮 `finalResidual=3.08e-9, lastReduction=0.2046, maxError=0.000803575467419`；m=7/15/31/63 均 ≤12 轮收敛、误差比值约 4.02；m=7/15 与独立稠密解一致；tolerance 1e-11 收紧轮数增加）。边界：验证 app 的 2D 内部节点 Poisson，尚未接入 `fvMatrix` 通用网格/压力方程；并行 AMG、GPU 与 MPI 覆盖仍待。
+**进展（§5.626，LOADBAL）**：P1-15 动态负载均衡子项已交付 `chflow-3d-load-balance`（一维加权序列递归坐标二分 RCB 划分/负载不均衡度）；`verify.loadBalance` 21 项/10 拒收（基例 `parts=4, totalLoad=36, avgLoad=9, maxLoad=13, imbalance=1.44444444444`；连续覆盖/守恒/单分区/8 分区/10 拒收）。边界：一维 RCB 序列点元，不含三维图划分/通讯边权/MPI 重分区通信；并行 AMG/GPU/MPI 覆盖仍待。
 
 ### P1-16 Fluent 动网格/FSI/AMR 残余
 **目标**：通用结构动力学/附加质量、自动网格变形/重划、一般多面体 AMR、多块/并行非一致界面。

@@ -2903,6 +2903,47 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：一维几何层厚计算点元，不含实际棱柱网格生成、质量/正交性检查、曲率边界或求解器网格导出；P1-14 其余未动。
 
+### 5.622 FLAMESPD：Metghalchi–Keck 层流火焰速度点元
+
+**目标**：P1-12 预混火焰速度子项，独立 app `chflow-3d-flame-speed`：`flameSpeed{ BM; B2; phiM; phi; T; Tref; p; pref; [alpha;] [beta;] }`。`SL0=BM+B2(φ−φM)²`，缺省 `α=2.18−0.8(φ−1)`、`β=−0.16+0.22(φ−1)`，`SL=SL0(T/Tref)^α(p/pref)^β`。
+- 基例 `BM=34.22, B2=−138.65, phiM=1.08, phi=1.0, T=600, Tref=300, p=5e5, pref=1e5`：`SL0=33.33264, alpha=2.18, beta=−0.16, SL=116.756186535`。
+- `verify.flameSpeed` 30 项/17 拒收：独立重算；`φ=φM` 峰值 `SL0=BM`；显式 `alpha/beta` 覆盖；`T×2` 比值 `2^α`、`p×2` 比值 `2^β`；`φ=1.2` 缺省指数联动；17 条拒收。
+
+**边界**：单一 Metghalchi–Keck 经验相关式点元（汽油/丙烷类常数由 deck 声明），不含详细机理、Markstein 拉伸、预热/残气修正或 3D 火焰面求解器接入；P1-12 其余（详细机理输运/flamelet/soot）未动。
+
+### 5.623 AMRBALANCE：一维 dyadic AMR 2:1 平衡点元
+
+**目标**：P1-16 一般多面体 AMR 子项首增量，独立 app `chflow-3d-amr-balance`：`amrBalance{ levels (...); }`。`levels` 为覆盖单位区间的一维 dyadic 叶单元层级（宽度 `2^-L`，要求总宽为 1）；相邻叶层差 >1 时把粗单元格二分细化，迭代至 2:1 平衡，输出前后违反数、迭代数、单元数、层级计数与体积误差。
+- 基例 `levels (2 3 3 1)`：`before=1, after=0, iterations=1, cells=5, minLevel=2, maxLevel=3, volume=1, volumeError=0`（level 2 计 3、level 3 计 2）。
+- `verify.amrBalance` 19 项/9 拒收：独立体积/计数检查；平衡输入零迭代；`(1 4×8)` 多层级联；单根 `(0)`；均匀 level 3；非整数/越界/不铺满等 9 条拒收。
+
+**边界**：一维 dyadic 层级平衡算法点元，不含三维 octree 邻接面搜索、数据回填/插值、网格生成或并行分区；P1-16 其余（多块/并行非一致界面等）未动。
+
+### 5.624 MESHQUAL：2D 三角形质量度量与边翻转修复点元
+
+**目标**：P1-14 网格质量修复子项，独立 app `chflow-3d-mesh-quality`：`meshQuality{ nodes (x y ...); triangles (i j k ...); }`。逐三角形算面积、最小内角（度）与半径比 `R/r=abc·s/(4A²)`；对共享边恰为 2 个三角形的内部边尝试翻边，若新三角形对最小角严格增大且面积合法则接受，迭代至无改进。
+- 基例单位正方形 `nodes (0 0 1 0 1 1 0 1); triangles (0 1 2 0 2 3)`：`minAngleDeg=45, maxRadiusRatio=2.41421356237, minArea=0.5, totalArea=1, flips=0, areaError=0`。
+- 翻转臂 `nodes (0 0 1 1 3 2.5 0.2 −1.7); triangles (0 1 2 0 2 3)`：翻边前 `minAngleDeg=2.93567344642, maxRadiusRatio=215.918538868`，翻边 1 次后 `minAngleDeg=17.1857061442, maxRadiusRatio=10.4391863492`，`totalArea=3.05, areaError=0`。
+- `verify.meshQuality` 22 项/10 拒收：独立 Python 三角度量复算；边翻转计数与面积守恒；3 三角形扇形；单好三角形零翻转；重复顶点/越界/退化/长度不合法等 10 条拒收。
+
+**边界**：平面 2D 三角网格质量度量与单边翻转修复点元，不含 3D 四面体/多面体质量、节点光顺、拓扑编辑或求解器网格导出；P1-14 其余（三角化等）未动。
+
+### 5.625 FRACCOND：水力压裂缝导流能力与 Prats 有效半径点元
+
+**目标**：P1-6 ② 分段压裂子项首增量，独立 app `chflow-3d-frac-cond`：`fracture{ kf; wf; k; xf; re; rw; }`。无量纲裂缝导流能力 `Fcd=kf·wf/(k·xf)`，Prats 无限导流有效井半径 `rWe=xf/2`，稳态井指数提升比 `πRatio=ln(re/rw)/ln(re/rWe)`（要求 `rWe<re`、`rw≤re`）。
+- 基例 `kf=1e-13, wf=0.005, k=1e-16, xf=50, re=200, rw=0.1`：`Fcd=0.1, rWe=25, piRatio=3.65526142822`。
+- `verify.fracCond` 27 项/16 拒收：独立重算；`kf/wf/k` 线性缩放、`xf×2` 使 `Fcd/2, rWe×2`；`piRatio` 对 `kf/wf` 不变（Prats 无限导流口径）、`xf/rw/re` 单调方向；16 条拒收（含 `xf/2≥re`、`rw>re` 等）。
+
+**边界**：稳态点元与 Prats 无限导流等效半径，不含有限导流伪表皮/Cinco-Ley 迭代、多段裂缝干扰、裂缝-储层网格耦合或压裂施工模拟；P1-6 其余（井筒-储层网格耦合/历史拟合）未动。
+
+### 5.626 LOADBAL：递归坐标二分负载划分点元
+
+**目标**：P1-15 动态负载均衡子项，独立 app `chflow-3d-load-balance`：`loadBalance{ parts; weights (...); }`。按单元权重前缀和在每层把区间对分给 `pL=⌊p/2⌋` 与 `pR=p−pL` 个 rank（中点取离目标负载最近的合法分割位置），输出总数/均值/最大/最小、`imbalance=maxLoad/avgLoad` 及逐 rank 区间与负载。
+- 基例 `parts=4, weights=(1..8)`：`totalLoad=36, avgLoad=9, maxLoad=13, minLoad=6, imbalance=1.44444444444`，区间 `[0,3)=6, [3,5)=9, [5,7)=13, [7,8)=8`。
+- `verify.loadBalance` 21 项/10 拒收：独立切片重算每 rank 负载；连续覆盖 `[0,n)`、总和守恒；`parts=1/8`、等权平衡、`parts=3`；少/多分区、负权/零权、空权重等 10 条拒收。
+
+**边界**：一维加权序列的 RCB 划分点元，不含三维单元图/通讯边权、增量迁移或 MPI 重分区通信；P1-15 其余（并行 AMG/GPU/MPI 覆盖）未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

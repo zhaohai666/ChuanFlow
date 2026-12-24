@@ -238,3 +238,18 @@ target_link_libraries(chflow-3d-flash-rr PRIVATE cf_common)
 
 add_executable(chflow-3d-prism-layer prismLayerApp.cpp)
 target_link_libraries(chflow-3d-prism-layer PRIVATE cf_common)
+
+add_executable(chflow-3d-flame-speed flameSpeedApp.cpp)
+target_link_libraries(chflow-3d-flame-speed PRIVATE cf_common)
+
+add_executable(chflow-3d-amr-balance amrBalanceApp.cpp)
+target_link_libraries(chflow-3d-amr-balance PRIVATE cf_common)
+
+add_executable(chflow-3d-mesh-quality meshQualityApp.cpp)
+target_link_libraries(chflow-3d-mesh-quality PRIVATE cf_common)
+
+add_executable(chflow-3d-frac-cond fracCondApp.cpp)
+target_link_libraries(chflow-3d-frac-cond PRIVATE cf_common)
+
+add_executable(chflow-3d-load-balance loadBalanceApp.cpp)
+target_link_libraries(chflow-3d-load-balance PRIVATE cf_common)

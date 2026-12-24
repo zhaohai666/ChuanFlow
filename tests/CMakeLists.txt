@@ -7432,3 +7432,18 @@ set_tests_properties(verify.flashRR PROPERTIES TIMEOUT 60)
 # 5.621 PRISM: boundary-layer prism stack.
 add_test(NAME verify.prismLayer COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_prism_layer.py $<TARGET_FILE:chflow-3d-prism-layer> ${CMAKE_CURRENT_SOURCE_DIR}/cases/prismLayer/case.dict)
 set_tests_properties(verify.prismLayer PROPERTIES TIMEOUT 60)
+# 5.622 FLAMESPD: Metghalchi-Keck laminar flame speed.
+add_test(NAME verify.flameSpeed COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_flame_speed.py $<TARGET_FILE:chflow-3d-flame-speed> ${CMAKE_CURRENT_SOURCE_DIR}/cases/flameSpeed/case.dict)
+set_tests_properties(verify.flameSpeed PROPERTIES TIMEOUT 60)
+# 5.623 AMRBALANCE: dyadic AMR 2:1 balance.
+add_test(NAME verify.amrBalance COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_amr_balance.py $<TARGET_FILE:chflow-3d-amr-balance> ${CMAKE_CURRENT_SOURCE_DIR}/cases/amrBalance/case.dict)
+set_tests_properties(verify.amrBalance PROPERTIES TIMEOUT 60)
+# 5.624 MESHQUAL: triangle quality and edge-flip repair.
+add_test(NAME verify.meshQuality COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_mesh_quality.py $<TARGET_FILE:chflow-3d-mesh-quality> ${CMAKE_CURRENT_SOURCE_DIR}/cases/meshQuality/case.dict)
+set_tests_properties(verify.meshQuality PROPERTIES TIMEOUT 60)
+# 5.625 FRACCOND: hydraulic fracture conductivity and Prats radius.
+add_test(NAME verify.fracCond COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_frac_cond.py $<TARGET_FILE:chflow-3d-frac-cond> ${CMAKE_CURRENT_SOURCE_DIR}/cases/fracCond/case.dict)
+set_tests_properties(verify.fracCond PROPERTIES TIMEOUT 60)
+# 5.626 LOADBAL: recursive coordinate bisection load partition.
+add_test(NAME verify.loadBalance COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_load_balance.py $<TARGET_FILE:chflow-3d-load-balance> ${CMAKE_CURRENT_SOURCE_DIR}/cases/loadBalance/case.dict)
+set_tests_properties(verify.loadBalance PROPERTIES TIMEOUT 60)

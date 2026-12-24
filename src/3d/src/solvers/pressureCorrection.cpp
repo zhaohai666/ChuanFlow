@@ -116,9 +116,21 @@ void correctFluxes(const polyMesh& mesh,
     for (label f = 0; f < mesh.nFaces(); ++f)
     {
         const std::size_t u = static_cast<std::size_t>(f);
-        const scalar d2 = dot(dcv[u], dcv[u]);
+        // 5.643 (FL6): across a cyclic cut the neighbour is the partner
+        // owner's rotated image, so the two-point distance is the full chord,
+        // not the boundary owner->face half. Using the half distance and the
+        // 0.5 face mix below was the other half of the 1.3e-3 ring gap.
+        Vector d = dcv[u];
+        if (f >= mesh.nInternalFaces() && mesh.cyclicPartner(f) >= 0)
+        {
+            const label q = mesh.cyclicPartner(f);
+            const label po = mesh.owner()[static_cast<std::size_t>(q)];
+            d = mesh.cyclicImage(f, mesh.cellCentres()[static_cast<std::size_t>(po)])
+                - mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
+        }
+        const scalar d2 = dot(d, d);
         if (d2 <= 0) continue;
-        const scalar coef = rAUf[u] * dot(sf[u], dcv[u]) / d2;
+        const scalar coef = rAUf[u] * dot(sf[u], d) / d2;
         scalar corr = 0;
         if (schemes.laplacian == "corrected")
         {
@@ -141,6 +153,15 @@ void correctFluxes(const polyMesh& mesh,
             const scalar dp = pCell[static_cast<std::size_t>(mesh.neighbour()[u])]
                             - pCell[static_cast<std::size_t>(mesh.owner()[u])];
             vals[u] -= coef * dp + corr;
+        }
+        else if (mesh.cyclicPartner(f) >= 0)
+        {
+            // the cut is the ring seam: the pressure difference is owner to
+            // the partner owner itself (scalar, no turn), full chord coef
+            const label q = mesh.cyclicPartner(f);
+            const label po = mesh.owner()[static_cast<std::size_t>(q)];
+            vals[u] -= coef * (pCell[static_cast<std::size_t>(po)]
+                               - pCell[static_cast<std::size_t>(mesh.owner()[u])]) + corr;
         }
         else
         {

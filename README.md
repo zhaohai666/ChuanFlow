@@ -3072,6 +3072,18 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：串行仿真逻辑 rank 的 halo 交换与一致性锚，不含真实 MPI 运行时、并行 AMG 或 GPU 内核；P1-15 MPI 覆盖/并行 AMG/GPU 仍按排除项未动。
 
+### 5.643 FL6：旋转 cyclic 切割面按全环内缝隐式块装配——扇形/全环定点差 1.3e-3→3.55e-7
+
+**目标**：FL6 的曲网格旋转 cyclic 缺口。§5.445 的切割面此前走边界系数支路：`deltaCoeffVec` 用 owner→面心半弦长、`T.lin` 把伙伴按 0.5 混合后显式塞进 RHS、对流面值不看通量符号、压力修正仍用半弦长 `coef`，且 deferred/skew 修正缺伙伴半边。曲网格上扇形扇区与全环 Taylor-Couette 的 SIMPLE 定点因此差 **1.3e-3**，且对 `relaxU 0.7~1.0` 不敏感（非迭代伪象）。
+- **系数与离散（全弦缝）**：`laplacianScheme.cpp` 的 `orthoCoeff` 对配对 cyclic 边界改用 owner→`cyclicImage(partner owner)` 全弦 `d`，与内部面同式 `(Sf·d)/d²`；`assembleLaplacian` 对 cyclic 边界不再走 `T.lin` 边界支路：标量方程直接把伙伴 owner 作为 implicit off-diagonal（压力 Poisson 缝成为真正内部缝），矢量方程保留全系数、RHS 取 `cyclicImageVector` 旋转后的伙伴当前值（跨分量块显式、定点精确）。`harmonicFaceGamma` 的伙伴半边沿用既有实现。
+- **对流面值**：`divScheme.cpp` 的 upwind/blend/linear 分支对 cyclic 边界按通量符号选上风：流出用 owner，流入用旋转后的伙伴 owner；标量隐式 offdiag、矢量走 RHS，不再用与符号无关的 0.5 混合。
+- **压力修正**：`pressureCorrection.cpp::correctFluxes` 对 cyclic 边界取全弦 `d` 与 `p_partner−p_owner` 两点差；`updatePhiInternal/correctBoundaryFlux` 的线性面值继续走 `cyclicWeight` 的伙伴旋转插值。
+- **梯度 skew**：`makeFaceSkewVectors` 为 cyclic 边界补齐 `cf−(w·c_owner+(1−w)·image(c_partner))`；`gradScheme.cpp` 在 cyclic 边界保留边界面的 owner 梯度闭包并加上该 skew 修正。**如实记录未采用项**：曾测伙伴梯度旋转进入平均（`relaxU=0.7` 时 theta spread 1.8e-3，不如 owner 闭包），且 `relaxU=1` 紧容差下定点停在 spread 0.016；故锚采用 `relaxU=0.7` 稳定配方。需要真正的跨分量 implicit 旋转块（把旋转放进线性求解器而非 RHS）才能解锁强耦合稳定配方，列为后续边界。
+- **实测**（`cyclic.unit`，90° 扇形 `nr=8,nt=4` vs 全环 `nr=8,nt=16`，`laplacian: linear`、`relaxU=0.7`、`pcorrTol=1e-13/linearTol=1e-12`）：`sector-vs-full uMax diff` **1.323e-3 → 3.551e-7**（降 3727×）；`theta spread` **1.874e-3 → 2.054e-6**；`pressure-difference diff` **5.733e-4 → 1.123e-6**；闭式解偏差 2.87%；固体旋转通量闭合仍到 round-off。旧断言阈值（2.5e-3 / 2.5e-3 / 1e-3）收紧为 **2e-6 / 1e-5 / 5e-6**。
+- **回归**：`piso.unit / cyclic.unit / aleSolver.unit / gradient.leastSquares / verify.aleMovingMesh / verify.gradientMatch / verify.simpleBoundaries / verify.simpleProfile / verify.simplePressureOutlet` **9/9 通过**。既有 5.445 拒收（自配对/尺寸不匹配/零轴/零角/角度不符/同心弧/未配对/重复配对）全部保留。
+
+**边界**：跨分量旋转块仍是显式 RHS（需要块耦合线性求解器才能完全隐式），`laplacian: corrected` 的 cyclic 修正仍未启用（§5.445 已知 deferred kick 陷阱，锚继续强制 `linear`）；本轮只闭合旋转 cyclic 切割面，不含平移周期或任意非共形界面。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

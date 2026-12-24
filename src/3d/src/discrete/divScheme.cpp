@@ -201,6 +201,43 @@ void div(fvMatrix& eqn, const Field<scalar>& phi, const std::string& scheme, int
                 eqn.addOffDiag(n, o, comp, -fp);
             }
         }
+        else if (mesh.cyclicPartner(f) >= 0)
+        {
+            // 5.643 (FL6): the cyclic cut is the ring seam, where the partner
+            // owner's rotated vector is the neighbour state. Upwind/blend must
+            // choose that state when the flux enters the sector; the old
+            // boundary linearisation always mixed 0.5*owner+0.5*partner,
+            // regardless of the flux sign, which is what left the 1.9e-3
+            // theta spread on the Couette sector. Scalar equations close the
+            // partner off-diagonal implicitly; vector equations carry the
+            // rotated partner from the current iterate (cross-component block
+            // explicit, exact at the fixed point).
+            const label q = mesh.cyclicPartner(f);
+            const label po = mesh.owner()[static_cast<std::size_t>(q)];
+            scalar wPo = 0.0, wNo = 0.0;
+            if (p >= 0) wPo = 1.0; else wNo = 1.0;
+            if (alpha > 0)
+            {
+                const scalar c = mesh.cyclicWeight(f);
+                wPo = alpha * c + (1.0 - alpha) * wPo;
+                wNo = alpha * (1.0 - c) + (1.0 - alpha) * wNo;
+            }
+            const scalar fp = sign * p * wPo;
+            const scalar fn = sign * p * wNo;
+            Vector partner(Vector::zero());
+            if (T.nComp == 3)
+                partner = Vector{T.cell(po, 0), T.cell(po, 1), T.cell(po, 2)};
+            const Vector rotated = T.nComp == 3
+                ? mesh.cyclicImageVector(f, partner) : partner;
+            for (int comp = 0; comp < T.nComp; ++comp)
+            {
+                eqn.addDiag(o, comp, fp);
+                if (T.nComp == 1)
+                    eqn.addOffDiag(o, po, comp, fn);
+                else
+                    eqn.addRhs(o, comp, -fn * rotated[comp]);
+            }
+        }
         else
         {
             for (int comp = 0; comp < T.nComp; ++comp)

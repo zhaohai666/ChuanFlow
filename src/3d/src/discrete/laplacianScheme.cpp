@@ -10,10 +10,22 @@ namespace
 
 /// Face-transmissibility coefficient: (Sf . d)/|d|^2, d = owner->neighbour
 /// (boundary: owner->face centre). Equals |Sf|/|d| on orthogonal meshes.
+/// 5.643 (FL6): a paired cyclic boundary face is the seam of the ring, not a
+/// wall: its partner owner's IMAGE is the neighbour across the cut, so d must
+/// span owner -> image(partner owner), exactly as an internal face spans
+/// owner -> neighbour. The old owner->face-centre d is only half the chord on
+/// a curved mesh, which is the 1.3e-3 sector/ring fixed-point gap.
 scalar orthoCoeff(const polyMesh& mesh, label face)
 {
     const std::size_t u = static_cast<std::size_t>(face);
-    const Vector& d = mesh.deltaCoeffVec()[u];
+    Vector d = mesh.deltaCoeffVec()[u];
+    if (face >= mesh.nInternalFaces() && mesh.cyclicPartner(face) >= 0)
+    {
+        const label q = mesh.cyclicPartner(face);
+        const label po = mesh.owner()[static_cast<std::size_t>(q)];
+        d = mesh.cyclicImage(face, mesh.cellCentres()[static_cast<std::size_t>(po)])
+            - mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
+    }
     const scalar d2 = dot(d, d);
     if (d2 <= 0) cfFatal("laplacian: zero face distance");
     return dot(mesh.faceSf()[u], d) / d2;
@@ -115,6 +127,33 @@ void assembleLaplacian(fvMatrix& eqn, std::vector<scalar> gammaFace, const std::
                 eqn.addOffDiag(o, n, comp, sign * coef);
                 eqn.addDiag(n, comp, -sign * coef);
                 eqn.addOffDiag(n, o, comp, sign * coef);
+            }
+        }
+        else if (mesh.cyclicPartner(f) >= 0)
+        {
+            // 5.643 (FL6): the cyclic cut is the ring seam. Assemble it as the
+            // internal face it stands for -- two-point flux between the owner
+            // and the partner owner's rotated image -- instead of the old
+            // boundary-face linearisation (owner->face half-distance plus a
+            // 0.5 mix). Scalar equations put the partner off-diagonal straight
+            // into the matrix; vector equations keep the full coefficient and
+            // read the rotated partner from the current iterate (the
+            // cross-component block is explicit here, exact at the fixed
+            // point, while the scalar pressure equation closes implicitly).
+            const label q = mesh.cyclicPartner(f);
+            const label po = mesh.owner()[static_cast<std::size_t>(q)];
+            Vector partner(Vector::zero());
+            if (T.nComp == 3)
+                partner = Vector{T.cell(po, 0), T.cell(po, 1), T.cell(po, 2)};
+            const Vector rotated = T.nComp == 3
+                ? mesh.cyclicImageVector(f, partner) : partner;
+            for (int comp = 0; comp < T.nComp; ++comp)
+            {
+                eqn.addDiag(o, comp, -sign * coef);
+                if (T.nComp == 1)
+                    eqn.addOffDiag(o, po, comp, sign * coef);
+                else
+                    eqn.addRhs(o, comp, -sign * coef * rotated[comp]);
             }
         }
         else

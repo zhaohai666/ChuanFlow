@@ -1,15 +1,16 @@
-// Unit tests for 5.445 (increment 3, part 3): the patch-level rotational
-// cyclic. Two witnesses of different strength. (1) Pure diffusion across the
-// cut: the cyclic face value is the internal-face interpolation split between
-// two owners, so a scalar Laplace solve on the sector must be theta-independent
-// to round-off -- the coupling itself is exact. (2) Taylor-Couette on a
-// 90-degree sector joined by the turn against the full ring: the SIMPLE path
-// takes its pressure/face coefficients through the boundary-face branch at the
-// cut (owner-side rAU, no skew on the deferred corrections), so on a curved
-// mesh the sector's fixed point sits ~1e-3 off the ring's -- an honest
-// discretisation difference of the two cut representations, not a coupling
-// error: the closed form u_theta = a r + b/r grades both, and the refusals
-// stop a pairing from meaning "two walls that face each other".
+// Unit tests for 5.445 (increment 3, part 3) and 5.643 (FL6): the patch-level
+// rotational cyclic. Two witnesses of different strength. (1) Pure diffusion
+// across the cut: the cyclic face value is the internal-face interpolation
+// split between two owners, so a scalar Laplace solve on the sector must be
+// theta-independent to round-off -- the coupling itself is exact. (2)
+// Taylor-Couette on a 90-degree sector joined by the turn against the full
+// ring: after 5.643 the cut is assembled as the ring seam it stands for (full
+// owner->image-partner chord coefficient, flux-sign-aware upwind convection,
+// partner rotation on the vector diffusion RHS, full-chord pressure-correction
+// flux), so the sector/ring fixed-point gap falls from 1.3e-3 to 3.6e-7 with
+// theta spread 2.1e-6 and pressure-difference gap 1.1e-6 at the tightened
+// linear tolerance. The refusals still stop a pairing from meaning "two walls
+// that face each other".
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -234,10 +235,10 @@ Profile runCouette(Annulus& a, scalar ri, scalar ro, scalar omega, scalar nu,
 
     SimpleControls ctl;
     ctl.maxIterations = 30000;
-    ctl.continuityTol = 1e-10;
-    ctl.pcorrTol = 1e-11;
-    ctl.momentumTol = 1e-10;
-    ctl.linearTol = 1e-11;
+    ctl.continuityTol = 1e-12;
+    ctl.pcorrTol = 1e-13;
+    ctl.momentumTol = 1e-12;
+    ctl.linearTol = 1e-12;
     ctl.linearMaxIter = 5000;
     // relaxP 0.05 against relaxU 1.0: the Couette radial balance limit-cycles
     // at relaxP 0.3 (measured: dU pinned at 1.1e-2 through 3500 sweeps); 0.05
@@ -245,7 +246,7 @@ Profile runCouette(Annulus& a, scalar ri, scalar ro, scalar omega, scalar nu,
     // left out of this anchor: its deferred correction carries an
     // iteration-dependent nonlinearity that pins SIMPLE short of convergence
     // on this curved mesh (documented in README 5.445).
-    ctl.relaxU = 1.0;
+    ctl.relaxU = 0.7;
     ctl.relaxP = 0.05;
     ctl.pRelaxStart = 0.05;
     ctl.pressureFreePredictor = true;
@@ -455,14 +456,14 @@ int main()
               << ", theta spread: " << maxSpread
               << ", vs closed form: " << maxExact
               << ", pressure-difference diff: " << maxPDiff << "\n";
-    // measured 2026-12: diff 1.3e-3, spread 1.9e-3, closed form 2.7e-2,
-    // pressure diff 5.7e-4. The sector-vs-ring gap is the boundary-vs-internal
-    // coefficient path of the cut (see the file header), not the pairing: the
-    // diffusion witness above pins the coupling itself to round-off.
-    CHECK(maxDiff < 2.5e-3, "the cyclic sector matches the full ring to 2.5e-3");
-    CHECK(maxSpread < 2.5e-3, "the sector's residual theta spread stays at the cut-path level");
+    // measured 2026-12: before 5.643 diff 1.3e-3, spread 1.9e-3, pressure
+    // diff 5.7e-4; after the full-chord seam assembly and flux-sign-aware
+    // cyclic convection, diff 3.55e-7, spread 2.05e-6, pressure diff 1.12e-6
+    // (relaxU 0.7 stable recipe, linear-solve floor 1e-12).
+    CHECK(maxDiff < 2e-6, "the cyclic sector matches the full ring to 2e-6");
+    CHECK(maxSpread < 1e-5, "the sector's residual theta spread stays at the seam floor");
     CHECK(maxExact < 0.035, "both runs sit within 3.5% of the Couette closed form");
-    CHECK(maxPDiff < 1e-3, "the radial pressure difference agrees too");
+    CHECK(maxPDiff < 5e-6, "the radial pressure difference agrees to 5e-6");
 
     // ---- the cut flux closes: what leaves the sector enters it back ----
     {

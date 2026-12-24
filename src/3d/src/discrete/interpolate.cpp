@@ -37,18 +37,34 @@ Field<scalar> makeInternalOwnerWeights(const polyMesh& mesh)
 Field<Vector> makeFaceSkewVectors(const polyMesh& mesh, const Field<scalar>& ownerWeights)
 {
     Field<Vector> skew(static_cast<std::size_t>(mesh.nFaces()), Vector::zero());
-    backend::parallelFor(mesh.nInternalFaces(), [&](label f) {
+    backend::parallelFor(mesh.nFaces(), [&](label f) {
         const std::size_t u = static_cast<std::size_t>(f);
         const auto& co = mesh.cellCentres()[static_cast<std::size_t>(mesh.owner()[u])];
-        // 5.401 (N2): a periodic face measures skewness against the
-        // neighbour's IMAGE, the copy of it that sits across this face.
-        // 5.414 (T11): through the image map, not a bare offset - a rotational
-        // connection carries no translation at all, so adding periodicImage() here
-        // would measure skewness against the neighbour cell where it sits rather
-        // than where this face sees it.
-        const Vector cn = mesh.imageForward(f, mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]);
-        const scalar neighbourWeight = 1.0 - ownerWeights[u];
-        skew[u] = mesh.faceCentres()[u] - (co + neighbourWeight * (cn - co));
+        if (f < mesh.nInternalFaces())
+        {
+            // 5.401 (N2): a periodic face measures skewness against the
+            // neighbour's IMAGE, the copy of it that sits across this face.
+            // 5.414 (T11): through the image map, not a bare offset - a rotational
+            // connection carries no translation at all, so adding periodicImage() here
+            // would measure skewness against the neighbour cell where it sits rather
+            // than where this face sees it.
+            const Vector cn = mesh.imageForward(f, mesh.cellCentres()[static_cast<std::size_t>(mesh.neighbour()[u])]);
+            const scalar neighbourWeight = 1.0 - ownerWeights[u];
+            skew[u] = mesh.faceCentres()[u] - (co + neighbourWeight * (cn - co));
+        }
+        else if (mesh.cyclicPartner(f) >= 0)
+        {
+            // 5.643 (FL6): the cut is the ring seam; the interpolation point
+            // sits between the owner and the partner owner's rotated image,
+            // exactly as on the internal face it replaces. Leaving this skew
+            // at zero was the missing partner half of the corrected gradient.
+            const label q = mesh.cyclicPartner(f);
+            const label po = mesh.owner()[static_cast<std::size_t>(q)];
+            const Vector cn = mesh.cyclicImage(
+                f, mesh.cellCentres()[static_cast<std::size_t>(po)]);
+            const scalar w = mesh.cyclicWeight(f);
+            skew[u] = mesh.faceCentres()[u] - (w * co + (1.0 - w) * cn);
+        }
     });
     return skew;
 }

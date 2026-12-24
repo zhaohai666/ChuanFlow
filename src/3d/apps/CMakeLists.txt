@@ -237,7 +237,7 @@ add_executable(chflow-3d-flash-rr flashRRApp.cpp)
 target_link_libraries(chflow-3d-flash-rr PRIVATE cf_common)
 
 add_executable(chflow-3d-prism-layer prismLayerApp.cpp)
-target_link_libraries(chflow-3d-prism-layer PRIVATE cf_common)
+target_link_libraries(chflow-3d-prism-layer PRIVATE cf3d cf_common)
 
 add_executable(chflow-3d-flame-speed flameSpeedApp.cpp)
 target_link_libraries(chflow-3d-flame-speed PRIVATE cf_common)
@@ -267,7 +267,7 @@ add_executable(chflow-3d-slug-route slugRouteApp.cpp)
 target_link_libraries(chflow-3d-slug-route PRIVATE cf_common)
 
 add_executable(chflow-3d-nonconforming nonConformingApp.cpp)
-target_link_libraries(chflow-3d-nonconforming PRIVATE cf_common)
+target_link_libraries(chflow-3d-nonconforming PRIVATE cf3d cf_common)
 
 add_executable(chflow-3d-flamelet-chi flameletChiApp.cpp)
 target_link_libraries(chflow-3d-flamelet-chi PRIVATE cf_common)

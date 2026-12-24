@@ -14,6 +14,7 @@
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/Combustion.h"
+#include "cf/fvm/CombustionDetailed.h"
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
@@ -103,16 +104,57 @@ int main(int argc, char** argv)
             cfFatal("combustion: thermal needs at least one patch temperatureValue");
 
         const bool fixedOx = cfg.fixedOxidiser >= 0;
-        log::info("combustion model: k(T) ", num(cfg.rateConstant()), " 1/s, D ",
-                  num(cfg.diffusivity), " s ", num(cfg.stoich), " T ",
+        log::info("combustion model: ", cfg.model, " k(T) ", num(cfg.rateConstant()),
+                  " 1/s, D ", num(cfg.diffusivity), " s ", num(cfg.stoich), " T ",
                   num(cfg.temperature), " fixedOx ", fixedOx ? num(cfg.fixedOxidiser) : "no");
 
         const Schemes schemes = loadSchemes(caseDict);
         CombustionThermalResult thermalRes;
-        CombustionResult res = cfg.thermal.enabled
-            ? solveCombustionThermal(mesh, phi, Yf, Yo, T, cfg, schemes, fixedOx,
-                                     thermalRes)
-            : solveCombustion(mesh, phi, Yf, Yo, cfg, schemes, fixedOx);
+        CombustionResult res;
+        if (cfg.model == "detailed")
+        {
+            const DetailedChemistryConfig dc = readDetailedChemistryConfig(caseDict);
+            if (!dc.enabled)
+                cfFatal("combustion: model detailed needs a detailedChemistry{} block");
+            volScalarField Yr(mesh, "Yr", dc.Yr0);
+            for (const auto& name : [&]() {
+                     std::vector<std::string> v;
+                     for (const auto& pa : mesh.patches()) v.push_back(pa.name);
+                     return v;
+                 }())
+            {
+                const label id = mesh.patchIdByName(name);
+                const bool inlet = (Yf.patchBcType(id) == "fixedValue"
+                                    && Yf.patchValue(id) > 0.0);
+                Yr.setPatchValue(id, inlet ? "fixedValue" : "zeroGradient",
+                                 inlet ? dc.Yr0 : 0.0);
+            }
+            res = solveCombustionDetailed3D(mesh, phi, Yf, Yr, cfg, dc, schemes);
+            res.Yr = Yr.internalField();
+            scalar yrMax = 0;
+            for (scalar v : res.Yr) yrMax = std::max(yrMax, v);
+            log::info("combustion detailed3D: A1 ", num(dc.A1), " E1 ", num(dc.E1),
+                      " A2 ", num(dc.A2), " E2 ", num(dc.E2), " YrMax ", num(yrMax));
+        }
+        else if (cfg.thermal.enabled)
+            res = solveCombustionThermal(mesh, phi, Yf, Yo, T, cfg, schemes, fixedOx,
+                                         thermalRes);
+        else
+            res = solveCombustion(mesh, phi, Yf, Yo, cfg, schemes, fixedOx);
+        if (cfg.model == "edc")
+            log::info("combustion edc: gammaFine ", num(res.edcGammaFine));
+        if (cfg.model == "flamelet" && !res.Z.empty())
+        {
+            scalar zmin = 1e30, zmax = -1e30, pmax = 0;
+            for (std::size_t c = 0; c < res.Z.size(); ++c)
+            {
+                zmin = std::min(zmin, res.Z[c]);
+                zmax = std::max(zmax, res.Z[c]);
+                pmax = std::max(pmax, res.pdfAtSt[c]);
+            }
+            log::info("combustion flamelet: Zmin ", num(zmin), " Zmax ", num(zmax),
+                      " pdfMax ", num(pmax), " zSt ", num(cfg.flameletZSt > 0 ? cfg.flameletZSt : cfg.stoich / (1.0 + cfg.stoich)));
+        }
         if (cfg.thermal.enabled)
         {
             log::info("combustion thermal: rho ", num(cfg.thermal.rho), " cp ",
@@ -132,6 +174,9 @@ int main(int argc, char** argv)
                 log::info("combustion cell ", c, ": Yf ", num(res.Yf[u]), " Yo ",
                           num(res.Yo[u]), " rate ", num(res.reactionRate[u]), " T ",
                           num(thermalRes.T[u]), " source ", num(thermalRes.source[u]));
+            else if (cfg.model == "detailed")
+                log::info("combustion cell ", c, ": Yf ", num(res.Yf[u]), " Yr ",
+                          num(res.Yr[u]), " rate ", num(res.reactionRate[u]));
             else
                 log::info("combustion cell ", c, ": Yf ", num(res.Yf[u]), " Yo ",
                           num(res.Yo[u]), " rate ", num(res.reactionRate[u]));
@@ -203,6 +248,8 @@ int main(int argc, char** argv)
                 VtkWriter w(mesh);
                 w.addCellScalar("Yf", res.Yf);
                 w.addCellScalar("Yo", res.Yo);
+                if (!res.Yr.empty()) w.addCellScalar("Yr", res.Yr);
+                if (!res.Z.empty()) w.addCellScalar("Z", res.Z);
                 if (cfg.thermal.enabled)
                 {
                     w.addCellScalar("T", thermalRes.T);

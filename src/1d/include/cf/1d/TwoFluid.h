@@ -2484,6 +2484,8 @@ struct TwoFluidCase
     // zone seeds compZ_ on its covered sections and may override the per-cell
     // coupled/lagged flash route. Empty -> byte-identical.
     std::vector<TwoFluidFluidZone> fluidZones;
+    /// 5.655 (P1-1): opt-in transient multi-zone composition tracking readout.
+    struct ZoneTracking { bool enabled = false; double threshold = 0.05; } zoneTracking;
     // 5.431 (T33): feed the per-cell flash into the equations as the no-slip
     // homogeneous mixture density, exactly the tested steady liveFlash (5.194)
     // recipe. Default off -> the flash stays diagnostic and every existing
@@ -3251,6 +3253,21 @@ public:
     std::vector<double> cellGasMassComposition(int k) const;
     /// 5.549 (TFLZONE): true when a transient fluidZones{} block was declared.
     bool fluidZonesOn() const { return !cfg_.fluidZones.empty(); }
+    /// 5.655 (P1-1): cross-zone mixing, interface front and pipe inventory
+    /// diagnostics for the transported composition (requires composition{} or
+    /// fluidZones{}; empty state when zoneTracking{} is absent).
+    struct ZoneTrackingState
+    {
+        double mixMean = 0;
+        double mixMax = 0;
+        double liquidInventory = 0;
+        double gasInventory = 0;
+        std::vector<double> zoneLiquid;
+        std::vector<double> zoneGas;
+        std::vector<double> fronts;
+    };
+    ZoneTrackingState zoneTracking() const;
+    bool zoneTrackingOn() const { return cfg_.compositionOn && cfg_.zoneTracking.enabled; }
     /// 5.549: the declared transient fluid zones (empty unless declared).
     const std::vector<TwoFluidFluidZone>& fluidZones() const
     {
@@ -4430,6 +4447,8 @@ private:
     // the last component closes by 1 - sum. compBeta_/compRhoL_/compRhoG_
     // are the tpFlash diagnostics of the last compositionStep.
     std::vector<std::vector<double>> compZ_; // (N-1) x n_ mole fractions
+    std::vector<std::vector<double>> compZInitial_; // snapshot at t=0 for zone tracking
+    std::vector<int> trackZoneOf_;
     std::vector<double> compBeta_;           // PR flash vapour fraction
     std::vector<double> compRhoL_;           // PR flash liquid mass density
     std::vector<double> compRhoG_;           // PR flash vapour mass density

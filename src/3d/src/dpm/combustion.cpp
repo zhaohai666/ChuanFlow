@@ -1,5 +1,6 @@
 #include <cmath>
 #include <limits>
+#include <cmath>
 
 #include "cf/common/Error.h"
 #include "cf/fvm/Combustion.h"
@@ -49,6 +50,27 @@ void CombustionConfig::validate() const
         cfFatal("combustion: stoich s must be finite and positive");
     if (fixedOxidiser >= 0 && (!std::isfinite(fixedOxidiser) || fixedOxidiser > 1))
         cfFatal("combustion: fixedOxidiser must be in [0,1]");
+    if (model != "steady" && model != "edc" && model != "flamelet" && model != "detailed")
+        cfFatal("combustion: unknown model '" + model + "' (steady | edc | flamelet | detailed)");
+    if (model == "edc")
+    {
+        if (!(edcCxi > 0) || !(edcCtau > 0) || !(edcK > 0) || !(edcEpsilon > 0)
+            || !std::isfinite(edcCxi + edcCtau + edcK + edcEpsilon))
+            cfFatal("combustion: edc needs positive finite Cxi, Ctau, edcK and edcEpsilon");
+        if (thermal.enabled)
+            cfFatal("combustion: edc model does not support thermal{} coupling");
+    }
+    if (model == "flamelet")
+    {
+        if (!(flameletWidth > 0) || !(flameletZVar > 0))
+            cfFatal("combustion: flamelet needs positive zVar and width");
+        if (flameletZSt >= 0 && (!(flameletZSt > 0) || !(flameletZSt < 1)))
+            cfFatal("combustion: flamelet zSt must be in (0,1) or negative to derive");
+        if (thermal.enabled)
+            cfFatal("combustion: flamelet model does not support thermal{} coupling");
+    }
+    if (model == "detailed" && thermal.enabled)
+        cfFatal("combustion: detailed model uses fixed temperature (thermal{} not supported)");
     if (!std::isfinite(fuelInlet) || fuelInlet < 0 || fuelInlet > 1)
         cfFatal("combustion: fuelInlet must be in [0,1]");
     if (!std::isfinite(oxInlet) || oxInlet < 0 || oxInlet > 1)
@@ -69,8 +91,16 @@ CombustionConfig readCombustionConfig(const Dictionary& caseDict)
     cfg.temperature = cd.getScalarOr("temperature", 0.0);
     cfg.stoich = cd.getScalarOr("stoich", 1.0);
     cfg.fixedOxidiser = cd.getScalarOr("fixedOxidiser", -1.0);
+    cfg.model = cd.getWordOr("model", cfg.model);
     cfg.fuelInlet = cd.getScalarOr("fuelInlet", 0.0);
     cfg.oxInlet = cd.getScalarOr("oxInlet", 0.0);
+    cfg.edcCxi = cd.getScalarOr("edcCxi", cfg.edcCxi);
+    cfg.edcCtau = cd.getScalarOr("edcCtau", cfg.edcCtau);
+    cfg.edcK = cd.getScalarOr("edcK", cfg.edcK);
+    cfg.edcEpsilon = cd.getScalarOr("edcEpsilon", cfg.edcEpsilon);
+    cfg.flameletZSt = cd.getScalarOr("zSt", cfg.flameletZSt);
+    cfg.flameletZVar = cd.getScalarOr("zVar", cfg.flameletZVar);
+    cfg.flameletWidth = cd.getScalarOr("flameletWidth", cfg.flameletWidth);
     if (cd.has("thermal"))
     {
         const Dictionary& td = cd.getDict("thermal");
@@ -235,9 +265,164 @@ CombustionResult solveCombustion(const polyMesh& mesh, const surfaceScalarField&
                                  bool fixedOxidiser)
 {
     cfg.validate();
-    const Field<scalar> kField(static_cast<std::size_t>(mesh.nCells()),
-                               cfg.rateConstant());
-    return solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes, fixedOxidiser, kField);
+    const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
+    Field<scalar> kField(nC, cfg.rateConstant());
+    CombustionResult out;
+    if (cfg.model == "steady")
+    {
+        out = solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes, fixedOxidiser, kField);
+        return out;
+    }
+    if (cfg.model == "edc")
+    {
+        const scalar nu = 1.0; // kinematic EDC scaling consistent with the 0D kernel
+        const scalar tauStar = cfg.edcCtau * std::sqrt(nu / cfg.edcEpsilon);
+        const scalar gammaStar = cfg.edcCxi
+            * std::pow(nu * cfg.edcEpsilon / (cfg.edcK * cfg.edcK), 0.25);
+        const scalar gammaFine = gammaStar / (1.0 + gammaStar);
+        (void)tauStar;
+        for (std::size_t c = 0; c < nC; ++c)
+            kField[c] = gammaFine * cfg.rateConstant();
+        out = solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes, fixedOxidiser, kField);
+        out.edcGammaFine = gammaFine;
+        return out;
+    }
+    if (cfg.model == "flamelet")
+    {
+        // Solve the mixture fraction Z, then weight the Arrhenius rate by the
+        // beta-PDF value at the stoichiometric surface.
+        volScalarField Z(mesh, "Z", 0.0);
+        for (const polyMesh::Patch& pa : mesh.patches())
+        {
+            const label id = mesh.patchIdByName(pa.name);
+            scalar zv = 0.0;
+            std::string bc = "zeroGradient";
+            if (Yf.patchBcType(id) == "fixedValue")
+            {
+                bc = "fixedValue";
+                zv = Yf.patchValue(id) > 0.0 ? 1.0 : 0.0;
+            }
+            Z.setPatchValue(id, bc, zv);
+        }
+        Z.internalField().assign(nC, 0.0);
+        const Field<scalar> zeroSp(nC, 0.0), zeroRhs(nC, 0.0);
+        fvMatrix eqnZ(mesh, viewOf(Z), "ZEqn");
+        const int zIters = solveSpecies(eqnZ, mesh, Z, phi, schemes, cfg.diffusivity,
+                                        zeroSp, zeroRhs);
+        const Field<scalar>& zf = Z.internalField();
+        const scalar zSt = cfg.flameletZSt > 0 ? cfg.flameletZSt
+                                               : cfg.stoich / (1.0 + cfg.stoich);
+        Field<scalar> pdf(nC, 0.0);
+        for (std::size_t c = 0; c < nC; ++c)
+        {
+            const scalar zm = std::min(std::max(zf[c], 1e-6), 1.0 - 1e-6);
+            const scalar maxVar = zm * (1.0 - zm);
+            const scalar zv = std::min(std::max(cfg.flameletZVar, 1e-8), 0.95 * maxVar);
+            const scalar s = std::max(maxVar / zv - 1.0, 1.0);
+            const scalar a = zm * s, b = (1.0 - zm) * s;
+            const scalar logBeta = std::lgamma(a) + std::lgamma(b) - std::lgamma(a + b);
+            const scalar p = std::exp((a - 1.0) * std::log(zSt)
+                                      + (b - 1.0) * std::log(1.0 - zSt) - logBeta);
+            pdf[c] = std::isfinite(p) ? p : 0.0;
+            kField[c] = cfg.rateConstant() * pdf[c] * cfg.flameletWidth;
+        }
+        out = solveCombustionWithK(mesh, phi, Yf, Yo, cfg, schemes, fixedOxidiser, kField);
+        out.Z = zf;
+        out.pdfAtSt = pdf;
+        (void)zIters;
+        return out;
+    }
+    cfFatal("combustion: model detailed must use solveCombustionDetailed3D");
+    return out;
+}
+
+CombustionResult solveCombustionDetailed3D(const polyMesh& mesh,
+                                           const surfaceScalarField& phi,
+                                           volScalarField& Yf,
+                                           volScalarField& Yr,
+                                           const CombustionConfig& cfg,
+                                           const DetailedChemistryConfig& detailed,
+                                           const Schemes& schemes)
+{
+    cfg.validate();
+    detailed.validate();
+    if (!detailed.enabled)
+        cfFatal("combustion: detailed model needs detailedChemistry{}");
+    const label nC = mesh.nCells();
+    const std::size_t n = static_cast<std::size_t>(nC);
+    const auto& vol = mesh.cellVolumes();
+    const scalar D = cfg.diffusivity;
+    CombustionResult out;
+    out.Yf.assign(n, 0.0);
+    out.Yo.assign(n, 0.0);
+    out.Yr.assign(n, std::max(detailed.Yr0, 1e-8));
+    out.reactionRate.assign(n, 0.0);
+    Yf.internalField().assign(n, 0.5 * cfg.fuelInlet);
+    Yr.internalField().assign(n, std::max(detailed.Yr0, 1e-8));
+    const Field<scalar> zero(n, 0.0);
+    scalar last = 1.0;
+    int used = 0;
+    for (int outer = 1; outer <= 300; ++outer)
+    {
+        const Field<scalar> yfOld = Yf.internalField();
+        const Field<scalar> yrOld = Yr.internalField();
+        Field<scalar> spF(n, 0.0), rhsF(n, 0.0), spR(n, 0.0), rhsR(n, 0.0);
+        for (std::size_t c = 0; c < n; ++c)
+        {
+            const scalar T = cfg.temperature;
+            const scalar a1 = detailedArrhenius(detailed.A1, detailed.E1,
+                                                detailed.gasConstant, T);
+            const scalar a2 = detailedArrhenius(detailed.A2, detailed.E2,
+                                                detailed.gasConstant, T);
+            const scalar k1 = a1 * std::max(yfOld[c], 0.0);
+            const scalar r1 = a1 * std::max(yfOld[c], 0.0) * std::max(yrOld[c], 0.0);
+            spF[c] = vol[c] * a1 * std::max(yrOld[c], 0.0);
+            spR[c] = vol[c] * a2;
+            rhsR[c] = vol[c] * r1;
+            (void)k1;
+        }
+        fvMatrix eqnF(mesh, viewOf(Yf), "YfEqn");
+        fvMatrix eqnR(mesh, viewOf(Yr), "YrEqn");
+        out.fuelIters = solveSpecies(eqnF, mesh, Yf, phi, schemes, D, spF, zero);
+        out.oxIters = solveSpecies(eqnR, mesh, Yr, phi, schemes, D, spR, rhsR);
+        const Field<scalar> yfRaw = Yf.internalField();
+        const Field<scalar> yrRaw = Yr.internalField();
+        scalar delta = 0, scale = 0;
+        const scalar rl = 0.5;
+        for (std::size_t c = 0; c < n; ++c)
+        {
+            const scalar yfNew = yfOld[c] + rl * (yfRaw[c] - yfOld[c]);
+            const scalar yrNew = yrOld[c] + rl * (yrRaw[c] - yrOld[c]);
+            Yf.internalField()[c] = std::min(std::max(yfNew, 0.0), 1.0);
+            Yr.internalField()[c] = std::min(std::max(yrNew, 0.0), 1.0);
+            delta = std::max(delta, std::abs(Yf.internalField()[c] - yfOld[c]));
+            delta = std::max(delta, std::abs(Yr.internalField()[c] - yrOld[c]));
+            scale = std::max(scale, std::max(std::abs(Yf.internalField()[c]),
+                                             std::abs(Yr.internalField()[c])));
+        }
+        last = delta / std::max(scale, 1e-30);
+        used = outer;
+        if (used >= 30 && last <= 1e-5) break;
+    }
+    if (used >= 300 && last > 1e-5)
+        cfFatal("combustion: detailed species Picard did not converge (residual "
+                + std::to_string(last) + ")");
+    out.Yf = Yf.internalField();
+    out.Yr = Yr.internalField();
+    for (std::size_t c = 0; c < n; ++c)
+    {
+        const scalar a1 = detailedArrhenius(detailed.A1, detailed.E1,
+                                            detailed.gasConstant, cfg.temperature);
+        const scalar a2 = detailedArrhenius(detailed.A2, detailed.E2,
+                                            detailed.gasConstant, cfg.temperature);
+        const scalar r1 = a1 * std::max(out.Yf[c], 0.0) * std::max(out.Yr[c], 0.0);
+        const scalar r2 = a2 * std::max(out.Yr[c], 0.0);
+        out.reactionRate[c] = r1;
+        out.fuelConsumed += vol[c] * r1;
+        out.oxConsumed += vol[c] * r2;
+    }
+    out.solved = true;
+    return out;
 }
 
 CombustionResult solveCombustionThermal(const polyMesh& mesh,

@@ -315,6 +315,22 @@ int main(int argc, char** argv)
                           " T ", num(particle.temperature),
                           " evaporated ", num(particle.evaporatedMass));
         }
+        if (cfg.population.enabled)
+        {
+            log::info("dpm population: breakup ", result.breakupCount,
+                      " coalescence ", result.coalescenceCount,
+                      " demContacts ", result.demContacts,
+                      " demMaxOverlap ", num(result.demMaxOverlap),
+                      " pbmQuadrature ", result.pbmQuadratureOk ? 1 : 0);
+            if (!result.pbmMoments.empty())
+                log::info("dpm pbm moments: M0 ", num(result.pbmMoments[0]),
+                          " M1 ", num(result.pbmMoments[1]),
+                          " M2 ", num(result.pbmMoments[2]),
+                          " M3 ", num(result.pbmMoments[3]),
+                          " nodes ", num(result.pbmNodes[0]), " ",
+                          num(result.pbmNodes[1]), " weights ",
+                          num(result.pbmWeights[0]), " ", num(result.pbmWeights[1]));
+        }
         log::info("dpm summary: particles ", result.particles.size(),
                   " outlet ", result.outletCount, " wall ", result.wallCount,
                   " expired ", result.expiredCount);

@@ -3190,6 +3190,51 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - `gui/src/commands.rs` 的 `THREE_D_FAMILY` 由 11 扩到 18，新增 `threeDEulerEuler`（`3dEulerEulerPvt`）、`threeDRsm`（`rsmShear`）、`threeDCht`（`chtTwoLayer`）、`threeDSliding`（`slidingMesh`）、`threeDOverset`（`overset`）、`threeDFsi`（`fsi`）、`threeDAle`（`aleTranslation`）；模板表由 26 同步到 33，`gui/frontend/dist/templates.js` 与 `TEMPLATE_IDS` 同步。前端新增 `gui/frontend/dist/mesh3d.js`（字典块读写、3D 设置应用与网格质量报告），`index.html`/`app.js` 增加 3D 边界、湍流模型、离散格式、求解控制、线性求解器表单以及网格质量按钮/报告区；`gui/tests/frontend.test.mjs` 同步断言。
 - `gui.unit` 与 `gui.frontend` 通过（240 项前端测试 0 失败）。边界：表单做字典文本/补丁块写入与已有网格统计，不提供 3D 几何/网格生成；高级湍流/离散键仍可经字典编辑覆盖，未做所有 3D 求解器字段的完整 schema 校验。
 
+### 5.652 P1-10：SAS/v2-f 场级模型与壁面函数求解器开关
+
+- `TurbulenceModel.h` 增加配置 `wallFunction=true`、`sasC=0.11`、`v2fCmu=0.22`、`v2fC1=1.4`、`v2fC2=0.3`、`v2fCt=6`、`v2fCl=0.23`；`validate()` 校验这些常数，`fromCase` 解析 `wallFunction`（true/false/on/off/yes/no/0/1）、`sasC`、`v2fCmu/C1/C2/Ct/Cl`；`computeWallLayer` 与 `imposeWallEquilibrium` 受 `wallFunction` 开关控制；`RansModel::create` 新增 `sas|sasSST`、`v2f|v2-f` 分支。
+- 新增 `src/3d/include/cf/turbulence/AdvancedTurbulence.h` 与 `src/3d/src/turbulence/advancedTurbulence.cpp`（加入 `cmake_src_3dturb.cmake`）：`SasFieldModel : KEpsilon` 在 `updateNut()` 按 `L = sasC·κ·y` 限制 `ν_t ≤ L²|S|`；`V2fFieldModel : KEpsilon` 在耗散步后求解椭圆 `−div(L²∇f)+f=(C1−1)/T(v2/k−2/3)−C2·P/(kT)`，以 `T=max(k/ε, Ct√(ν/ε))` 更新 `v2` 与 `ν_t=min(Cμ v2 T, 0.09 k²/ε)`。
+- `tests/check_field_turbulence.py`（`verify.fieldTurbulence`）扩到 **22 项/0 失败/6 拒收**：20×4 通道 `sas` 得 `U max=0.110104, p=0.0211707..0.845147`，`v2f` 得 `U max=0.110086, p=0.0211728..0.845437`，`kOmegaSST + wallFunction false` 得 `U max=0.110105, p=0.0211815..0.845578`；新增 bad `sasC`/`v2fCmu`/`wallFunction` 词拒收。
+- 边界：`kEpsilon + wallFunction false` 在粗 20×4 通道发散，仅登记不纳入成功断言；`wallFunction` 是既有平衡型壁面处理的开关，不是 enhanced/scalable/y+ 自适应壁面函数族；SAS/v2-f 目前只做通道剖面锚，未做后台阶/周期山文献网格收敛认证。
+
+### 5.653 P1-12：3D 燃烧的 EDC / β-PDF flamelet / 详细化学反应链路
+
+- `Combustion.h` 的 `CombustionConfig` 增加 `model`（`steady|edc|flamelet|detailed`）、`edcCxi=2.1377`、`edcCtau=0.4082`、`edcK=0`、`edcEpsilon=0`、`flameletZSt=-1`、`flameletZVar=0.02`、`flameletWidth=0.1`；`CombustionResult` 增加 `Z`、`pdfAtSt`、`Yr`、`edcGammaFine`，并声明 `solveCombustionDetailed3D`。
+- `src/3d/src/dpm/combustion.cpp` 解析 `model/edcCxi/edcCtau/edcK/edcEpsilon/zSt/zVar/flameletWidth`；对 EDC 缺 `edcK/edcEpsilon`、EDC/flamelet 与 `thermal{}` 冲突、detailed 与 `thermal{}` 冲突、非法 `zSt` 等拒收。`steady` 路径不变；`edc` 以 Magnussen 细结构分数 `γ*=Cξ(νε/k²)^0.25`、`γ_fine=γ*/(1+γ*)` 统一缩放 Arrhenius 速率场（日志 `combustion edc: gammaFine`）；`flamelet` 用 `fvMatrix::laplacian` 解混合物分数 `Z`，对每格以 `lgamma` 构造 Beta-PDF 并在 `zSt` 处取值加权速率（日志 `combustion flamelet: Zmin ... Zmax ... pdfMax ... zSt ...`）；`detailed` 用 `detailedChemistry{ A1/E1/A2/E2 }` 对 3D `Yf/Yr` 做稳态对流-扩散-反应 Picard（半隐式燃料/自由基方程、0.5 松弛、`[0,1]` 限幅、最多 300 轮/30 轮后 `1e-5` 收敛），返回速率与 `Yr`。
+- `combustionApp.cpp` 支持 `model detailed` 读取 `detailedChemistry{}`、建立并输出 `Yr`/`Z` VTK 场与逐单元 `Yf ... Yr ... rate ...`；模型日志改为 `combustion model: <model> k(T) ...`；EDC/flamelet 输出摘要。
+- 新增 `tests/check_combustion_field.py`（`verify.combustionField`）**16 项/0 失败/4 拒收**：EDC `gammaFine=0.751439434881`；flamelet `Zmin=0.0125000000026, Zmax=0.987500000002, pdfMax=2.69461794953, zSt=0.3`；detailed 在 `A1=1e8,E1=40000,A2=1e7,E2=50000,T=1200,Yr0=1e-4` 得 `YrMax=0.0425157752982, fuelIters=48, oxIters=4`。
+- 边界：detailed 为固定温度稳态 3D `Yf/Yr` 链路，未与 `thermal{}` 耦合；EDC 是代数细结构分数缩放而非联合 PDF/组分输运；flamelet 是稳态 `Z` 方程 + 假定 Beta-PDF，不含对冲扩散火焰面建表库或瞬态火焰面；不宣称多步机理、点火/NOx/soot 3D 耦合。
+
+### 5.654 P1-11：DPM 破碎 / 聚并 / DEM 接触与 PBM 矩统一
+
+- `Dpm.h` 增加 `DpmConfig::Population{ enabled=false, breakupWe=12, surfaceTension=0.07, coalescenceKernel=0, demStiffness=0, demRestitution=1 }`；`DpmResult` 增加 `breakupCount`、`coalescenceCount`、`demContacts`、`demMaxOverlap`、`pbmMoments`、`pbmNodes[2]`、`pbmWeights[2]`、`pbmQuadratureOk`，`DpmStatus` 增加 `coalesced`。
+- `src/3d/src/dpm/dpm.cpp` 解析 `population { breakupWe; surfaceTension; coalescenceKernel; demStiffness; demRestitution; }` 并校验参数；在轨迹结束后对 `active|expired` 粒子做场级/总体闭合：破碎按 `We=ρ_c|u_f−u_p|²d/σ > breakupWe` 触发 TAB-Weber 分裂（两子粒 `d·2^(−1/3)`、质量各半、偏移 `1.1·d_child`）；聚并在 `coalescenceKernel>0` 时将同单元重叠粒子对合并质量/动量并标记后者 `coalesced`；`demStiffness>0` 且无聚并核时对重叠颗粒施加法向 Kelvin–Voigt 冲量并统计接触/最大重叠；PBM 统计云团体积矩 `M0..M3=Σv^k/V_domain`，调用 `quadratureFromMoments` 得权重/节点并与 QMOM 矩法统一。
+- `dpmApp.cpp` 在 summary 前打印 `dpm population: breakup ... coalescence ... demContacts ... demMaxOverlap ... pbmQuadrature ...` 与 `dpm pbm moments: M0..M3 nodes... weights...`。
+- 新增 `tests/check_dpm_field_population.py`（`verify.dpmFieldPopulation`）**14 项/0 失败/2 拒收**：破碎 `breakup=2`、`quad=1`、`M0=200, M1=2.35619449019e-7, M2=4.45502976438e-16, M3=9.20498838946e-25`、节点 `2.61799387799e-10, 2.09439510239e-9`、权重 `100,100`；聚并 `coalescence=1`；DEM `demContacts=1, demMaxOverlap=0.000600199277727`。
+- 边界：破碎/聚并/DEM 是轨迹结束后处理闭合，不是持续 TAB 子粒轨迹或多时间步软球 DEM 积分；PBM 目前为云团矩报告与 QMOM 2 节点四则统一，不含空间 PBM 输运；不改变默认无 `population{}` 路径。
+
+### 5.655 P1-1：瞬态多流体区组分诊断与管内存留/前缘追踪
+
+- `TwoFluid.h` 增加 `TwoFluidCase::ZoneTracking{ enabled=false, threshold=0.05 }` 与 `TwoFluidPipe::ZoneTrackingState{ mixMean, mixMax, liquidInventory, gasInventory, zoneLiquid, zoneGas, fronts }`、`zoneTracking()`/`zoneTrackingOn()`；构造时在 composition/fluid zones 初始化后保存 `compZInitial_`，按 `fluidZones` 或 `compositionZones` 生成 `trackZoneOf_`。
+- `twoFluid.cpp` 的 `loadTwoFluidCase` 解析顶层 `zoneTracking { threshold; }`，要求存在 `composition{}` 且已声明 `compositionZones{}` 或 `fluidZones{}`、`threshold∈(0,1)`。`TwoFluidPipe::zoneTracking()` 逐格算 `mix=|compZ−compZInitial|` 得 `mixMean/mixMax`，按 `alpha·area·dx` 累计液体库存、按 `gasMass·dx` 累计气体库存，按初始区汇总，并取首个 `mix>threshold` 单元的格心 `(i+0.5)dx` 为区前缘（无则 −1）。
+- `twoFluidApp.cpp` 在 `emit` 中开启时打印 `zoneTracking mixMean ... mixMax ... liqInv ... gasInv` 及每区 `liq/gas/front`；无声明块时输出不变。
+- 新增 `tests/check_zone_tracking.py`（`verify.zoneTracking`）**9 项/0 失败/2 拒收**：101 帧终态 `mixMean=0.20000000000014198, mixMax=0.4, liqInv=0.09817477042468103, gasInv=39999.99999998816, front=5`；坏 threshold、无 zones 的 composition 用例拒收。
+- 边界：当前是围绕既有 `compZ_` 对初始区组分的诊断读数和一阶前缘定位，不是独立的第二界面输运标量；管内存留按整管及各初始区累计；前缘为格心离散值，不做界面重构。
+
+### 5.656 P1-14：棱柱层 Gmsh 网格生成并接入 3D 求解器读取
+
+- 新增 `src/3d/include/cf/fvm/PrismLayerMesh.h`、`src/3d/src/mesh/prismLayerMesh.cpp`：`writePrismLayerGmsh(PrismLayerOptions)` 为矩形底面生成三角化边界层棱柱 Gmsh 2.2 ASCII 网格（6 节点 prism、层高按 `growthRatio` 几何增长，总厚超过 `base` 高度时线性缩放），加入 `src/3d/CMakeLists.txt`。
+- `prismLayerApp.cpp` 扩展 `output/base/nx/ny`，保留原 `firstHeight/growthRatio/nLayers` 几何层厚输出；`chflow-3d-prism-layer` 链接 `cf3d cf_common`。
+- 实测 `base (0 0 0)-(1 0.5 0.1), nx=4, ny=2, nLayers=3, firstHeight=0.01, growthRatio=1.2`：**60 节点、48 棱柱、总厚 0.0364**；生成的 Gmsh 被 `chflow-simple-foam` 读取并以 `prism 48` 运行到 `SIMPLE done`。`verify.meshFrontEnd` 内含该 6 项检查。
+- 边界：仅矩形平面底面的三角化棱柱层生成，不含任意 CAD/曲面底面、非结构三棱柱质量优化或求解器边界层加密控制。
+
+### 5.657 P1-14：1:2 非共形界面进入 fvMatrix 扩散求解
+
+- 新增 `src/3d/include/cf/fvm/NonConformingSolver.h`、`src/3d/src/mesh/nonConformingSolver.cpp`：`solveNonConformingDiffusion` 用 `BlockMesh::create` 建左粗块（`coarseCount×1×1`）与右细块（`fineCount×2×1`），两侧各自用 `fvMatrix::laplacian` 求解，界面 patch `iface` 以面积加权与共享 Dirichlet trace `tb` 耦合；每次按 owner 格到界面的法向梯度计算 `fluxL/fluxR`，以 `imbalance=fluxL+fluxR`、`G=D·A·(1/dxL+1/dxR)` 更新 `tb`，收敛判据 `|imbalance|/max(|fluxL|,|fluxR|)≤tol`。
+- `nonConformingApp.cpp` 扩展 `solve/diffusivity/leftValue/rightValue/tol/maxIter`，`solve true` 输出 `nonConforming solver: iterations ... converged ... jump ... residual ...` 及粗/细单元值；`chflow-3d-nonconforming` 链接 `cf3d cf_common`。
+- 实测 `coarseCount=4, fine=(1×8), D=1, left=1, right=0`：**132 次迭代收敛，`jump=0, residual=8.47801828705e-11`**；粗块 4 单元 `[0.9375,0.8125,0.6875,0.5625]`，细块实际 `nx=8, ny=2` 共 16 单元，每 y 行 8 个轴向值 `[0.46875..0.03125]`。`tests/check_mesh_front_end.py`（`verify.meshFrontEnd`）共 **11 项/0 失败/2 拒收**（含棱柱生成/读取与非共形求解/拒收）。
+- 边界：平面 1:2 单界面扩散验证，不是通用任意切割三维非结构非共形 FVM；采用界面 trace 的显式通量平衡迭代而非整体 Schur 耦合，不含并行通信或 AMR 回填；与已有 `verify.nonConforming` 点元并存，默认路径不变。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

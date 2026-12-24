@@ -649,6 +649,17 @@ int main(int argc, char** argv)
                           num(s.plugMaxShear()), " budget ",
                           num(s.plugBudget()), " failing ",
                           s.plugFailingCount());
+            // 5.655 (P1-1): opt-in multi-zone composition tracking readout.
+            if (s.zoneTrackingOn())
+            {
+                const TwoFluidPipe::ZoneTrackingState zt = s.zoneTracking();
+                log::info("zoneTracking mixMean ", num17(zt.mixMean), " mixMax ",
+                          num17(zt.mixMax), " liqInv ", num17(zt.liquidInventory),
+                          " gasInv ", num17(zt.gasInventory));
+                for (std::size_t zi = 0; zi < zt.zoneLiquid.size(); ++zi)
+                    log::info("zoneTracking zone ", zi, " liq ", num17(zt.zoneLiquid[zi]),
+                              " gas ", num17(zt.zoneGas[zi]), " front ", num17(zt.fronts[zi]));
+            }
             // 5.458 (C1): the resolved free-water ledger for this frame - how much
             // aqueous phase the line carries, the wettest cell, the most concentrated
             // aqueous phase, and the worst component-balance residual. Printed rather

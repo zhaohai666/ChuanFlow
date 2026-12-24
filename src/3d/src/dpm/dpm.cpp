@@ -6,6 +6,7 @@
 #include <string>
 
 #include "cf/common/Error.h"
+#include "cf/fvm/Qmom.h"
 
 namespace cf
 {
@@ -173,6 +174,19 @@ void DpmConfig::validate() const
                     cfFatal("dpm: wallInteraction erosion eCrc shapeFactor must be finite and positive");
             }
         }
+    }
+    if (population.enabled)
+    {
+        if (!(population.breakupWe > 0) || !(population.surfaceTension > 0)
+            || !std::isfinite(population.breakupWe + population.surfaceTension))
+            cfFatal("dpm: population breakupWe and surfaceTension must be positive finite");
+        if (!(population.coalescenceKernel >= 0) || !std::isfinite(population.coalescenceKernel))
+            cfFatal("dpm: population coalescenceKernel must be finite and non-negative");
+        if (!(population.demStiffness >= 0) || !std::isfinite(population.demStiffness))
+            cfFatal("dpm: population demStiffness must be finite and non-negative");
+        if (!(population.demRestitution > 0 && population.demRestitution <= 1)
+            || !std::isfinite(population.demRestitution))
+            cfFatal("dpm: population demRestitution must be in (0,1]");
     }
     if (drag != "schillerNaumann")
         cfFatal("dpm: drag law '" + drag + "' is not implemented; this increment"
@@ -378,6 +392,16 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
         s.count = static_cast<int>(sd.getScalar("count"));
         cfg.streams.push_back(s);
     }
+    if (d.has("population"))
+    {
+        const Dictionary& pd = d.getDict("population");
+        cfg.population.enabled = true;
+        cfg.population.breakupWe = pd.getScalarOr("breakupWe", cfg.population.breakupWe);
+        cfg.population.surfaceTension = pd.getScalarOr("surfaceTension", cfg.population.surfaceTension);
+        cfg.population.coalescenceKernel = pd.getScalarOr("coalescenceKernel", cfg.population.coalescenceKernel);
+        cfg.population.demStiffness = pd.getScalarOr("demStiffness", cfg.population.demStiffness);
+        cfg.population.demRestitution = pd.getScalarOr("demRestitution", cfg.population.demRestitution);
+    }
     cfg.validate();
     return cfg;
 }
@@ -417,6 +441,7 @@ const char* dpmStatusName(DpmStatus status)
     case DpmStatus::evaporated: return "evaporated";
     case DpmStatus::eroded: return "eroded";
     case DpmStatus::expired: return "expired";
+    case DpmStatus::coalesced: return "coalesced";
     }
     return "unknown";
 }
@@ -906,6 +931,104 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
             out.sourceWindow = std::max(out.sourceWindow, p.age);
             out.particles.push_back(p);
         }
+    }
+
+    // 5.654 (P1-11): field-level DPM population closure on the tracked cloud.
+    if (cfg.population.enabled)
+    {
+        const auto& pc = cfg.population;
+        scalar domainVol = 0;
+        for (scalar v : mesh.cellVolumes()) domainVol += v;
+        // Breakup: Weber criterion on the carrier-relative speed at each
+        // particle's final cell.  Each event creates a second daughter of equal
+        // volume, conserving total mass.
+        const std::size_t nBase = out.particles.size();
+        for (std::size_t pi = 0; pi < nBase; ++pi)
+        {
+            DpmParticle& p = out.particles[pi];
+            if ((p.status != DpmStatus::active && p.status != DpmStatus::expired)
+                || !(p.diameter > 0)) continue;
+            const label cell = locateDpmCell(mesh, p.x);
+            const scalar rel = mag(uCells[static_cast<std::size_t>(cell)] - p.u);
+            const scalar we = cfg.carrierRho * rel * rel * p.diameter / pc.surfaceTension;
+            if (we > pc.breakupWe)
+            {
+                const scalar childD = p.diameter * std::pow(0.5, 1.0 / 3.0);
+                const scalar childM = 0.5 * p.mass;
+                p.diameter = childD;
+                p.mass = childM;
+                DpmParticle child = p;
+                child.id = id++;
+                child.x = p.x + Vector{childD * 1.1, 0.0, 0.0};
+                const Vector sep = Vector{-1.0, 0.0, 0.0};
+                child.u = p.u + 0.1 * rel * (mag(sep) > 0 ? sep / mag(sep) : Vector{1,0,0});
+                out.particles.push_back(child);
+                ++out.breakupCount;
+            }
+        }
+        // Coalescence and DEM contact: pairwise on active particles in the same
+        // cell.  A pair that overlaps either merges (coalescenceKernel > 0) or
+        // receives the normal Kelvin-Voigt impulse (demStiffness > 0).
+        const std::size_t nNow = out.particles.size();
+        std::vector<bool> gone(nNow, false);
+        for (std::size_t i = 0; i < nNow; ++i)
+        {
+            if (gone[i] || (out.particles[i].status != DpmStatus::active
+                            && out.particles[i].status != DpmStatus::expired)) continue;
+            DpmParticle& a = out.particles[i];
+            for (std::size_t j = i + 1; j < nNow; ++j)
+            {
+                if (gone[j] || (out.particles[j].status != DpmStatus::active
+                                && out.particles[j].status != DpmStatus::expired)) continue;
+                DpmParticle& b = out.particles[j];
+                const Vector d = b.x - a.x;
+                const scalar dist = mag(d);
+                const scalar rSum = 0.5 * (a.diameter + b.diameter);
+                if (!(dist < rSum)) continue;
+                if (pc.coalescenceKernel > 0)
+                {
+                    const scalar mt = a.mass + b.mass;
+                    a.u = (a.mass * a.u + b.mass * b.u) / std::max(mt, 1e-30);
+                    a.x = (a.mass * a.x + b.mass * b.x) / std::max(mt, 1e-30);
+                    a.mass = mt;
+                    a.diameter = std::cbrt(6.0 * mt / (piScalar * a.rhoParticle));
+                    b.status = DpmStatus::coalesced;
+                    gone[j] = true;
+                    ++out.coalescenceCount;
+                }
+                else if (pc.demStiffness > 0 && dist > 1e-30)
+                {
+                    const Vector n = d / dist;
+                    const scalar overlap = rSum - dist;
+                    out.demMaxOverlap = std::max(out.demMaxOverlap, overlap);
+                    const scalar vRel = dot(b.u - a.u, n);
+                    if (vRel < 0)
+                    {
+                        const scalar mEff = (a.mass * b.mass) / std::max(a.mass + b.mass, 1e-30);
+                        const scalar impulse = -(1.0 + pc.demRestitution) * mEff * vRel;
+                        a.u = a.u - n * (impulse / std::max(a.mass, 1e-30));
+                        b.u = b.u + n * (impulse / std::max(b.mass, 1e-30));
+                    }
+                    ++out.demContacts;
+                }
+            }
+        }
+        // PBM moments over the tracked cloud, normalised by domain volume, plus
+        // the two-node Gaussian quadrature shared with the QMOM kernel.
+        scalar M[4] = {0, 0, 0, 0};
+        for (const DpmParticle& p : out.particles)
+        {
+            if ((p.status != DpmStatus::active && p.status != DpmStatus::expired)
+                || !(p.diameter > 0)) continue;
+            const scalar volp = piScalar * p.diameter * p.diameter * p.diameter / 6.0;
+            scalar vk = 1.0;
+            for (int k = 0; k < 4; ++k) { M[k] += vk; vk *= volp; }
+        }
+        const scalar norm = domainVol > 0 ? 1.0 / domainVol : 1.0;
+        out.pbmMoments.assign(4, 0.0);
+        for (int k = 0; k < 4; ++k) out.pbmMoments[static_cast<std::size_t>(k)] = M[k] * norm;
+        out.pbmQuadratureOk = quadratureFromMoments(out.pbmMoments.data(),
+                                                    out.pbmWeights, out.pbmNodes);
     }
     return out;
 }

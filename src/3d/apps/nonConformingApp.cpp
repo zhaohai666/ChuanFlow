@@ -6,6 +6,7 @@
 #include <vector>
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
+#include "cf/fvm/NonConformingSolver.h"
 using namespace cf;
 namespace { std::string num(double v){ std::ostringstream o; o<<std::setprecision(12)<<v; return o.str(); } }
 int main(int argc,char** argv){
@@ -14,7 +15,7 @@ int main(int argc,char** argv){
   const Dictionary cd=Dictionary::parseFile(argv[1]);
   if(!cd.has("nonConforming")) cfFatal("nonConforming: needs a nonConforming{} declaration");
   const Dictionary& d=cd.getDict("nonConforming");
-  for(const auto& k:d.keys()) if(k!="coarseCount"&&k!="coarse"&&k!="fine") cfFatal("nonConforming: unknown key '"+k+"'");
+  for(const auto& k:d.keys()) if(k!="coarseCount"&&k!="coarse"&&k!="fine"&&k!="solve"&&k!="diffusivity"&&k!="leftValue"&&k!="rightValue"&&k!="tol"&&k!="maxIter") cfFatal("nonConforming: unknown key '"+k+"'");
   if(!d.has("coarseCount")||!d.has("coarse")||!d.has("fine")) cfFatal("nonConforming: needs coarseCount, coarse and fine");
   double nc=d.getScalar("coarseCount");
   if(!std::isfinite(nc)||std::floor(nc)!=nc||nc<1||nc>100000) cfFatal("nonConforming: coarseCount must be a positive integer");
@@ -38,6 +39,21 @@ int main(int argc,char** argv){
   std::cout<<"nonConforming: f2c sums "<<num(sumFine)<<" "<<num(sumCP)<<" residual "<<num(resFC)<<"\n";
   for(int j=0;j<N;++j) std::cout<<"nonConforming: f2c "<<j<<" "<<num(f2c[j])<<"\n";
   std::cout<<"nonConforming: mismatch "<<num(mismatch)<<"\n";
+  if(d.has("solve")){
+   auto w=d.getWord("solve"); if(w!="true"&&w!="false") cfFatal("nonConforming: solve must be true or false");
+   if(w=="true"){
+    NonConformingOptions o; o.coarseCount=N; o.fineCount=2*N;
+    o.diffusivity=d.getScalarOr("diffusivity",o.diffusivity);
+    o.leftValue=d.getScalarOr("leftValue",o.leftValue);
+    o.rightValue=d.getScalarOr("rightValue",o.rightValue);
+    o.tol=d.getScalarOr("tol",o.tol);
+    o.maxIter=static_cast<int>(d.getScalarOr("maxIter",o.maxIter));
+    const NonConformingResult r=solveNonConformingDiffusion(o);
+    std::cout<<"nonConforming solver: iterations "<<r.iterations<<" converged "<<(r.converged?1:0)<<" jump "<<num(r.interfaceJump)<<" residual "<<num(r.fluxResidual)<<"\n";
+    for(std::size_t i=0;i<r.coarse.size();++i) std::cout<<"nonConforming solver coarse "<<i<<" "<<num(r.coarse[i])<<"\n";
+    for(std::size_t i=0;i<r.fine.size();++i) std::cout<<"nonConforming solver fine "<<i<<" "<<num(r.fine[i])<<"\n";
+   }
+  }
  }catch(const std::exception& e){std::cerr<<"nonConforming fatal: "<<e.what()<<"\n";return 1;}
  return 0;
 }

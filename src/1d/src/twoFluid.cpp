@@ -1009,6 +1009,24 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
                             + "' covers no section");
             }
         }
+        compZInitial_ = compZ_;
+        trackZoneOf_.assign(n_, 0);
+        if (!cfg_.fluidZones.empty())
+        {
+            trackZoneOf_ = fluidZoneOf_;
+        }
+        else if (!cfg_.compositionZones.empty())
+        {
+            for (int i = 0; i < n_; ++i)
+            {
+                for (std::size_t zi = 0; zi < cfg_.compositionZones.size(); ++zi)
+                {
+                    const TwoFluidZone& zn = cfg_.compositionZones[zi];
+                    if (centers[i] >= zn.from && centers[i] <= zn.to)
+                    { trackZoneOf_[i] = static_cast<int>(zi); break; }
+                }
+            }
+        }
         compBeta_.assign(n_, 0.0);
         compRhoL_.assign(n_, 0.0);
         compRhoG_.assign(n_, 0.0);
@@ -15559,6 +15577,18 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
                                   " feed weights read the declared densities");
         }
 
+    if (caseDict.has("zoneTracking"))
+    {
+        const Dictionary& zt = caseDict.getDict("zoneTracking");
+        c.zoneTracking.enabled = true;
+        c.zoneTracking.threshold = zt.getScalarOr("threshold", c.zoneTracking.threshold);
+        if (!c.compositionOn)
+            cfFatal("twoFluid: zoneTracking{} needs composition{} (transported component fields)");
+        if (!(c.zoneTracking.threshold > 0) || !(c.zoneTracking.threshold < 1))
+            cfFatal("twoFluid: zoneTracking threshold must be in (0,1)");
+        if (c.compositionZones.empty() && c.fluidZones.empty())
+            cfFatal("twoFluid: zoneTracking{} needs composition zones{} or fluidZones{}");
+    }
     return c;
 }
 
@@ -16411,6 +16441,50 @@ std::vector<double> TwoFluidNetwork::junctionPipeRates(
         }
     cfFatal("twoFluid: unknown junction '" + name + "'");
     return {};
+}
+
+// 5.655 (P1-1): zone-resolved inventory / cross-zone mixing / interface front.
+TwoFluidPipe::ZoneTrackingState TwoFluidPipe::zoneTracking() const
+{
+    ZoneTrackingState out;
+    if (!cfg_.compositionOn || !cfg_.zoneTracking.enabled) return out;
+    const std::size_t nz = cfg_.fluidZones.empty() ? cfg_.compositionZones.size()
+                                                   : cfg_.fluidZones.size();
+    out.zoneLiquid.assign(nz, 0.0);
+    out.zoneGas.assign(nz, 0.0);
+    out.fronts.assign(nz, -1.0);
+    if (nz == 0 || n_ <= 0) return out;
+    const double dx = length_ / static_cast<double>(n_);
+    const double volPerCell = area() * dx;
+    const std::vector<double> al = cellAlpha();
+    const std::vector<double> gm = cellGasMass();
+    double mixSum = 0.0;
+    for (int i = 0; i < n_; ++i)
+    {
+        const double liq = al[static_cast<std::size_t>(i)] * volPerCell;
+        const double gas = gm[static_cast<std::size_t>(i)] * dx;
+        out.liquidInventory += liq;
+        out.gasInventory += gas;
+        const int zi = (i < static_cast<int>(trackZoneOf_.size()))
+                           ? trackZoneOf_[static_cast<std::size_t>(i)] : 0;
+        if (zi >= 0 && zi < static_cast<int>(nz))
+        {
+            out.zoneLiquid[static_cast<std::size_t>(zi)] += liq;
+            out.zoneGas[static_cast<std::size_t>(zi)] += gas;
+        }
+        double mix = 0.0;
+        for (std::size_t k = 0; k < compZ_.size(); ++k)
+            mix += std::abs(compZ_[k][static_cast<std::size_t>(i)]
+                            - compZInitial_[k][static_cast<std::size_t>(i)]);
+        mixSum += mix;
+        out.mixMax = std::max(out.mixMax, mix);
+        if (mix > cfg_.zoneTracking.threshold && zi >= 0
+            && zi < static_cast<int>(nz)
+            && out.fronts[static_cast<std::size_t>(zi)] < 0)
+            out.fronts[static_cast<std::size_t>(zi)] = (i + 0.5) * dx;
+    }
+    out.mixMean = mixSum / static_cast<double>(n_);
+    return out;
 }
 
 } // namespace cf

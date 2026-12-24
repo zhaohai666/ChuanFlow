@@ -16,6 +16,8 @@ add_library(cf3d STATIC
     src/mesh/gmshMesh.cpp
     src/mesh/cellSet.cpp
     src/mesh/meshLoader.cpp
+    src/mesh/prismLayerMesh.cpp
+    src/mesh/nonConformingSolver.cpp
     src/mesh/openFoamMesh.cpp
     src/parallel/domainDecomposition.cpp
     src/parallel/domainOperators.cpp

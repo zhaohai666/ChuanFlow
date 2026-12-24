@@ -56,5 +56,39 @@ for label, txt in bad_cases:
     check("refuse " + label, ok, f"rc={rc}")
     if ok: refused += 1
 
+
+# 5.652 (P1-10): SAS / v2-f field models and the explicit wall-function switch.
+for model in ["sas", "v2f"]:
+    rc, out = run(with_model(model))
+    u = re.search(r"U max magnitude: (" + F + ")", out)
+    pr = re.search(r"p range: (" + F + r") \.\. (" + F + ")", out)
+    ok = (rc == 0 and "SIMPLE done" in out and "(converged)" in out
+          and u and pr and 0.01 < float(u.group(1)) < 0.5
+          and abs(float(pr.group(1)) - 0.021) < 0.01
+          and abs(float(pr.group(2)) - 0.845) < 0.02
+          and "nan" not in out.lower())
+    check(f"{model} field run converges to finite Poiseuille range", ok,
+          f"rc={rc} u={u.group(1) if u else None} p={pr.groups() if pr else None}")
+    check(f"{model} reported as main-solver turbulence",
+          f"turbulence: model {model}" in out or f"turbulence: {model}" in out, "")
+
+wf_off = TEXT.replace("nu 0.01;",
+    "nu 0.01;\nturbulence { model kOmegaSST; wallFunction false; }")
+rc, out = run(wf_off)
+check("wallFunction false solver wiring", rc == 0 and "SIMPLE done" in out
+      and "(converged)" in out and "U max magnitude:" in out,
+      f"rc={rc}")
+
+for label, txt in [
+    ("bad sasC", with_model("sas").replace("sas; }", "sas; sasC -1; }")),
+    ("bad v2fCmu", with_model("v2f").replace("v2f; }", "v2f; v2fCmu 0; }")),
+    ("bad wallFunction word", TEXT.replace("nu 0.01;",
+        "nu 0.01;\nturbulence { model kEpsilon; wallFunction maybe; }")),
+]:
+    rc, out = run(txt)
+    ok = rc != 0 and ("turbulence:" in out or "wallFunction" in out)
+    check("refuse " + label, ok, f"rc={rc}")
+    if ok: refused += 1
+
 print(f"\n{checks} checks, {len(fails)} failed, {refused} refused")
 sys.exit(1 if fails else 0)

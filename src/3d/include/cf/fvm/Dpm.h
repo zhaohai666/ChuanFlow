@@ -177,6 +177,18 @@ struct DpmConfig
 
     DpmHeatTransfer heat;     // 5.500: opt-in Ranz-Marshall / evaporation
     DpmWallInteraction wallInteraction; // 5.573: opt-in wall interaction
+    /// 5.654 (P1-11): field-level DPM population closure. One block turns on
+    /// TAB-Weber breakup, Smoluchowski coalescence, Kelvin-Voigt DEM contact
+    /// and a QMOM-compatible moment report for the tracked particle cloud.
+    struct Population
+    {
+        bool enabled = false;
+        scalar breakupWe = 12.0;   // critical Weber number
+        scalar surfaceTension = 0.07; // N/m
+        scalar coalescenceKernel = 0.0; // >0 enables contact coalescence
+        scalar demStiffness = 0.0; // N/m, >0 enables DEM contact impulse
+        scalar demRestitution = 1.0; // (0,1]
+    } population;
 
     void validate() const;
 };
@@ -208,6 +220,7 @@ enum class DpmStatus
     evaporated,
     eroded,
     expired,
+    coalesced,
 };
 
 const char* dpmStatusName(DpmStatus status);
@@ -295,6 +308,15 @@ struct DpmResult
     /// Longest participating particle lifetime (s), used as the steady
     /// averaging window. Zero when no particle moved.
     scalar sourceWindow = 0;
+    /// 5.654 (P1-11): population/contact diagnostics.
+    int breakupCount = 0;
+    int coalescenceCount = 0;
+    int demContacts = 0;
+    scalar demMaxOverlap = 0;
+    std::vector<scalar> pbmMoments; // M0..M3 over tracked particles / domain volume
+    scalar pbmNodes[2] = {0, 0};
+    scalar pbmWeights[2] = {0, 0};
+    bool pbmQuadratureOk = false;
 };
 
 /// `mu` is the carrier's dynamic viscosity (rho_f * nu); the app owns it

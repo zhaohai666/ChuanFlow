@@ -17,6 +17,7 @@
 #include "cf/turbulence/KOmegaSST.h"
 #include "cf/turbulence/SpalartAllmaras.h"
 #include "cf/turbulence/FieldTurbulence.h"
+#include "cf/turbulence/AdvancedTurbulence.h"
 #include "cf/turbulence/TransitionModel.h"
 
 namespace cf
@@ -50,6 +51,11 @@ void TurbulenceConfig::validate() const
     if (!(wmlesCdes > 0) || !(wmlesAplus > 0) || !(wmlesKappa > 0)
         || !std::isfinite(wmlesCdes + wmlesAplus + wmlesKappa))
         cfFatal("turbulence: Cdes, Aplus and kappa must be positive finite");
+    if (!(sasC > 0) || !std::isfinite(sasC))
+        cfFatal("turbulence: sasC must be finite and positive");
+    if (!(v2fCmu > 0) || !(v2fC1 > 0) || !(v2fC2 >= 0) || !(v2fCt > 0)
+        || !(v2fCl > 0) || !std::isfinite(v2fCmu + v2fC1 + v2fC2 + v2fCt + v2fCl))
+        cfFatal("turbulence: v2f constants must be finite (positive except C2)");
 }
 
 TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
@@ -70,6 +76,31 @@ TurbulenceConfig TurbulenceConfig::fromCase(const Dictionary& caseDict)
     cfg.wmlesCdes = td.getScalarOr("Cdes", cfg.wmlesCdes);
     cfg.wmlesAplus = td.getScalarOr("Aplus", cfg.wmlesAplus);
     cfg.wmlesKappa = td.getScalarOr("kappa", cfg.wmlesKappa);
+    if (td.has("wallFunction"))
+    {
+        const Dictionary::Node& wn = td.find("wallFunction");
+        if (wn.kind == Dictionary::Kind::word)
+        {
+            if (wn.word == "true" || wn.word == "on" || wn.word == "yes")
+                cfg.wallFunction = true;
+            else if (wn.word == "false" || wn.word == "off" || wn.word == "no")
+                cfg.wallFunction = false;
+            else cfFatal("turbulence: wallFunction must be true or false");
+        }
+        else
+        {
+            const scalar v = td.getScalar("wallFunction");
+            if (v != 0 && v != 1)
+                cfFatal("turbulence: wallFunction must be true or false");
+            cfg.wallFunction = v != 0;
+        }
+    }
+    cfg.sasC = td.getScalarOr("sasC", cfg.sasC);
+    cfg.v2fCmu = td.getScalarOr("v2fCmu", cfg.v2fCmu);
+    cfg.v2fC1 = td.getScalarOr("v2fC1", cfg.v2fC1);
+    cfg.v2fC2 = td.getScalarOr("v2fC2", cfg.v2fC2);
+    cfg.v2fCt = td.getScalarOr("v2fCt", cfg.v2fCt);
+    cfg.v2fCl = td.getScalarOr("v2fCl", cfg.v2fCl);
     cfg.validate();
     return cfg;
 }
@@ -181,11 +212,24 @@ std::unique_ptr<RansModel> RansModel::create(const polyMesh& mesh,
         m->init();
         return m;
     }
+    // 5.652 (P1-10): SAS and v2-f field models.
+    if (cfg.model == "sas" || cfg.model == "sasSST")
+    {
+        auto m = std::make_unique<SasFieldModel>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
+    if (cfg.model == "v2f" || cfg.model == "v2-f")
+    {
+        auto m = std::make_unique<V2fFieldModel>(mesh, U, phi, nu, schemes, cfg);
+        m->init();
+        return m;
+    }
     cfFatal("turbulence: unknown model '" + cfg.model
             + "' (laminar | kEpsilon | kEpsilonRealizable | kEpsilonRNG"
               " | kOmegaSST | kOmega | kOmegaBSL | des | ddes | iddes"
               " | gammaTransition | gammaReTheta | spalartAllmaras"
-              " | lrrRsm | ssgRsm | dynamicSmagorinsky | wmles)");
+              " | lrrRsm | ssgRsm | dynamicSmagorinsky | wmles | sas | v2f)");
 }
 
 // ------------------------------------------------------------------
@@ -360,9 +404,10 @@ void RansModel::computeWallLayer()
         // momentum equation at the molecular viscosity, so its wall nut stays 0.
         // 5.498: a wall-resolved transport (Spalart-Allmaras) also prescribes
         // its own wall value, so no wall-function viscosity is injected there.
-        nutWall_[i] = (hasDissipation() && wallFunctionLayer()) ? ws.nut : 0.0;
+        nutWall_[i] = (cfg_.wallFunction && hasDissipation() && wallFunctionLayer())
+                          ? ws.nut : 0.0;
 
-        if (hasDissipation())
+        if (cfg_.wallFunction && hasDissipation())
         {
             const scalar kCell = k_.internalField()[static_cast<std::size_t>(own[u])];
             diss_.setFaceValue(f, wallDissipation(ws, kCell, wallDist_[i]));
@@ -430,7 +475,7 @@ void RansModel::refreshFaceNut()
 
 void RansModel::imposeWallEquilibrium()
 {
-    if (!hasDissipation()) return;
+    if (!hasDissipation() || !cfg_.wallFunction) return;
 
     const std::size_t nCells = static_cast<std::size_t>(mesh_.nCells());
     Field<scalar> kEq(nCells, 0.0), dissEq(nCells, 0.0);

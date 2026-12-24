@@ -69,6 +69,18 @@ struct TurbulenceConfig
     scalar wmlesCdes = 0.5;
     scalar wmlesAplus = 26.0;
     scalar wmlesKappa = 0.41;
+    /// 5.652 (P1-10): opt-in wall-function layer toggle; true reproduces the
+    /// established wall-function path, false leaves nut_wall=0 and skips the
+    /// algebraic log-layer replacement so a wall-resolved mesh can be run.
+    bool wallFunction = true;
+    /// SAS (Scale-Adaptive Simulation) coefficient (default 0.11).
+    scalar sasC = 0.11;
+    /// v2-f elliptic relaxation constants.
+    scalar v2fCmu = 0.22;
+    scalar v2fC1 = 1.4;
+    scalar v2fC2 = 0.3;
+    scalar v2fCt = 6.0;
+    scalar v2fCl = 0.23;
 
     /// A missing `turbulence` block means laminar.
     static TurbulenceConfig fromCase(const Dictionary& caseDict);

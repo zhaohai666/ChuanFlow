@@ -7,6 +7,7 @@
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/PolyMesh.h"
+#include "cf/fvm/CombustionDetailed.h"
 
 namespace cf
 {
@@ -80,6 +81,13 @@ struct CombustionConfig
     scalar fuelInlet = 0;        // Y_f value at patches declaring `fuelValue`
     scalar oxInlet = 0;          // Y_o value at patches declaring `oxValue`
     CombustionThermalConfig thermal; // 5.589: opt-in temperature coupling
+    /// 5.653 (P1-12): steady | edc | flamelet | detailed field-level closure.
+    std::string model = "steady";
+    scalar edcCxi = 2.1377, edcCtau = 0.4082;
+    scalar edcK = 0, edcEpsilon = 0; // turbulence scales for EDC fine fraction
+    scalar flameletZSt = -1;         // <0 derives stoich/(1+stoich)
+    scalar flameletZVar = 0.02;
+    scalar flameletWidth = 0.1;      // beta-PDF integration width factor
 
     scalar rateConstant() const; // k(T) = A exp(-Ea/(R T))
     void validate() const;
@@ -94,6 +102,10 @@ struct CombustionResult
     Field<scalar> reactionRate; // k Yf Yo per cell [1/s]
     scalar fuelIn = 0, fuelOut = 0, oxIn = 0, oxOut = 0;
     scalar fuelConsumed = 0;   // integral of -k Yf Yo over the domain [m3/s]
+    Field<scalar> Z;          // flamelet mixture fraction (empty unless flamelet)
+    Field<scalar> pdfAtSt;    // beta-PDF weight at zSt (empty unless flamelet)
+    Field<scalar> Yr;         // detailed-chain radical fraction (empty unless detailed)
+    scalar edcGammaFine = 0;  // uniform EDC fine-structure fraction used
     scalar oxConsumed = 0;     // integral of -s k Yf Yo
     int fuelIters = 0, oxIters = 0;
     bool solved = false;
@@ -122,6 +134,18 @@ CombustionResult solveCombustionThermal(const polyMesh& mesh,
                                         const CombustionConfig& cfg,
                                         const Schemes& schemes, bool fixedOxidiser,
                                         CombustionThermalResult& thermalOut);
+
+/// 5.653 (P1-12): detailed two-step chain-branching species transport on the
+/// 3D mesh. Yf and Yr are solved as steady convection-diffusion-reaction
+/// fields with the detailedChemistry{} rates (branching F+R -> P+2R,
+/// termination R -> P); temperature is the declared field.
+CombustionResult solveCombustionDetailed3D(const polyMesh& mesh,
+                                           const surfaceScalarField& phi,
+                                           volScalarField& Yf,
+                                           volScalarField& Yr,
+                                           const CombustionConfig& cfg,
+                                           const DetailedChemistryConfig& detailed,
+                                           const Schemes& schemes);
 
 /// Published Arrhenius rate constant k(T) = A exp(-Ea/(R T)). Exposed so a
 /// checker can grade the temperature dependence independently of the solver.

@@ -7547,3 +7547,16 @@ set_tests_properties(verify.fieldTurbulence PROPERTIES TIMEOUT 120)
 # pressure storage in chflow-vof.
 add_test(NAME verify.vofFieldCoupling COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_field_coupling.py $<TARGET_FILE:chflow-vof> ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofDroplet/case.dict)
 set_tests_properties(verify.vofFieldCoupling PROPERTIES TIMEOUT 120)
+
+# 5.653 P1-12: 3D combustion field closures (EDC, beta-PDF flamelet, detailed).
+add_test(NAME verify.combustionField COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_combustion_field.py $<TARGET_FILE:chflow-3d-combustion> ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionFixedOxidiser/case.dict)
+set_tests_properties(verify.combustionField PROPERTIES TIMEOUT 120)
+# 5.654 P1-11: field-level DPM breakup/coalescence/DEM/PBM moments.
+add_test(NAME verify.dpmFieldPopulation COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_field_population.py $<TARGET_FILE:chflow-3d-dpm>)
+set_tests_properties(verify.dpmFieldPopulation PROPERTIES TIMEOUT 120)
+# 5.655 P1-1: transient multi-zone composition tracking readout.
+add_test(NAME verify.zoneTracking COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_zone_tracking.py $<TARGET_FILE:chflow-1d-twofluid> ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFluidZones/case.dict ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidComposition/case.dict)
+set_tests_properties(verify.zoneTracking PROPERTIES TIMEOUT 120)
+# 5.656-5.657 P1-14: prism-layer mesh generation + nonconforming fvMatrix solve.
+add_test(NAME verify.meshFrontEnd COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_mesh_front_end.py $<TARGET_FILE:chflow-3d-prism-layer> $<TARGET_FILE:chflow-3d-nonconforming> $<TARGET_FILE:chflow-simple-foam>)
+set_tests_properties(verify.meshFrontEnd PROPERTIES TIMEOUT 120)

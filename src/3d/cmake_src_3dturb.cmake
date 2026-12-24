@@ -6,6 +6,7 @@ set(CF3D_TURB_SRCS
     src/turbulence/lesModel.cpp
     src/turbulence/rsmModel.cpp
     src/turbulence/fieldTurbulence.cpp
+    src/turbulence/advancedTurbulence.cpp
     src/turbulence/desModel.cpp
     src/turbulence/transitionModel.cpp
     src/turbulence/kEpsilonVariants.cpp

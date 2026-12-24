@@ -3161,6 +3161,12 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 
 **回归**：`tests/check_g2_g3_evidence.py`（`verify.networkG2G3`）14 项检查 + 3 条拒收；窄回归 `verify.deviceNetwork / verify.deviceAnalyticDeriv / verify.networkMapPgl / verify.networkG2G3 / verify.thermalMonolithic` **5/5 通过**；在册测试 588→**590**。
 
+### 5.647 P1-15：原生稀疏直接解接入 fvMatrix 压力方程（`linearSolver direct`）
+
+- `fvMatrix::Controls::checkLinearSolverWord` 白名单增加 `direct`（错误提示 `amg|diagonal|gmres|gmresIlu|direct`）；`fvMatrix::solve` 在 `gmres`/`preferCG_` 分派之前优先处理 `direct`：对每个 component 的 CSR 矩阵调用 `SparseDirectSolver::factorize(A, 1e-14)` 与 `solve(rhs, x)`，回填 `Field<scalar>`，用 `A.product(x)` 重算真实残差写入 `SolverReport{iterations=1, converged=true, finalResidual}`；奇异时降级到 `solveCG`/`solveBiCGStab` 并日志告警。与 `amg` 同口径，`simple`/`piso` 的 `linearSolver` 当前只透传给压力方程。
+- 新增基例 `tests/cases/poiseuilleDirect/case.dict`（20×4×1 通道，`linearSolver direct`）与纯 stdlib 检查器 `tests/check_linear_direct.py`（ctest `verify.linearDirect`）：SIMPLE direct 85 次收敛、255 条 `direct: pass ... iterations 1` 报告、最大残差 2.085e-13、无 fallback，与 `linearSolver diagonal` 孪生 `U max=0.110104`、`p range=(0.0211706, 0.845143)` 一致；PISO 短算例（4×8×1、`endTime 0.006`）direct 3 步 9 条报告、最大残差 <1e-10、`worstContinuity=8.47e-21` 与 diagonal 孪生相同；未知词 `bogus` 仍解码期拒绝（rc=1）。15 项检查 + 1 拒收，在册测试 590→591。
+- 边界：`SparseDirectSolver` 为纯 C++ map/向量部分主元 LU，面向中小规模验证系统（80 格算例 0.20 s）；未做大规模填充/内存/墙钟性能认证，不宣称替代迭代解；AMG 与 GPU 按用户约束不在本包。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

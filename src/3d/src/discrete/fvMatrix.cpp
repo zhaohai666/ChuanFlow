@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "cf/common/Error.h"
+#include "cf/common/SparseDirect.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/Reconstruction.h"
@@ -84,6 +85,10 @@ SolverReport fvMatrix::solve(const Controls& ctl)
     const bool gmres = ctl.linearSolver == "gmres"
                        || ctl.linearSolver == "gmresIlu";
     const bool ilu = ctl.linearSolver == "gmresIlu";
+    // 5.647 (P1-15): native CSR sparse LU direct solve on the pressure/
+    // symmetric equations. No Krylov tolerance or iteration cap: the matrix
+    // is factorised once per pass and each right-hand side is one back-solve.
+    const bool direct = ctl.linearSolver == "direct";
     const bool reportLinear = !ctl.linearSolver.empty();
     if (amg && !preferCG_)
         cfFatal("fvMatrix '" + name_ + "': linearSolver amg needs the symmetric"
@@ -157,7 +162,42 @@ SolverReport fvMatrix::solve(const Controls& ctl)
         {
             Field<scalar> xOld = x_[static_cast<std::size_t>(comp)];
             SolverReport rep;
-            if (gmres)
+            if (direct)
+            {
+                const std::size_t cu = static_cast<std::size_t>(comp);
+                SparseDirectSolver ds;
+                ds.factorize(matrices_[cu], 1e-14);
+                std::vector<double> xs;
+                const bool solved = !ds.report().singular
+                                    && ds.solve(rhs_[cu], xs);
+                if (solved)
+                {
+                    x_[cu].assign(xs.begin(), xs.end());
+                    std::vector<double> rcheck(static_cast<std::size_t>(rhs_[cu].size()), 0.0);
+                    matrices_[cu].product(xs, rcheck);
+                    double rmax = 0.0, bmax = 0.0;
+                    for (std::size_t i = 0; i < rcheck.size(); ++i)
+                    {
+                        rmax = std::max(rmax, std::abs(rcheck[i] - rhs_[cu][i]));
+                        bmax = std::max(bmax, std::abs(rhs_[cu][i]));
+                    }
+                    rep.iterations = 1;
+                    rep.converged = true;
+                    rep.finalResidual = rmax / std::max(bmax, 1e-30);
+                }
+                else
+                {
+                    // Honest fallback: singular direct factor -> native
+                    // diagonal/BiCGStab from the same start, loudly logged.
+                    log::warn("direct: comp ", comp, " singular (minPivot ",
+                              ds.report().minPivotAbs, ") fallback to native diagonal");
+                    rep = preferCG_ ? solveCG(matrices_[cu], rhs_[cu], x_[cu],
+                                              ctl.tol, ctl.maxIter)
+                                    : solveBiCGStab(matrices_[cu], rhs_[cu], x_[cu],
+                                                    ctl.tol, ctl.maxIter);
+                }
+            }
+            else if (gmres)
             {
                 const std::size_t cu = static_cast<std::size_t>(comp);
                 const Preconditioner* prec =

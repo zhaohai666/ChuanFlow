@@ -6341,6 +6341,18 @@ add_test(
 # 15360-cell arms dominate) -- the old 600 s cap lost even the serial rerun
 set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 1800)
 
+# 5.647 (P1-15): native CSR sparse-LU `linearSolver direct` on the field
+# pressure equation (SIMPLE and PISO), one factor+solve per non-orth pass,
+# matches the diagonal Krylov twin, and unknown words stay refused.
+add_test(
+    NAME verify.linearDirect
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_linear_direct.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/poiseuilleDirect/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/startedChannel/case.dict)
+
 # 5.490 (NATGM): the native restarted GMRES(m) + ILU(0) stack behind
 # `linearSolver gmres|gmresIlu`. The undeclared path stays pinned to main by a
 # stdout sha256; a declared `diagonal` is byte-identical once the report lines

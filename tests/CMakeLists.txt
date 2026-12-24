@@ -7483,3 +7483,15 @@ set_tests_properties(verify.radSurface PROPERTIES TIMEOUT 60)
 # 5.638 PLASMAION: quasineutral plasma Debye/frequency/Bohm point kernel.
 add_test(NAME verify.plasmaIon COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_plasma_ion.py $<TARGET_FILE:chflow-3d-plasma-ion> ${CMAKE_CURRENT_SOURCE_DIR}/cases/plasmaIon/case.dict)
 set_tests_properties(verify.plasmaIon PROPERTIES TIMEOUT 60)
+# 5.639 POLYVOL: closed triangulated polyhedron volume/centroid/area.
+add_test(NAME verify.polyMesh COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_poly_mesh.py $<TARGET_FILE:chflow-3d-poly-mesh> ${CMAKE_CURRENT_SOURCE_DIR}/cases/polyMesh/case.dict)
+set_tests_properties(verify.polyMesh PROPERTIES TIMEOUT 60)
+# 5.640 PRMIXALPHA: PR mixture with classic/Mathias-Copeman/Twu alpha.
+add_test(NAME verify.prMixAlpha COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_pr_mix_alpha.py $<TARGET_FILE:chflow-3d-pr-mix-alpha> ${CMAKE_CURRENT_SOURCE_DIR}/cases/prMixAlpha/case.dict)
+set_tests_properties(verify.prMixAlpha PROPERTIES TIMEOUT 60)
+# 5.641 SEPGRADE: separator logistic grade efficiency and carryover.
+add_test(NAME verify.sepGrade COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_sep_grade.py $<TARGET_FILE:chflow-3d-sep-grade> ${CMAKE_CURRENT_SOURCE_DIR}/cases/sepGrade/case.dict)
+set_tests_properties(verify.sepGrade PROPERTIES TIMEOUT 60)
+# 5.642 HALODIFF: 1D periodic halo-exchange diffusion parity anchor.
+add_test(NAME verify.haloDiffusion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_halo_diffusion.py $<TARGET_FILE:chflow-3d-halo-diffusion> ${CMAKE_CURRENT_SOURCE_DIR}/cases/haloDiffusion/case.dict)
+set_tests_properties(verify.haloDiffusion PROPERTIES TIMEOUT 60)

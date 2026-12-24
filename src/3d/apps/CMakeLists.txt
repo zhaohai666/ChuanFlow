@@ -289,3 +289,15 @@ target_link_libraries(chflow-3d-rad-surface PRIVATE cf_common)
 
 add_executable(chflow-3d-plasma-ion plasmaIonApp.cpp)
 target_link_libraries(chflow-3d-plasma-ion PRIVATE cf_common)
+
+add_executable(chflow-3d-poly-mesh polyMeshApp.cpp)
+target_link_libraries(chflow-3d-poly-mesh PRIVATE cf_common)
+
+add_executable(chflow-3d-pr-mix-alpha prMixAlphaApp.cpp)
+target_link_libraries(chflow-3d-pr-mix-alpha PRIVATE cf_common)
+
+add_executable(chflow-3d-sep-grade sepGradeApp.cpp)
+target_link_libraries(chflow-3d-sep-grade PRIVATE cf_common)
+
+add_executable(chflow-3d-halo-diffusion haloDiffusionApp.cpp)
+target_link_libraries(chflow-3d-halo-diffusion PRIVATE cf_common)

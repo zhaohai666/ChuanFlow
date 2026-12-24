@@ -164,6 +164,8 @@
 
 **进展（§5.609，WELLINDEX）**：P1-6 ① 已交付 `chflow-3d-well-index`：`wellIndex{ kx; ky; dx; dy; dz; rw; [skin 0;] }` 按 Peaceman 各向异性 `r0` 公式与 `WI=2π√(kxky)dz/[ln(r0/rw)+skin]` 输出 `r0/kEff/kh/denom/WI`；`verify.wellIndex` 34 项/17 拒收（基例 `r0=20.10461528, WI=4.33059220015e-12`；各向同性 0.28dx/√2、k/dz 缩放、各向异性交换不变、skin/rw 单调、17 拒收）。边界：单直井中心块稳态，不含井储/摩阻/非中心井/多井干扰；P1-6 其余（相对渗透率/毛管/水锥、分段压裂、网格多井耦合、历史拟合）未动。
 
+**进展（§5.641，SEPGRADE）**：P1-3 ④ 站场容器内件首增量已交付 `chflow-3d-sep-grade`（logistic 分级效率曲线 + PSD 加权总效率/出口带液率/临界粒径 0.5 锚）；`verify.sepGrade` 76 项/23 拒收（基例 `overall=0.41, carryover=0.59, outletLoading=59, meanDiameter=9.5`；尖锐度/切割粒径/单分散/负荷缩放/极值/23 拒收）。边界：零维 PSD 曲线点元，不含聚并破碎、内件几何流场、闪蒸气量或 `station{}` 接线；P1-3 ④ 其余及 ③ 接线未动。
+
 ### P1-4 流动保障机理深度
 **目标**：硫酸盐（重晶石/石膏）动力学结垢、H2S/NORSOK 腐蚀与流型修正、沥青质全组分沉积、冲刷 3D/弯头侵蚀。
 **落点**：`src/1d/src/twoFluid.cpp`（`scale{}`/`corrosionRate`/`asphalteneFraction`/`sandFraction`）、`src/1d/src/network.cpp`、`src/3d/src/dpm`（弯头侵蚀）。
@@ -293,6 +295,7 @@
 **进展（§5.623，AMRBALANCE）**：P1-16 AMR 子项首增量已交付 `chflow-3d-amr-balance`（一维 dyadic 叶层级 2:1 平衡迭代、体积/层级计数）；`verify.amrBalance` 19 项/9 拒收（基例 `levels (2 3 3 1)` → `before=1, after=0, iterations=1, cells=5, volume=1`；多层级联/单根/均匀/9 拒收）。边界：一维层级平衡点元，不含 3D octree 邻接搜索/数据回填/网格生成。
 **进展（§5.631，NONCONF）**：P1-16 多块/并行非一致界面首增量已交付 `chflow-3d-nonconforming`（2:1 粗/细面双向守恒投影与不一致度）；`verify.nonConforming` 37 项/12 拒收（基例 `c2f=(1 1 2 2 3 3), f2c=(1 2 3)`、`residual=0/mismatch=0`；线性精确、常数保持、缩放/反号、非匹配臂、12 拒收）。边界：1D 等宽界面点元，不含 3D 多块拓扑/并行通信或求解器接线。
 
+**进展（§5.639，POLYVOL）**：P1-14 原生多面体网格首增量已交付 `chflow-3d-poly-mesh`（闭合三角多面体体积/形心/表面积，闭合流形与一致绕向校验）；`verify.polyMesh` 46 项/17 拒收（单位立方体 `volume=1, area=6, centroid=(0.5 0.5 0.5)`；四面体/平移/缩放/长方体/细分/17 拒收）。边界：仅三角化闭合表面几何点元，不含 CAD/多面体 FVM/网格生成；P1-14 其余未动。
 ### P1-15 Fluent 线性代数与并行
 **目标**：稀疏直接解、几何多重网格、GPU 设备核、并行 AMG、动态负载均衡、MPI 覆盖面（VOF/Euler-Euler/可压/湍流/能量）。
 **落点**：`src/common/`、`src/3d/src/discrete/`、`src/3d/src/parallel/`、`src/3d/apps/mpi*.cpp`。
@@ -304,6 +307,7 @@
 **进展（§5.593，GEOMG）**：几何多重网格子项已交付 `GeometricMultigrid`（`cf_common`，2D 5 点 Poisson 内部节点网格 V-cycle：2+2 次 ω=2/3 阻尼 Jacobi、满权重限制×4 Galerkin 粗残差、双线性延拓、coarsest 稠密直接解）与验证 app `chflow-3d-geometric-multigrid`；`verify.geometricMultigrid` 67 项/10 拒收（m=31 基例 9 轮 `finalResidual=3.08e-9, lastReduction=0.2046, maxError=0.000803575467419`；m=7/15/31/63 均 ≤12 轮收敛、误差比值约 4.02；m=7/15 与独立稠密解一致；tolerance 1e-11 收紧轮数增加）。边界：验证 app 的 2D 内部节点 Poisson，尚未接入 `fvMatrix` 通用网格/压力方程；并行 AMG、GPU 与 MPI 覆盖仍待。
 **进展（§5.626，LOADBAL）**：P1-15 动态负载均衡子项已交付 `chflow-3d-load-balance`（一维加权序列递归坐标二分 RCB 划分/负载不均衡度）；`verify.loadBalance` 21 项/10 拒收（基例 `parts=4, totalLoad=36, avgLoad=9, maxLoad=13, imbalance=1.44444444444`；连续覆盖/守恒/单分区/8 分区/10 拒收）。边界：一维 RCB 序列点元，不含三维图划分/通讯边权/MPI 重分区通信；并行 AMG/GPU/MPI 覆盖仍待。
 
+**进展（§5.642，HALODIFF）**：P1-15 并行一致性锚首增量已交付 `chflow-3d-halo-diffusion`（一维周期单元逻辑分区 + ghost halo 交换 + 显式扩散逐格与串行对照）；`verify.haloDiffusion` 87 项/27 拒收（基例 `ranks=2, guard=1` `maxDifference=0, sum=21, conservationError=0, haloMessages=40`；ranks=1/2/4/8、guard=2/local、零步/零扩散/常场/稳定边界、27 拒收）。边界：串行仿真 MPI halo 语义，不含真实 MPI 运行时/并行 AMG/GPU；P1-15 剩余 MPI 覆盖/并行 AMG/GPU 未动。
 ### P1-16 Fluent 动网格/FSI/AMR 残余
 **目标**：通用结构动力学/附加质量、自动网格变形/重划、一般多面体 AMR、多块/并行非一致界面。
 **落点**：`src/3d/apps/{dynamicMesh6DofApp,fsiApp,slidingMeshApp,adaptiveRefineApp,oversetApp}.cpp`、`src/3d/src/mesh/`。
@@ -326,6 +330,7 @@
 **进展（§5.620，FLASH）**：P1-17 闪蒸 VLE 子项已交付 `chflow-3d-flash-rr`（Rachford-Rice 二分 + 逐组分 x/y）；`verify.flashRR` 21 项/10 拒收（基例 `beta=0.857142857143, sumX=1, sumY=1, residual=−1.11e-16`；全液/全气/K=1/二元解析、10 拒收）。边界：常 K 等温闪蒸点元，不含 EOS 逸度迭代/Twu α/3D 场级耦合。
 **进展（§5.627，ALPHA）**：P1-17 α 臂已交付 `chflow-3d-alpha-fn`（Mathias–Copeman 与 Twu α(T) 及解析导数）；`verify.alphaFn` 26 项/13 拒收（基例 MC `α=0.867188993125`、Twu `α=0.846944819764`；临界 α=1、亚临界、ω=0、c3 缺省/变化、13 拒收）。边界：单组分 α 点元，不含 PR 逸度组装/混合物 kij/3D 路由。
 
+**进展（§5.640，PRMIXALPHA）**：P1-17 混合物 PR α 臂已交付 `chflow-3d-pr-mix-alpha`（逐组分 classic/Mathias–Copeman/Twu `α(T)` 及导数进二次混合 `a/dAdT`，气液根选择）；`verify.prMixAlpha` 90 项/29 拒收（基例 `a=0.321039747893, Z=0.809684726187, relPError=−1.55e-16`；classic 孪生 `a=0.329992526585, Z=0.800888736673`；气液双根、标度、纯组分临界、29 拒收）。边界：混合物 PR 状态方程点元，不含逸度/剩余焓熵/闪蒸或 3D 路由；P1-17 其余未动。
 ### P1-18 Fluent 旗舰物理族尾项
 **目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。
 **落点**：新增 `src/3d/apps/` 对应 app 与 `src/3d/src/` 新模块。

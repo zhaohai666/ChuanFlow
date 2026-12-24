@@ -3040,6 +3040,38 @@ prMix { T; p; [phase gas|liquid;]
 
 **边界**：零场准中性等离子体基本尺度点元，不含鞘层 Poisson 解、等离子体化学/电磁耦合或 Fluent plasma 接线；P1-18 其余未动。
 
+### 5.639 POLYVOL：闭合三角多面体体积/形心/面积点元
+
+**目标**：P1-14 原生多面体网格几何首增量，独立 app `chflow-3d-poly-mesh`：`polyMesh{ vertices (x y z ...); triangles (i j k ...); }`。校验顶点/三角形三元组完整、索引在界内、表面闭合且绕向一致（每条有向边恰配对一条反向边），并拒绝零体积或朝内翻转（负体积）；按散度定理四面体分解求和给出体积、形心与表面积。
+- 基例单位立方体 12 三角面：`volume=1, centroid=(0.5 0.5 0.5), area=6, triangles=12, vertices=8, closed=1`。
+- `verify.polyMesh` 46 项/17 拒收：四面体 `1/6` 体积与 `(0.25 0.25 0.25)` 形心、平移/缩放/2×3×4 长方体（`volume=24, area=52`）、一般四面体、三角面重心细分（36 面同值）、独立 Python 重算；非闭合/单面翻转/整体翻转/零体积/退化边/越界索引/非整数索引/非有限顶点/缺键/未知键等 17 拒收。
+
+**边界**：仅闭合三角化多面体表面的几何点元，不含 CAD B-rep/多面体 FVM 离散、非凸/多连通体积拆分或求解器接线；P1-14 其余（CAD 导入、全多面体网格）未动。
+
+### 5.640 PRMIXALPHA：PR 混合物逐组分 Mathias–Copeman/Twu α 点元
+
+**目标**：P1-17 α 臂接入混合物 PR，独立 app `chflow-3d-pr-mix-alpha`：`prMixAlpha{ T; p; [phase;] components{ <name>{ Tc; Pc; omega; x; [alpha classic|mathiasCopeman|twu;] [c1 c2 c3 | L0 M0 N0 L1 M1 N1]; } } [kij(...)] }`。逐组分按 classic 或 MC（`Tr≤1` 取三阶、`Tr>1` 取二阶）或 Twu 计算 `α(T), dα/dT`，二次混合 `a_mix/b_mix/da_mix/dT` 含对称 `kij`，解 PR 三次方程并按 `phase` 选取气/液 Z 根，输出 `a/b/dAdT/A/B/Z/v/pCheck/relPError/zResidual` 与逐组分 `alpha/dAlphaDT/aii/bi/sumXaij`。
+- 基例 `T=250 K, p=3 MPa, x=(0.7 CH4 MC 0.45/-0.1/0.02, 0.3 C2H6 Twu 0.05/0.5/0.6)`：`a=0.321039747893, b=3.09225869117e-05, dAdT=−0.000606835549221, Z=0.809684726187, v=0.000561007782354, pCheck=3e6, relPError=−1.55e-16`；两臂 classic 孪生 `a=0.329992526585, Z=0.800888736673`（与 §5.608 锚一致）。
+- `verify.prMixAlpha` 90 项/29 拒收：独立 Python 复算混合物性/导数/根、组分量恒等式 `Σx_i·sumXaij=a`、`T=200 K` 气液双根（`Z_liq=0.102617933167 / Z_gas=0.438717414043`）、T/p/kij/组成缩放、纯甲烷 `Tr=1` 处 `α=1`、MC 低阶 c3 与 Twu L0 敏感性、跨 Tc 分支连续、高压限；缺键/未知键/非法 α 模型/参数错配/`kij` 非对称或对角非零/组成不归一/超界等 29 拒收。
+
+**边界**：混合物 PR 状态方程点元，不含逸度系数/焓熵剩余、VLE 闪蒸或 3D 求解器物性路由；P1-17 其余（VOF/EE 可压 PR 臂、场级双向耦合）未动。
+
+### 5.641 SEPGRADE：站场分离器 logistic 分级效率/出口带液点元
+
+**目标**：P1-3 ④ 站场内件首增量，独立 app `chflow-3d-sep-grade`：`sepGrade{ cutDiameter; sharpness; diameters(...); massFractions(...); inletLoading; }`。按 logistic 分级效率 `η(d)=1/(1+(d50/d)^s)`（稳定指数实现）对粒径—质量分数离散 PSD 加权，输出 `overall/carryover/outletLoading/d50Grade/closure/meanDiameter/count`。
+- 基例 `d50=10, s=2, d=(5 10 20), w=(0.5 0.3 0.2), inletLoading=100`：`overall=0.41, carryover=0.59, outletLoading=59, d50Grade=0.5, closure=0, meanDiameter=9.5`。
+- `verify.sepGrade` 76 项/23 拒收：`s=4` `overall=0.367647058824/outlet=63.2352941176`、`s=1` `0.45`、`s=100` 阶跃 `0.35`、`s=0.1` 展宽、`d50=20` 降低/`d50=5` `0.678235294118`、单分散临界粒径、入口负荷线性缩放/零负荷、全低于/全高于 d50、极细/极粗粒径稳定、独立复算；非正 d50/s/粒径、质量分数负或和非 1、长度不匹配、负载负、非有限等 23 拒收。
+
+**边界**：零维 PSD 分级效率曲线点元，不含液滴聚并/破碎、分离器几何流场、闪蒸气量或 `station{}` 求解器接线；P1-3 ④ 其余与 P1-3 ③ 站场容器内件接线未动。
+
+### 5.642 HALODIFF：一维周期 halo 交换扩散并行一致性锚
+
+**目标**：P1-15 并行一致性锚（串行 MPI 语义仿真），独立 app `chflow-3d-halo-diffusion`：`haloDiffusion{ cells; ranks; guard; diffusivity; dt; steps; values(...); }`。把一维周期单元按连续块均分到 `ranks` 个逻辑 rank，每 rank 仅持己有单元与两侧 `guard` 层；每步从邻居 rank 拷贝 ghost 值后显式扩散更新，最后汇集与单域串行解逐格比对，输出 `maxDifference/serialChecksum/parallelChecksum/sumInitial/sumFinal/conservationError/haloMessages/haloValues`。
+- 基例 `N=8, ranks=2, guard=1, D=0.1, dt=1, steps=10, values=(1 2 3 4 5 1 2 3)`：`maxDifference=0, serialChecksum=parallelChecksum=sumInitial=sumFinal=21, conservationError=0, haloMessages=40, haloValues=40`。
+- `verify.haloDiffusion` 87 项/27 拒收：`ranks=1/2/4/8` 逐格零差与消息计数、`guard=2` 与 `guard=local`、`steps=0`/`D=0`/常场不变、峰值与振荡场独立串行复算（守恒 `≤1e-12`）、稳定边界 `c=0.5`、小 c、`N=12/ranks=4/guard=2` 独立臂（`messages=56, values=112`）；不可整除分区、guard 越界、显式不稳定 `c>0.5`、非整数/负数/长度错/非有限等 27 拒收。
+
+**边界**：串行仿真逻辑 rank 的 halo 交换与一致性锚，不含真实 MPI 运行时、并行 AMG 或 GPU 内核；P1-15 MPI 覆盖/并行 AMG/GPU 仍按排除项未动。
+
 ## 📌 相关项目说明 & 免责
 - ChuanFlow **借鉴 OpenFOAM-dev 的有限体积框架设计思路**，属于学习参考架构思想；**不包含 OpenFOAM 源码**，不衍生自 OpenFOAM；
 - OpenFOAM® 是 OpenFOAM Foundation 的商标，本项目和 OpenFOAM Foundation、ESI Group 无关联；

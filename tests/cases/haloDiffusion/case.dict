@@ -1,0 +1,10 @@
+haloDiffusion
+{
+    cells 8;
+    ranks 2;
+    guard 1;
+    diffusivity 0.1;
+    dt 1;
+    steps 10;
+    values ( 1 2 3 4 5 1 2 3 );
+}

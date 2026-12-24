@@ -1,0 +1,8 @@
+sepGrade
+{
+    cutDiameter 10;
+    sharpness 2;
+    diameters ( 5 10 20 );
+    massFractions ( 0.5 0.3 0.2 );
+    inletLoading 100;
+}

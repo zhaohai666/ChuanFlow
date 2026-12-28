@@ -395,6 +395,32 @@ public:
     std::string fluidName() const override { return "liveFlashThermo"; }
     scalar lastEnergyTemperature() const { return lastEnergyT_; }
 
+    /// 5.668 (PVT3D-VD): the per-cell flashed density the variable-density
+    /// buoyancy reads. Available whenever the provider carries a cell density
+    /// (the momentum side already fills rhoCell_); the energy side refreshes it
+    /// at the thermal field through refreshDensityField below.
+    const Field<scalar>* densityField() const override { return &rhoCell_; }
+
+    /// 5.668: re-flash every cell at its own temperature [K] and the declared
+    /// reference pressure, so the buoyancy sees rho(T_cell) rather than a single
+    /// mean-temperature state. Returns true when any cell density moved. Each
+    /// flash carries the same convergence / phase-presence refusals flashCell
+    /// has always thrown.
+    bool refreshDensityField(const Field<scalar>& T) override
+    {
+        if (static_cast<label>(T.size()) != static_cast<label>(rhoCell_.size()))
+            cfFatal("properties: refreshDensityField temperature size does not"
+                    " match the cell density");
+        bool moved = false;
+        for (std::size_t u = 0; u < rhoCell_.size(); ++u)
+        {
+            const scalar old = rhoCell_[u];
+            flashCell(static_cast<label>(u), T[u], pRefPa_);
+            if (!(rhoCell_[u] == old)) moved = true;
+        }
+        return moved;
+    }
+
 
 private:
     /// The declared phase at (T, p) with the same convergence / phase-presence

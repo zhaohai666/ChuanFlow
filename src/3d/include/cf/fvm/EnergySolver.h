@@ -33,6 +33,14 @@ struct EnergyProps
     scalar beta = 0;               // 1/K thermal expansion
     scalar tRef = 0;               // K, temperature the buoyancy force vanishes at
     Vector gravity = Vector::zero(); // m/s2, e.g. (0 0 -9.81)
+    /// 5.668 (PVT3D-VD): opt-in variable-density buoyancy. When true the force is
+    /// (rho_cell - rhoRef)/rhoRef * gravity with rho_cell the provider's density
+    /// flashed at each cell's own temperature, departing the linearised
+    /// Boussinesq deviation -beta (T - tRef) gravity. Needs a provider with a
+    /// per-cell density (densityField) and a positive referenceRho. Default
+    /// false keeps the Boussinesq path byte-identical.
+    bool variableDensityBuoyancy = false;
+    scalar rhoRef = 0;             // kg/m3, density the variable-density force vanishes at
     scalar relaxation = 0.8;       // steady under-relaxation of T
     scalar initialT = 0;           // K, uniform starting temperature
     int initialMode = 0;           // cosine mode of the starting perturbation

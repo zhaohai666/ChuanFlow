@@ -54,6 +54,9 @@ EnergyProps EnergyProps::fromCase(const Dictionary& caseDict)
         p.gravity = Vector{g[0], g[1], g[2]};
     }
     p.relaxation = e.getScalarOr("relaxation", p.relaxation);
+    p.variableDensityBuoyancy =
+        e.has("variableDensityBuoyancy") ? e.getBool("variableDensityBuoyancy") : false;
+    p.rhoRef = e.getScalarOr("referenceRho", p.rhoRef);
     p.initialT = e.getScalarOr("initialT", p.initialT);
     p.initialMode = e.has("initialMode") ? e.getInt("initialMode") : 0;
     p.initialAmplitude = e.getScalarOr("initialAmplitude", p.initialAmplitude);
@@ -97,6 +100,13 @@ void EnergyProps::validate() const
     if (!(relaxation > 0 && relaxation <= 1))
         cfFatal("energy: relaxation must be in (0, 1]");
     if (initialMode < 0) cfFatal("energy: negative initialMode");
+    if (variableDensityBuoyancy)
+    {
+        if (!(rhoRef > 0) || !std::isfinite(rhoRef))
+            cfFatal("energy: variableDensityBuoyancy needs a positive referenceRho");
+        if (!(mag2(gravity) > 0))
+            cfFatal("energy: variableDensityBuoyancy needs a non-zero gravity");
+    }
     phase.validate();
 }
 
@@ -129,7 +139,15 @@ EnergyModel::EnergyModel(const polyMesh& mesh, const surfaceScalarField& phi,
     fluidOnline_ = fluidOnline;
     if (fluid_) applyFluidState();
 
-    hasBuoyancy_ = props_.beta != 0 && mag2(props_.gravity) > 0;
+    if (props_.variableDensityBuoyancy)
+    {
+        if (!fluid_ || !fluid_->densityField())
+            cfFatal("energy: variableDensityBuoyancy needs a fluid provider with a"
+                    " per-cell density (densityField); attach a unified PVT state"
+                    " flashed per cell, or use the Boussinesq expansion");
+    }
+    hasBuoyancy_ = (props_.beta != 0 || props_.variableDensityBuoyancy)
+                   && mag2(props_.gravity) > 0;
     refreshBuoyancy();
     refreshLiquidFraction();
 }
@@ -149,7 +167,8 @@ void EnergyModel::applyFluidState()
     props_.kappa = s.kappa;
     props_.beta = s.beta;
     fluidState_ = s;
-    hasBuoyancy_ = props_.beta != 0 && mag2(props_.gravity) > 0;
+    hasBuoyancy_ = (props_.beta != 0 || props_.variableDensityBuoyancy)
+                   && mag2(props_.gravity) > 0;
 }
 
 scalar EnergyModel::meanTemperature() const
@@ -401,6 +420,22 @@ void EnergyModel::refreshBuoyancy()
 {
     if (!hasBuoyancy_) return;
     const auto& t = t_.internalField();
+    if (props_.variableDensityBuoyancy)
+    {
+        // 5.668 (PVT3D-VD): depart the Boussinesq linearisation. Re-flash the
+        // provider's density at each cell's own temperature, then force with the
+        // full density deviation (rho_cell - rhoRef)/rhoRef * gravity. For a
+        // linear rho(T) = rhoRef (1 - beta (T - tRef)) this reproduces
+        // -beta (T - tRef) gravity to round-off; for a nonlinear rho(T) it keeps
+        // the curvature the Boussinesq deviation drops.
+        fluid_->refreshDensityField(t);
+        const Field<scalar>& rho = *fluid_->densityField();
+        if (static_cast<label>(rho.size()) != mesh_.nCells())
+            cfFatal("energy: variableDensityBuoyancy density field size mismatch");
+        for (std::size_t u = 0; u < buoyancy_.size(); ++u)
+            buoyancy_[u] = ((rho[u] - props_.rhoRef) / props_.rhoRef) * props_.gravity;
+        return;
+    }
     for (std::size_t u = 0; u < buoyancy_.size(); ++u)
     {
         buoyancy_[u] = -props_.beta * (t[u] - props_.tRef) * props_.gravity;

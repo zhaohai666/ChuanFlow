@@ -208,6 +208,14 @@ add_executable(granular_closure_tests unit/granularClosureTests.cpp)
 target_link_libraries(granular_closure_tests PRIVATE cf3d)
 add_test(NAME granularClosure.unit COMMAND granular_closure_tests)
 
+# 5.668 (PVT3D-VD): variable-density buoyancy departing Boussinesq. A synthetic
+# provider with closed-form rho(T)=rhoRef(1-a dT-b dT^2): linear rho reproduces
+# Boussinesq to round-off, nonlinear keeps the curvature, default unchanged, four
+# loud refusals.
+add_executable(energy_variable_density_tests unit/energyVariableDensityTests.cpp)
+target_link_libraries(energy_variable_density_tests PRIVATE cf3d)
+add_test(NAME energyVariableDensity.unit COMMAND energy_variable_density_tests)
+
 # 5.665 (P1): the integrated N-phase granular witness -- an equal-density
 # three-phase plug flow (fluid + sand + proppant) preserves the plug, conserves
 # each phase mass, keeps sum=1 and closes continuity; the KTGF ledger and the

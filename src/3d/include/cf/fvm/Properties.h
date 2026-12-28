@@ -164,6 +164,20 @@ public:
     virtual bool refreshFluidState(scalar T) = 0;
 
     virtual std::string fluidName() const = 0;
+
+    /// 5.668 (PVT3D-VD): the per-cell mass density [kg/m3] the provider flashed
+    /// at each cell's own temperature, null when the provider carries no
+    /// per-cell density. The variable-density buoyancy mode reads this to force
+    /// the momentum with (rho_cell - rhoRef)/rhoRef * gravity instead of the
+    /// linearised Boussinesq deviation -beta (T - tRef) gravity. The default
+    /// null keeps every existing provider and the Boussinesq path unchanged.
+    virtual const Field<scalar>* densityField() const { return nullptr; }
+
+    /// 5.668: re-flash the per-cell density at the temperature field [K] the
+    /// thermal solve has reached (one flash per cell at its own T). Returns true
+    /// when a published density moved. The default no-op returns false, so a
+    /// provider without a per-cell flash cannot drive the variable-density mode.
+    virtual bool refreshDensityField(const Field<scalar>& T) { (void)T; return false; }
 };
 
 /// The min/max of a cell field, formatted nowhere - the caller logs it. Used by

@@ -1,0 +1,113 @@
+// 5.663 (P1): spray injection -- Rosin-Rammler size distribution + cone angle +
+// multi-stream. The carrier is a short laminar duct; the test grades the LAUNCH
+// state (per-particle diameter and direction), which is printed before any
+// trajectory, so maxSteps is small.
+//
+// stream0: 20 particles, Rosin-Rammler diameters (dMean 1e-3, n 2.5, clamped
+//   [2e-4, 3e-3]) launched into a 30 deg full cone about +x.
+// stream1: 10 particles, NO distribution / NO cone -- the single declared
+//   diameter and direction, witnessing the per-stream default is unchanged.
+// stream2: 8 particles, Rosin-Rammler + a 45 deg cone about +z (exercises the
+//   reference-vector branch of the cone basis when the axis is near z).
+//
+// check_dpm_spray.py re-derives every particle's diameter from the stratified
+// inverse Rosin-Rammler CDF and every launch direction from the golden-ratio
+// cone spiral, proves the no-upgrade stream is bit-identical, and probes refusals.
+block
+{
+    min   (0 0 0);
+    max   (0.2 0.2 0.1);
+    cells (20 10 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 1e-5;
+
+patches
+{
+    inlet  { U (0.1 0 0); UType fixedValue;  pType zeroGradient; }
+    outlet { UType zeroGradient; p 0;        pType fixedValue;   }
+    bottom { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+    top    { U (0 0 0);   UType fixedValue;  pType zeroGradient; }
+}
+
+initial { U (0.1 0 0); }
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 200;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+dpm
+{
+    dt 0.0001;
+    maxSteps 30000;
+    carrierRho 1000;
+    gravity (0 0 0);
+    drag schillerNaumann;
+    reportEvery 10000;
+    traceId 0;
+    traceSteps 2;
+
+    stream0 {
+        point (0.05 0.15 0.05);
+        velocity (0.2 0 0);
+        diameter 1e-3;
+        density 2500;
+        count 20;
+        sizeDistribution {
+            model rosinRammler;
+            meanDiameter 1e-3;
+            spread 2.5;
+            minDiameter 2e-4;
+            maxDiameter 3e-3;
+        }
+        coneAngle 30;
+    }
+    stream1 {
+        point (0.05 0.10 0.05);
+        velocity (0.2 0 0);
+        diameter 5e-4;
+        density 2500;
+        count 10;
+    }
+    stream2 {
+        point (0.05 0.05 0.05);
+        velocity (0 0 0.2);
+        diameter 8e-4;
+        density 1000;
+        count 8;
+        sizeDistribution {
+            meanDiameter 8e-4;
+            spread 3.0;
+            minDiameter 1e-4;
+            maxDiameter 2e-3;
+        }
+        coneAngle 45;
+    }
+}
+
+output
+{
+    vtk out_dpm_spray.vtu;
+}

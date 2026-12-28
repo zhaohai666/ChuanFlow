@@ -381,6 +381,21 @@ add_test(
         $<TARGET_FILE:chflow-3d-dpm>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmChannel/case.dict)
 
+# 5.663 (P1): spray injection. Opt-in per-stream `sizeDistribution{ rosinRammler;
+# meanDiameter; spread; minDiameter; maxDiameter; }` samples each particle's
+# diameter by the deterministic stratified inverse Rosin-Rammler CDF, and
+# `coneAngle` (full apex, deg) spreads the launch direction over a cone by a
+# golden-ratio spiral at preserved speed. Multi-stream injection already existed.
+# The checker re-derives every diameter and launch direction per particle, proves
+# the no-upgrade stream is bit-identical, witnesses three streams / contiguous
+# ids, and probes seven loud refusals.
+add_test(
+    NAME verify.dpmSpray
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dpm_spray.py
+        $<TARGET_FILE:chflow-3d-dpm>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/dpmSpray/case.dict)
+
 # D8 increment 3: the same particles now give their drag impulse back to the
 # steady carrier. The checker rebuilds the total impulse from the printed end
 # states and the per-cell acceleration from the case geometry, and requires an

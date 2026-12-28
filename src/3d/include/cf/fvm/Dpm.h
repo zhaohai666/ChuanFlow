@@ -14,9 +14,24 @@ namespace cf
 /// The carrier is frozen: particles sample U but never write momentum or
 /// continuity back. This increment owns only the particle side.
 
-/// One injection stream. Every particle in it shares the same diameter,
-/// density and launch state; streams are declared as `stream0{} stream1{}`
-/// blocks inside `dpm{}`.
+/// One injection stream. By default every particle in it shares the same
+/// diameter, density and launch state; streams are declared as `stream0{}
+/// stream1{}` blocks inside `dpm{}` (multi-stream injection is already supported).
+///
+/// 5.663 (P1): two opt-in per-stream upgrades lift the single-diameter / single
+/// direction launch to a spray:
+///  - `sizeDistribution{ rosinRammler; meanDiameter; spread; minDiameter;
+///    maxDiameter; }` samples each particle's diameter from a Rosin-Rammler
+///    distribution F(d)=1-exp(-(d/dMean)^n) by deterministic stratified inverse
+///    CDF: u_k=(k+0.5)/count, d_k=dMean*(-ln(1-u_k))^(1/n), clamped to
+///    [minDiameter,maxDiameter]. No RNG seed: the k-th diameter is a closed form
+///    the checker rebuilds from the declaration alone.
+///  - `coneAngle <deg>` (FULL apex angle) spreads the launch direction over a
+///    cone of half-angle theta=coneAngle/2 about the stream velocity axis, at
+///    preserved speed. Deterministic golden-ratio spiral: f_k=(k+0.5)/count,
+///    polar alpha_k=theta*sqrt(f_k) (uniform solid angle), azimuth
+///    phi_k=2*pi*frac(k*0.6180339887498949). Absent both, the launch is the old
+///    single diameter / single direction bit for bit.
 struct DpmStream
 {
     Vector point = Vector::zero();
@@ -24,6 +39,14 @@ struct DpmStream
     scalar diameter = 0;
     scalar density = 0;
     int count = 0;
+    // 5.663 (P1): opt-in Rosin-Rammler size distribution.
+    bool rosinRammler = false;
+    scalar rrMeanDiameter = 0;  // dMean, m (>0)
+    scalar rrSpread = 0;        // n, dimensionless (>0)
+    scalar rrMinDiameter = 0;   // clamp lower bound, m (>=0)
+    scalar rrMaxDiameter = 0;   // clamp upper bound, m (>min)
+    // 5.663 (P1): opt-in full cone apex angle, degrees (>=0; 0 = no spread).
+    scalar coneAngle = 0;
 };
 
 /// 5.500 (DPMHEAT): opt-in particle heat transfer and evaporation, declared as

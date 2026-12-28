@@ -31,6 +31,48 @@ constexpr scalar piScalar = 3.14159265358979323846;
 // 5.571 (DPMRAD): Stefan-Boltzmann constant (SI exact, 2019 redefinition).
 constexpr scalar sigmaSB = 5.670374419e-8;
 
+/// 5.663 (P1): the k-th particle diameter of a stream. Without a size
+/// distribution it is the single declared diameter (the old path). With
+/// Rosin-Rammler it is the deterministic stratified inverse CDF
+///   u_k = (k+0.5)/count,  d_k = dMean * (-ln(1-u_k))^(1/n),
+/// clamped to [minDiameter,maxDiameter]. No RNG: a checker rebuilds d_k from the
+/// declaration alone.
+scalar streamDiameter(const DpmStream& s, int k)
+{
+    if (!s.rosinRammler) return s.diameter;
+    const scalar u = (static_cast<scalar>(k) + 0.5) / static_cast<scalar>(s.count);
+    const scalar d = s.rrMeanDiameter
+        * std::pow(-std::log(1.0 - u), 1.0 / s.rrSpread);
+    return std::clamp(d, s.rrMinDiameter, s.rrMaxDiameter);
+}
+
+/// 5.663 (P1): the k-th particle launch velocity. Without a cone angle it is the
+/// single declared velocity (the old path). With coneAngle (FULL apex, deg) the
+/// speed is preserved and the direction is spread over a cone of half-angle
+/// theta about the velocity axis by a deterministic golden-ratio spiral:
+///   f_k=(k+0.5)/count, alpha_k=theta*sqrt(f_k), phi_k=2*pi*frac(k*golden).
+/// The basis (e1,e2) perpendicular to the axis is fixed by a reference vector
+/// (z unless the axis is parallel to z, then x), so the launch is reproducible.
+Vector streamLaunchVelocity(const DpmStream& s, int k)
+{
+    if (!(s.coneAngle > 0)) return s.velocity;
+    const scalar speed = mag(s.velocity);
+    const Vector a = s.velocity * (1.0 / speed);
+    const Vector ref = (std::abs(a.z) < 0.9) ? Vector{0, 0, 1} : Vector{1, 0, 0};
+    Vector e1 = cross(a, ref);
+    e1 = e1 * (1.0 / mag(e1));
+    const Vector e2 = cross(a, e1);
+    const scalar theta = 0.5 * s.coneAngle * piScalar / 180.0;
+    const scalar f = (static_cast<scalar>(k) + 0.5) / static_cast<scalar>(s.count);
+    const scalar alpha = theta * std::sqrt(f);
+    const scalar golden = 0.6180339887498949;
+    scalar phi = 2.0 * piScalar * (static_cast<scalar>(k) * golden);
+    phi -= std::floor(phi / (2.0 * piScalar)) * 2.0 * piScalar;
+    const Vector dir = a * std::cos(alpha)
+        + (e1 * std::cos(phi) + e2 * std::sin(phi)) * std::sin(alpha);
+    return dir * speed;
+}
+
 /// 5.571: implicit-Euler temperature root of
 ///   mcp (T' - Told)/dt = hA (Tg - T') + epsSigmaA (Tamb^4 - T'^4).
 /// F(T') is strictly increasing (mcp/dt + hA + 4 epsSigmaA T'^3 > 0), so a
@@ -219,6 +261,35 @@ void DpmConfig::validate() const
                     + " density must be finite and positive (kg/m3)");
         if (s.count < 1)
             cfFatal("dpm: stream " + std::to_string(i) + " count must be >= 1");
+        // 5.663 (P1): Rosin-Rammler / cone validation.
+        if (s.rosinRammler)
+        {
+            if (!(s.rrMeanDiameter > 0) || !std::isfinite(s.rrMeanDiameter))
+                cfFatal("dpm: stream " + std::to_string(i)
+                        + " sizeDistribution meanDiameter must be finite and"
+                          " positive (m)");
+            if (!(s.rrSpread > 0) || !std::isfinite(s.rrSpread))
+                cfFatal("dpm: stream " + std::to_string(i)
+                        + " sizeDistribution spread must be finite and"
+                          " positive");
+            if (!(s.rrMinDiameter >= 0) || !std::isfinite(s.rrMinDiameter))
+                cfFatal("dpm: stream " + std::to_string(i)
+                        + " sizeDistribution minDiameter must be finite and"
+                          " >= 0 (m)");
+            if (!(s.rrMaxDiameter > s.rrMinDiameter)
+                || !std::isfinite(s.rrMaxDiameter))
+                cfFatal("dpm: stream " + std::to_string(i)
+                        + " sizeDistribution maxDiameter must be finite and"
+                          " greater than minDiameter (m)");
+        }
+        if (!(s.coneAngle >= 0) || !std::isfinite(s.coneAngle)
+            || s.coneAngle >= 360.0)
+            cfFatal("dpm: stream " + std::to_string(i)
+                    + " coneAngle must be finite and in [0, 360) degrees");
+        if (s.coneAngle > 0 && !(mag(s.velocity) > 0))
+            cfFatal("dpm: stream " + std::to_string(i)
+                    + " coneAngle needs a non-zero velocity to define a cone"
+                      " axis");
     }
 }
 
@@ -393,6 +464,27 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
         s.diameter = sd.getScalar("diameter");
         s.density = sd.getScalar("density");
         s.count = static_cast<int>(sd.getScalar("count"));
+        // 5.663 (P1): opt-in Rosin-Rammler size distribution.
+        if (sd.has("sizeDistribution"))
+        {
+            const Dictionary& zd = sd.getDict("sizeDistribution");
+            const std::string model = zd.getWordOr("model", "rosinRammler");
+            if (model != "rosinRammler")
+                cfFatal("dpm: " + key + " sizeDistribution model '" + model
+                        + "' is unknown; it understands 'rosinRammler'");
+            for (const std::string& zk : zd.keys())
+                if (zk != "model" && zk != "meanDiameter" && zk != "spread"
+                    && zk != "minDiameter" && zk != "maxDiameter")
+                    cfFatal("dpm: " + key + " sizeDistribution unknown key '"
+                            + zk + "'");
+            s.rosinRammler = true;
+            s.rrMeanDiameter = zd.getScalar("meanDiameter");
+            s.rrSpread = zd.getScalar("spread");
+            s.rrMinDiameter = zd.getScalarOr("minDiameter", 0.0);
+            s.rrMaxDiameter = zd.getScalar("maxDiameter");
+        }
+        // 5.663 (P1): opt-in full cone apex angle (degrees).
+        s.coneAngle = sd.getScalarOr("coneAngle", 0.0);
         cfg.streams.push_back(s);
     }
     if (d.has("population"))
@@ -514,11 +606,15 @@ DpmResult runDpm(const polyMesh& mesh, const volVectorField& U,
             p.id = id;
             p.stream = static_cast<int>(s);
             p.x0 = stream.point;
-            p.u0 = stream.velocity;
+            // 5.663 (P1): per-particle launch direction (cone) and diameter
+            // (Rosin-Rammler); both reduce to the single declared value when
+            // the opt-in keys are absent, so the old launch is bit for bit.
+            const Vector launchU = streamLaunchVelocity(stream, n);
+            p.u0 = launchU;
             p.x = stream.point;
-            p.u = stream.velocity;
+            p.u = launchU;
             p.cell = startCell;
-            p.diameter = stream.diameter;
+            p.diameter = streamDiameter(stream, n);
             p.rhoParticle = stream.density;
             // A rigid sphere's mass; 5.500 evaporation shrinks it, otherwise
             // it stays fixed for the whole trajectory.

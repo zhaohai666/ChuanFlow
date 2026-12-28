@@ -1,0 +1,510 @@
+# ChuanFlow · 川流
+
+**一体化多相流仿真开源内核：一维稳态管网生产系统 + 一维瞬态多相流动保障 + 通用三维多相 CFD + 原生 1D ↔ 3D 联合仿真——同一份 case 字典，同一套物性真相源。**
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
+[![回归](https://img.shields.io/badge/regression-602%2F602-brightgreen)](CHANGELOG.md)
+
+🌐 [English](README.md) · **简体中文** · [开发日志 §5.1–§5.659](CHANGELOG.md)
+
+**定位**：集成**一维稳态管网生产系统（能力对标 Pipesim）**、**一维瞬态多相流动保障（对标
+OLGA：段塞流、水合物、启停瞬态）**、**通用三维多相 CFD（非结构有限体积 + VOF/PLIC +
+Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）**，支持 1D ↔ 3D 耦合，
+面向油气集输、井筒生产、能源装备多相流场景。模块完整度**以仓库实测为准**，不以宣传口径为准。
+
+> **成熟度声明**：单人维护的 `0.1.0` 预发布版本，属**研究 / 中试级**能力矩阵。仓库内**只有
+> 一组**族外实测数据（WASP 18.5 km 管线 5 个压降点），与 Pipesim / OLGA / Fluent **无任何案列
+> 对算**。下面每一条能力要么可被在册测试复现，要么写进[已知差距](#已知差距)。
+
+---
+
+## 目录
+
+- [设计主张](#设计主张)
+- [能力清单](#能力清单)
+- [架构与依赖纪律](#架构与依赖纪律)
+- [构建](#构建)
+- [快速上手](#快速上手)
+- [case 字典格式](#case-字典格式)
+- [四种入口](#四种入口)
+- [测试与工程纪律](#测试与工程纪律)
+- [性能台账](#性能台账)
+- [验证状态](#验证状态)
+- [已知差距](#已知差距)
+- [目录结构](#目录结构)
+- [参与贡献](#参与贡献)
+- [文档索引](#文档索引)
+- [免责、许可、引用](#免责许可引用)
+
+---
+
+## 设计主张
+
+1. **一个求解器家族、四种定位**。集输管网、井筒瞬态、三维分离器、1D/3D 混合模型共用同一
+   可执行家族与同一声明式 case 字典，不做跨软件搬数。
+2. **流体物理单一真相源**。闪蒸、EOS 路由、关联式集中在 `src/pvt`，1D / 3D / 耦合都复用它，
+   而不是各写一遍。
+3. **增量必须可自证**。每个新键位默认逐字节不变，且必须配一个**独立重推**的 checker——从
+   case 自己重算物理量（闭式解、守恒恒等式、独立数值方法），而不是给上周的输出做 diff。
+4. **越界就大声拒收**。超出适用域（雷诺数带外、相数不支持、界面非共形、缺闭合式）内核
+   fatal 报错并给出理由；拒收路径本身是断言项。
+
+---
+
+## 能力清单
+
+### 一维稳态管网（对标 Pipesim）
+
+- **水力**：Churchill 摩擦（光滑/粗糙）+ **24 族发表持液率关联式**逐管可选
+  （`beggsBrill`、`hagedornBrown`、`dunsRos`、`orkiszewski`、`gray`、`ansari`、
+  `mukherjeeBrill`、`lockhartMartinelli`、`taitelDukler`、`govierAziz`、`eaton`、`olgasSteady`、
+  `tuffpSteady`、`noSlip` …），并有**正交流型图轴**（7 张图）与人工锁型 `flowPattern`。
+- **几何**：圆管、同心/**偏心**环空、矩形导管、分段起伏、测斜井轨迹 `survey{ md; inclination; }`。
+- **流变**：Metzner–Reed 广义牛顿、幂律、Bingham、Herschel–Bulkley；层流用精确解
+  （Buckingham / 剖面积分 / Fredrickson–Bird / 矩形 Fourier 级数），湍流按 Wilson–Thomas 重定价，
+  另有屈服静止闩锁、凝胶强度与亚阈值蠕变（重启压差可读）。
+- **设备**：离心泵 / ESP / 多相泵特性曲线（转速、级数、黏度密度修正）、螺杆泵、压缩机、透平、
+  冷却器加热器、JT 阀、**严格两相嘴流（Perkins / Sachdeva 真实相劈）**、气举阀（波纹管力平衡 +
+  等熵喷嘴、MAP 表、阀动力学）、喷射泵、柱塞气举、有杆泵（井下示功图）、分离器/容器/除雾器、
+  井下安全阀、泄压装置。
+- **节点分析**：IPR（linear / Vogel / Jones / Fetkovich / 复合）× VLP（稳态或瞬态管柱）、脱气
+  自喷求解、井控状态（气侵、井涌、循环漏失、关井恢复 SIDPP/TCVP）、气举工作图与配气优化。
+- **网络工具**：环/枝拓扑分析（Kirchhoff 恒等式可断言）、瞬态物料平衡与 line-pack 记账、
+  网络平差、递减与排产预测（含经济极限）、管网优化与自动历史拟合（解析伴随梯度）。
+- **流动保障（稳态）**：蜡/沥青质/结垢/砂剖面与清管报表、冲蚀与水合物风险线、泄漏清点与示踪。
+
+### 一维瞬态流动保障（对标 OLGA）
+
+- **模型**：漂移流与双流体闭合、可选**独立水相动量**（`waterPhase{}`，三相六方程路线）、
+  瞬态黑油与多组分闪蒸路径（温压双向耦合）、对数密度（Compressible-OLGA 路线）、非线性压力波
+  与声学模式（含分布式动量/声学回馈）。
+- **段塞**：机理化迁移速度 + 分层与塞体沿程迁移、地形致段塞起始/释放（`terrain{}`）、
+  水力段塞追踪器、**段塞捕集器容积设计**、立管与平台段路由。
+- **沉积**：水合物动力学 + 可选**堵塞回写水力**（`blockage{}`）、蜡随液相输运并反馈有效直径
+  （`d_eff = D√(1−w)`）、沥青质 onset、CaCO₃ 结垢、API RP 14E 冲蚀、携砂、清管（不回写持液场）。
+- **工况**：泄压/放空/充压/置换日程、泵跳闸与电机惯量、站场动力学、环网与多分支网络逐边隐式、
+  控制器族（管控制器类型 `pid · esd · psv · cascade · selector · scaler · switch · algebraic`，
+  含抑制剂投加、变频泵频率、死区/限速语义，以及 OLGA 风格的
+  `MODE / SETPOINT / SATURATED / RATELIMITED / ACTIVATED` 输出面）、泄漏检测与定位、
+  关井—复启—凝液膜状态。
+- **风险读数**：逐帧 `riskReport{}`（冲蚀速度比、水合物过冷度分级、CO₂/H₂S 酸性分级），只读、
+  绝不改动解。
+
+### 通用三维多相 CFD（对标 Fluent）
+
+非结构多面体有限体积内核，C++20，默认零第三方依赖。
+
+- **离散**：`fvMatrix` + Gauss linear / least-squares 梯度与限幅器；对流
+  `upwind | linear | central | QUICK | NVD(SMART) | WENO`；时间
+  `Euler | backward | BDF2`；双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
+  局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **压速耦合**：SIMPLE、瞬态 PISO（动网格满足 GCL）、密度基显式可压 + **HLLC**、低马赫变密度
+  PISO、几何多重网格、Krylov / Eigen / PETSc 后端、restart 与 checkpoint。
+- **湍流全族**：层流；k-ε 标准/realizable/RNG；k-ω SST/BSL；SA；γ–Reθ 转捩；
+  **DES / DDES / IDDES**；**LES**（Smagorinsky、WALE、动态、壁模型 WMLES）；完整二阶矩
+  **LRR-IP / SSG**；SAS；v²-f；y⁺/y* 报表 + 标准/增强/可缩放壁面函数。
+- **多相**：**VOF + PLIC** 重构、界面锐化、接触角、薄液膜与液滴撞击；相变（蒸发/冷凝、熔化、
+  Marangoni）；**Euler–Euler** 双流体 + 双峰粒径群、阻力/升力/虚质量/历史力、湍流扩散、界面压缩；
+  **DPM** 单向与动量双向 + TAB 破碎、聚并、软球 DEM；QMOM / PBM 群平衡；可压 VOF 声速闭合；
+  Zwart–Gerber–Bernard 输运型空化。
+- **热/燃烧/辐射**：共轭传热 CHT、壳导热、组分与焓输运、单步/详细化学/**EDC**/**flamelet**
+  燃烧（含着火熄火极限；污染物目前为点元后处理）、P1 / 离散坐标 DO / 面辐射 SEPGRADE、
+  多孔介质 Darcy–Forchheimer、自然对流与 Boussinesq 浮力。
+- **动网格族**：ALE + GCL、**滑移网格**、**overset 重叠网格**、6DOF 刚体（含静水恢复力）、
+  小变形 **FSI** + 结构动力学、动网格 + VOF、保形多面体 AMR + 负载迁移、旋转机械 MRF。
+- **声学**：PISO 内探针/观察点时程采样、FW-H 面元、紧致四极子、宽带频谱。
+- **并行**：自研递归坐标二分（RCB）域分解 + 显式逐域份数、分布式线性求解与归约、
+  MPI 输运 halo（α/T/k/ε）、MPI 滑移网格、MPI 非共形界面（2 rank）、MPI 单相 SIMPLE/PISO；
+  **未使用** scotch / metis 等第三方图分区器。
+- **I/O**：VTU/VTK（ascii/binary、PVD 序列）、EnSight、CGNS、Plot3D、Gmsh `.msh`（ASCII）与
+  OpenFOAM ASCII `polyMesh` **导入**、Fluent legacy ASCII 网格**导出**、CSV/JSON/MessagePack、
+  可选 HDF5。
+
+### 1D ↔ 3D 联合仿真（特色）
+
+管网的一条或几条边可被**替换**为三维详细区，界面协商 `压降 ↔ 速率`（并可带热量与分布式入口
+剖面）直到两侧一致。
+
+- 稳态**与**瞬态、单边**与**多边同时，界面 Aitken / IQN-R 准 Newton 加速。
+- 逐边声明：区域惯量归属 `inertiaFrom`、对流项归属 `convectiveToRow`、时间格式
+  `ddtFrom`、入口形状 `flat | parabolic | power1/7`，且动量通量因子 β 由块**自己的**边界面读回。
+- 求解器依赖图 + 成环检测 + 拓扑排序执行；能量/质量/动量/熵账本打印并被断言；
+  守恒型非匹配界面映射（`ConservativeSurfaceMap`）支撑 3D ↔ 3D 块间接口；SystemC 风格组件联合仿真。
+- 伙伴块已支持层流/RANS、冻结两相场、等温可压管道、provider 物性。
+
+### 统一 PVT 物性库
+
+`src/pvt`（96 文件）为单一真相源：PR（含体积平移）、SRK、PSRK、CPA、GERG-2008、IAPWS-95、
+LLE/VLLE、UNIFAC、黑油相关式（Standing、Vazquez–Beggs、Marhoun、DAK、Beal、Petrosky–Ford、
+Fetkovich、示踪气）、live/dead 油与水、盐水与 CO₂/H₂S 腐蚀化学、水合物与蜡相平衡、
+Lohrenz–Bray–Clark 组分黏度、Weinaug–Katz 表面张力、TP/PH/TV/T-S 闪蒸、分离器级联、
+酸气腐蚀速率模型（Norske Skog、Nyborg–Smith、de Waard）。
+
+---
+
+## 架构与依赖纪律
+
+```
+src/common/     cf_common   字典解析、日志、稀疏 CG/BiCGStab、单位、表格 IO
+src/pvt/        cf_pvt      EOS、闪蒸、黑油、盐水、腐蚀、水合物/蜡
+src/1d/         cf1d        稳态管网、瞬态两流体、节点分析、点元、优化
+src/3d/         cf3d        polyMesh、fvMatrix、SIMPLE/PISO/可压、湍流、VOF/EE/DPM、MPI
+src/coupling/   cf_coupling 1D↔3D 与 3D↔3D 界面协商、守恒映射
+src/bindings/   chflow_core pybind11 绑定
+cli/            Rust 分发器（不含任何物理）
+gui/            Tauri 2（Rust 宿主 + 零 npm 的 ES module 前端）
+python/         chflow 包 + 伴随/历史拟合工具
+tests/          561 份 case 字典、verify.* checker、单元测试、基准台账
+```
+
+**由构建与测试共同守护的依赖规则（实测，非愿景）**
+
+- `cf3d` / `cf_common` 内 **0** 处 MPI 调用；只有 app 层 `*-mpi-*` 可执行文件用 MPI。
+- `cf3d` **不**依赖 `cf_pvt`（架构门 F）：物性适配器住在 app 层头文件里。这既是纪律，也是 3D
+  真实气体路径窄于 1D 的直接原因（见[已知差距](#已知差距)）。
+- 1D 侧唯一合法链是 `cf1d → cf_pvt → cf_common`。
+- GUI 前端不 import 任何内核目录，只拉起可执行文件。
+
+`dd45808` 规模：**≈15.5 万行 C++**（cf1d 6.6 万 / cf3d 6.1 万 / cf_pvt 1.4 万 / coupling 0.63 万 /
+bindings 0.48 万 / common 0.34 万）、**Rust 3.9 k 行**（CLI 426 行 + GUI 宿主 3.5 k 行）、
+前端 **3.83 万行** JS/HTML/CSS、
+**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**602** 项在册回归。
+
+---
+
+## 构建
+
+依赖：CMake ≥ 3.24、C++20 编译器。开发主力在 macOS（AppleClang），Linux（GCC）与 Windows
+（MSVC）同样可构建；GitHub Actions 现有 `linux-gcc`、`windows-msvc`、`kokkos-serial`、
+`kokkos-cuda-compile` 四个作业——**没有 macOS 托管作业**，AppleClang 路线只靠本机回归覆盖。
+可选：MPI、Python 3 + pybind11、Rust（CLI 与 GUI）、Node（GUI 测试）、PETSc、Eigen、Kokkos、OpenMP。
+
+```bash
+git clone https://github.com/zhaohai666/ChuanFlow.git
+cd ChuanFlow
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build -j6        # 602 项，8 核笔电约 20 分钟
+```
+
+| 选项 | 缺省 | 说明 |
+| --- | --- | --- |
+| `CHFLOW_WITH_PYTHON` | `ON` | 经 `FetchContent` 拉取 pybind11（v2.13.6）；需要 Python 3 开发头，缺失时只打印一行 STATUS 并**静默跳过**绑定与 `python.*` 测试 |
+| `CHFLOW_WITH_EIGEN` | `OFF` | Eigen ILU-BiCGSTAB 后端（`third_party/eigen`） |
+| `CHFLOW_WITH_PETSC` | `OFF` | PETSc GMRES+ILU 后端 |
+| `CHFLOW_WITH_OPENMP` | `OFF` | OpenMP 并行后端 |
+| `CHFLOW_WITH_KOKKOS` | `OFF` | Kokkos（见 `scripts/gpu/README.md`） |
+| `CHFLOW_SANITIZE` | `OFF` | CI 用的 ASan+UBSan 构建 |
+| `CHFLOW_GUI_NODE` | 自动 | 前端/DOM 测试使用的 Node |
+
+> ⚠️ **已知构建缺陷**：`tests/CMakeLists.txt` 约 7592 行的 `add_test` 未判
+> `chflow-3d-mpi-physics` / `chflow-3d-mpi-nonconforming` 是否存在，因此**找不到 MPI 的机器会在
+> configure 阶段直接失败**（`-DBUILD_TESTING=OFF` 也绕不过，因为 `add_subdirectory(tests)` 无门禁）。
+> 临时解法：显式给出 MPI 位置
+> ```bash
+> cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/openmpi
+> ```
+> 这只是构建期要求，运行期 MPI 仍是 opt-in：不声明就没有任何串行结果变化。
+
+---
+
+## 快速上手
+
+以下四条命令均在 `dd45808` 的全新构建上**实跑通过**，输出为真实结果。
+
+```bash
+# 1 · 稳态管网 + 偏心环空（5 节点 / 12 管）
+./build/src/1d/apps/chflow-1d-steady tests/cases/steadyAnnulus/case.dict
+# [chflow] network: 5 nodes, 12 pipes
+# [chflow] pipe AnnLam Q 0.000262512537755 v 0.167120672029 Re 56.82102849001636 f 1.68492556143 dp 10000
+
+# 2 · 多组分 TP 闪蒸（水 + 甲烷 + 丙烷 + 正己烷，PR + LBC）
+./build/src/pvt/apps/chflow-pvt tests/cases/pvtThreePhase/case.dict
+# [chflow] pvt flash T 300 p 200000 beta 0.839470613965 single 0 iterations 18 converged 1 residual 8.68e-13
+
+# 3 · 三维瞬态 PISO 过多孔床（80 单元）
+./build/src/3d/apps/chflow-piso-foam tests/cases/fvm3dPisoPorous/case.dict
+# [chflow] mesh: 80 cells, 401 faces (79 internal, 0 periodic), 6 patches, volume 0.01
+# [chflow] t 2 uMax 0.120787539909 cont 2.79421646411e-10 correctors 1
+
+# 4 · 管网两条边换成三维详细块
+./build/src/coupling/apps/chflow-coupled-1d3d tests/cases/coupled1d3dMulti/case.dict
+# [chflow] network+block: X1 block has 1000 cells and 6 patches; nu 0.000125; turbulence laminar
+```
+
+| 想做的事 | 入口 |
+| --- | --- |
+| 稳态管网、节点分析 / IPR–VLP、流动保障、结垢、优化 | `chflow-1d-steady`、`chflow-1d-nodal` |
+| 瞬态分布式两流体（水合物、蜡、清管、地形） | `chflow-1d-twofluid` |
+| 瞬态集总网络、控制器、站场 | `chflow-1d-transient` |
+| 点元：嘴流、分离器、除沫器、段塞捕集器 | `chflow-1d-point-elements`、`chflow-separator` |
+| 自动历史拟合 | `chflow-1d-historymatch` |
+| 状态方程 / 闪蒸 / PVT 表 | `chflow-pvt` |
+| 三维稳态 / 瞬态 / 界面追踪 | `chflow-simple-foam`、`chflow-piso-foam`、`chflow-vof` |
+| 三维湍流 / 多相 / 分散相种群 | `chflow-3d-les`、`chflow-3d-wmles`、`chflow-3d-rsm`、`chflow-3d-ssg-rsm`、`chflow-3d-euler-euler`、`chflow-3d-dpm`、`chflow-3d-qmom`、`chflow-3d-mixture-pbm` |
+| 1D↔3D 稳态 / 瞬态 / 多边 | `chflow-coupled-1d3d`、`chflow-coupled-1d3d-transient-multi` |
+| MPI 并行 | `chflow-3d-mpi-flow`、`chflow-3d-mpi-piso`、`chflow-3d-mpi-physics`、`chflow-3d-parallel` |
+| 网格 / IO 工具 | `chflow-openfoam-mesh`、`chflow-3d-poly-mesh`、`chflow-3d-mesh-quality`、`chflow-3d-stl-repair`、`chflow-reconstruction` |
+
+**不存在** `chflow-benchmark-wasp`、`chflow-1d-optimize`、`chflow-1d-corrosion`、`chflow-1d-flowloop`
+这些独立可执行文件：WASP 现场基准由 `chflow-1d-twofluid` 加 checker 脚本驱动，而管网优化、腐蚀/冲蚀、
+IPR/VLP 环路是 `chflow-1d-steady` / `chflow-1d-nodal` 字典里的声明。可复现入口是 `ctest -R benchmark`。
+
+---
+
+## case 字典格式
+
+声明式文本：`key value;`、`block { … }`、`#` 或 `//` 注释、**只收 SI 单位**（换算只在 GUI 显示层）。
+未知键一律 fatal——拼错一个键不可能悄悄变成一个错答案。
+
+```text
+fluid {
+  blackOil {
+    density        850;
+    bubblePressure 5000000;
+    volumeFactors ( table (5000000 1.12) (10000000 1.08) );
+  }
+}
+
+network {
+  nodes { n1 0 0 0;  n2 1000 0 -50; }        # 名称 x y z（海拔 m）
+  pipes {
+    p1 { from n1; to n2; diameter 0.1; length 1000; roughness 1e-5;
+         correlation   beggsBrill; flowPatternMap taitelDukler; }
+  }
+  sources  { n1 0.05; }                      # m3/s
+  boundary { n2 pressure 3000000; }
+}
+```
+
+`tests/cases/<name>/case.dict` 共 561 份现成算例，按消费它们的测试名索引
+（`steady*`、`transient*`、`twoFluid*`、`hydrate*`、`slug*`、`fvm3d*`、`mpi*`、`coupled*`、
+`optimize*`、`acoustics*` …）。
+
+---
+
+## 四种入口
+
+**CLI（Rust）**
+
+```bash
+cargo build --release --manifest-path cli/Cargo.toml
+CHUANFLOW_BIN_DIR=build/src/1d/apps \
+  cli/target/release/chuanflow run steady tests/cases/steadyAnnulus/case.dict
+```
+
+可执行文件名为 `chuanflow`，只有三条命令：`version`、`help`、`run <engine> <case.dict>`，
+背后是 **35 个引擎键**的注册表（`steady · transient · nodal · twofluid · pvt ·
+3d-{scalar-transport,simple,piso,vof,compressible,dpm,p1,combustion,combustion-detailed,qmom,
+mixture-pbm,cht,ale,les,rsm,melting,cavitation,radiation-do,reconstruction,parallel,dynamic-mesh,
+adaptive-refine,mesh,backend,mpi-linear-solver,petsc-distributed} ·
+coupled{,-transient,-multi,-transient-multi}`）。
+
+CLI **不含任何物理**：它把引擎键映射到 C++ 二进制名，按 `$CHUANFLOW_BIN_DIR/<exe>`（单目录）或
+`PATH` 查找，把 case 字典原样透传，并回传退出码。未知引擎键会打印可接受集合并以 `2` 退出，
+找不到可执行文件以 `127` 退出。由于 CMake 把二进制分放在各模块目录
+（`build/src/1d/apps`、`build/src/3d/apps` …），`CHUANFLOW_BIN_DIR` 需指向目标引擎所在目录，
+或把这些目录加入 `PATH`。
+
+**Python**（`CHFLOW_WITH_PYTHON=ON` 时构建，模块名 `chflow_core`，由 `python/chflow` 包再导出）
+
+```python
+import sys; sys.path[:0] = ["python", "build/src/bindings"]
+from chflow import (load_network, load_steady_controls, solve_steady_network,
+                    load_flash_case, tp_flash, run_transient, load_transient_case)
+
+deck = "tests/cases/steadyAnnulus/case.dict"
+res  = solve_steady_network(load_network(deck), load_steady_controls(deck))
+
+case  = load_flash_case("tests/cases/pvtThreePhase/case.dict")
+flash = tp_flash(case.feed, case.temperature, case.pressures[0])
+print(flash.vapor_fraction, flash.liquid_mass_density, flash.converged)
+```
+
+再导出 **61 个符号**（36 个类型 + 25 个函数：`tp_flash`、`bubble_pressure`、
+`peng_robinson_state`、`liquid_density_table`、`load_flash_case`、`load_network`、
+`solve_steady_network`、`run_transient`、`solve_nodal_analysis`、`solve_coupled_case`、
+`solve_p1_case`、`churchill_friction`、`beggs_brill_pattern`、`hydrate_kinetics_step`、
+`vlp_bottom_hole_pressure` …），另有覆盖 3D 的 app 级绑定（`solve_vof_case`、`solve_les_case`、
+`solve_rsm_case`、`solve_dpm_case`、`solve_qmom_case`、`solve_mixture_pbm_case`、
+`solve_combustion_case`、`solve_melting_case`、`solve_radiation_case`、`solve_ale_case` …）。
+
+> 注意：**Python 面明显窄于内核面**。103 个可执行文件暴露数百个块与键，而可调用入口只有上述
+> 路径；嘴流、段塞捕集器、气举优化、历史拟合等点元与优化族仍需走 case 字典或
+> `python/` 下的工具脚本（`chflow/history_match.py`、`gradient_match.py`、
+> `transient_adjoint.py`、`twofluid_adjoint.py`）。
+
+**GUI（Tauri 2）**：专业 CAE 四栏工作台——项目树 / 多标签视口（管网拓扑 + 1D 线云图、
+3D 场视图直接渲染内核 `.vtu`、1D↔3D 耦合视图、case 字典）/ 属性面板 / 底部日志·曲线·收敛。
+SI ↔ 油田单位即时切换、后台求解可随时中断、实时解析内核输出（收敛、Courant、残差、账本）、
+21 个算例模板、18 个 3D 引擎、结果导出 CSV/PNG、流动保障风险面板、OLGA 风格关键词检索。
+前端零 npm 依赖。
+
+```bash
+cd gui && cargo tauri dev        # 开发壳
+bash gui/package_app.sh          # 打包 macOS .app
+```
+
+---
+
+## 测试与工程纪律
+
+唯一回归入口 `ctest --test-dir build`：
+
+| 分组 | 数量 | 断言内容 |
+| --- | --- | --- |
+| `verify.*` | 572 | 由 case 字典驱动的全链路物理账本 |
+| `<module>.unit` | 21 | 库级单元测试（kernel / linear / network / transient / twoFluid / nodal / pvt / piso / mrf / cyclic / aleSolver / realGas / gmshMesh / turbulence / gradient / vof / plic / coupling …） |
+| `cli.*` | 4 | 分发、输出透传、缺内核报错 |
+| `gui.*` | 5 | Rust 单测与构建、前端逻辑、DOM 冒烟、真内核 GUI |
+| **合计** | **602** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
+
+`python.*`（约 18 项）在启用 Python 绑定的独立构建目录里另计，不含在上述 602 之内——报数时务必连同 configure 参数一起写。
+
+`verify.*` **不是** golden-file diff：每个 checker 从 case 自己**重推物理**（闭式解、独立
+Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` 不变量、Kirchhoff 节点连续、
+面积加权通量守恒到机器精度、`∫S + ∮q·n = 0`），并断言越界声明必须**大声拒收**。新增增量里约
+断言载体是 527 个 `tests/check_*.py`：其中 519 个包含拒收路径断言（越界声明必须非零退出，不得静默回退），257 个在 checker 内部复推守恒式或闭式解。
+
+让这 602 项有意义的四条家规：
+
+- 新行为必须 **opt-in**，未声明档输出**逐字节不变**（孪生臂验证）；
+- 内核不得回读自己打印的报表——账本只对 case 字典闭合；
+- 「支持」= 有测量证据，否则拒收或写进[已知差距](#已知差距)；
+- GUI 用**真实桌面交互**验证（键入、点击、截图、真内核子进程），不用无头替身。
+
+---
+
+## 性能台账
+
+`tests/benchmarks/scaling3d.tsv`（Intel macOS、单进程、块网格稳态扩散、1 个时间步、不含 GUI）：
+
+| 单元数 | 每步耗时 | ns / 单元 / 步 |
+| --- | --- | --- |
+| 1 · 10⁴ | 0.147 s | 1.47 · 10⁴ |
+| 1 · 10⁵ | 2.561 s | 2.56 · 10⁴ |
+| 4 · 10⁵ | 12.656 s | 3.16 · 10⁴ |
+| 1 · 10⁶ | 26.727 s | 2.67 · 10⁴ |
+
+实测标度指数 **1.13**（O(N) 工作量 + O(N^⅓) CG 迭代的预期带 1.0–1.4 之内）；分解簿记随 rank 数
+按设计增长（halo 占比 2 rank 2.0 % → 16 rank 4.2 %，负载 spread = 0）。
+
+**未测（台账自己写明）**：真实多 rank 墙钟加速比（`decomp`/`weak` 行是单进程模拟 rank 簿记）、
+带完整物理的工业规模 3D、以及与商业软件的运行时间对比。
+
+---
+
+## 验证状态
+
+- **解析锚点——强**。精确层流解（Poiseuille、Buckingham、Rabinowitsch、Fredrickson–Bird、
+  矩形 Fourier 级数）、发表算例复现到 1e-12（Lohrenz–Bray–Clark、Wilson–Thomas Eq.15/16、
+  Guo–Lyons–Ghalambor 阀平衡、Thornhcser 喷射泵闭式）、守恒恒等式到机器精度。
+- **独立数值重推——强**。同一量用第二种方法再算一遍：自适应 Simpson 求积、二维有限差分
+  Poisson + Richardson、tangent-linear 与中心差分梯度、剖面积分。
+- **发表实验/现场数据——最弱一环**。只有一套：WASP 18.5 km 现场管线 **5 个压降点**，且为
+  单压力单几何；`tests/external/` 为空目录。水合物、蜡、段塞频率等多为**物理校准**而非实测。
+- **商业软件对算——无**。仓库内没有任何 Pipesim / OLGA / Fluent 案列对比。
+
+若用于决策级研究，请自行准备现场数据验证；欢迎把结果开成 issue，我们把它做成公开 `external` 基准。
+
+---
+
+## 已知差距
+
+以下为 2026-12-28 对代码逐词实测所得（`grep` 覆盖 `src/`），不是愿景清单。
+
+**三维内核 vs Fluent 形态**
+
+- 91 个 `src/3d/apps` 可执行文件里只有 **≈34 个真带网格场推进**，其余是 0D 点元或工具；
+  **点元能力 ≠ 求解器功能**，这是三维侧最大的结构性差距。
+- 无 Crank–Nicolson、无三阶时间格式（时间词表只有 `steady | Euler | backward | BDF2`）。
+- 全域 0 命中：soot；场级 NOx；喷雾注入粒径分布（`Rosin-Rammler` / `lognormal`）与锥角；
+  LES 入口湍流合成；颗粒动理论（Gidaspow / Syamlal / KTGF，即流化床不可用）；
+  Euler–Euler 硬限两相（`alphaL = 1 − alphaG`）；非平衡壁面函数；三维伴随 / 优化 / UQ。
+- 能量方程仍是 Boussinesq 形态；变密度 PISO 为 opt-in 且组合覆盖窄；因 `cf3d ↛ cf_pvt` 架构门，
+  真实气体/混合物只经 app 层适配器进入 3D，动量环内没有逐格 TP/PH 闪蒸。
+- MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、
+  无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证。
+- 前处理断链：只支持 Gmsh ASCII 与 OpenFOAM ASCII 导入，无 CAD/B-rep；非共形界面只支持平面
+  1:2 单界面（Schur 补）；棱柱需三角面片输入。
+- 未随包提供工业规模算例：`tests/meshes` 最大网格文件 7.5 KB，GUI 实测均在 100–1000 单元上。
+
+**一维 vs Pipesim / OLGA**
+
+- 全耦合块 Newton 只吃理想气体单管：`phaseThermal`、`htc`、`formation`、`hydrate`、`wax`、
+  真实气体、黑油、非隐式传质、鞍点等 14 类声明在块内被拒。
+- 持液率输运仍受显式 CFL 限制，分布式模型没有全隐式自适应刚性积分器。
+- 稳态热-水力单体求解只在子域成立（壁面换热 / JT / 换热器行被拒），温度反馈大体仍是顺序式。
+- 气举阀波纹管动力学、间歇喷发激励、容积式泵上下冲程不对称仍属在册边界。
+
+**耦合**
+
+- 3D 伙伴块尚不能是 VOF 或 Euler–Euler 区（`src/coupling` 内 0 命中）；界面换热仍是单边集总；
+  两侧都不能用 MPI。
+
+**产品 / GUI**
+
+- GUI 按名引用 103 个可执行文件中的 **28 个**，其余 75 个没有面板，且不含任何 `*-mpi-*` 目标，也不含
+  `chflow-3d-parallel`，并行只能命令行启动；网格页会写 `decompose{}` 块，但前端从不
+  调用 `mpiexec`——分区在界面里**只可声明、不可执行**。
+- 1D 内核声明词约 **29 %（284 采样中 81 个）无面板**，只能在字典页手改，含 `slugCatcher`、
+  `monolithic`、`sachdeva`、`checkpoint`、`demisters`、`heaters`、`expanders`、`vessel`、
+  `multiCase`。
+- 无 Pipesim / OLGA / Fluent 案列导入（Fluent 仅导出）；无批量/敏感性分析界面；打包仅 macOS
+  且 ad-hoc 签名（未公证），无 Windows/Linux 安装包。
+- 英文文档只有本 README；内核说明与全部 §5.x 日志为中文。
+
+---
+
+## 目录结构
+
+```
+src/{common,pvt,1d,3d,coupling,bindings}   C++20 内核库与 app 可执行文件
+cli/                                       Rust 分发器
+gui/                                       Tauri 2：Rust 宿主 + frontend/dist 零依赖前端
+python/                                    chflow 包 + 伴随 / 历史拟合工具
+tests/cases/<name>/case.dict               561 份算例
+tests/checkers/verify.<name>.py            独立物理重推 checker
+tests/benchmarks/*.tsv                     规模、物性、GUI、并行台账
+scripts/{ci,gpu,archive}                   覆盖率、ASan、净化器、Kokkos、批处理
+```
+
+---
+
+## 参与贡献
+
+欢迎 Issue、Discussion 与 PR。当前**最缺**的不是新模型族，而是：允许公开的**实测数据**，以及
+真实几何的**网格 / CAD 导入报告**。
+
+1. `cmake -S . -B build && cmake --build build -j && ctest --test-dir build -j6` 必须全绿。
+2. 新行为需 opt-in 键 + 逐字节不变的孪生臂 + 大声拒收路径 + 从 case 重推的 checker。
+3. 在 [`CHANGELOG.md`](CHANGELOG.md) 追加 `§5.xxx` 条目（中文单段超长条目：问题、键、守住的律、
+   拒收纪律、实测数字）。
+4. commit 标题 `5.NNN (<批次>): <摘要>`，正文 3–5 段英文说明。
+5. 同一工作树同一时刻只允许一个 writer；不要把无关改动混进增量。
+
+适合上手：补 `tests/CMakeLists.txt` 缺的 `if(TARGET …)` MPI 守卫、清掉 26 条
+`missing-field-initializers` 告警、从中文能力清单抽取英文用户手册、贡献一个外部基准算例。
+
+## 文档索引
+
+| 文档 | 语言 | 内容 |
+| --- | --- | --- |
+| [`README.md`](README.md) | en | 国际版主入口 |
+| 本文件 | zh | 中文主入口 |
+| [`CHANGELOG.md`](CHANGELOG.md) | zh | §5.1 – §5.659 增量日志：物理、键、实测锚点 |
+| [`DEV_PLAN_P0_P1.md`](DEV_PLAN_P0_P1.md) | zh | P0 / P1 任务卡与验收口径 |
+| [`GAP_AUDIT_2026-12-16.md`](GAP_AUDIT_2026-12-16.md) | zh | 代码级缺口审计与仍开放表 |
+| [`产品定位符合性排查.md`](产品定位符合性排查.md) | zh | 定位符合性排查 + GUI 实测清单 |
+| [`scripts/gpu/README.md`](scripts/gpu/README.md) | zh | Kokkos / GPU 路线与本机构建说明 |
+
+## 免责、许可、引用
+
+- ChuanFlow **借鉴 OpenFOAM 有限体积框架的设计思路**（网格 / 场 / 离散的组织方式），
+  **不包含任何 OpenFOAM 源码**，也不是其衍生作品。OpenFOAM® 是 OpenFOAM Foundation 的商标，
+  本项目与 OpenFOAM Foundation、ESI Group 无关联。Pipesim、OLGA、Fluent 均为各自所有者的商标，
+  此处仅作为能力对标提及。
+- **许可**：Apache-2.0，见 [LICENSE](LICENSE)。
+- **版本**：`0.1.0` 预发布。case 键位与 API 可能变动；我们真正承诺保持的是「未声明即逐字节不变」。
+- 目标服务国内油气与能源行业多相流仿真需求，开源共建，欢迎高校与工业用户提交算例、模型与 PR。

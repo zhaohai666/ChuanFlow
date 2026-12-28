@@ -18,6 +18,7 @@
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
+#include "cf/fvm/NoxKernel.h"
 #include "cf/fvm/VtkWriter.h"
 
 using namespace cf;
@@ -240,6 +241,71 @@ int main(int argc, char** argv)
                       num(arrheniusRate(cfg.preExp, cfg.activationE, cfg.gasConstant, T)));
         }
 
+        // 5.662 (P1): field-level thermal-NO post-processing. Opt-in `nox{}`
+        // integrates the quasi-steady extended Zeldovich kernel (the SAME
+        // analytic formula as the chflow-3d-nox point app, NoxKernel.h) over
+        // the SOLVED temperature field, cell by cell, with a declared radical
+        // pool and residence time. The combustion app does not solve radical
+        // transport, so O/OH/O2/N2 are declared inputs; the NO field is a
+        // post-pass on the thermal T field, not a coupled species. Absent
+        // `nox{}`, nothing here runs and every printed number is the old one.
+        Field<scalar> noField;
+        if (caseDict.has("nox"))
+        {
+            if (!cfg.thermal.enabled)
+                cfFatal("combustion nox: the thermal-NO post-pass needs the solved"
+                        " temperature field; declare thermal{} with a patch"
+                        " temperatureValue (nox without thermal is refused)");
+            const Dictionary& nd = caseDict.getDict("nox");
+            for (const auto& key : nd.keys())
+                if (key != "O" && key != "OH" && key != "O2" && key != "N2"
+                    && key != "NO0" && key != "dt" && key != "steps")
+                    cfFatal("combustion nox: unknown key '" + key + "'");
+            auto need = [&](const char* k) {
+                if (!nd.has(k)) cfFatal(std::string("combustion nox: needs ") + k);
+                return nd.getScalar(k);
+            };
+            const double O = need("O"), OH = need("OH"), O2 = need("O2");
+            const double N2 = need("N2"), dt = need("dt");
+            const double NO0 = nd.getScalarOr("NO0", 0.0);
+            const double stepsF = need("steps");
+            if (O < 0 || OH < 0 || O2 < 0 || N2 < 0 || NO0 < 0 || !(dt > 0)
+                || !std::isfinite(O + OH + O2 + N2 + NO0 + dt))
+                cfFatal("combustion nox: dt must be > 0; O/OH/O2/N2/NO0 must be"
+                        " finite and >= 0");
+            if (!std::isfinite(stepsF) || stepsF != std::floor(stepsF)
+                || stepsF < 1 || stepsF > 1e8)
+                cfFatal("combustion nox: steps must be a positive integer");
+            const nox::ZeldovichRates probe = nox::rates(1.0, O, OH, O2, N2);
+            if (!(probe.lambda > 0))
+                cfFatal("combustion nox: degenerate radical pool"
+                        " (k2*O2 + k3*OH must be > 0)");
+            const double tEnd = dt * stepsF;
+            noField.assign(static_cast<std::size_t>(mesh.nCells()), 0.0);
+            scalar noMax = 0, noSum = 0, vSum = 0, tAtMax = 0;
+            const auto& vol = mesh.cellVolumes();
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const double Tc = thermalRes.T[u];
+                if (!(Tc > 0) || !std::isfinite(Tc))
+                    cfFatal("combustion nox: cell temperature must be finite"
+                            " and positive");
+                const double no = nox::noFinal(Tc, O, OH, O2, N2, NO0, tEnd);
+                noField[u] = std::max(0.0, no);
+                if (noField[u] > noMax) { noMax = noField[u]; tAtMax = Tc; }
+                noSum += vol[u] * noField[u];
+                vSum += vol[u];
+                log::info("combustion nox cell ", c, ": T ", num(Tc),
+                          " NO ", num(noField[u]));
+            }
+            const double noMean = vSum > 0 ? noSum / vSum : 0.0;
+            log::info("combustion nox: O ", num(O), " OH ", num(OH), " O2 ",
+                      num(O2), " N2 ", num(N2), " NO0 ", num(NO0), " tEnd ",
+                      num(tEnd), " NOMax ", num(noMax), " NOMean ", num(noMean),
+                      " TAtMax ", num(tAtMax), " NOIntegral ", num(noSum));
+        }
+
         if (caseDict.has("output"))
         {
             const std::string vtk = caseDict.getDict("output").getWordOr("vtk", "");
@@ -255,6 +321,7 @@ int main(int argc, char** argv)
                     w.addCellScalar("T", thermalRes.T);
                     w.addCellScalar("thermalSource", thermalRes.source);
                 }
+                if (!noField.empty()) w.addCellScalar("NO", noField);
                 w.write(vtk);
             }
         }

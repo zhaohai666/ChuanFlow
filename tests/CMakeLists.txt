@@ -586,6 +586,22 @@ add_test(
         $<TARGET_FILE:chflow-3d-combustion>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionThermal/case.dict)
 
+# 5.662 (P1): field-level thermal-NO post-processing. An opt-in `nox{}`
+# integrates the quasi-steady extended Zeldovich kernel (the SAME analytic
+# formula as the chflow-3d-nox point app, shared NoxKernel.h) cell by cell over
+# the SOLVED combustion temperature field, with a declared radical pool and
+# residence time. The checker re-derives every cell's NO from the printed T with
+# an independent math.exp, rebuilds NOMax/NOMean/NOIntegral from the mesh,
+# cross-checks the hottest cell against the point kernel, proves the nox-free
+# twin is bit-identical on the combustion lines, and probes five loud refusals.
+add_test(
+    NAME verify.combustionNox
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_combustion_nox.py
+        $<TARGET_FILE:chflow-3d-combustion>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionNox/case.dict
+        $<TARGET_FILE:chflow-3d-nox>)
+
 # D8 increment 6: two-node QMOM for constant-kernel coagulation. Checker
 # replays the Smoluchowski moment ODEs, checks the closed form, verifies the
 # two-node quadrature reproduces all four moments and mass is conserved.

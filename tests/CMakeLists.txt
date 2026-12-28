@@ -7578,6 +7578,19 @@ set_tests_properties(verify.flameletChi PROPERTIES TIMEOUT 60)
 # 5.633 WMLES: hybrid RANS-LES wall-model length scale with van Driest damping.
 add_test(NAME verify.wmles COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_wmles.py $<TARGET_FILE:chflow-3d-wmles> ${CMAKE_CURRENT_SOURCE_DIR}/cases/wmles/case.dict)
 set_tests_properties(verify.wmles PROPERTIES TIMEOUT 60)
+# 5.664 (P1): LES synthetic-eddy turbulent inlet. Opt-in `inflowTurbulence{
+# model syntheticEddy; referenceVelocity; intensity; lengthScale; seed; eddyCount; }`
+# superposes Gaussian eddies convected past the inlet at the reference velocity
+# (Taylor hypothesis), rescaled every step to mean(|u'|^2)=3(I Uref)^2 and zero
+# mean. The checker rebuilds the inlet RMS/mean from the printed face values,
+# witnesses a turbulent non-plug inlet, proves the no-inflow twin is untouched,
+# and probes seven loud refusals.
+add_test(
+    NAME verify.lesInflow
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_les_inflow.py
+        $<TARGET_FILE:chflow-3d-les>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/lesInflow/case.dict)
 # 5.634 BATTTHERM: lumped Bernardi battery heat and closed-form temperature.
 add_test(NAME verify.batteryThermal COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_battery_thermal.py $<TARGET_FILE:chflow-3d-battery-thermal> ${CMAKE_CURRENT_SOURCE_DIR}/cases/batteryThermal/case.dict)
 set_tests_properties(verify.batteryThermal PROPERTIES TIMEOUT 60)

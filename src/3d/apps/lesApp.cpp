@@ -15,12 +15,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/MeshLoader.h"
+#include "cf/fvm/SyntheticEddyInflow.h"
 #include "cf/turbulence/LesModel.h"
 #include "case3dTurb.h"
 
@@ -42,6 +44,44 @@ static int appRun(int argc, char** argv)
     volScalarField p(mesh, "p");
     surfaceScalarField phi(mesh, "phi", 0.0);
     app3dturb::applyPatches(caseDict, mesh, U, p);
+
+    // 5.664 (P1): opt-in synthetic-eddy inflow turbulence. Absent, the inlet
+    // keeps the plug the patches declared and every step is byte-identical.
+    std::unique_ptr<SyntheticEddyInflow> inflow;
+    label inflowPatch = -1;
+    if (caseDict.has("inflowTurbulence"))
+    {
+        const Dictionary& id = caseDict.getDict("inflowTurbulence");
+        const std::string model = id.getWordOr("model", "syntheticEddy");
+        if (model != "syntheticEddy")
+            cfFatal("inflowTurbulence: model '" + model
+                    + "' is unknown; it understands 'syntheticEddy'");
+        for (const std::string& k : id.keys())
+            if (k != "model" && k != "referenceVelocity" && k != "intensity"
+                && k != "lengthScale" && k != "seed" && k != "eddyCount")
+                cfFatal("inflowTurbulence: unknown key '" + k + "'");
+        SyntheticEddyInflow::Config ic;
+        ic.enabled = true;
+        const std::vector<double> rv = id.getScalarList("referenceVelocity");
+        if (rv.size() != 3)
+            cfFatal("inflowTurbulence: referenceVelocity needs three components");
+        ic.referenceVelocity = Vector{rv[0], rv[1], rv[2]};
+        ic.intensity = id.getScalar("intensity");
+        ic.lengthScale = id.getScalar("lengthScale");
+        ic.seed = static_cast<int>(id.getScalarOr("seed", 1.0));
+        ic.eddyCount = static_cast<int>(id.getScalarOr("eddyCount", 200.0));
+        for (label pa = 0; pa < mesh.nPatches(); ++pa)
+            if (mesh.patches()[static_cast<std::size_t>(pa)].type == "inlet")
+            { inflowPatch = pa; break; }
+        if (inflowPatch < 0)
+            cfFatal("inflowTurbulence: needs a patch of type inlet");
+        // The mean inlet becomes the reference velocity the fluctuation rides.
+        U.setPatchValue(inflowPatch, "fixedValue", ic.referenceVelocity);
+        inflow = std::make_unique<SyntheticEddyInflow>(mesh, inflowPatch, ic);
+        log::info("les inflow: syntheticEddy intensity ", app3dturb::num(ic.intensity),
+                  " lengthScale ", app3dturb::num(ic.lengthScale),
+                  " eddies ", ic.eddyCount, " inletFaces ", inflow->faceCount());
+    }
 
     Schemes schemes = loadSchemes(caseDict);
     // 5.401 (N1): the second-order time scheme lives in the PISO step, which
@@ -143,6 +183,11 @@ static int appRun(int argc, char** argv)
 
     // evaluate the algebraic viscosity on the seeded field once, so a case
     // that runs zero steps still reports the nut the profile implies
+    if (inflow)
+    {
+        inflow->apply(U, 0.0);
+        phi.correctBoundaryFlux(U);
+    }
     les.correctTurbulence(0.0);
     report(false);
     // 5.412 (T12): the third time level BDF2 needs. The first iteration carries
@@ -155,6 +200,13 @@ static int appRun(int argc, char** argv)
         const scalar dt = std::min(ctl.dt, endTime - t);
         PisoControls stepCtl = ctl;
         stepCtl.dt = dt;
+        // 5.664 (P1): refresh the synthetic-eddy inlet at this time level so the
+        // resolved flow is fed turbulence, not a plug. Absent inflow, untouched.
+        if (inflow)
+        {
+            inflow->apply(U, t);
+            phi.correctBoundaryFlux(U);
+        }
                 const Field<Vector> levelOld = U.internalField();
         // 5.412 (T12): the level BEFORE levelOld is the third time level of the
         // step about to be taken, and dtPrev the step that separated them.
@@ -173,6 +225,40 @@ static int appRun(int argc, char** argv)
         if (step % reportEvery == 0) report(false);
     }
     report(true);
+
+    // 5.664 (P1): report the inlet fluctuation the synthetic eddies wrote, so a
+    // checker rebuilds the RMS / mean from the face values against the declared
+    // intensity. The fluctuation is u_face - referenceVelocity.
+    if (inflow)
+    {
+        const Dictionary& id = caseDict.getDict("inflowTurbulence");
+        const std::vector<double> rv = id.getScalarList("referenceVelocity");
+        const Vector ref{rv[0], rv[1], rv[2]};
+        const polyMesh::Patch& pa =
+            mesh.patches()[static_cast<std::size_t>(inflowPatch)];
+        scalar ms = 0;
+        Vector mean = Vector::zero();
+        for (label j = 0; j < pa.size; ++j)
+        {
+            const label f = pa.start + j;
+            const Vector uf = U.faceValue(f);
+            const Vector fluc = uf - ref;
+            mean = mean + fluc;
+            ms += mag2(fluc);
+            std::printf("les inflow face %d: u (%s %s %s)\n", static_cast<int>(j),
+                        app3dturb::num(uf.x).c_str(), app3dturb::num(uf.y).c_str(),
+                        app3dturb::num(uf.z).c_str());
+        }
+        const scalar n = static_cast<scalar>(pa.size);
+        mean = mean * (1.0 / n);
+        ms /= n;
+        std::printf("les inflow stats: inletRms %s targetRms %s meanX %s meanY %s"
+                    " meanZ %s faces %d\n",
+                    app3dturb::num(std::sqrt(ms)).c_str(),
+                    app3dturb::num(inflow->targetMagnitudeRms()).c_str(),
+                    app3dturb::num(mean.x).c_str(), app3dturb::num(mean.y).c_str(),
+                    app3dturb::num(mean.z).c_str(), static_cast<int>(pa.size));
+    }
 
 
     if (schemes.ddt == "backward")

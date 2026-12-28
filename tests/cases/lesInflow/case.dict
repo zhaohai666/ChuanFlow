@@ -1,0 +1,76 @@
+// 5.664 (P1): LES with a synthetic-eddy turbulent inlet.
+//
+// A short planar channel (x flow, inlet xmin, outlet xmax, walls y, symmetry z).
+// Without inflowTurbulence the inlet is a plug and the resolved flow stays
+// laminar; with `inflowTurbulence{ syntheticEddy; ... }` the inlet faces carry a
+// Gaussian-eddy fluctuation convected past the inlet at the reference velocity
+// (Taylor hypothesis), rescaled every step to the declared intensity.
+//
+// check_les_inflow.py rebuilds the inlet fluctuation RMS / mean from the printed
+// face values against the declared intensity, witnesses a turbulent (non-plug)
+// inlet, and probes loud refusals. Existing LES cases (no inflowTurbulence) are
+// untouched, which the full regression confirms.
+block
+{
+    min   (0 0 0);
+    max   (1 0.2 0.1);
+    cells (20 10 1);
+
+    xmin  { name inlet;  type inlet;    }
+    xmax  { name outlet; type outlet;   }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1e-4;
+
+patches
+{
+    inlet  { U (1 0 0); UType fixedValue; pType zeroGradient; }
+    outlet { UType zeroGradient; p 0; pType fixedValue; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    front  { UType zeroGradient; pType zeroGradient; }
+    back   { UType zeroGradient; pType zeroGradient; }
+}
+
+initial { U (1 0 0); }
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      linear;
+}
+
+les
+{
+    model smagorinsky;
+    Cs    0.17;
+}
+
+piso
+{
+    dt          0.005;
+    endTime     0.05;
+    correctors  2;
+    reportEvery 5;
+}
+
+inflowTurbulence
+{
+    model syntheticEddy;
+    referenceVelocity (1 0 0);
+    intensity 0.1;
+    lengthScale 0.05;
+    seed 42;
+    eddyCount 300;
+}
+
+output
+{
+    vtk out_les_inflow.vtu;
+}

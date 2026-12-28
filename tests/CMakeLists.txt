@@ -368,6 +368,17 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/advectionDiffusion/case.dict)
 set_tests_properties(verify.limitedScheme PROPERTIES TIMEOUT 300)
 
+# 5.667 (P2): Crank-Nicolson theta-method time order on the scalar transport app.
+# dt/2 ladder on a closed-box cosine mode: offCentering 0.5 ~2nd order, 0 ~1st,
+# Richardson limits agree, CN closer to analytic at the same dt, five refusals.
+add_test(
+    NAME verify.crankNicolson
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_crank_nicolson.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/crankNicolson/case.dict)
+set_tests_properties(verify.crankNicolson PROPERTIES TIMEOUT 300)
+
 add_test(
     NAME verify.pureDiffusion
     COMMAND ${Python3_EXECUTABLE}

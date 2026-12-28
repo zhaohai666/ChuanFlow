@@ -482,9 +482,9 @@ Schemes loadSchemes(const Dictionary& caseDict)
         }
     }
     if (!s.ddt.empty() && s.ddt != "steady" && s.ddt != "Euler"
-        && s.ddt != "backward")
+        && s.ddt != "backward" && s.ddt != "CrankNicolson")
         cfFatal("schemes ddt '" + s.ddt + "' is not a time scheme: the transient"
-                " step honours Euler and backward (BDF2)");
+                " step honours Euler, backward (BDF2) and CrankNicolson");
     // 5.427 (T30) / 5.495: the convection scheme word is validated where it is
     // read. The linear two-point family plus the second-order limited (TVD)
     // family and the QUICK / NVD / WENO high-order family; any other word is

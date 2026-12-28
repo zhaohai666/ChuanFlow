@@ -1,0 +1,56 @@
+// 5.667 (P2): Crank-Nicolson theta-method time order witness. A half-cosine
+// mode cos(pi x) in a closed 1D box (zero-gradient ends), pure diffusion D=1,
+// whose analytic decay is cos(pi x) exp(-pi^2 t). The checker runs a dt/2 ladder
+// at fixed total time and measures the observed time order: CrankNicolson
+// (offCentering 0.5) ~2, backward Euler (offCentering 0) ~1.
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (40 1 1);
+
+    xmin  { name left;   type wall; }
+    xmax  { name right;  type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type wall; }
+    zmax  { name back;   type wall; }
+}
+
+velocity    (0 0 0);
+diffusivity 1.0;
+initialValue 0;
+
+patches
+{
+    left   { type zeroGradient; value 0; }
+    right  { type zeroGradient; value 0; }
+    bottom { type zeroGradient; value 0; }
+    top    { type zeroGradient; value 0; }
+    front  { type zeroGradient; value 0; }
+    back   { type zeroGradient; value 0; }
+}
+
+schemes
+{
+    ddt       CrankNicolson;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+initialMode
+{
+    type cosine;
+    axis x;
+    amplitude 1.0;
+}
+
+transient
+{
+    steps 5;
+    deltaT 0.01;
+    offCentering 0.5;
+}
+
+reportMaxCell 0;

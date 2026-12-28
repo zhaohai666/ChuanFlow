@@ -201,6 +201,26 @@ add_executable(mrf_tests unit/mrfTests.cpp)
 target_link_libraries(mrf_tests PRIVATE cf3d)
 add_test(NAME mrf.unit COMMAND mrf_tests)
 
+# 5.665 (P1): the N-phase granular kernel's analytic closures (Gidaspow /
+# Syamlal-O'Brien drag, KTGF g0 / solids pressure / viscosity / dissipation /
+# algebraic granular temperature) re-derived independently to round-off.
+add_executable(granular_closure_tests unit/granularClosureTests.cpp)
+target_link_libraries(granular_closure_tests PRIVATE cf3d)
+add_test(NAME granularClosure.unit COMMAND granular_closure_tests)
+
+# 5.665 (P1): the integrated N-phase granular witness -- an equal-density
+# three-phase plug flow (fluid + sand + proppant) preserves the plug, conserves
+# each phase mass, keeps sum=1 and closes continuity; the KTGF ledger and the
+# Syamlal/Gidaspow drag are re-derived; a two-phase Gidaspow variant and seven
+# loud refusals are probed.
+add_test(
+    NAME verify.granularBed
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_granular_bed.py
+        $<TARGET_FILE:chflow-3d-granular>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/granularBed/case.dict)
+set_tests_properties(verify.granularBed PROPERTIES TIMEOUT 300)
+
 # 5.445: the total-pressure boundary. The refusals (zero direction, a partner
 # on another mesh, a partner never handed over) and the Bernoulli face value
 # itself -- sqrt(2 (p0 - p)) along the direction with the backflow clamp, and

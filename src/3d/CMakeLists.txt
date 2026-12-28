@@ -66,6 +66,7 @@ add_library(cf3d STATIC
     src/dpm/ale.cpp
     src/multiphase/vof.cpp
     src/multiphase/eulerEuler.cpp
+    src/multiphase/granular.cpp
     src/multiphase/plic.cpp
     src/multiphase/plicAdvect.cpp
     src/multiphase/vofPhaseChange.cpp

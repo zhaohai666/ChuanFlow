@@ -1,0 +1,63 @@
+// 5.665 (P1): N-phase granular plug-flow verification. One carrier fluid plus
+// TWO solid species (sand + proppant), all equal density, injected at the same
+// velocity through the bottom inlet and out the top outlet. With no buoyancy
+// and a shared plug the N-phase coupling must preserve the plug exactly
+// (Ufluid = Usand = Uproppant = Uin), conserve each phase's mass, keep the
+// fractions sum = 1 and close mixture continuity to solver tolerance. The
+// Syamlal-O'Brien drag prices each species at its own diameter (K0 != K1).
+// check_granular_bed.py witnesses the plug, the per-phase mass conservation,
+// sum = 1, the continuity closure, re-derives the drag ledger, and probes the
+// loud refusals. (Closed-column batch settling is a stiff transient shared with
+// the two-fluid kernel and is a declared boundary, not this verification.)
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.4);
+    cells (4 4 16);
+
+    xmin { name left;   type wall;   }
+    xmax { name right;  type wall;   }
+    ymin { name front;  type wall;   }
+    ymax { name back;   type wall;   }
+    zmin { name bottom; type inlet;  }
+    zmax { name top;    type outlet; }
+}
+
+fluid { rho 1.2; mu 1.8e-5; }
+
+solids
+{
+    sand     { rho 1.2; diameter 3e-4; restitution 0.9;  alpha0 0.3; }
+    proppant { rho 1.2; diameter 5e-4; restitution 0.85; alpha0 0.2; }
+}
+
+drag { model syamlal; }
+
+ktgf { thetaMin 1e-8; alphaMax 0.63; }
+
+fields
+{
+    Ufluid     (0 0 0.03);
+    U_sand     (0 0 0.03);
+    U_proppant (0 0 0.03);
+}
+
+bounds
+{
+    inlet
+    {
+        patches (bottom);
+        Ufluid (0 0 0.03); U_sand (0 0 0.03); U_proppant (0 0 0.03);
+        alpha_sand 0.3; alpha_proppant 0.2;
+    }
+    outlet { patches (top); p 0; }
+    walls  { patches (left right front back); }
+}
+
+run { steps 20; dt 0.002; reportEvery 5; }
+
+schemes { ddt Euler; div upwind; laplacian corrected; grad linear; }
+
+solver { linearTol 1e-10; maxIter 4000; correctors 3; nonOrth 2; }
+
+output { vtk out_granular_bed.vtu; }

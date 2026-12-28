@@ -57,6 +57,11 @@ target_link_libraries(chflow-vof PRIVATE cf3d cf_pvt)
 add_executable(chflow-3d-euler-euler eulerEulerApp.cpp multiphaseProperties.cpp)
 target_link_libraries(chflow-3d-euler-euler PRIVATE cf3d cf_pvt)
 
+# 5.665 (P1): the N-phase granular Euler-Euler solver (carrier fluid + N solid
+# species, Gidaspow/Syamlal drag, kinetic-theory solids stress).
+add_executable(chflow-3d-granular granularApp.cpp)
+target_link_libraries(chflow-3d-granular PRIVATE cf3d)
+
 add_executable(chflow-3d-compressible compressibleApp.cpp)
 # 5.447: the real-gas arm (apps/RealGasEos.h) takes its kappa branch and gas
 # constant from the single source in src/pvt; the dependency sits on the

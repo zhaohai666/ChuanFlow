@@ -85,7 +85,7 @@ RadiationResult solveP1(const polyMesh& mesh, volScalarField& G,
         eqn.addRhs(c, 0, vol[u] * rhs);
     }
 
-    const fvMatrix::Controls ctrl{1e-11, 20000, 2};
+    const fvMatrix::Controls ctrl{1e-11, 20000, 2, "", nullptr};
     const SolverReport rep = eqn.solve(ctrl);
     out.iterations = rep.iterations;
     out.residual = rep.finalResidual;

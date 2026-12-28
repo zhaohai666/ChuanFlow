@@ -616,7 +616,7 @@ bool solvePhaseMomentum(polyMesh& mesh, volVectorField& U,
     }
 
     const SolverReport rep =
-        eqn.solve(fvMatrix::Controls{linearTol, maxIter, nonOrth});
+        eqn.solve(fvMatrix::Controls{linearTol, maxIter, nonOrth, "", nullptr});
     for (int comp = 0; comp < 3; ++comp)
     {
         const Field<scalar>& x = eqn.solution()[static_cast<std::size_t>(comp)];
@@ -1483,7 +1483,7 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             for (label c = 0; c < nC; ++c)
                 pEqn.addRhs(c, 0, volumeSource[static_cast<std::size_t>(c)]);
         const SolverReport pRep = pEqn.solve(
-            fvMatrix::Controls{ctl.linearTol, ctl.maxIter, ctl.nonOrth});
+            fvMatrix::Controls{ctl.linearTol, ctl.maxIter, ctl.nonOrth, "", nullptr});
         converged = pRep.converged && converged;
         f.p.internalField() = pEqn.solution()[0];
         gradP = fvc::grad(f.p, schemes.grad);

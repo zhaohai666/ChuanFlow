@@ -526,7 +526,7 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     }
     // 5.490 (NATGM): the GMRES words also cover the non-symmetric momentum
     // equation; `amg` / `diagonal` stay pressure-only, as before.
-    fvMatrix::Controls uctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
+    fvMatrix::Controls uctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors, "", nullptr};
     if (ctl.linearSolver == "gmres" || ctl.linearSolver == "gmresIlu")
         uctl.linearSolver = ctl.linearSolver;
     UEqn.solve(uctl);
@@ -762,7 +762,7 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         if (!varDen) coupleTotalPressureFlux(mesh, U, p.internalField(), pEqn);
         const Field<scalar> pBefore = p.internalField();
         // 5.418 (W4): opt-in linear solver on the pressure Poisson only.
-        fvMatrix::Controls pctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors};
+        fvMatrix::Controls pctl{ctl.linearTol, ctl.linearMaxIter, ctl.nonOrthCorrectors, "", nullptr};
         pctl.linearSolver = ctl.linearSolver;
         if (ctl.linearSolver == "amg") pctl.amgCache = amgCache;
         const SolverReport pRep = pEqn.solve(pctl);

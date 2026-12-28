@@ -95,7 +95,7 @@ void TransitionModel::solveGamma(scalar dt)
         eqn.addRhs(c, 0, rhs[static_cast<std::size_t>(c)]);
     }
 
-    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2});
+    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2, "", nullptr});
 
     const Field<scalar>& x = eqn.solution()[0];
     const scalar rl = cfg_.relaxation;

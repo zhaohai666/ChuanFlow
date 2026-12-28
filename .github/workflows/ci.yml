@@ -10,8 +10,14 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Four layers (2026-11-28 combo for the D13 GPU remainder):
+# Five layers (2026-12-28, 5.660 no-MPI gate):
 #   linux-gcc / windows-msvc : full ctest regression on both toolchains
+#   linux-no-mpi             : full ctest with find_package(MPI) hard-disabled,
+#                              proving the default serial build configures,
+#                              builds and passes without any MPI toolchain
+#                              (the 5.659 generate-time TARGET_FILE leak).
+#   macos-clang              : full ctest on AppleClang, so the macOS path is
+#                              machine-verified in CI, not only on a dev box.
 #   kokkos-serial            : real Kokkos 4.4.01 (Serial host space) build
 #                              + the backend checkers, so §5.126's "真库编译
 #                              + 实跑" stays machine-verified, not anecdotal
@@ -69,6 +75,36 @@ jobs:
         run: cmake --build build-ci -j 3
       - name: Warm Cargo registry (GUI tests)
         shell: bash
+        run: cargo fetch --locked --manifest-path gui/Cargo.toml
+      - name: ctest (full)
+        run: ctest --test-dir build-ci --output-on-failure
+
+  linux-no-mpi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure (MPI hard-disabled)
+        run: >
+          cmake -S . -B build-nompi -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_DISABLE_FIND_PACKAGE_MPI=ON
+      - name: Build
+        run: cmake --build build-nompi -j 3
+      - name: Warm Cargo registry (GUI tests)
+        run: cargo fetch --locked --manifest-path gui/Cargo.toml
+      - name: ctest (full, serial legs only for MPI-gated suites)
+        run: ctest --test-dir build-nompi --output-on-failure
+
+  macos-clang:
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure
+        run: cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-ci -j 3
+      - name: Warm Cargo registry (GUI tests)
         run: cargo fetch --locked --manifest-path gui/Cargo.toml
       - name: ctest (full)
         run: ctest --test-dir build-ci --output-on-failure

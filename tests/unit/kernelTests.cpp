@@ -109,7 +109,7 @@ int main()
     F.setPatchValue(slab.patchIdByName("xmax"), "fixedValue", 1.0);
     fvMatrix eq(slab, viewOf(F), "FEqn");
     fvm::laplacian(eq, 1.0, "none", -1);
-    auto rep = eq.solve(fvMatrix::Controls{1e-10, 100, 0});
+    auto rep = eq.solve(fvMatrix::Controls{1e-10, 100, 0, "", nullptr});
     // one cell, two Dirichlet faces: diag = sum 1/d * ( -1 ) contributions...
     // A = 2, rhs = 1  => F = 0.5 (linear profile through the cell centre)
     CHECK(rep.converged, "single-cell solve converged");

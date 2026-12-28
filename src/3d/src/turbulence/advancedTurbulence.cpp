@@ -85,7 +85,7 @@ void V2fFieldModel::solveDissipation(scalar dt)
     fvm::sp(eqnF, sp, +1);
     for (std::size_t c = 0; c < nC; ++c)
         eqnF.addRhs(static_cast<label>(c), 0, rhs[c]);
-    const SolverReport rep = eqnF.solve(fvMatrix::Controls{1e-8, 2000, 2});
+    const SolverReport rep = eqnF.solve(fvMatrix::Controls{1e-8, 2000, 2, "", nullptr});
     if (!rep.converged)
         cfFatal("v2f: elliptic f solve did not converge");
     const Field<scalar>& fnew = eqnF.solution()[0];

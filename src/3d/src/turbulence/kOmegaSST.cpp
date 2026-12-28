@@ -197,7 +197,7 @@ void KOmegaSST::solveDissipation(scalar dt)
     }
     fvm::sp(eqn, destr, 1);
 
-    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2});
+    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2, "", nullptr});
 
     const Field<scalar>& x = eqn.solution()[0];
     const scalar rl = cfg_.relaxation;

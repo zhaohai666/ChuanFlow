@@ -4290,6 +4290,25 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
     set_tests_properties(verify.mpiPisoSolver PROPERTIES TIMEOUT 900)
 endif()
 
+# 5.660: real multi-rank wall-clock smoke for the scale ledger. Runs the
+# scaling3d.py driver in --quick --mpi-quick mode: serial 1e4 rung + the REAL
+# mpiexec ladder (1.6e4 cells, ranks 1/2/4, chflow-3d-mpi-piso). The driver
+# asserts converged=1, contErr<1e-8, matching rank counts and halo traffic on
+# every multi-rank leg; timings are recorded, never asserted (machine
+# relative). Registered only with a launcher and the MPI PISO target.
+if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
+    add_test(
+        NAME verify.mpiScalingSmoke
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/scaling3d.py
+            $<TARGET_FILE:chflow-piso-foam> $<TARGET_FILE:chflow-3d-parallel>
+            ${CMAKE_CURRENT_BINARY_DIR}/scaling_smoke.tsv
+            --quick --mpi-quick
+            --mpiexec ${MPIEXEC_EXECUTABLE}
+            --mpi-piso $<TARGET_FILE:chflow-3d-mpi-piso>)
+    set_tests_properties(verify.mpiScalingSmoke PROPERTIES TIMEOUT 300)
+endif()
+
 # A11 / §5.133 cross-check: PETSc's own MPI machinery (MatCreateAIJ + KSPCG,
 # PETSc's contiguous-block partition) against the homegrown distributed CSR CG
 # (coordinate-median partition) on the same 16384-cell graph-Laplacian system.
@@ -7588,11 +7607,26 @@ add_test(NAME verify.p1PrDpmMesh COMMAND ${Python3_EXECUTABLE}
 set_tests_properties(verify.p1PrDpmMesh PROPERTIES TIMEOUT 180)
 
 # 5.659 P1-16: general 3D structural dynamics + mixed-interface polyhedral AMR.
+# The serial legs (structure, poly-amr) are always registered; the distributed
+# legs (mpi-nonconforming, mpi-physics) are appended only when the MPI targets
+# exist, so a no-MPI configure no longer fails at generate time on
+# $<TARGET_FILE:chflow-3d-mpi-physics> (5.660).
 if(TARGET chflow-3d-structure AND TARGET chflow-3d-poly-amr)
+    set(_p1_struct_659_args
+        $<TARGET_FILE:chflow-3d-structure> $<TARGET_FILE:chflow-3d-poly-amr>)
+    if(MPIEXEC_EXECUTABLE
+            AND TARGET chflow-3d-mpi-nonconforming
+            AND TARGET chflow-3d-mpi-physics)
+        list(APPEND _p1_struct_659_args
+            $<TARGET_FILE:chflow-3d-mpi-nonconforming>
+            $<TARGET_FILE:chflow-3d-mpi-physics>
+            ${MPIEXEC_EXECUTABLE})
+    else()
+        message(STATUS "tests: verify.p1StructurePolyAmr runs serial legs only "
+                       "(MPI targets or mpiexec not available)")
+    endif()
     add_test(NAME verify.p1StructurePolyAmr COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/check_p1_struct_mpi_659.py
-        $<TARGET_FILE:chflow-3d-structure> $<TARGET_FILE:chflow-3d-poly-amr>
-        $<TARGET_FILE:chflow-3d-mpi-nonconforming> $<TARGET_FILE:chflow-3d-mpi-physics>
-        ${MPIEXEC_EXECUTABLE})
+        ${_p1_struct_659_args})
     set_tests_properties(verify.p1StructurePolyAmr PROPERTIES TIMEOUT 240)
 endif()

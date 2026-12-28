@@ -2,9 +2,20 @@
 """5.659 (P1-15/P1-16): general 3D structural dynamics, conforming polyhedral
 AMR, distributed multiphysics (alpha/T/k/eps/p-rho) and parallel non-conforming
 interface coupling over MPI.
-usage: check_p1_struct_mpi_659.py <structure> <polyamr> <mpiNonConf> <mpiPhysics> <mpiexec>"""
+usage: check_p1_struct_mpi_659.py <structure> <polyamr> [<mpiNonConf> <mpiPhysics> <mpiexec>]
+The two-argument form runs the serial legs only (structure + polyhedral AMR);
+the five-argument form additionally runs the distributed MPI legs. This keeps
+the serial coverage registered on machines without an MPI toolchain (5.660)."""
 import math, os, re, shutil, subprocess, sys, tempfile
-STRUCT, POLYAMR, MPINC, MPIPHYS, MPIEXEC = map(os.path.abspath, sys.argv[1:6])
+_args = sys.argv[1:]
+if len(_args) == 5:
+    STRUCT, POLYAMR, MPINC, MPIPHYS, MPIEXEC = map(os.path.abspath, _args)
+elif len(_args) == 2:
+    STRUCT, POLYAMR = map(os.path.abspath, _args)
+    MPINC = MPIPHYS = MPIEXEC = None
+else:
+    sys.exit("usage: check_p1_struct_mpi_659.py <structure> <polyamr> "
+             "[<mpiNonConf> <mpiPhysics> <mpiexec>]")
 F = r"[-+]?(?:[0-9]*\.?[0-9]+)(?:[eE][-+]?[0-9]+)?"
 fails = []; checks = 0; refused = 0
 
@@ -129,61 +140,65 @@ rc, out, _ = run([POLYAMR], amr.replace("box (0.1 0.1 0.1 0.4 0.4 0.4)", "box (0
 check("refuse inverted polyAmr box", rc != 0 and "polyAmr" in out, f"rc={rc}")
 if rc != 0: refused += 1
 
-# ---- P1-15: distributed multiphysics (alpha/T/k/eps/p-rho) over MPI ----
-phys = """block {
- min (0 0 0); max (1 1 1); cells (4 4 2);
- xmin { name xmin; type wall; } xmax { name xmax; type wall; }
- ymin { name ymin; type wall; } ymax { name ymax; type wall; }
- zmin { name zmin; type symmetry; } zmax { name zmax; type symmetry; }
-}
-physics { gammaAlpha 0.01; gammaT 0.02; gammaK 0.01; gammaEps 0.01; gammaP 0.02;
- alphaLeft 0.3; tLeft 320; kLeft 0.5; epsLeft 0.2; pLeft 1.0;
- sourceT 2; prodK 0.15; R 287; relax 0.6; sweeps 50; outer 3; tol 1e-8; dirichletPatch xmin; }
-"""
-fields = ["alphaSum", "tMean", "kMean", "epsMean", "pMean", "rhoMean", "rhoMin", "rhoMax"]
-def phys_run(n):
-    rc, out, _ = run([MPIEXEC, "-n", str(n), MPIPHYS, "case.dict"], phys)
-    m = re.search(r"MPI_PHYSICS ranks=(\d+) cells=(\d+) domains=(\d+) coupledFaces=(\d+) .*alphaSum=(" + F + r") alphaMin=(" + F + r") alphaMax=(" + F + r") tMean=(" + F + r") tMin=(" + F + r") tMax=(" + F + r") kMean=(" + F + r") epsMean=(" + F + r") epsMin=(" + F + r") pMean=(" + F + r") rhoMean=(" + F + r") rhoMin=(" + F + r") rhoMax=(" + F + r")", out)
-    vals = {}
-    if m:
-        names = ["ranks","cells","domains","coupledFaces","alphaSum","alphaMin","alphaMax","tMean","tMin","tMax","kMean","epsMean","epsMin","pMean","rhoMean","rhoMin","rhoMax"]
-        vals = dict(zip(names, [float(x) for x in m.groups()]))
-    return rc, out, vals
-rc1, out1, v1 = phys_run(1)
-rc2, out2, v2 = phys_run(2)
-rc3, out3, v3 = phys_run(3)
-check("distributed multiphysics runs on 1/2/3 ranks", rc1 == 0 and rc2 == 0 and rc3 == 0 and v1 and v2 and v3,
-      f"rc={rc1}/{rc2}/{rc3}")
-if v1 and v2 and v3:
-    check("2/3-rank coupled faces are actually exchanged", v2.get("coupledFaces", 0) > 0 and v3.get("coupledFaces", 0) > 0,
-          f"couples={v2.get('coupledFaces')}/{v3.get('coupledFaces')}")
-    maxdelta = 0.0
-    for f in fields:
-        maxdelta = max(maxdelta, abs(v2[f] - v1[f]) / max(abs(v1[f]), 1e-30), abs(v3[f] - v1[f]) / max(abs(v1[f]), 1e-30))
-    check("1/2/3-rank field integrals agree (distributed == serial)", maxdelta < 1e-9, f"maxRelDelta={maxdelta:.3e}")
-    check("multiphase/energy/turbulence/compressible fields are physical",
-          0 < v2["alphaSum"] < 0.3 and 300 < v2["tMean"] < 500 and v2["kMean"] > 0
-          and v2["epsMin"] > 0 and v2["pMean"] > 0 and v2["rhoMin"] > 0 and v2["rhoMax"] >= v2["rhoMin"],
-          f"alpha={v2['alphaSum']:.5g} T={v2['tMean']:.5g} k={v2['kMean']:.5g} epsMin={v2['epsMin']:.5g} rho={v2['rhoMin']:.5g}..{v2['rhoMax']:.5g}")
+if MPIEXEC:
+    # ---- P1-15: distributed multiphysics (alpha/T/k/eps/p-rho) over MPI ----
+    phys = """block {
+     min (0 0 0); max (1 1 1); cells (4 4 2);
+     xmin { name xmin; type wall; } xmax { name xmax; type wall; }
+     ymin { name ymin; type wall; } ymax { name ymax; type wall; }
+     zmin { name zmin; type symmetry; } zmax { name zmax; type symmetry; }
+    }
+    physics { gammaAlpha 0.01; gammaT 0.02; gammaK 0.01; gammaEps 0.01; gammaP 0.02;
+     alphaLeft 0.3; tLeft 320; kLeft 0.5; epsLeft 0.2; pLeft 1.0;
+     sourceT 2; prodK 0.15; R 287; relax 0.6; sweeps 50; outer 3; tol 1e-8; dirichletPatch xmin; }
+    """
+    fields = ["alphaSum", "tMean", "kMean", "epsMean", "pMean", "rhoMean", "rhoMin", "rhoMax"]
+    def phys_run(n):
+        rc, out, _ = run([MPIEXEC, "-n", str(n), MPIPHYS, "case.dict"], phys)
+        m = re.search(r"MPI_PHYSICS ranks=(\d+) cells=(\d+) domains=(\d+) coupledFaces=(\d+) .*alphaSum=(" + F + r") alphaMin=(" + F + r") alphaMax=(" + F + r") tMean=(" + F + r") tMin=(" + F + r") tMax=(" + F + r") kMean=(" + F + r") epsMean=(" + F + r") epsMin=(" + F + r") pMean=(" + F + r") rhoMean=(" + F + r") rhoMin=(" + F + r") rhoMax=(" + F + r")", out)
+        vals = {}
+        if m:
+            names = ["ranks","cells","domains","coupledFaces","alphaSum","alphaMin","alphaMax","tMean","tMin","tMax","kMean","epsMean","epsMin","pMean","rhoMean","rhoMin","rhoMax"]
+            vals = dict(zip(names, [float(x) for x in m.groups()]))
+        return rc, out, vals
+    rc1, out1, v1 = phys_run(1)
+    rc2, out2, v2 = phys_run(2)
+    rc3, out3, v3 = phys_run(3)
+    check("distributed multiphysics runs on 1/2/3 ranks", rc1 == 0 and rc2 == 0 and rc3 == 0 and v1 and v2 and v3,
+          f"rc={rc1}/{rc2}/{rc3}")
+    if v1 and v2 and v3:
+        check("2/3-rank coupled faces are actually exchanged", v2.get("coupledFaces", 0) > 0 and v3.get("coupledFaces", 0) > 0,
+              f"couples={v2.get('coupledFaces')}/{v3.get('coupledFaces')}")
+        maxdelta = 0.0
+        for f in fields:
+            maxdelta = max(maxdelta, abs(v2[f] - v1[f]) / max(abs(v1[f]), 1e-30), abs(v3[f] - v1[f]) / max(abs(v1[f]), 1e-30))
+        check("1/2/3-rank field integrals agree (distributed == serial)", maxdelta < 1e-9, f"maxRelDelta={maxdelta:.3e}")
+        check("multiphase/energy/turbulence/compressible fields are physical",
+              0 < v2["alphaSum"] < 0.3 and 300 < v2["tMean"] < 500 and v2["kMean"] > 0
+              and v2["epsMin"] > 0 and v2["pMean"] > 0 and v2["rhoMin"] > 0 and v2["rhoMax"] >= v2["rhoMin"],
+              f"alpha={v2['alphaSum']:.5g} T={v2['tMean']:.5g} k={v2['kMean']:.5g} epsMin={v2['epsMin']:.5g} rho={v2['rhoMin']:.5g}..{v2['rhoMax']:.5g}")
 
-# ---- P1-16: parallel 1:2 non-conforming interface coupling ----
-nc = """nonConforming { coarseCount 4; diffusivity 1; leftValue 1; rightValue 0; tol 1e-10; maxIter 300; }
-"""
-rc, out, _ = run([MPIEXEC, "-n", "2", MPINC, "case.dict"], nc)
-m = re.search(r"MPI_NONCONF ranks=2 coarseN=4 fineN=8 iterations=(\d+) fluxL=(" + F + r") fluxR=(" + F + r") fluxSum=(" + F + r") residual=(" + F + r") interfaceFacesCoarse=(\d+) converged=(\d)", out)
-check("parallel non-conforming interface converges over MPI",
-      rc == 0 and m is not None and int(m.group(7)) == 1 and float(m.group(4)) < 1e-8 and int(m.group(6)) > 0,
-      f"rc={rc} m={m.groups() if m else None}")
-if m:
-    check("parallel non-conforming flux is conservative and physical",
-          abs(float(m.group(2)) - 0.5) < 1e-8 and abs(float(m.group(3)) + 0.5) < 1e-8 and abs(float(m.group(4))) < 1e-8,
-          f"fluxL={m.group(2)} fluxR={m.group(3)} sum={m.group(4)}")
-m2 = re.search(r"MPI_NONCONF fields coarse=(" + F + r") fine=(" + F + r") totalVolume=(" + F + ")", out)
-check("parallel non-conforming field total volume matches two unit domains",
-      m2 is not None and abs(float(m2.group(3)) - 2.0) < 1e-12, f"m={m2.groups() if m2 else None}")
-rc, out, _ = run([MPIEXEC, "-n", "1", MPINC, "case.dict"], nc)
-check("refuse parallel non-conforming with wrong rank count", rc != 0 and "2 ranks required" in out, f"rc={rc}")
-if rc != 0: refused += 1
+    # ---- P1-16: parallel 1:2 non-conforming interface coupling ----
+    nc = """nonConforming { coarseCount 4; diffusivity 1; leftValue 1; rightValue 0; tol 1e-10; maxIter 300; }
+    """
+    rc, out, _ = run([MPIEXEC, "-n", "2", MPINC, "case.dict"], nc)
+    m = re.search(r"MPI_NONCONF ranks=2 coarseN=4 fineN=8 iterations=(\d+) fluxL=(" + F + r") fluxR=(" + F + r") fluxSum=(" + F + r") residual=(" + F + r") interfaceFacesCoarse=(\d+) converged=(\d)", out)
+    check("parallel non-conforming interface converges over MPI",
+          rc == 0 and m is not None and int(m.group(7)) == 1 and float(m.group(4)) < 1e-8 and int(m.group(6)) > 0,
+          f"rc={rc} m={m.groups() if m else None}")
+    if m:
+        check("parallel non-conforming flux is conservative and physical",
+              abs(float(m.group(2)) - 0.5) < 1e-8 and abs(float(m.group(3)) + 0.5) < 1e-8 and abs(float(m.group(4))) < 1e-8,
+              f"fluxL={m.group(2)} fluxR={m.group(3)} sum={m.group(4)}")
+    m2 = re.search(r"MPI_NONCONF fields coarse=(" + F + r") fine=(" + F + r") totalVolume=(" + F + ")", out)
+    check("parallel non-conforming field total volume matches two unit domains",
+          m2 is not None and abs(float(m2.group(3)) - 2.0) < 1e-12, f"m={m2.groups() if m2 else None}")
+    rc, out, _ = run([MPIEXEC, "-n", "1", MPINC, "case.dict"], nc)
+    check("refuse parallel non-conforming with wrong rank count", rc != 0 and "2 ranks required" in out, f"rc={rc}")
+    if rc != 0: refused += 1
+
+else:
+    print("note: MPI legs skipped (no mpiexec / MPI targets in this build)")
 
 print(f"\n{checks} checks, {len(fails)} failed, {refused} refused")
 sys.exit(1 if fails else 0)

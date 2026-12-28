@@ -324,7 +324,7 @@ void EnergyModel::correctEnergy(scalar dt)
     {
         eqn.addRhs(c, 0, vol[static_cast<std::size_t>(c)] * src[static_cast<std::size_t>(c)]);
     }
-    const SolverReport rep = eqn.solve(fvMatrix::Controls{linearTol, linearMaxIter, 2});
+    const SolverReport rep = eqn.solve(fvMatrix::Controls{linearTol, linearMaxIter, 2, "", nullptr});
     if (!rep.converged)
     {
         log::warn("energy: temperature solve did not converge (", rep.iterations,

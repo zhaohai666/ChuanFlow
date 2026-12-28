@@ -41,7 +41,10 @@ if(CHFLOW_SANITIZE)
     add_link_options(-fsanitize=address)
 endif()
 
-enable_testing()
+# CTest integration: include(CTest) declares the standard BUILD_TESTING option
+# (default ON) and calls enable_testing(), so -DBUILD_TESTING=OFF now genuinely
+# skips the tests subdirectory instead of being ignored.
+include(CTest)
 
 # Eigen sparse linear solver backend (README M6 / A11). Eigen is header-only
 # and vendored under third_party/eigen (3.4.0), so no system package is needed.
@@ -183,4 +186,6 @@ if(CHFLOW_WITH_PYTHON)
     endif()
 endif()
 
-add_subdirectory(tests)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

@@ -457,7 +457,7 @@ void RansModel::solveK(scalar dt)
         eqn.addRhs(c, 0, vol[u] * pk[u]);
     }
 
-    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2});
+    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2, "", nullptr});
 
     const Field<scalar>& x = eqn.solution()[0];
     const scalar rl = cfg_.relaxation;

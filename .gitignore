@@ -62,3 +62,16 @@ gui/dist/
 gui/dist-dev/
 build-olga2/
 build2/
+
+# 5.660 运行残留（checker/ctest 的可再生产物，非源码）：
+# 根目录调试日志、WIP 补丁、halo/flow 簿记 dat、初始场 vtu、
+# 算例目录里的临时字典与求解产物、规格草稿目录。
+/*.log
+/*.patch
+/D2_msg.txt
+/flow_*.dat
+/initial_*.vtu
+/out.vtu
+.spec/
+tests/cases/*/tmp*.dict
+tests/cases/compressibleImplicitSod/implicitSod.vtu

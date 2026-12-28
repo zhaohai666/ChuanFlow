@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
-[![回归](https://img.shields.io/badge/regression-602%2F602-brightgreen)](CHANGELOG.md)
+[![回归](https://img.shields.io/badge/regression-603%2F603-brightgreen)](CHANGELOG.md)
 
 🌐 [English](README.md) · **简体中文** · [开发日志 §5.1–§5.659](CHANGELOG.md)
 
@@ -169,15 +169,16 @@ tests/          561 份 case 字典、verify.* checker、单元测试、基准�
 `dd45808` 规模：**≈15.5 万行 C++**（cf1d 6.6 万 / cf3d 6.1 万 / cf_pvt 1.4 万 / coupling 0.63 万 /
 bindings 0.48 万 / common 0.34 万）、**Rust 3.9 k 行**（CLI 426 行 + GUI 宿主 3.5 k 行）、
 前端 **3.83 万行** JS/HTML/CSS、
-**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**602** 项在册回归。
+**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**603** 项在册回归（MPI 可用配置）。
 
 ---
 
 ## 构建
 
 依赖：CMake ≥ 3.24、C++20 编译器。开发主力在 macOS（AppleClang），Linux（GCC）与 Windows
-（MSVC）同样可构建；GitHub Actions 现有 `linux-gcc`、`windows-msvc`、`kokkos-serial`、
-`kokkos-cuda-compile` 四个作业——**没有 macOS 托管作业**，AppleClang 路线只靠本机回归覆盖。
+（MSVC）同样可构建；GitHub Actions 现有 `linux-gcc`、`windows-msvc`、`linux-no-mpi`
+（硬禁 MPI 的全量回归）、`macos-clang`（AppleClang 全量回归）、`kokkos-serial`、
+`kokkos-cuda-compile` 六个作业（5.660 起）。
 可选：MPI、Python 3 + pybind11、Rust（CLI 与 GUI）、Node（GUI 测试）、PETSc、Eigen、Kokkos、OpenMP。
 
 ```bash
@@ -185,7 +186,7 @@ git clone https://github.com/zhaohai666/ChuanFlow.git
 cd ChuanFlow
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -j6        # 602 项，8 核笔电约 20 分钟
+ctest --test-dir build -j6        # 603 项，8 核笔电约 20 分钟
 ```
 
 | 选项 | 缺省 | 说明 |
@@ -197,15 +198,16 @@ ctest --test-dir build -j6        # 602 项，8 核笔电约 20 分钟
 | `CHFLOW_WITH_KOKKOS` | `OFF` | Kokkos（见 `scripts/gpu/README.md`） |
 | `CHFLOW_SANITIZE` | `OFF` | CI 用的 ASan+UBSan 构建 |
 | `CHFLOW_GUI_NODE` | 自动 | 前端/DOM 测试使用的 Node |
+| `BUILD_TESTING` | `ON` | 标准 CTest 选项；`OFF` 完全跳过 tests 子目录（5.660 起生效） |
 
-> ⚠️ **已知构建缺陷**：`tests/CMakeLists.txt` 约 7592 行的 `add_test` 未判
-> `chflow-3d-mpi-physics` / `chflow-3d-mpi-nonconforming` 是否存在，因此**找不到 MPI 的机器会在
-> configure 阶段直接失败**（`-DBUILD_TESTING=OFF` 也绕不过，因为 `add_subdirectory(tests)` 无门禁）。
-> 临时解法：显式给出 MPI 位置
+> **MPI 在构建期是可选的**（5.660 修复）：默认构建在**没有任何 MPI 工具链**的机器上也能
+> configure / build / 全量回归通过。MPI 门控的套件只在找到编译器与启动器时注册；
+> `verify.p1StructurePolyAmr` 的串行腿两种情况下都在册。`-DBUILD_TESTING=OFF` 现在真正跳过
+> tests 子目录（标准 `include(CTest)`）。要启用分布式套件，显式给出 MPI 位置：
 > ```bash
 > cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/openmpi
 > ```
-> 这只是构建期要求，运行期 MPI 仍是 opt-in：不声明就没有任何串行结果变化。
+> 运行期 MPI 仍是 opt-in：不声明就没有任何串行结果变化。
 
 ---
 
@@ -354,20 +356,24 @@ bash gui/package_app.sh          # 打包 macOS .app
 
 | 分组 | 数量 | 断言内容 |
 | --- | --- | --- |
-| `verify.*` | 572 | 由 case 字典驱动的全链路物理账本 |
+| `verify.*` | 573 | 由 case 字典驱动的全链路物理账本 |
 | `<module>.unit` | 21 | 库级单元测试（kernel / linear / network / transient / twoFluid / nodal / pvt / piso / mrf / cyclic / aleSolver / realGas / gmshMesh / turbulence / gradient / vof / plic / coupling …） |
 | `cli.*` | 4 | 分发、输出透传、缺内核报错 |
 | `gui.*` | 5 | Rust 单测与构建、前端逻辑、DOM 冒烟、真内核 GUI |
-| **合计** | **602** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
+| **合计** | **603** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
 
-`python.*`（约 18 项）在启用 Python 绑定的独立构建目录里另计，不含在上述 602 之内——报数时务必连同 configure 参数一起写。
+无 MPI 的机器上四个分布式套件（`verify.mpiLinearSolver`、`verify.mpiFlowSolver`、
+`verify.mpiPisoSolver`、`verify.mpiScalingSmoke`）不注册，同一棵树跑 **599/599**；
+`verify.p1StructurePolyAmr` 的串行腿两种配置都在册。
+
+`python.*`（约 18 项）在启用 Python 绑定的独立构建目录里另计，不含在上述 603 之内——报数时务必连同 configure 参数一起写。
 
 `verify.*` **不是** golden-file diff：每个 checker 从 case 自己**重推物理**（闭式解、独立
 Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` 不变量、Kirchhoff 节点连续、
 面积加权通量守恒到机器精度、`∫S + ∮q·n = 0`），并断言越界声明必须**大声拒收**。新增增量里约
 断言载体是 527 个 `tests/check_*.py`：其中 519 个包含拒收路径断言（越界声明必须非零退出，不得静默回退），257 个在 checker 内部复推守恒式或闭式解。
 
-让这 602 项有意义的四条家规：
+让这 603 项有意义的四条家规：
 
 - 新行为必须 **opt-in**，未声明档输出**逐字节不变**（孪生臂验证）；
 - 内核不得回读自己打印的报表——账本只对 case 字典闭合；
@@ -378,7 +384,7 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 
 ## 性能台账
 
-`tests/benchmarks/scaling3d.tsv`（Intel macOS、单进程、块网格稳态扩散、1 个时间步、不含 GUI）：
+`tests/benchmarks/scaling3d.tsv`（Intel i7-8750H macOS，6 核 / 12 线程，16 GB；串行阶梯为单进程、不含 GUI）：
 
 | 单元数 | 每步耗时 | ns / 单元 / 步 |
 | --- | --- | --- |
@@ -390,8 +396,23 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 实测标度指数 **1.13**（O(N) 工作量 + O(N^⅓) CG 迭代的预期带 1.0–1.4 之内）；分解簿记随 rank 数
 按设计增长（halo 占比 2 rank 2.0 % → 16 rank 4.2 %，负载 spread = 0）。
 
-**未测（台账自己写明）**：真实多 rank 墙钟加速比（`decomp`/`weak` 行是单进程模拟 rank 簿记）、
-带完整物理的工业规模 3D、以及与商业软件的运行时间对比。
+**真实多 rank 墙钟（5.660）**：`mpiexec -n {1,2,4,8} chflow-3d-mpi-piso`，固定 128,000 单元通道，
+1 步 vs 10 步差分消去建网成本（OpenMPI 5.0.6，安静机器，`--bind-to none --use-hwthread-cpus`）：
+
+| rank 数 | 每步耗时 | 加速比 | 效率 |
+| --- | --- | --- | --- |
+| 1 | 1.311 s | 1.00 | 100 % |
+| 2 | 1.369 s | 0.96 | 48 % |
+| 4 | 1.138 s | 1.15 | 29 % |
+| 8 | 1.102 s | 1.19 | 15 % |
+
+驱动对每条腿**断言**跨 rank 物理一致（converged、`contErr < 1e-8`——实测全 rank ≈ 2.1 · 10⁻¹¹——
+以及多 rank 必有真实 halo 流量）；计时只记录、不断言。如实读这些数字：在这个规模上，分布式 PISO
+在这台 6 核笔电上是通信受限的——2 rank 反而比 1 rank 慢，最好成绩是 8 rank（骑 SMT 线程）的
+1.19×。halo / Gauss–Seidel 扫描通信的剖析是公开待办，不是被藏起来的短板。`decomp`/`weak` 行
+仍是单进程对分解机制的簿记。
+
+**仍未测**：带完整物理的工业规模 3D、分布式湍流/多相、以及与商业软件的运行时间对比。
 
 ---
 
@@ -484,8 +505,8 @@ scripts/{ci,gpu,archive}                   覆盖率、ASan、净化器、Kokkos
 4. commit 标题 `5.NNN (<批次>): <摘要>`，正文 3–5 段英文说明。
 5. 同一工作树同一时刻只允许一个 writer；不要把无关改动混进增量。
 
-适合上手：补 `tests/CMakeLists.txt` 缺的 `if(TARGET …)` MPI 守卫、清掉 26 条
-`missing-field-initializers` 告警、从中文能力清单抽取英文用户手册、贡献一个外部基准算例。
+适合上手：从中文能力清单抽取英文用户手册、贡献一个外部基准算例，或剖析分布式 PISO 的
+halo / GS 扫描通信（`tests/benchmarks/scaling3d.tsv` 的真实多 rank 阶梯标出了并行效率的去向）。
 
 ## 文档索引
 

@@ -90,7 +90,7 @@ void KEpsilonRealizable::solveDissipation(scalar dt)
     }
     fvm::sp(eqn, destr, 1);
 
-    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2});
+    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2, "", nullptr});
 
     const Field<scalar>& x = eqn.solution()[0];
     relaxField(diss_.internalField(), x, cfg_.relaxation, turb::dissFloor);
@@ -217,7 +217,7 @@ void KEpsilonRNG::solveDissipation(scalar dt)
     }
     fvm::sp(eqn, destr, 1);
 
-    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2});
+    eqn.solve(fvMatrix::Controls{turb::linearTol, turb::linearMaxIter, 2, "", nullptr});
 
     const Field<scalar>& x = eqn.solution()[0];
     relaxField(diss_.internalField(), x, cfg_.relaxation, turb::dissFloor);

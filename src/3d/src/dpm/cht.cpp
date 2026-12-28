@@ -123,7 +123,7 @@ RegionResult solveRegion(const polyMesh& mesh, const Schemes& schemes,
     eqn.schemes() = schemes;
     eqn.schemes().relaxation = 1.0;
     fvm::laplacian(eqn, k, schemes.laplacian, -1);
-    const SolverReport rep = eqn.solve(fvMatrix::Controls{1e-13, 20000, 2});
+    const SolverReport rep = eqn.solve(fvMatrix::Controls{1e-13, 20000, 2, "", nullptr});
     out.iterations = rep.iterations;
     out.residual = rep.finalResidual;
     out.solved = rep.converged;

@@ -32,7 +32,7 @@ SolverReport advectAlpha(volScalarField& alpha, const Field<scalar>& phi,
     }
     fvm::div(eqn, phi, schemes.div);
 
-    const SolverReport rep = eqn.solve(fvMatrix::Controls{ctl.tol, ctl.maxIter, 0});
+    const SolverReport rep = eqn.solve(fvMatrix::Controls{ctl.tol, ctl.maxIter, 0, "", nullptr});
     alpha.internalField() = eqn.solution()[0];
     return rep;
 }

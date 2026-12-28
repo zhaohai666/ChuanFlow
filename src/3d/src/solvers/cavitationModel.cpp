@@ -85,7 +85,7 @@ void CavitationModel::correct(scalar dt, const Field<scalar>& pCell)
     }
     fvm::sp(eqn, sp, 1);
 
-    eqn.solve(fvMatrix::Controls{linearTol, linearMaxIter, 2});
+    eqn.solve(fvMatrix::Controls{linearTol, linearMaxIter, 2, "", nullptr});
 
     const Field<scalar>& x = eqn.solution()[0];
     auto& a = alpha_.internalField();

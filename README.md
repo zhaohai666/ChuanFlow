@@ -6,7 +6,7 @@
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)]()
 [![CI](https://github.com/zhaohai666/ChuanFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/zhaohai666/ChuanFlow/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/regression-602%2F602-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/regression-603%2F603-brightgreen)](CHANGELOG.md)
 
 🌐 **English** · [简体中文](README.zh-CN.md) · [Development log (§5.x index, zh-CN)](CHANGELOG.md)
 
@@ -228,7 +228,7 @@ ChuanFlow/
 **Scale at `dd45808`:** ≈155 k lines of C++ (`cf1d` 66 k, `cf3d` 61 k, `cf_pvt` 14 k,
 `cf_coupling` 6.3 k, bindings 4.8 k, `cf_common` 3.4 k), 3.9 k lines of Rust (CLI 0.43 k +
 GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **561** case decks, **527**
-`tests/check_*.py` checker scripts, **602** registered tests.
+`tests/check_*.py` checker scripts, **603** registered tests (MPI-enabled configuration).
 
 ---
 
@@ -236,8 +236,9 @@ GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/to
 
 Requirements: **CMake ≥ 3.24** and a C++20 compiler. The code base builds on macOS
 (AppleClang, where the development happens), Linux (GCC) and Windows (MSVC); GitHub Actions
-currently runs `linux-gcc`, `windows-msvc`, `kokkos-serial` and `kokkos-cuda-compile` —
-**there is no hosted macOS job**, so the AppleClang path is covered only by local runs.
+currently runs `linux-gcc`, `windows-msvc`, `linux-no-mpi` (full regression with MPI
+hard-disabled), `macos-clang` (AppleClang, full regression), `kokkos-serial` and
+`kokkos-cuda-compile` (six jobs as of 5.660).
 Optional: MPI toolchain, Python 3 (+ pybind11), Rust (CLI and GUI), Node (GUI tests), PETSc,
 Eigen, Kokkos, OpenMP.
 
@@ -246,7 +247,7 @@ git clone https://github.com/zhaohai666/ChuanFlow.git
 cd ChuanFlow
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -j6         # 602 tests; ~20 min on an 8-core laptop
+ctest --test-dir build -j6         # 603 tests; ~20 min on an 8-core laptop
 ```
 
 ### Configure options
@@ -260,28 +261,23 @@ ctest --test-dir build -j6         # 602 tests; ~20 min on an 8-core laptop
 | `CHFLOW_WITH_KOKKOS` | `OFF` | Kokkos backend — see `scripts/gpu/README.md` |
 | `CHFLOW_SANITIZE` | `OFF` | `-fsanitize=address,undefined` build used by CI |
 | `CHFLOW_GUI_NODE` | auto-detected | Node binary used by the frontend / DOM tests |
+| `BUILD_TESTING` | `ON` | standard CTest option; `OFF` skips the tests subdirectory entirely (5.660) |
 
-### ⚠️ MPI must be discoverable at configure time
+### MPI is optional at configure time
 
-`add_subdirectory(tests)` is unconditional, and one registration block expands
-`$<TARGET_FILE:chflow-3d-mpi-physics>` / `chflow-3d-mpi-nonconforming` without a matching
-`if(TARGET …)` guard (`tests/CMakeLists.txt`, near line 7592). On a machine where CMake cannot
-find MPI, configuration stops with:
+The default build configures, builds and passes its regression **without any MPI toolchain**
+(fixed in 5.660; before that, one unguarded `$<TARGET_FILE:chflow-3d-mpi-physics>` registration
+made configure fail on MPI-less machines). MPI-gated suites register only when a compiler and
+launcher are found; `verify.p1StructurePolyAmr` keeps its serial legs registered either way.
+`-DBUILD_TESTING=OFF` now genuinely skips the tests subdirectory (standard `include(CTest)`).
 
-```text
-CMake Error at tests/CMakeLists.txt:7592 (add_test):
-  No target "chflow-3d-mpi-physics"
--- Configuring incomplete, errors occurred!
-```
-
-Until that guard is fixed, point CMake at an MPI installation:
+To enable the distributed suites, point CMake at an MPI installation:
 
 ```bash
 cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/openmpi
 ```
 
-This is a *configure-time* requirement only: runtime MPI use stays opt-in, and no serial
-result changes because MPI is present.
+Runtime MPI use stays opt-in, and no serial result changes because MPI is present.
 
 ---
 
@@ -457,13 +453,17 @@ Single entry point: `ctest --test-dir build`.
 
 | Group | Count | What it asserts |
 | --- | --- | --- |
-| `verify.*` | 572 | End-to-end physics ledgers driven from a case deck |
+| `verify.*` | 573 | End-to-end physics ledgers driven from a case deck |
 | `<module>.unit` | 21 | Library-level unit tests (`kernel`, `linear`, `network`, `transient`, `twoFluid`, `nodal`, `pvt`, `piso`, `mrf`, `cyclic`, `aleSolver`, `realGas`, `gmshMesh`, `turbulence`, `gradient`, `vof`, `plic`, `coupling`, …) |
 | `cli.*` | 4 | Dispatch, output pass-through, missing-kernel errors |
 | `gui.*` | 5 | Rust unit/build, frontend logic, DOM smoke, real-kernel GUI tests |
-| **total** | **602** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
+| **total** | **603** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
 
-With Python bindings enabled the `python.*` family is registered on top of the 602 (it is not
+On a machine without MPI the four distributed suites (`verify.mpiLinearSolver`,
+`verify.mpiFlowSolver`, `verify.mpiPisoSolver`, `verify.mpiScalingSmoke`) do not register and
+the same tree runs **599/599**; `verify.p1StructurePolyAmr` keeps its serial legs in both.
+
+With Python bindings enabled the `python.*` family is registered on top of the 603 (it is not
 part of the number quoted in the badge above), so always quote the configure flags together
 with a test count.
 
@@ -476,7 +476,7 @@ area-weighted flux conservation to machine precision, `∫S + ∮q·n = 0`) — 
 exit non-zero rather than silently fall back), and 257 re-derive a conservation identity or a
 closed-form result inside the checker.
 
-House rules that make the 602 tests meaningful:
+House rules that make the 603 tests meaningful:
 
 - new behaviour is **opt-in**; with no declaration the output stays **byte-identical**
   (verified by twin-arm runs);
@@ -491,8 +491,8 @@ House rules that make the 602 tests meaningful:
 
 ## Performance ledger
 
-Honest numbers from `tests/benchmarks/scaling3d.tsv` (Intel macOS, single process, steady
-diffusion on a block mesh, 1 time step, no GUI):
+Honest numbers from `tests/benchmarks/scaling3d.tsv` (Intel i7-8750H macOS, 6 cores /
+12 threads, 16 GB; single process for the serial ladder, no GUI):
 
 | Cells | s / step | ns / cell / step |
 | --- | --- | --- |
@@ -505,9 +505,27 @@ Measured scaling exponent **1.13** (band 1.0–1.4 expected for O(N) work with O
 iterations). Decomposition bookkeeping scales as designed with rank count (halo fraction
 2.0 % → 4.2 % from 2 to 16 ranks; perfectly balanced spread = 0).
 
-**Not measured, by the repository's own admission:** real multi-rank wall-clock speedup (the
-`decomp` / `weak` rows simulate rank bookkeeping in one process), full-physics 3D at production
-cell counts, and any head-to-head runtime against commercial codes.
+**Real multi-rank wall clock (5.660).** `mpiexec -n {1,2,4,8} chflow-3d-mpi-piso` on a fixed
+128,000-cell channel; per-step time from 1-step vs 10-step runs so the mesh build cancels
+(OpenMPI 5.0.6, quiet machine, `--bind-to none --use-hwthread-cpus`):
+
+| Ranks | s / step | Speedup | Efficiency |
+| --- | --- | --- | --- |
+| 1 | 1.311 | 1.00 | 100 % |
+| 2 | 1.369 | 0.96 | 48 % |
+| 4 | 1.138 | 1.15 | 29 % |
+| 8 | 1.102 | 1.19 | 15 % |
+
+The driver **asserts** cross-rank physics agreement on every leg (converged, `contErr < 1e-8`
+— measured ≈ 2.1 · 10⁻¹¹ on all ranks — and real halo traffic on multi-rank legs); timings are
+recorded, never asserted. Read them honestly: at this size the distributed PISO is
+communication-bound on this 6-core laptop — 2 ranks are *slower* than 1, and the best speedup
+is 1.19× at 8 ranks (which ride SMT threads). Profiling the halo / Gauss–Seidel-sweep traffic
+is an open task, not a hidden one. The `decomp` / `weak` rows remain single-process bookkeeping
+of the decomposition machinery.
+
+**Still not measured:** full-physics 3D at production cell counts, distributed
+turbulence/multiphase, and any head-to-head runtime against commercial codes.
 
 ---
 
@@ -631,9 +649,9 @@ Workflow expectations:
 4. Commit subject format: `5.NNN (<batch>): <summary>`, with a 3–5 paragraph English body.
 5. One writer per working tree; never mix unrelated changes into an increment.
 
-Good first tasks: add the missing `if(TARGET …)` MPI guard in `tests/CMakeLists.txt`, clear the
-26 `missing-field-initializers` warnings, extract an English user guide from the Chinese
-capability notes, or contribute an external benchmark case.
+Good first tasks: extract an English user guide from the Chinese capability notes, contribute
+an external benchmark case, or profile the distributed PISO halo/GS-sweep traffic (the real-rank
+ladder in `tests/benchmarks/scaling3d.tsv` shows where the parallel efficiency goes).
 
 ## Documentation map
 

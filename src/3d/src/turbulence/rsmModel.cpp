@@ -267,7 +267,7 @@ void RsmModel::solveStress(int comp, scalar dt, const Field<scalar>* prod,
     fvm::sp(eqn, sp, 1);
     for (label c = 0; c < mesh_.nCells(); ++c) eqn.addRhs(c, 0, rhs[static_cast<std::size_t>(c)]);
 
-    fvMatrix::Controls lctl{linearTol, linearMaxIter, 2};
+    fvMatrix::Controls lctl{linearTol, linearMaxIter, 2, "", nullptr};
     lctl.linearSolver = cfg_.linearSolver;
     eqn.solve(lctl);
 
@@ -316,7 +316,7 @@ void RsmModel::solveEpsilon(scalar dt)
     fvm::sp(eqn, sp, 1);
     for (label c = 0; c < mesh_.nCells(); ++c) eqn.addRhs(c, 0, rhs[static_cast<std::size_t>(c)]);
 
-    fvMatrix::Controls lctl{linearTol, linearMaxIter, 2};
+    fvMatrix::Controls lctl{linearTol, linearMaxIter, 2, "", nullptr};
     lctl.linearSolver = cfg_.linearSolver;
     eqn.solve(lctl);
 

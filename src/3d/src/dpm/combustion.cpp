@@ -141,7 +141,7 @@ int solveSpecies(fvMatrix& eqn, const polyMesh& mesh, volScalarField& Y,
     const label nC = mesh.nCells();
     for (label c = 0; c < nC; ++c)
         eqn.addRhs(c, 0, rhsExplicit[static_cast<std::size_t>(c)]);
-    const SolverReport rep = eqn.solve(fvMatrix::Controls{1e-12, 20000, 2});
+    const SolverReport rep = eqn.solve(fvMatrix::Controls{1e-12, 20000, 2, "", nullptr});
     Y.internalField() = eqn.solution()[0];
     if (!rep.converged)
         cfFatal("combustion: species solve did not converge ("
@@ -474,7 +474,7 @@ CombustionResult solveCombustionThermal(const polyMesh& mesh,
         fvm::laplacian(eqnT, alpha, schemes.laplacian, -1);
         for (label c = 0; c < nC; ++c)
             eqnT.addRhs(c, 0, rhs[static_cast<std::size_t>(c)]);
-        const SolverReport rep = eqnT.solve(fvMatrix::Controls{1e-12, 20000, 2});
+        const SolverReport rep = eqnT.solve(fvMatrix::Controls{1e-12, 20000, 2, "", nullptr});
         if (!rep.converged)
             cfFatal("combustion: thermal energy solve did not converge ("
                     + std::to_string(rep.iterations) + " iters, residual "

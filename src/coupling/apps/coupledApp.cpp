@@ -419,6 +419,18 @@ int main(int argc, char** argv)
                               " rhoMean ", num(ph->rhoMean()),
                               " muMean ", num(ph->muMean()),
                               " bodyDrop ", num(ph->bodyDropPa()));
+                // 5.661 (P0): the transported-alpha partner reports the
+                // field-level exchange ledger so a checker re-derives the
+                // steady transport from the dict alone: inlet/outlet fraction
+                // and the discrete alpha-flux conservation of the solve.
+                if (m.phaseTransport)
+                    log::info("block vof ", armLabel,
+                              multiEdge ? std::string(" edge ") + tag : "",
+                              ": alphaInlet ", num(m.alphaInlet),
+                              " alphaMean ", num(m.alphaMean),
+                              " alphaOutlet ", num(m.alphaOutlet),
+                              " fluxImbalance ", num(m.alphaFluxImbalance),
+                              " bodyDrop ", num(m.phaseBodyDropPa));
                 // 5.419 (T22): a block whose own SIMPLE solve was served by the
                 // unified-PVT provider reports the flash it solved on, so the
                 // checker grades the block's Pascal drop against the density

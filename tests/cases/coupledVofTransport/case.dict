@@ -1,0 +1,99 @@
+// 5.661 (P0): the 3D partner block carries a TRANSPORTED liquid fraction.
+//
+// A SINGLE-PATH network (Src -> A -> X 3D -> B -> Snk): the source injects a
+// fixed rate, so every arm is measured at exactly the same q. The detailed
+// region declares `phases { transport yes; alphaInlet ...; }`: instead of a
+// frozen alpha snapshot, the block solves a steady advection(-diffusion)
+// equation for the liquid fraction inside every SIMPLE sweep, using the
+// velocity it just solved. The momentum advects alpha, and alpha prices the
+// momentum back through the mixed-density body force (and, with viscosityMix,
+// the face viscosity) -- the field-level two-way exchange the q-dp interface
+// alone never had.
+//
+// With pure advection (diffusivity 0) and a uniform inlet fraction, the steady
+// upwind transport fills the whole duct with alphaInlet: alphaMean == alphaInlet
+// to solver tolerance, the outlet fraction equals the inlet, and the discrete
+// alpha-flux imbalance vanishes. The initial alpha0 is deliberately DIFFERENT
+// from alphaInlet so a frozen field (which would keep alpha0) is unmistakably
+// distinguished from the transported one.
+//
+// check_coupled_vof_transport.py derives every arm (including the frozen twin
+// and the refusal probes) from THIS file into the system temp directory.
+fluid { rho 800; mu 0.1; }
+
+nodes {
+    Src  {};
+    J1   {};
+    J2   {};
+    Snk  { pressure 1.0e6; }
+}
+
+sources {
+    feed { node Src; rate 2.4e-4; }
+}
+
+pipes {
+    A  { from Src; to J1; length 5.0;  diameter 0.1; }
+    X  { from J1; to J2; length 0.5;   diameter 0.02;
+         coupledResistance 3.75e6; }
+    B  { from J2; to Snk; length 5.0;  diameter 0.1; }
+}
+
+solve { maxIter 200; tol 1e-10; relax 1.0; }
+
+couple {
+    edge X;
+    seeds ( 3.75e6 );
+    relax 1.0;
+    tolerance 1e-4;
+    maxOuterIterations 30;
+}
+
+detail {
+    block {
+        min   (0 0 0);
+        max   (0.5 0.02 0.02);
+        cells (50 20 1);
+
+        xmin  { name inlet;   type inlet;    }
+        xmax  { name outlet;  type outlet;   }
+        ymin  { name bottom;  type wall;     }
+        ymax  { name top;     type wall;     }
+        zmin  { name front;   type symmetry; }
+        zmax  { name back;    type symmetry; }
+    }
+
+    probe { min 0.12; max 0.49; }
+
+    schemes {
+        ddt       steady;
+        div       upwind;
+        laplacian corrected;
+        grad      corrected;
+    }
+
+    simple {
+        maxIterations 300;
+        continuityTol 1e-6;
+        pcorrTol      1e-5;
+        momentumTol   1e-5;
+        relaxU        0.9;
+        relaxP        0.03;
+        pRelaxStart   0.02;
+    }
+
+    phases {
+        rhoL 1200;
+        rhoG 200;
+        // alpha0 is the INITIAL guess only; transport advects the inlet value
+        // over it, so the solved field sits at alphaInlet, not alpha0.
+        alpha0 0.2;
+        transport yes;
+        alphaInlet 0.7;
+        gravity ( -2 0 0 );
+    }
+}
+
+output {
+    vtk out_coupled_vof_transport.vtu;
+}

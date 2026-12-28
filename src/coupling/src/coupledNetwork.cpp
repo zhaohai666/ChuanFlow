@@ -290,6 +290,34 @@ PhaseConfig readPhases(const Dictionary& detailDict)
         cfFatal("detailBlock: phases viscosityMix is '" + mix
                 + "'; it understands 'yes' and 'no'");
     cfg.viscosityMix = mix == "yes";
+    // 5.661 (P0): the transported-alpha opt-in. Absent `transport`, the field
+    // stays the frozen snapshot it always was, bit for bit.
+    const std::string tr = pd.getWordOr("transport", "no");
+    if (tr != "yes" && tr != "no")
+        cfFatal("detailBlock: phases transport is '" + tr
+                + "'; it understands 'yes' and 'no'");
+    cfg.transport = tr == "yes";
+    if (cfg.transport)
+    {
+        if (!cfg.alphaBands.empty())
+            cfFatal("detailBlock: phases transport advects an inlet condition;"
+                    " it cannot also carry frozen alpha bands (drop `alpha` or"
+                    " `transport`)");
+        cfg.alphaInlet = pd.getScalarOr("alphaInlet", cfg.alpha0);
+        if (!(cfg.alphaInlet >= 0 && cfg.alphaInlet <= 1))
+            cfFatal("detailBlock: phases alphaInlet must be in [0,1]");
+        cfg.diffusivity = pd.getScalarOr("diffusivity", 0.0);
+        if (!(cfg.diffusivity >= 0) || !std::isfinite(cfg.diffusivity))
+            cfFatal("detailBlock: phases diffusivity must be finite and"
+                    " non-negative (m2/s)");
+    }
+    else
+    {
+        if (pd.has("alphaInlet") || pd.has("diffusivity"))
+            cfFatal("detailBlock: phases alphaInlet/diffusivity need"
+                    " `transport yes`; a frozen field has no inlet condition to"
+                    " advect and no diffusion to solve");
+    }
     return cfg;
 }
 
@@ -375,7 +403,6 @@ PhaseField::PhaseField(const polyMesh& mesh, int axis, int flowSign,
 {
     const label nC = mesh.nCells();
     const auto& centres = mesh.cellCentres();
-    const auto& vol = mesh.cellVolumes();
     const scalar lo = mesh.minX()[axis];
     const scalar hi = mesh.maxX()[axis];
     const scalar span = hi - lo;
@@ -399,11 +426,29 @@ PhaseField::PhaseField(const polyMesh& mesh, int axis, int flowSign,
         }
     }
 
-    const scalar rhoL = cfg.rhoL > 0 ? cfg.rhoL : rhoRef;
-    const scalar rhoG = cfg.rhoG > 0 ? cfg.rhoG : rhoRef;
+    // 5.661 (P0): keep the constitutive constants and the mesh so the
+    // transported refresh rebuilds the mixture exactly as the frozen init does.
+    mesh_ = &mesh;
+    axis_ = axis;
+    flowSign_ = flowSign;
+    rhoRef_ = rhoRef;
+    nuRef_ = nuRef;
+    gravity_ = cfg.gravity;
+    viscosityMix_ = cfg.viscosityMix;
+    rhoL_ = cfg.rhoL > 0 ? cfg.rhoL : rhoRef;
+    rhoG_ = cfg.rhoG > 0 ? cfg.rhoG : rhoRef;
     const scalar muRef = rhoRef * nuRef;
-    const scalar muL = cfg.muL > 0 ? cfg.muL : muRef;
-    const scalar muG = cfg.muG > 0 ? cfg.muG : muRef;
+    muL_ = cfg.muL > 0 ? cfg.muL : muRef;
+    muG_ = cfg.muG > 0 ? cfg.muG : muRef;
+    rebuildMixing();
+}
+
+void PhaseField::rebuildMixing()
+{
+    const polyMesh& mesh = *mesh_;
+    const label nC = mesh.nCells();
+    const auto& vol = mesh.cellVolumes();
+    const auto& centres = mesh.cellCentres();
 
     scalar totalV = 0, rhoSum = 0, muSum = 0, alphaSum = 0;
     buoy_.assign(static_cast<std::size_t>(nC), Vector::zero());
@@ -411,14 +456,14 @@ PhaseField::PhaseField(const polyMesh& mesh, int axis, int flowSign,
     {
         const std::size_t u = static_cast<std::size_t>(c);
         const scalar a = alpha_[u];
-        const scalar rhoM = a * rhoL + (1.0 - a) * rhoG;
-        const scalar muM = a * muL + (1.0 - a) * muG;
+        const scalar rhoM = a * rhoL_ + (1.0 - a) * rhoG_;
+        const scalar muM = a * muL_ + (1.0 - a) * muG_;
         // The kernel's p is kinematic. An acceleration g*rho_m/rho_ref
         // therefore becomes, once measure() multiplies p by rho_ref, the
         // physical head gradient rho_m*g -- only the LIQUID share of a cell
         // is heavy, exactly the 5.77 distributed-threshold idea one dimension
         // up.
-        buoy_[u] = cfg.gravity * (rhoM / rhoRef);
+        buoy_[u] = gravity_ * (rhoM / rhoRef_);
         totalV += vol[u];
         rhoSum += vol[u] * rhoM;
         muSum += vol[u] * muM;
@@ -428,8 +473,8 @@ PhaseField::PhaseField(const polyMesh& mesh, int axis, int flowSign,
     rhoMean_ = rhoSum / totalV;
     muMean_ = muSum / totalV;
 
-    nuFace_.assign(static_cast<std::size_t>(mesh.nFaces()), nuRef);
-    if (cfg.viscosityMix)
+    nuFace_.assign(static_cast<std::size_t>(mesh.nFaces()), nuRef_);
+    if (viscosityMix_)
     {
         const Field<label>& owner = mesh.owner();
         const Field<label>& neighbour = mesh.neighbour();
@@ -439,7 +484,7 @@ PhaseField::PhaseField(const polyMesh& mesh, int axis, int flowSign,
             scalar a = alpha_[static_cast<std::size_t>(owner[u])];
             if (f < mesh.nInternalFaces())
                 a = 0.5 * (a + alpha_[static_cast<std::size_t>(neighbour[u])]);
-            nuFace_[u] = (a * muL + (1.0 - a) * muG) / rhoRef;
+            nuFace_[u] = (a * muL_ + (1.0 - a) * muG_) / rhoRef_;
         }
     }
 
@@ -447,16 +492,94 @@ PhaseField::PhaseField(const polyMesh& mesh, int axis, int flowSign,
     // so the head it integrates spans the CELL CENTRES, not the whole block
     // bounding box: on a uniform Nx-cell line that is (Nx-1)/Nx of L. Using
     // the bounding box here would overstate the body force by one cell.
-    scalar cMin = centres[0][axis], cMax = centres[0][axis];
+    scalar cMin = centres[0][axis_], cMax = centres[0][axis_];
     for (label c = 1; c < nC; ++c)
     {
-        const scalar xc = centres[static_cast<std::size_t>(c)][axis];
+        const scalar xc = centres[static_cast<std::size_t>(c)][axis_];
         cMin = std::min(cMin, xc);
         cMax = std::max(cMax, xc);
     }
     const scalar spanMeasure = cMax - cMin;
-    const scalar gFlow = dot(cfg.gravity, unitAxis(axis) * scalar(flowSign));
+    const scalar gFlow = dot(gravity_, unitAxis(axis_) * scalar(flowSign_));
     bodyDropPa_ = -rhoMean_ * gFlow * spanMeasure;
+}
+
+void PhaseField::initTransport(const volVectorField& U, const surfaceScalarField& phi,
+                               label inletPatch, label outletPatch,
+                               const Schemes& schemes,
+                               scalar alphaInlet, scalar diffusivity)
+{
+    transport_ = true;
+    U_ = &U;
+    phi_ = &phi;
+    inletPatch_ = inletPatch;
+    outletPatch_ = outletPatch;
+    schemes_ = schemes;
+    alphaInlet_ = alphaInlet;
+    diffusivity_ = diffusivity;
+    // The alpha field rides the block's mesh; its inlet carries the prescribed
+    // liquid fraction, every other patch is zero-gradient (walls included), so
+    // the steady transport fills the duct from the inlet condition alone.
+    alphaField_ = std::make_unique<volScalarField>(*mesh_, "alpha", alphaInlet_);
+    alphaField_->internalField() = alpha_;
+    for (label p = 0; p < mesh_->nPatches(); ++p)
+        alphaField_->setPatchValue(p, "zeroGradient", 0.0);
+    alphaField_->setPatchValue(inletPatch_, "fixedValue", alphaInlet_);
+}
+
+void PhaseField::correctEnergy(scalar dt)
+{
+    if (!transport_) return;  // frozen field: algebraic, nothing to refresh
+    (void)dt;
+    const polyMesh& mesh = *mesh_;
+    // One steady advection(-diffusion) pass for the liquid fraction against the
+    // flux the momentum solve just produced: div(phi, alpha) - lap(D, alpha) = 0.
+    // Upwind keeps alpha bounded in [0,1] for a divergence-free flux; the inlet
+    // fixedValue / outlet zeroGradient pair makes the duct fill from the inlet.
+    fvMatrix eqn(mesh, viewOf(*alphaField_), "alphaEqn");
+    eqn.schemes() = schemes_;
+    eqn.schemes().relaxation = 1.0;
+    fvm::div(eqn, phi_->values(), "upwind");
+    if (diffusivity_ > 0)
+        fvm::laplacian(eqn, diffusivity_, schemes_.laplacian, -1);
+    const SolverReport rep =
+        eqn.solve(fvMatrix::Controls{1e-10, 2000, 0, "", nullptr});
+    if (!rep.converged)
+        cfFatal("detailBlock: the transported alpha equation did not converge"
+                " (residual " + std::to_string(rep.finalResidual) + ")");
+    Field<scalar>& a = alphaField_->internalField();
+    a = eqn.solution()[0];
+    for (scalar& v : a) v = std::clamp(v, 0.0, 1.0);
+    alpha_ = a;
+    rebuildMixing();
+
+    // The discrete conservation statement: net alpha flux out of the outlet
+    // minus into the inlet, relative to the inlet alpha flux. phi is the volume
+    // flux (m3/s) per face, outward on the inlet patch, so the inlet alpha flux
+    // is -sum_inlet phi*alphaInlet and the outlet is sum_outlet phi*alpha_face.
+    const auto& patches = mesh.patches();
+    const Field<scalar>& phiv = phi_->values();
+    scalar fluxIn = 0, fluxOut = 0, alphaOutNum = 0;
+    const polyMesh::Patch& pin = patches[static_cast<std::size_t>(inletPatch_)];
+    for (label j = 0; j < pin.size; ++j)
+    {
+        const std::size_t f = static_cast<std::size_t>(pin.start + j);
+        fluxIn += -phiv[f] * alphaInlet_;
+    }
+    const polyMesh::Patch& pout = patches[static_cast<std::size_t>(outletPatch_)];
+    for (label j = 0; j < pout.size; ++j)
+    {
+        const std::size_t f = static_cast<std::size_t>(pout.start + j);
+        const scalar af = alphaField_->faceValue(static_cast<label>(f));
+        fluxOut += phiv[f] * af;
+        alphaOutNum += phiv[f] * af;
+    }
+    scalar qOut = 0;
+    for (label j = 0; j < pout.size; ++j)
+        qOut += phiv[static_cast<std::size_t>(pout.start + j)];
+    alphaOutlet_ = qOut > 0 ? alphaOutNum / qOut : alphaInlet_;
+    const scalar scale = std::max(std::abs(fluxIn), 1e-30);
+    fluxImbalance_ = std::abs(fluxOut - fluxIn) / scale;
 }
 
 DetailBlock::DetailBlock(polyMesh mesh, scalar nu, scalar rho,
@@ -609,6 +732,23 @@ DetailBlock::DetailBlock(polyMesh mesh, scalar nu, scalar rho,
                     " per-face viscosity");
         phase_ = std::make_unique<PhaseField>(mesh_, axis_, flowSign_, rho_,
                                               nu_, phaseCfg_);
+        // 5.661 (P0): arm the transported-alpha path. It refreshes inside the
+        // steady SIMPLE sweep, so a region carrying its own du/dt (ddt Euler)
+        // would need a transient alpha history this increment does not solve;
+        // and a unified-PVT provider already owns the block's density/viscosity
+        // answer, so the two are refused rather than resolved by precedence.
+        if (phaseCfg_.transport)
+        {
+            if (unsteady_)
+                cfFatal("detailBlock: phases transport is a steady field-level"
+                        " exchange; schemes ddt 'Euler' would ask it for a"
+                        " transient alpha history it does not solve");
+            if (props_)
+                cfFatal("detailBlock: phases transport and a `properties{}`"
+                        " provider cannot both own the partner's mixture state");
+            phase_->initTransport(U_, phi_, inletPatch_, outletPatch_, schemes_,
+                                  phaseCfg_.alphaInlet, phaseCfg_.diffusivity);
+        }
     }
 
     // 5.79: the compressible duct computes its own density and viscosity
@@ -1230,6 +1370,18 @@ void DetailBlock::measure(const SimpleResult& res, scalar qMag)
         measure_.nuHi = nuC.empty() ? nu_ : hi;
         measure_.propsMoved = res.propsMoved;
         measure_.propsUpdates = res.propsUpdates;
+    }
+
+    // 5.661 (P0): the transported-alpha ledger, read off the field the sweep
+    // just solved. Zero / false for a frozen or single-phase block.
+    if (phase_ && phase_->transported())
+    {
+        measure_.phaseTransport = true;
+        measure_.alphaMean = phase_->alphaMean();
+        measure_.alphaInlet = phase_->alphaInlet();
+        measure_.alphaOutlet = phase_->alphaOutlet();
+        measure_.alphaFluxImbalance = phase_->alphaFluxImbalance();
+        measure_.phaseBodyDropPa = phase_->bodyDropPa();
     }
 
     if (sections_.size() < 2)

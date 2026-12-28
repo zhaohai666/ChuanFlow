@@ -1740,6 +1740,25 @@ add_test(
         $<TARGET_FILE:chflow-coupled-1d3d>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledMultiphase/case.dict)
 
+# 5.661 (P0): the partner block goes from a FROZEN alpha snapshot to a
+# TRANSPORTED VOF-style field. `phases { transport yes; alphaInlet ...; }`
+# solves a steady advection(-diffusion) equation for the liquid fraction inside
+# every SIMPLE sweep against the flux the momentum just produced: the momentum
+# advects alpha and alpha prices the momentum back through the mixed-density
+# body force and (viscosityMix) the face viscosity -- the field-level two-way
+# exchange. The checker re-derives the filled-duct fraction, the discrete
+# alpha-flux conservation, the transported head and wall law from the dict
+# alone, proves the frozen twin is bit-identical, and probes seven loud
+# refusals (bands+transport, out-of-range alphaInlet, negative diffusivity,
+# inlet/diffusion without transport, unknown word, transport on an unsteady
+# region).
+add_test(
+    NAME verify.coupledVofTransport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_vof_transport.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledVofTransport/case.dict)
+
 # the partner block goes COMPRESSIBLE: detail{ compressible{ pRef; RsT; mu; } }
 # marches an isothermal ideal gas along the mesh's own cross-sections, so
 # rho=p/(RsT), the mass rate is conserved and p_in^2-p_out^2 is linear in q_in.

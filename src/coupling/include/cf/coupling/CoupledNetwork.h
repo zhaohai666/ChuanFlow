@@ -61,6 +61,20 @@ struct PhaseConfig
     /// Let the phase fraction also price the wall law (per-face mixture
     /// viscosity). With this off the block keeps its single constant nu.
     bool viscosityMix = false;
+    /// 5.661 (P0): lift the partner from a FROZEN alpha snapshot to a
+    /// TRANSPORTED VOF-style field. With `transport yes` the block solves a
+    /// steady advection(-diffusion) equation for the liquid fraction inside
+    /// every SIMPLE sweep, using the velocity it just solved: the momentum
+    /// advects alpha, and alpha prices the momentum back through the mixed
+    /// density body force and (with viscosityMix) the face viscosity. That is
+    /// the field-level two-way coupling the q-dp interface alone never had.
+    /// The inlet fraction is prescribed (`alphaInlet`, default alpha0) and the
+    /// outlet is zero-gradient, so the duct fills with what the 1D line hands
+    /// it rather than keeping a frozen column. Absent `transport`, every case
+    /// keeps the frozen field bit for bit.
+    bool transport = false;
+    scalar alphaInlet = 0;   // liquid fraction imposed on the inlet patch
+    scalar diffusivity = 0;  // m2/s, optional alpha diffusion (0 = pure advection)
 };
 
 /// Read `phases{ rhoL; rhoG; muL; muG; gravity (gx gy gz); alpha (...);
@@ -81,8 +95,23 @@ public:
     PhaseField(const polyMesh& mesh, int axis, int flowSign,
                scalar rhoRef, scalar nuRef, const PhaseConfig& cfg);
 
+    /// 5.661 (P0): arm the transported-alpha path. Called by DetailBlock only
+    /// when `phases transport yes` is declared, AFTER the inlet/outlet patches
+    /// and the flow axis are known. It binds the block's own velocity and flux
+    /// fields (whose references stay valid for the block's lifetime) and builds
+    /// the alpha field's boundary conditions: fixedValue alphaInlet on the
+    /// inlet, zeroGradient everywhere else. A frozen field never calls this and
+    /// keeps its empty correctEnergy, so its solve is bit for bit the old one.
+    void initTransport(const volVectorField& U, const surfaceScalarField& phi,
+                       label inletPatch, label outletPatch, const Schemes& schemes,
+                       scalar alphaInlet, scalar diffusivity);
+
     const Field<Vector>* buoyancyForce() const override { return &buoy_; }
-    void correctEnergy(scalar dt) override {}
+    /// Frozen field: no-op (algebraic). Transported field: one steady
+    /// advection(-diffusion) pass for alpha against the current flux, then the
+    /// mixture body force / face viscosity / means are rebuilt from it -- the
+    /// two-way field-level exchange, refreshed once per SIMPLE sweep.
+    void correctEnergy(scalar dt) override;
     const Field<scalar>& nuEffFace() const override { return nuFace_; }
     void correctTurbulence(scalar dt) override {}
 
@@ -94,7 +123,21 @@ public:
     scalar bodyDropPa() const { return bodyDropPa_; }
     const Field<scalar>& alphaCell() const { return alpha_; }
 
+    /// 5.661 (P0): the transported-field ledger. All zero / false for a frozen
+    /// field. `alphaOutlet` is the flux-weighted liquid fraction leaving the
+    /// outlet patch; `fluxImbalance` is |net alpha flux out - in| / inlet flux,
+    /// the discrete conservation statement of the steady transport solve.
+    bool transported() const { return transport_; }
+    scalar alphaInlet() const { return alphaInlet_; }
+    scalar alphaOutlet() const { return alphaOutlet_; }
+    scalar alphaFluxImbalance() const { return fluxImbalance_; }
+
 private:
+    /// Rebuild buoy_, nuFace_, the volume means and bodyDropPa_ from alpha_.
+    /// Shared by the frozen constructor and every transported refresh so the
+    /// two paths price the mixture identically.
+    void rebuildMixing();
+
     Field<scalar> alpha_;
     Field<Vector> buoy_;
     Field<scalar> nuFace_;
@@ -102,6 +145,23 @@ private:
     scalar rhoMean_ = 0;
     scalar muMean_ = 0;
     scalar bodyDropPa_ = 0;
+
+    // ---- 5.661 (P0) transported-alpha state (inert unless initTransport) ----
+    bool transport_ = false;
+    const polyMesh* mesh_ = nullptr;
+    scalar rhoRef_ = 0, nuRef_ = 0;
+    scalar rhoL_ = 0, rhoG_ = 0, muL_ = 0, muG_ = 0;
+    scalar alphaInlet_ = 0, diffusivity_ = 0;
+    int axis_ = 0, flowSign_ = 1;
+    Vector gravity_ = Vector::zero();
+    bool viscosityMix_ = false;
+    label inletPatch_ = -1, outletPatch_ = -1;
+    const volVectorField* U_ = nullptr;
+    const surfaceScalarField* phi_ = nullptr;
+    Schemes schemes_;
+    std::unique_ptr<volScalarField> alphaField_;
+    scalar alphaOutlet_ = 0;
+    scalar fluxImbalance_ = 0;
 };
 
 /// 5.79 / A8 increment 2: a COMPRESSIBLE partner region. ICoupledElement still
@@ -427,6 +487,20 @@ struct BlockMeasure
     scalar nuHi = 0;          // m2/s, max of `nuCell` over the region
     label propsMoved = 0;     // cells whose nu moved past `propsTol` last refresh
     long propsUpdates = 0;    // online re-asks this solve performed
+
+    /// 5.661 (P0): the transported-alpha (VOF-style) partner ledger. False /
+    /// zero for every frozen-phase or single-phase block. `alphaMean` is the
+    /// volume-weighted liquid fraction of the solved field, `alphaInlet` the
+    /// fraction imposed on the inlet, `alphaOutlet` the flux-weighted fraction
+    /// leaving the outlet, and `alphaFluxImbalance` the relative net alpha-flux
+    /// imbalance of the steady transport solve -- the discrete conservation
+    /// statement a checker re-derives from the reported section fluxes.
+    bool phaseTransport = false;
+    scalar alphaMean = 0;
+    scalar alphaInlet = 0;
+    scalar alphaOutlet = 0;
+    scalar alphaFluxImbalance = 0;
+    scalar phaseBodyDropPa = 0;  // the mixed-density head the field adds
 };
 
 /// One steady incompressible duct, solved in 3D and reduced to the single number

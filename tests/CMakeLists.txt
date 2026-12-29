@@ -7547,6 +7547,24 @@ add_test(
         $<TARGET_FILE:chflow-3d-nox>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/nox/case.dict)
 set_tests_properties(verify.nox PROPERTIES TIMEOUT 60)
+
+add_test(
+    NAME verify.soot
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_soot.py
+        $<TARGET_FILE:chflow-3d-soot>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/soot/case.dict)
+set_tests_properties(verify.soot PROPERTIES TIMEOUT 60)
+
+add_test(
+    NAME verify.combustionSoot
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_combustion_soot.py
+        $<TARGET_FILE:chflow-3d-combustion>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionSoot/case.dict
+        $<TARGET_FILE:chflow-3d-soot>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionFixedOxidiser/case.dict)
+set_tests_properties(verify.combustionSoot PROPERTIES TIMEOUT 60)
 # 5.600 MESHDEFORM: structured 2D weighted-Jacobi Laplace mesh deformation with
 # quad quality metrics. Checker compares independent Python Jacobi, analytic
 # shear/translate fields, boundary area, negative/zero amplitude arms and 19

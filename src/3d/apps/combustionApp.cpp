@@ -19,6 +19,7 @@
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/NoxKernel.h"
+#include "cf/fvm/SootKernel.h"
 #include "cf/fvm/VtkWriter.h"
 
 using namespace cf;
@@ -306,6 +307,92 @@ int main(int argc, char** argv)
                       " TAtMax ", num(tAtMax), " NOIntegral ", num(noSum));
         }
 
+        // 5.700 (P1 soot): optional field-level soot post-pass. Same declared
+        // acetylene two-equation kernel as chflow-3d-soot (SootKernel.h), run
+        // cell by cell over the SOLVED temperature field. Absent `soot{}`,
+        // every legacy output line is unchanged.
+        Field<scalar> sootMassField, sootFvField, sootNumberField;
+        if (caseDict.has("soot"))
+        {
+            if (!cfg.thermal.enabled)
+                cfFatal("combustion soot: the soot post-pass needs the solved"
+                        " temperature field; declare thermal{} (soot without"
+                        " thermal is refused)");
+            const Dictionary& sd = caseDict.getDict("soot");
+            for (const auto& key : sd.keys())
+                if (key != "p" && key != "XC2H2" && key != "XO2"
+                    && key != "rhoSoot" && key != "dPrimary" && key != "A_nuc"
+                    && key != "E_nuc" && key != "A_sg" && key != "E_sg"
+                    && key != "A_ox" && key != "E_ox" && key != "initialMassConc"
+                    && key != "initialNumber" && key != "dt" && key != "steps")
+                    cfFatal("combustion soot: unknown key '" + key + "'");
+            auto needS = [&](const char* k) {
+                if (!sd.has(k)) cfFatal(std::string("combustion soot: needs ") + k);
+                return sd.getScalar(k);
+            };
+            soot::SootKinetics sk;
+            const double pS = needS("p"), XC2 = needS("XC2H2"), XO2 = needS("XO2");
+            sk.rhoSoot = sd.getScalarOr("rhoSoot", sk.rhoSoot);
+            sk.dPrimary = sd.getScalarOr("dPrimary", sk.dPrimary);
+            sk.A_nuc = needS("A_nuc"); sk.E_nuc = needS("E_nuc");
+            sk.A_sg = needS("A_sg");   sk.E_sg = needS("E_sg");
+            sk.A_ox = needS("A_ox");   sk.E_ox = needS("E_ox");
+            const double dtS = needS("dt"), stepsSF = needS("steps");
+            soot::SootState s0;
+            s0.massConc = sd.getScalarOr("initialMassConc", 0.0);
+            s0.number = sd.getScalarOr("initialNumber", 0.0);
+            if (!(pS > 0) || !(sk.rhoSoot > 0) || !(sk.dPrimary > 0)
+                || !(dtS > 0) || XC2 < 0 || XO2 < 0 || sk.A_nuc < 0 || sk.A_sg < 0
+                || sk.A_ox < 0 || s0.massConc < 0 || s0.number < 0
+                || !std::isfinite(pS + XC2 + XO2 + sk.rhoSoot + sk.dPrimary
+                                  + sk.A_nuc + sk.E_nuc + sk.A_sg + sk.E_sg
+                                  + sk.A_ox + sk.E_ox + s0.massConc + s0.number
+                                  + dtS))
+                cfFatal("combustion soot: p/rhoSoot/dPrimary/dt must be > 0;"
+                        " mole fractions, pre-exponentials and initial state"
+                        " must be finite and >= 0");
+            if (!std::isfinite(stepsSF) || stepsSF != std::floor(stepsSF)
+                || stepsSF < 1 || stepsSF > 1e8)
+                cfFatal("combustion soot: steps must be a positive integer");
+            const auto& volS = mesh.cellVolumes();
+            sootMassField.assign(static_cast<std::size_t>(mesh.nCells()), 0.0);
+            sootFvField.assign(static_cast<std::size_t>(mesh.nCells()), 0.0);
+            sootNumberField.assign(static_cast<std::size_t>(mesh.nCells()), 0.0);
+            scalar massMax = 0, massSum = 0, fvMax = 0, nSum = 0, vSumS = 0;
+            label cAtMax = 0;
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const double Tc = thermalRes.T[u];
+                if (!(Tc > 0) || !std::isfinite(Tc))
+                    cfFatal("combustion soot: cell temperature must be finite"
+                            " and positive");
+                const soot::SootState fin =
+                    soot::integrate(Tc, pS, XC2, XO2, s0, sk, dtS,
+                                    static_cast<int>(stepsSF));
+                const soot::SootDiagnostics dg =
+                    soot::diagnose(Tc, pS, XC2, XO2, fin.massConc, fin.number, sk);
+                sootMassField[u] = fin.massConc;
+                sootFvField[u] = dg.fv;
+                sootNumberField[u] = fin.number;
+                if (fin.massConc > massMax) { massMax = fin.massConc; cAtMax = c; }
+                massSum += volS[u] * fin.massConc;
+                fvMax = std::max(fvMax, dg.fv);
+                nSum += volS[u] * fin.number;
+                vSumS += volS[u];
+                log::info("combustion soot cell ", c, ": T ", num(Tc),
+                          " massConc ", num(fin.massConc), " number ",
+                          num(fin.number), " volumeFraction ", num(dg.fv));
+            }
+            log::info("combustion soot: p ", num(pS), " XC2H2 ", num(XC2),
+                      " XO2 ", num(XO2), " tEnd ", num(dtS * stepsSF),
+                      " massMax ", num(massMax), " massMean ",
+                      num(vSumS > 0 ? massSum / vSumS : 0.0), " fvMax ",
+                      num(fvMax), " numberMean ",
+                      num(vSumS > 0 ? nSum / vSumS : 0.0), " cellAtMax ",
+                      cAtMax);
+        }
+
         if (caseDict.has("output"))
         {
             const std::string vtk = caseDict.getDict("output").getWordOr("vtk", "");
@@ -322,6 +409,12 @@ int main(int argc, char** argv)
                     w.addCellScalar("thermalSource", thermalRes.source);
                 }
                 if (!noField.empty()) w.addCellScalar("NO", noField);
+                if (!sootMassField.empty())
+                {
+                    w.addCellScalar("sootMass", sootMassField);
+                    w.addCellScalar("sootVolumeFraction", sootFvField);
+                    w.addCellScalar("sootNumber", sootNumberField);
+                }
                 w.write(vtk);
             }
         }

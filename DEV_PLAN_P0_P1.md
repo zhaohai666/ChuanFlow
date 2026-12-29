@@ -387,3 +387,5 @@ ctest --test-dir build --output-on-failure
 5. **性能宣称**：只报同机同文件对照实测，不允许把「迭代数下降」写成「加速比提升」（沿用 §5.418/T21 口径）。
 6. **测试环境**：GUI/外部数据类验证需要真实窗口或外部硬件时，在文档注明未验证边界，不把未测写成通过。
 
+
+**进展（§5.669，LOWMACH-ENERGY）**：§5.668 列下的两项能量残余已落地：`energy{ variableProperties true; }` 逐格 rho/cp/kappa 的保守焓方程（`IEnergyFluid` 新增默认空钩子 `cpField()/kappaField()/refreshPropertyFields(T)`，容量通量 `phi·(rho cp)_up`、面调和 kappa、仅 implicit Euler、热壁函数关）与 `energy{ pRgh true; }` 分层柱 p_rgh（按 s=x·ĝ 分层积分静水头，`buoyancyForce()` 返回 `f − G·ĝ`，app 写 `p/p_rgh/pHead`）；SIMPLE 新增 opt-in `momentumFloor`。`energyLowMach.unit` + `verify.energyStratifiedColumn`（ON 臂 36 步 converged、|U| 1.5e-14、p_rgh 6.9e-14、pHead 对解析 ≤1e-8·range；OFF 孪生臂 NOT converged 伪环流 9.0e-4）在册，611→613。边界：压-速耦合仍不可压投影；pRgh 仅分层柱 formulation（deviatoric 对弯曲浮力 O(h²)）；variableProperties 仅单测（liveFlash provider 无逐格 cp/kappa）。

@@ -1,0 +1,54 @@
+// 5.669 (P1-LOWMACH): stratified column under gravity.
+// Lower wall 290 K, upper wall 310 K (linear conduction profile), closed on
+// every side. With `pRgh true` the hydrostatic head of the buoyancy force is
+// carried outside the solved pressure: the solved p_rgh is flat (round-off),
+// the column stays at rest, and p = p_rgh + pHead reproduces the analytic
+// hydrostatic deviation profile p(z) = -beta |g| int_z^H (T - tRef) dz'.
+// The checker also runs the same case with `pRgh true;` removed: that arm
+// creeps to a spurious circulation |U| ~ 9e-4 m/s and reports NOT converged.
+block
+{
+    min   (0 0 0);
+    max   (0.1 0.1 0.5);
+    cells (2 2 25);
+    xmin  { name west;   type wall; }
+    xmax  { name east;   type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name lower;  type wall; }
+    zmax  { name upper;  type wall; }
+}
+nu 0.01;
+patches
+{
+    west   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    east   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    lower  { U (0 0 0); UType fixedValue; p 0; pType fixedValue; T 290; }
+    upper  { U (0 0 0); UType fixedValue; p 0; pType fixedValue; T 310; }
+}
+energy
+{
+    rho 1; cp 1; kappa 0.05;
+    expansion 1e-3;
+    referenceT 300;
+    gravity (0 0 -9.81);
+    relaxation 0.8;
+    pRgh true;
+    initialT 300;
+    initialMode 1;
+    initialAmplitude -10;
+}
+schemes { ddt steady; div upwind; laplacian corrected; grad corrected; }
+simple
+{
+    maxIterations 2000;
+    continuityTol 1e-10;
+    pcorrTol      1e-10;
+    momentumTol   1e-10;
+    momentumFloor 1e-4;
+    relaxU        0.7;
+    relaxP        0.3;
+}
+output { vtk out_strat.vtu; }

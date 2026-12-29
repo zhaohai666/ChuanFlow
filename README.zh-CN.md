@@ -443,8 +443,9 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 - 全域 0 命中：soot；场级 NOx；喷雾注入粒径分布（`Rosin-Rammler` / `lognormal`）与锥角；
   LES 入口湍流合成；颗粒动理论（Gidaspow / Syamlal / KTGF，即流化床不可用）；
   Euler–Euler 硬限两相（`alphaL = 1 − alphaG`）；非平衡壁面函数；三维伴随 / 优化 / UQ。
-- 能量方程仍是 Boussinesq 形态；变密度 PISO 为 opt-in 且组合覆盖窄；因 `cf3d ↛ cf_pvt` 架构门，
-  真实气体/混合物只经 app 层适配器进入 3D，动量环内没有逐格 TP/PH 闪蒸。
+- 能量方程可选变密度浮力与逐格变物性（保守焓：容量通量 `phi·(rho cp)_up`、面调和 kappa、仅
+  implicit Euler），`energy { pRgh true; }` 把分层柱静水头移出求解压力；压力-速度耦合仍是不可压
+  投影（无低马赫压力方程）。因 `cf3d ↛ cf_pvt` 架构门，真实气体/混合物只经 app 层适配器进入 3D。
 - MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、
   无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证。
 - 前处理断链：只支持 Gmsh ASCII 与 OpenFOAM ASCII 导入，无 CAD/B-rep；非共形界面只支持平面

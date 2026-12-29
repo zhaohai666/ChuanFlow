@@ -41,6 +41,36 @@ struct EnergyProps
     /// false keeps the Boussinesq path byte-identical.
     bool variableDensityBuoyancy = false;
     scalar rhoRef = 0;             // kg/m3, density the variable-density force vanishes at
+    /// 5.669 (P1-LOWMACH): opt-in per-cell variable-property low-Mach energy
+    /// equation. When true the assembled equation is the conservative
+    /// enthalpy-flux form
+    ///   d(rho cp T)/dt + div(rho cp phi T) - div(kappa_eff grad T) = q'''
+    /// with rho_i, cp_i and kappa_i each read at that cell's own temperature
+    /// from the provider (densityField/cpField/kappaField), the convective
+    /// capacity flux (rho cp phi)_f upwinded, the face conductivity the
+    /// harmonic mean of kappa_i + rho_i cp_i nut_i/Pr_t, and the transient
+    /// diagonal V rho_i cp_i/dt (implicit Euler only). The momentum side still
+    /// runs the solver's projection, whose volumetric flux is divergence-free;
+    /// the EOS-consistent mass flux div(rho phi) = -drho/dt is supplied by the
+    /// variable-density PISO arm (§5.482), so a low-Mach case belongs on that
+    /// arm. Requires a provider carrying all three per-cell fields; default
+    /// false keeps the scalar-property path byte-identical.
+    bool variableProperties = false;
+    /// 5.669 (P1-LOWMACH): stratified-column p_rgh formulation. The uniform
+    /// `force` a projection can absorb is handled by the solver's own pRgh;
+    /// this flag does the same for the buoyancy force when it varies with
+    /// height. The hydrostatic head pHead [m2/s2] is integrated layer by layer
+    /// along gravity from the datum (top) where it is zero,
+    ///   pHead(s) = int_{s_top}^{s} f.g_hat ds',
+    /// and buoyancyForce() then returns the deviatoric f - grad_h(pHead) that
+    /// the momentum equation is actually forced with; the solved pressure is
+    /// p_rgh and the physical pressure is p_rgh + pHead. On a gravity-aligned
+    /// stratified column with a piecewise-linear force this split is exact, so
+    /// a conduction state is held at rest instead of driving a spurious
+    /// circulation. Needs an active buoyancy (beta or variableDensityBuoyancy)
+    /// and nonzero gravity. Default false keeps the plain Boussinesq /
+    /// variable-density force.
+    bool pRgh = false;
     scalar relaxation = 0.8;       // steady under-relaxation of T
     scalar initialT = 0;           // K, uniform starting temperature
     int initialMode = 0;           // cosine mode of the starting perturbation
@@ -129,9 +159,13 @@ struct EnergyWallLayer
 /// would reach unbalanced, and a case with no thermal field driven by an
 /// equivalent `force` reproduces the same number, so the floor belongs to the
 /// closed-box pressure-velocity coupling, not to the energy equation. A
-/// stratified column whose hydrostatics vary with height needs a p_rgh
-/// formulation (pending) before it can hold a conduction state without a
-/// spurious circulation.
+/// stratified column whose hydrostatics vary with height is the `pRgh` flag's
+/// business (§5.669): the hydrostatic head is integrated along gravity and
+/// split off the pressure, so the momentum is forced only with the deviatoric
+/// force and a conduction state holds at rest. The velocity remains the
+/// solver's incompressible projection; a per-cell-property low-Mach energy
+/// equation (`variableProperties`, §5.669) closes on the variable-density PISO
+/// arm's mass flux.
 ///
 /// The eddy diffusivity is the plain gradient-transport analogy with Pr_t. At
 /// a wall face whose patch prescribes a fixed temperature and whose mesh does
@@ -187,6 +221,16 @@ public:
 
     void correctEnergy(scalar dt) override;
     const Field<Vector>* buoyancyForce() const override;
+    /// 5.669: hydrostatic head field [m2/s2] of the energy.pRgh formulation
+    /// (null when pRgh is off). The solved pressure is p_rgh; the physical
+    /// pressure is p_rgh + *hydrostaticHead().
+    const Field<scalar>* hydrostaticHead() const { return hasHead_ ? &head_ : nullptr; }
+    /// 5.669: after the head split, max |deviatoric force| over the cells
+    /// (m/s2), i.e. the part of the buoyancy the p_rgh pressure still has to
+    /// answer. Zero to round-off for a stratified piecewise-linear force.
+    scalar hydrostaticResidual() const { return headResidual_; }
+    /// 5.669: number of gravity-aligned cell layers the head was integrated over.
+    label hydrostaticLayers() const { return headLayers_; }
     /// 5.415 (W3): the temperature the energy equation actually solved, so a
     /// properties provider can flash the fluid at the state the run reached.
     const Field<scalar>* temperatureField() const override { return &t_.internalField(); }
@@ -254,8 +298,18 @@ public:
     /// Diffusivity [m2/s] per face: the harmonic mean of alphaCell(), with the
     /// thermal wall function's u_tau y/T+ at fixed-value wall faces. Shared by
     /// the assembled equation and the reported heat rates, so the two always
-    /// agree.
+    /// agree. Only the scalar-property path uses it.
     Field<scalar> faceGamma() const;
+    /// 5.669: per-cell conductivity [W/(m K)] of the variable-property path:
+    /// kappa_i + rho_i cp_i nut_i / Pr_t.
+    Field<scalar> cellConductivity() const;
+    /// 5.669: convective capacity flux [W/(m2 K) ... i.e. rho cp phi, units
+    /// W/K] on every face: phi_f times the upwind cell's rho cp. Shared by the
+    /// assembled enthalpy convection and netEnthalpyRate.
+    Field<scalar> faceEnergyFlux() const;
+    /// 5.669: build the hydrostatic head from the assembled buoyancy force,
+    /// fold it into head_ and leave the deviatoric force in buoyancy_.
+    void refreshHydrostaticHead();
 
     const polyMesh& mesh_;
     const surfaceScalarField& phi_;
@@ -279,6 +333,10 @@ public:
     Field<Vector> buoyancy_;
     bool hasBuoyancy_ = false;
     Field<scalar> fl_;
+    Field<scalar> head_;
+    bool hasHead_ = false;
+    scalar headResidual_ = 0;
+    label headLayers_ = 0;
 
     static constexpr scalar linearTol = 1e-13;
     static constexpr int linearMaxIter = 20000;

@@ -57,6 +57,9 @@ EnergyProps EnergyProps::fromCase(const Dictionary& caseDict)
     p.variableDensityBuoyancy =
         e.has("variableDensityBuoyancy") ? e.getBool("variableDensityBuoyancy") : false;
     p.rhoRef = e.getScalarOr("referenceRho", p.rhoRef);
+    p.variableProperties =
+        e.has("variableProperties") ? e.getBool("variableProperties") : false;
+    p.pRgh = e.has("pRgh") ? e.getBool("pRgh") : false;
     p.initialT = e.getScalarOr("initialT", p.initialT);
     p.initialMode = e.has("initialMode") ? e.getInt("initialMode") : 0;
     p.initialAmplitude = e.getScalarOr("initialAmplitude", p.initialAmplitude);
@@ -107,6 +110,12 @@ void EnergyProps::validate() const
         if (!(mag2(gravity) > 0))
             cfFatal("energy: variableDensityBuoyancy needs a non-zero gravity");
     }
+    if (pRgh && !(mag2(gravity) > 0))
+        cfFatal("energy: pRgh needs a non-zero gravity (the hydrostatic head is "
+                "integrated along it)");
+    if (pRgh && beta == 0 && !variableDensityBuoyancy)
+        cfFatal("energy: pRgh needs an active buoyancy (set expansion or "
+                "variableDensityBuoyancy); with no force the head is identically zero");
     phase.validate();
 }
 
@@ -146,8 +155,27 @@ EnergyModel::EnergyModel(const polyMesh& mesh, const surfaceScalarField& phi,
                     " per-cell density (densityField); attach a unified PVT state"
                     " flashed per cell, or use the Boussinesq expansion");
     }
+    if (props_.variableProperties)
+    {
+        // 5.669: the per-cell low-Mach equation needs all three property fields
+        // at the same cell count; refuse a provider that only has a uniform state
+        const label n = mesh_.nCells();
+        if (!fluid_ || !fluid_->densityField() || !fluid_->cpField()
+            || !fluid_->kappaField())
+            cfFatal("energy: variableProperties needs a fluid provider carrying"
+                    " per-cell rho, cp and kappa fields (densityField/cpField/"
+                    "kappaField); a uniform-state provider cannot fill them");
+        if (static_cast<label>(fluid_->densityField()->size()) != n
+            || static_cast<label>(fluid_->cpField()->size()) != n
+            || static_cast<label>(fluid_->kappaField()->size()) != n)
+            cfFatal("energy: variableProperties provider fields do not match the"
+                    " mesh cell count");
+    }
     hasBuoyancy_ = (props_.beta != 0 || props_.variableDensityBuoyancy)
                    && mag2(props_.gravity) > 0;
+    if (props_.pRgh && !hasBuoyancy_)
+        cfFatal("energy: pRgh needs an active buoyancy (expansion or "
+                "variableDensityBuoyancy) and a non-zero gravity");
     refreshBuoyancy();
     refreshLiquidFraction();
 }
@@ -302,6 +330,29 @@ void EnergyModel::correctEnergy(scalar dt)
     const Field<scalar> oldT = t_.internalField();
     const Field<scalar> src = sourceRate();
 
+    // 5.669 (P1-LOWMACH): the variable-property branch reads the provider's
+    // per-cell rho/cp/kappa at the temperature the field enters the step with.
+    // Re-priced here so the assembled matrix, the source and the transient
+    // diagonal are all on the same state.
+    if (props_.variableProperties)
+    {
+        fluid_->refreshPropertyFields(oldT);
+        const Field<scalar>& rho = *fluid_->densityField();
+        const Field<scalar>& cp = *fluid_->cpField();
+        const Field<scalar>& kap = *fluid_->kappaField();
+        for (std::size_t u = 0; u < rho.size(); ++u)
+        {
+            if (!std::isfinite(rho[u]) || !std::isfinite(cp[u]) || !std::isfinite(kap[u])
+                || !(rho[u] > 0) || !(cp[u] > 0) || !(kap[u] > 0))
+                cfFatal("energy: variableProperties provider returned a non-positive"
+                        " or non-finite rho/cp/kappa at cell " + std::to_string(u));
+        }
+        if (dt > 0 && schemes_.ddtFor("T") != "Euler")
+            cfFatal("energy: variableProperties assembles the per-cell low-Mach"
+                    " enthalpy equation with implicit Euler only (ddt for T is '"
+                    + schemes_.ddtFor("T") + "')");
+    }
+
     // F12 enthalpy projection (5.196). The latent heat is carried by the
     // ENTHALPY, not by a linearisation of it:
     //   H/cp = T + (L/cp) f_l(T),  f_l = clamp((T - Ts)/(Tl - Ts), 0, 1)
@@ -327,21 +378,63 @@ void EnergyModel::correctEnergy(scalar dt)
     // the matrix' own relaxation would blend against its zero initial guess;
     // the steady blend below is against the field the equation started from
     eqn.schemes().relaxation = 1.0;
-    if (dt > 0)
+    if (!props_.variableProperties)
     {
-        // 5.412 (T12): ddt schemes { ddt backward; } or the per-field exception
-        // ddtExceptions { T backward; } buys the quadratic derivative once the
-        // solver has two levels; every other word keeps the step this equation
-        // has always taken.
-        const bool quad = fvm::ddtScheme(eqn, oldT, dt, schemes_, "T",
-                                         tHist_.hist(), "energy");
-        tHist_.roll(oldT, dt, quad);
+        if (dt > 0)
+        {
+            // 5.412 (T12): ddt schemes { ddt backward; } or the per-field exception
+            // ddtExceptions { T backward; } buys the quadratic derivative once the
+            // solver has two levels; every other word keeps the step this equation
+            // has always taken.
+            const bool quad = fvm::ddtScheme(eqn, oldT, dt, schemes_, "T",
+                                             tHist_.hist(), "energy");
+            tHist_.roll(oldT, dt, quad);
+        }
+        fvm::div(eqn, phi_.values(), schemes_.div);
+        fvm::laplacianFace(eqn, faceGamma(), schemes_.laplacian, -1);
+        for (label c = 0; c < nC; ++c)
+        {
+            eqn.addRhs(c, 0, vol[static_cast<std::size_t>(c)] * src[static_cast<std::size_t>(c)]);
+        }
     }
-    fvm::div(eqn, phi_.values(), schemes_.div);
-    fvm::laplacianFace(eqn, faceGamma(), schemes_.laplacian, -1);
-    for (label c = 0; c < nC; ++c)
+    else
     {
-        eqn.addRhs(c, 0, vol[static_cast<std::size_t>(c)] * src[static_cast<std::size_t>(c)]);
+        // 5.669 (P1-LOWMACH): per-cell variable-property low-Mach energy
+        // equation in conservative enthalpy-flux form:
+        //   V_i rho_i cp_i (T_i - T_i^old)/dt
+        // + sum_f (rho cp phi)_up T_up - sum_f kappa_eff,f A_f (T_N - T_P)/d_f
+        // = q'''_i V_i
+        // Convection reuses fvm::div on the capacity flux (same upwind /
+        // boundary linearisation the scalar-property path uses); the transient
+        // diagonal and the source are written per cell in W.
+        const Field<scalar>& rho = *fluid_->densityField();
+        const Field<scalar>& cp = *fluid_->cpField();
+        if (dt > 0)
+        {
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                const scalar a = vol[u] * rho[u] * cp[u] / dt;
+                eqn.addDiag(c, 0, a);
+                eqn.addRhs(c, 0, a * oldT[u]);
+            }
+            tHist_.roll(oldT, dt, false);
+        }
+        fvm::div(eqn, faceEnergyFlux(), schemes_.div);
+        fvm::laplacianFace(eqn, harmonicFaceGamma(mesh_, cellConductivity()),
+                           schemes_.laplacian, -1);
+        for (label c = 0; c < nC; ++c)
+        {
+            const std::size_t u = static_cast<std::size_t>(c);
+            scalar q = props_.volumetricSource;
+            if (props_.viscousDissipation)
+            {
+                const scalar g = (*strainRate_)[u];
+                q += rho[u] * nu_ * g * g;
+            }
+            if (props_.turbulentDissipation) q += rho[u] * (*eps_)[u];
+            eqn.addRhs(c, 0, vol[u] * q);
+        }
     }
     const SolverReport rep = eqn.solve(fvMatrix::Controls{linearTol, linearMaxIter, 2, "", nullptr});
     if (!rep.converged)
@@ -356,10 +449,14 @@ void EnergyModel::correctEnergy(scalar dt)
         const scalar ts = props_.phase.Tsolidus;
         const scalar tl = props_.phase.Tliquidus;
         const scalar dT = tl - ts;
-        const scalar lc = props_.phase.latent / props_.cp; // K per unit f_l
+        const scalar lcScalar = props_.phase.latent / props_.cp; // K per unit f_l
         for (label c = 0; c < nC; ++c)
         {
             const std::size_t u = static_cast<std::size_t>(c);
+            // 5.669: with per-cell properties the latent capacity is per cell
+            const scalar lc = props_.variableProperties
+                                  ? props_.phase.latent / (*fluid_->cpField())[u]
+                                  : lcScalar;
             // H/cp before the step, not T: a cell already inside the mushy
             // zone starts at T + (L/cp) f_l(T), so using T alone would cool
             // every such cell by its own latent content on the first step
@@ -403,6 +500,18 @@ scalar EnergyModel::totalEnthalpy() const
     const auto& vol = mesh_.cellVolumes();
     const auto& t = t_.internalField();
     scalar h = 0;
+    if (props_.variableProperties)
+    {
+        // 5.669: per-cell rho_i cp_i (the enthalpy the low-Mach form carries)
+        const Field<scalar>& rho = *fluid_->densityField();
+        const Field<scalar>& cp = *fluid_->cpField();
+        for (std::size_t u = 0; u < fl_.size(); ++u)
+        {
+            h += vol[u] * rho[u] * (cp[u] * (t[u] - props_.tRef)
+                                    + props_.phase.latent * fl_[u]);
+        }
+        return h;
+    }
     for (std::size_t u = 0; u < fl_.size(); ++u)
     {
         h += vol[u] * props_.rho * (props_.cp * (t[u] - props_.tRef)
@@ -418,8 +527,12 @@ const Field<Vector>* EnergyModel::buoyancyForce() const
 
 void EnergyModel::refreshBuoyancy()
 {
-    if (!hasBuoyancy_) return;
     const auto& t = t_.internalField();
+    // 5.669: the per-cell properties follow the temperature field the force is
+    // priced at (one refresh at the start, one after every energy update); they
+    // are refreshed even when no buoyancy is active
+    if (props_.variableProperties) fluid_->refreshPropertyFields(t);
+    if (!hasBuoyancy_) return;
     if (props_.variableDensityBuoyancy)
     {
         // 5.668 (PVT3D-VD): depart the Boussinesq linearisation. Re-flash the
@@ -434,12 +547,192 @@ void EnergyModel::refreshBuoyancy()
             cfFatal("energy: variableDensityBuoyancy density field size mismatch");
         for (std::size_t u = 0; u < buoyancy_.size(); ++u)
             buoyancy_[u] = ((rho[u] - props_.rhoRef) / props_.rhoRef) * props_.gravity;
-        return;
     }
-    for (std::size_t u = 0; u < buoyancy_.size(); ++u)
+    else
     {
-        buoyancy_[u] = -props_.beta * (t[u] - props_.tRef) * props_.gravity;
+        for (std::size_t u = 0; u < buoyancy_.size(); ++u)
+        {
+            buoyancy_[u] = -props_.beta * (t[u] - props_.tRef) * props_.gravity;
+        }
     }
+    if (props_.pRgh) refreshHydrostaticHead();
+    else
+    {
+        hasHead_ = false;
+        head_.clear();
+        headResidual_ = 0;
+        headLayers_ = 0;
+    }
+}
+
+void EnergyModel::refreshHydrostaticHead()
+{
+    // 5.669 (P1-LOWMACH): stratified-column p_rgh. Group the cells into the
+    // gravity-aligned layers they share (equal projection s = x . g_hat to
+    // 1e-9 of the span), take the layer-mean force along gravity f_s, and
+    // integrate the piecewise-linear f_s(s) from the datum (the top face,
+    // where the head is defined to be zero) to every cell and face. The
+    // gradient of that integral over a layer is f_s itself whenever f_s is
+    // piecewise linear, so the deviatoric force below is zero to round-off for
+    // a stratified column and the p_rgh pressure has nothing left to absorb
+    // except genuine deviations.
+    const label nC = mesh_.nCells();
+    const Vector g = props_.gravity;
+    const scalar gm = mag(g);
+    if (!(gm > 0)) cfFatal("energy: pRgh needs a non-zero gravity");
+    const Vector ghat = g / gm;
+    const auto& cc = mesh_.cellCentres();
+
+    std::vector<std::pair<scalar, label>> ord;
+    ord.reserve(static_cast<std::size_t>(nC));
+    scalar smin = 1e300, smax = -1e300;
+    for (label c = 0; c < nC; ++c)
+    {
+        const scalar s = dot(cc[static_cast<std::size_t>(c)], ghat);
+        ord.push_back({s, c});
+        smin = std::min(smin, s);
+        smax = std::max(smax, s);
+    }
+    const scalar tol = 1e-9 * std::max(smax - smin, scalar(1e-30));
+    std::sort(ord.begin(), ord.end());
+
+    std::vector<scalar> sL, fsL;
+    std::vector<label> layerStart;
+    label k = 0;
+    while (k < nC)
+    {
+        const scalar anchor = ord[static_cast<std::size_t>(k)].first;
+        label e = k;
+        scalar ss = 0, fs = 0;
+        while (e < nC && ord[static_cast<std::size_t>(e)].first - anchor <= tol)
+        {
+            ss += ord[static_cast<std::size_t>(e)].first;
+            fs += dot(buoyancy_[static_cast<std::size_t>(ord[static_cast<std::size_t>(e)].second)],
+                      ghat);
+            ++e;
+        }
+        sL.push_back(ss / static_cast<scalar>(e - k));
+        fsL.push_back(fs / static_cast<scalar>(e - k));
+        layerStart.push_back(k);
+        k = e;
+    }
+    layerStart.push_back(nC);
+    const label K = static_cast<label>(sL.size());
+
+    const auto slopeSeg = [&](label j) -> scalar
+    {
+        if (K < 2) return 0.0;
+        if (j < 0) j = 0;
+        if (j > K - 2) j = K - 2;
+        return (fsL[static_cast<std::size_t>(j + 1)] - fsL[static_cast<std::size_t>(j)])
+               / (sL[static_cast<std::size_t>(j + 1)] - sL[static_cast<std::size_t>(j)]);
+    };
+    // integral of the piecewise-linear f_s from the first layer centroid to s
+    const auto integFrom0 = [&](scalar s) -> scalar
+    {
+        if (K < 2) return fsL[0] * (s - sL[0]);
+        if (s < sL[0])
+        {
+            const scalar ds = s - sL[0];
+            return fsL[0] * ds + 0.5 * slopeSeg(0) * ds * ds;
+        }
+        scalar acc = 0;
+        label j = 0;
+        while (j + 1 < K && s > sL[static_cast<std::size_t>(j + 1)])
+        {
+            acc += 0.5 * (fsL[static_cast<std::size_t>(j)] + fsL[static_cast<std::size_t>(j + 1)])
+                   * (sL[static_cast<std::size_t>(j + 1)] - sL[static_cast<std::size_t>(j)]);
+            ++j;
+        }
+        const scalar ds = s - sL[static_cast<std::size_t>(j)];
+        acc += fsL[static_cast<std::size_t>(j)] * ds + 0.5 * slopeSeg(j) * ds * ds;
+        return acc;
+    };
+
+    // datum: the top face of the first layer (s smaller than sL[0])
+    const scalar sTop = K > 1 ? sL[0] - 0.5 * (sL[1] - sL[0]) : sL[0];
+    const scalar base = integFrom0(sTop);
+    const auto headAt = [&](scalar s) -> scalar { return integFrom0(s) - base; };
+
+    head_.assign(static_cast<std::size_t>(nC), 0.0);
+    scalar devMax = 0;
+    for (label m = 0; m < K; ++m)
+    {
+        const std::size_t mu = static_cast<std::size_t>(m);
+        const scalar sTopF = m == 0 ? sTop : 0.5 * (sL[mu - 1] + sL[mu]);
+        const scalar sBotF = m == K - 1
+                                 ? (K > 1 ? sL[mu] + 0.5 * (sL[mu] - sL[mu - 1]) : sL[mu])
+                                 : 0.5 * (sL[mu] + sL[mu + 1]);
+        const scalar width = sBotF - sTopF;
+        scalar G = 0;
+        if (width > 0) G = (headAt(sBotF) - headAt(sTopF)) / width;
+        const scalar hc = headAt(sL[mu]);
+        for (label i = layerStart[mu]; i < layerStart[mu + 1]; ++i)
+        {
+            const label c = ord[static_cast<std::size_t>(i)].second;
+            const std::size_t cu = static_cast<std::size_t>(c);
+            head_[cu] = hc;
+            buoyancy_[cu] -= G * ghat;
+            devMax = std::max(devMax, mag(buoyancy_[cu]));
+        }
+    }
+    headLayers_ = K;
+    headResidual_ = devMax;
+    hasHead_ = true;
+}
+
+Field<scalar> EnergyModel::cellConductivity() const
+{
+    const std::size_t n = static_cast<std::size_t>(mesh_.nCells());
+    Field<scalar> k(n, props_.kappa);
+    if (!props_.variableProperties)
+    {
+        const scalar rc = props_.rho * props_.cp;
+        const Field<scalar> a = alphaCell();
+        for (std::size_t u = 0; u < n; ++u) k[u] = rc * a[u];
+        return k;
+    }
+    const Field<scalar>& rho = *fluid_->densityField();
+    const Field<scalar>& cp = *fluid_->cpField();
+    const Field<scalar>& kap = *fluid_->kappaField();
+    for (std::size_t u = 0; u < n; ++u)
+    {
+        k[u] = kap[u];
+        if (nut_) k[u] += rho[u] * cp[u] * (*nut_)[u] / props_.turbulentPrandtl;
+    }
+    return k;
+}
+
+Field<scalar> EnergyModel::faceEnergyFlux() const
+{
+    const Field<scalar>& ph = phi_.values();
+    const label nInt = mesh_.nInternalFaces();
+    Field<scalar> ef(static_cast<std::size_t>(ph.size()), 0.0);
+    if (!props_.variableProperties)
+    {
+        const scalar rc = props_.rho * props_.cp;
+        for (std::size_t u = 0; u < ph.size(); ++u) ef[u] = ph[u] * rc;
+        return ef;
+    }
+    const Field<scalar>& rho = *fluid_->densityField();
+    const Field<scalar>& cp = *fluid_->cpField();
+    const auto& own = mesh_.owner();
+    const auto& nb = mesh_.neighbour();
+    for (label f = 0; f < nInt; ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        const label up = ph[u] >= 0.0 ? own[u] : nb[u];
+        ef[u] = ph[u] * rho[up] * cp[up];
+    }
+    // boundary faces carry the owner cell's capacity; an inflow face then
+    // advects the patch temperature with the fluid's own rho cp
+    for (label f = nInt; f < mesh_.nFaces(); ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        const label c = own[u];
+        ef[u] = ph[u] * rho[c] * cp[c];
+    }
+    return ef;
 }
 
 scalar EnergyModel::patchHeatRate(label patch) const
@@ -447,7 +740,12 @@ scalar EnergyModel::patchHeatRate(label patch) const
     const std::size_t np = static_cast<std::size_t>(patch);
     if (patch < 0 || patch >= mesh_.nPatches())
         cfFatal("energy: no such patch for the heat rate");
-    const Field<scalar> gamma = faceGamma();
+    const bool vp = props_.variableProperties;
+    // 5.669: the variable-property path already works in watts (kappa_eff on
+    // the face); the scalar-property path carries alpha [m2/s] and scales by
+    // rho cp at the end, exactly as before.
+    const Field<scalar> gamma =
+        vp ? harmonicFaceGamma(mesh_, cellConductivity()) : faceGamma();
     const auto& sf = mesh_.faceSf();
     const auto& d = mesh_.deltaCoeffVec();
     const auto& patches = mesh_.patches();
@@ -467,11 +765,29 @@ scalar EnergyModel::patchHeatRate(label patch) const
         // carries, so a fixedGradient face reports its prescribed flux exactly
         rate += coef * (c * tp + k - tp);
     }
-    return rate * props_.rho * props_.cp;
+    return vp ? rate : rate * props_.rho * props_.cp;
 }
 
 scalar EnergyModel::volumetricHeatRate() const
 {
+    if (props_.variableProperties)
+    {
+        const Field<scalar>& rho = *fluid_->densityField();
+        const auto& vol = mesh_.cellVolumes();
+        scalar rate = 0;
+        for (std::size_t u = 0; u < rho.size(); ++u)
+        {
+            scalar q = props_.volumetricSource;
+            if (props_.viscousDissipation)
+            {
+                const scalar g = (*strainRate_)[u];
+                q += rho[u] * nu_ * g * g;
+            }
+            if (props_.turbulentDissipation) q += rho[u] * (*eps_)[u];
+            rate += vol[u] * q;
+        }
+        return rate;
+    }
     const Field<scalar> src = sourceRate();
     const auto& vol = mesh_.cellVolumes();
     scalar rate = 0;
@@ -483,6 +799,15 @@ scalar EnergyModel::netEnthalpyRate() const
 {
     const auto& ph = phi_.values();
     scalar out = 0;
+    if (props_.variableProperties)
+    {
+        const Field<scalar> ef = faceEnergyFlux();
+        for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
+        {
+            out += ef[static_cast<std::size_t>(f)] * t_.faceValue(f);
+        }
+        return out;
+    }
     for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f)
     {
         out += ph[static_cast<std::size_t>(f)] * t_.faceValue(f);
@@ -493,6 +818,9 @@ scalar EnergyModel::netEnthalpyRate() const
 EnergyModel::ThermalWallReport EnergyModel::wallLayerReport(label patch) const
 {
     ThermalWallReport rep;
+    // 5.669: the thermal wall law prices a rho cp-scaled face diffusivity;
+    // the per-cell-property mode keeps the molecular/turbulent conductivity
+    if (props_.variableProperties) return rep;
     if (patch < 0 || patch >= mesh_.nPatches() || !wallLayer_.faces) return rep;
 
     const auto& sf = mesh_.faceSf();

@@ -820,6 +820,30 @@ int main(int argc, char** argv)
                       " pTrueRange ", num(pTrueMax - pTrueMin));
         }
 
+        // 5.669 (P1-LOWMACH): the energy pRgh formulation leaves the
+        // hydrostatic head outside the solved pressure; reconstruct
+        // p = p_rgh (+ force.x if the solver owns a uniform force) + pHead.
+        const Field<scalar>* pHead =
+            energy.model ? energy.model->hydrostaticHead() : nullptr;
+        if (pHead)
+        {
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                if (!pRgh) pTrue[u] = p.internalField()[u];
+                pTrue[u] += (*pHead)[u];
+            }
+            scalar headMin = 1e300, headMax = -1e300;
+            for (const scalar& v : *pHead)
+            {
+                headMin = std::min(headMin, v);
+                headMax = std::max(headMax, v);
+            }
+            log::info("energy pRgh: layers ", energy.model->hydrostaticLayers(),
+                      " headRange ", num(headMax - headMin),
+                      " deviatoricMax ", num(energy.model->hydrostaticResidual()));
+        }
+
         if (acousticCfg.enabled)
         {
             const AcousticSummary as = acoustics.finish();
@@ -890,7 +914,7 @@ int main(int argc, char** argv)
                 Field<scalar> yPlusDiagField;
                 const auto addFields = [&](auto& w) {
                     w.addCellVector("U", U.internalField());
-                    if (pRgh)
+                    if (pRgh || (energy.model && energy.model->hydrostaticHead()))
                     {
                         w.addCellScalar("p", pTrue);
                         w.addCellScalar("p_rgh", p.internalField());

@@ -320,6 +320,7 @@ int main(int argc, char** argv)
             ctl.pRelaxStart = sd.getScalarOr("pRelaxStart", ctl.pRelaxStart);
             ctl.nonOrthCorrectors = static_cast<int>(sd.getScalarOr("nonOrthCorrectors", ctl.nonOrthCorrectors));
             ctl.momentumTol = sd.getScalarOr("momentumTol", ctl.momentumTol);
+            ctl.momentumFloor = sd.getScalarOr("momentumFloor", ctl.momentumFloor);
             // 5.418 (W4): the opt-in pressure linear solver, plus the same
             // optional linear tolerances the piso app has always read.
             // Absent keys keep the defaults every existing case ran with.
@@ -500,6 +501,29 @@ int main(int argc, char** argv)
                       " pTrueRange ", num(pTrueMax - pTrueMin));
         }
 
+        // 5.669 (P1-LOWMACH): energy pRgh — the hydrostatic head sits outside
+        // the solved pressure; reconstruct p = p_rgh (+ force.x) + pHead.
+        const Field<scalar>* pHead =
+            energy.model ? energy.model->hydrostaticHead() : nullptr;
+        if (pHead)
+        {
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                if (!pRgh) pTrue[u] = p.internalField()[u];
+                pTrue[u] += (*pHead)[u];
+            }
+            scalar headMin = 1e300, headMax = -1e300;
+            for (const scalar& v : *pHead)
+            {
+                headMin = std::min(headMin, v);
+                headMax = std::max(headMax, v);
+            }
+            log::info("energy pRgh: layers ", energy.model->hydrostaticLayers(),
+                      " headRange ", num(headMax - headMin),
+                      " deviatoricMax ", num(energy.model->hydrostaticResidual()));
+        }
+
         if (caseDict.has("output"))
         {
             const Dictionary& od = caseDict.getDict("output");
@@ -511,7 +535,7 @@ int main(int argc, char** argv)
                 Field<scalar> yPlusDiagField;
                 VtkWriter w(mesh);
                 w.addCellVector("U", U.internalField());
-                if (pRgh)
+                if (pRgh || (energy.model && energy.model->hydrostaticHead()))
                 {
                     w.addCellScalar("p", pTrue);
                     w.addCellScalar("p_rgh", p.internalField());

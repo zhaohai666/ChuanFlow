@@ -569,9 +569,12 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   turbulence synthesis; granular kinetic theory (Gidaspow / Syamlal / KTGF), so fluidised beds
   are out; Euler–Euler is hard-limited to two phases (`alphaL = 1 − alphaG`); non-equilibrium
   wall functions; 3D adjoint, optimisation and UQ.
-- The energy equation is still in Boussinesq form; variable-density PISO is opt-in with narrow
-  coverage; real-gas / mixture physics reaches 3D only through app-layer adapters because of the
-  `cf3d ↛ cf_pvt` gate — no per-cell TP/PH flash inside the momentum loop.
+- The energy equation is opt-in variable density and opt-in per-cell variable properties
+  (conservative enthalpy with capacity flux `phi·(rho cp)_up`, harmonic face kappa, implicit
+  Euler only), and `energy { pRgh true; }` carries the stratified hydrostatic head outside the
+  solved pressure; pressure-velocity coupling is still an incompressible projection (no
+  low-Mach pressure equation). Real-gas / mixture physics reaches 3D only through app-layer
+  adapters because of the `cf3d ↛ cf_pvt` gate.
 - MPI covers single-phase incompressible SIMPLE / PISO (PISO laminar only) and scalar halo
   transport: no distributed pressure–velocity coupling, no parallel AMG, no parallel AMR load
   migration, no GPU build on real hardware.

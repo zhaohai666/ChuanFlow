@@ -81,6 +81,10 @@ struct CaseEnergy
     void write(Writer& writer) const
     {
         writer.addCellScalar("T", model->temperature().internalField());
+        if (const Field<scalar>* head = model->hydrostaticHead())
+        {
+            writer.addCellScalar("pHead", *head);
+        }
     }
 };
 
@@ -161,6 +165,8 @@ inline CaseEnergy makeEnergy(const Dictionary& caseDict, const polyMesh& mesh,
               " alpha=", props.alphaMolecular(), " expansion=", props.beta,
               " dissipation=", props.viscousDissipation ? "on" : "off",
               " turbulentDissipation=", props.turbulentDissipation ? "on" : "off",
+              " variableProperties=", props.variableProperties ? "on" : "off",
+              " pRgh=", props.pRgh ? "on" : "off",
               " thermalPatches=", names.size());
     if (fluid)
     {

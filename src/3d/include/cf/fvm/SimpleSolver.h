@@ -30,6 +30,14 @@ struct SimpleControls
                                   // zero -- reads continuity 0 and stops on the
                                   // first iteration, before the wall shear has
                                   // been felt
+    /// 5.669 (P1-LOWMACH): velocity scale the relative momentum change is
+    /// measured against once max|U| has fallen below it (0 -- default --
+    /// keeps the historical dU / max|U|). At a rest state max|U| is round-off
+    /// and the ratio to it is O(1) forever: the pRgh-stratified column sits
+    /// at 1e-16 m/s and would never report settled. Setting the floor to the
+    /// smallest velocity the case cares about turns the criterion into "the
+    /// change is below momentumTol times that velocity".
+    scalar momentumFloor = 0;
     scalar linearTol = 1e-7;
     int linearMaxIter = 2000;
     int nonOrthCorrectors = 2;

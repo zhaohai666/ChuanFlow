@@ -515,7 +515,11 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
             uMax = std::max(uMax, mag(U.internalField()[u]));
             dUMax = std::max(dUMax, mag(U.internalField()[u] - UOld[u]));
         }
-        const scalar uRes = dUMax / std::max(uMax, 1e-300);
+        // 5.669: a floor on the velocity scale the change is relative to, so
+        // that a field resting at round-off can still report settled
+        // (default 0 keeps the historical ratio for every existing case).
+        const scalar uScale = std::max(uMax, ctl.momentumFloor);
+        const scalar uRes = dUMax / std::max(uScale, 1e-300);
 
         log::info("SIMPLE iter ", iter, ": continuity ", contErr,
                   " (corrected ", errAfter, ", dp ", pDeltaMax, ", dU ", uRes, ")");

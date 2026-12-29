@@ -216,6 +216,15 @@ add_executable(energy_variable_density_tests unit/energyVariableDensityTests.cpp
 target_link_libraries(energy_variable_density_tests PRIVATE cf3d)
 add_test(NAME energyVariableDensity.unit COMMAND energy_variable_density_tests)
 
+# 5.669 (P1-LOWMACH): per-cell variable-property low-Mach energy equation and
+# stratified-column p_rgh. Synthetic provider rho(T)/cp(T)/kappa(T) closed forms:
+# A1/A5 twins against the scalar path, A2 flux continuity with kappa(T), A3
+# closed-box enthalpy conservation, A4 inflow settles on T_in, B1/B3 head ==
+# independent integral of the force, deviatoric at round-off, loud refusals.
+add_executable(energy_lowmach_tests unit/energyLowMachTests.cpp)
+target_link_libraries(energy_lowmach_tests PRIVATE cf3d)
+add_test(NAME energyLowMach.unit COMMAND energy_lowmach_tests)
+
 # 5.665 (P1): the integrated N-phase granular witness -- an equal-density
 # three-phase plug flow (fluid + sand + proppant) preserves the plug, conserves
 # each phase mass, keeps sum=1 and closes continuity; the KTGF ledger and the
@@ -1125,6 +1134,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_prgh.py
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/closedBoxGravity/case.dict)
+
+# 5.669 (P1-LOWMACH): energy pRgh on a stratified column. The head is carried
+# outside the solved pressure: p_rgh is flat, the column is at rest and
+# p = p_rgh + pHead is the analytic hydrostatic deviation profile. The checker
+# also runs the same case without the pRgh line: it stalls NOT converged with a
+# spurious circulation |U| ~ 9e-4 and a structured pressure.
+add_test(
+    NAME verify.energyStratifiedColumn
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy_stratified.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyStratifiedColumn/case.dict)
 
 add_test(
     NAME verify.energyChannelFlux

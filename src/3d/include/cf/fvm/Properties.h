@@ -178,6 +178,24 @@ public:
     /// when a published density moved. The default no-op returns false, so a
     /// provider without a per-cell flash cannot drive the variable-density mode.
     virtual bool refreshDensityField(const Field<scalar>& T) { (void)T; return false; }
+
+    /// 5.669 (P1-LOWMACH): per-cell heat capacity cp [J/(kg K)] and conductivity
+    /// kappa [W/(m K)] at the temperature field handed to
+    /// refreshPropertyFields. A provider that carries only a uniform state
+    /// leaves both null; the energy equation then stays on the scalar-property
+    /// form unless the case asks for `energy { variableProperties true; }`,
+    /// which refuses a provider without all three fields.
+    virtual const Field<scalar>* cpField() const { return nullptr; }
+    virtual const Field<scalar>* kappaField() const { return nullptr; }
+
+    /// 5.669: re-price every cell's rho/cp/kappa at its own temperature [K].
+    /// Returns true when any published number moved. The default no-op returns
+    /// false, so the scalar-property path is untouched.
+    virtual bool refreshPropertyFields(const Field<scalar>& T)
+    {
+        (void)T;
+        return false;
+    }
 };
 
 /// The min/max of a cell field, formatted nowhere - the caller logs it. Used by

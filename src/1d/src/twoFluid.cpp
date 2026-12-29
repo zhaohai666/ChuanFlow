@@ -5793,6 +5793,14 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 3, 2) -= dt * boDgda;
             J.D(i, 3, 3) -= dt * boDgdm;
         }
+        // 5.696: frozen hydrate gas sink in R4 and latent sources in R5
+        if (cfg_.hydrateOn
+            && static_cast<int>(fcpHydrateDh_.size()) == n_)
+        {
+            const double sink = cfg_.hydrate.gasContent * aC[i]
+                              * fcpHydrateDh_[i] * dx;
+            R[5 * i + 3] += sink;
+        }
 
         // R5 energy row: capacity storage + wall exchange + latent heat
         const double agRaw = 1.0 - a;
@@ -5830,6 +5838,17 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             R[5 * i + 4] += feedHeatK_[i] * T - feedHeatW_[i];
             J.D(i, 4, 4) += feedHeatK_[i];
         }
+        if (cfg_.hydrateOn
+            && static_cast<int>(fcpHydrateDh_.size()) == n_)
+            R[5 * i + 4] -= cfg_.hydrate.latentHeat * aC[i]
+                          * fcpHydrateDh_[i] * area * dx / dt;
+        if (cfg_.waxOn && static_cast<int>(fcpWaxDw_.size()) == n_)
+            R[5 * i + 4] -= cfg_.wax.latentHeat * aC[i]
+                          * fcpWaxDw_[i] * area * dx / dt;
+        if (cfg_.freezeoutOn
+            && static_cast<int>(fcpFreezeDw_.size()) == n_)
+            R[5 * i + 4] -= cfg_.freezeout.latentHeat * aC[i]
+                          * fcpFreezeDw_[i] * area * dx / dt;
         // receiver-capacity phase enthalpy advection on the two adjacent
         // faces (only the downstream cell receives; the donor's capacity
         // loss is its own outflux)
@@ -7524,6 +7543,118 @@ void TwoFluidPipe::entrainmentStep(double dt)
     }
 }
 
+// 5.696: fullyCoupled hydrate/wax/freezeout sources. At the start of the
+// step (before the warm-up/transport moves any member state) freeze the local
+// reaction increments from the old committed state; the five-row block then
+// carries the hydrate gas sink in R4 and the latent release/absorption in R5,
+// and after the block the increments are added to the transported stores.
+void TwoFluidPipe::freezeFullyCoupledReactions(double dt)
+{
+    fcpHydrateDh_.assign(n_, 0.0);
+    fcpWaxDw_.assign(n_, 0.0);
+    fcpFreezeDw_.assign(n_, 0.0);
+    if (cfg_.hydrateOn)
+    {
+        static constexpr double kTol = 1e-9;
+        const TwoFluidHydrate& hy = cfg_.hydrate;
+        const std::vector<double> p = cellPressure();
+        for (int i = 0; i < n_; ++i)
+        {
+            const double ag = 1.0 - alpha_[i];
+            if (ag <= 1e-12)
+                cfFatal("twoFluid: hydrate kinetics needs gas volume in every"
+                        " cell - keep a gas-bearing holdup");
+            const double dT = equilibriumTemperatureInhibited(p[i], i)
+                            - sectionTemperature(i);
+            const double hOld = hydrate_[i];
+            const double total = water_[i] + hOld;
+            double hNew;
+            if (dT >= 0)
+            {
+                hNew = (hOld / dt + hy.growthRate * dT * total)
+                     / (1.0 / dt + hy.growthRate * dT);
+                const double trace = kTol
+                    * (tableZoneAtCell(i) ? cellGasDensity(i)
+                                          : cfg_.fluid.rhoG) * dxs_[i];
+                const double dhMax = (gasMass_[i] - trace)
+                                   / (hy.gasContent * alpha_[i] * dxs_[i]);
+                hNew = std::min(hNew, hOld + std::max(dhMax, 0.0));
+            }
+            else
+            {
+                hNew = hOld / (1.0 + dt * hy.dissociationRate * (-dT));
+            }
+            hNew = std::min(std::max(hNew, 0.0), total);
+            const double dh = hNew - hOld;
+            fcpHydrateDh_[i] = dh;
+            hydrateDelta_[i] = alpha_[i] * dh;
+        }
+    }
+    if (cfg_.waxOn)
+    {
+        const TwoFluidWax& wx = cfg_.wax;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double xSat = wx.activity
+                ? pvt::coutinhoWaxSaturationMoleFraction(
+                      sectionTemperature(i), wx.meltingTemperature,
+                      wx.fusionEnthalpy, wx.deltaWax, wx.deltaOil, wx.vWax)
+                : pvt::waxSaturationMoleFraction(
+                      sectionTemperature(i), wx.meltingTemperature,
+                      wx.fusionEnthalpy);
+            const double drive = wx.waxFraction - xSat;
+            const double wEq = std::max(drive, 0.0);
+            const double k = drive > 0 ? wx.growthRate : wx.dissolutionRate;
+            const double wNew = std::min(
+                std::max((wax_[i] / dt + k * wEq) / (1.0 / dt + k), 0.0),
+                wx.waxFraction);
+            const double dw = wNew - wax_[i];
+            fcpWaxDw_[i] = dw;
+            waxDelta_[i] = alpha_[i] * dw;
+        }
+    }
+    if (cfg_.freezeoutOn)
+    {
+        const TwoFluidFreezeout& fr = cfg_.freezeout;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double drive = fr.dissolvedFraction
+                - pvt::waxSaturationMoleFraction(
+                      sectionTemperature(i), fr.meltingTemperature,
+                      fr.fusionEnthalpy);
+            const double wEq = std::max(drive, 0.0);
+            const double k = drive > 0 ? fr.growthRate : fr.dissolutionRate;
+            const double wNew = std::min(
+                std::max((freeze_[i] / dt + k * wEq) / (1.0 / dt + k), 0.0),
+                fr.dissolvedFraction);
+            const double dw = wNew - freeze_[i];
+            fcpFreezeDw_[i] = dw;
+            freezeDelta_[i] = alpha_[i] * dw;
+        }
+    }
+}
+
+void TwoFluidPipe::applyFrozenReactionStores()
+{
+    for (int i = 0; i < n_; ++i)
+    {
+        if (cfg_.hydrateOn && static_cast<int>(fcpHydrateDh_.size()) == n_)
+        {
+            const double dh = fcpHydrateDh_[i];
+            water_[i] = std::min(std::max(water_[i] - dh, 0.0), 1.0);
+            hydrate_[i] = std::min(std::max(hydrate_[i] + dh, 0.0), 1.0);
+        }
+        if (cfg_.waxOn && static_cast<int>(fcpWaxDw_.size()) == n_)
+            wax_[i] = std::min(std::max(wax_[i] + fcpWaxDw_[i], 0.0),
+                               cfg_.wax.waxFraction);
+        if (cfg_.freezeoutOn
+            && static_cast<int>(fcpFreezeDw_.size()) == n_)
+            freeze_[i] = std::min(
+                std::max(freeze_[i] + fcpFreezeDw_[i], 0.0),
+                cfg_.freezeout.dissolvedFraction);
+    }
+}
+
 void TwoFluidPipe::hydrateStep(double dt)
 {
     if (!cfg_.hydrateOn) return;
@@ -8723,6 +8854,8 @@ void TwoFluidPipe::step(double dt)
         if (cfg_.sandOn) pvRiders.sand = sandFrac_;
         if (cfg_.compositionOn) pvRiders.compZ = compZ_;
     }
+    if (fcp && (cfg_.hydrateOn || cfg_.waxOn || cfg_.freezeoutOn))
+        freezeFullyCoupledReactions(dt);
     if (cfg_.sixEquationOn) sixEquationMomentumSolve(dt);
     else
     {
@@ -8743,16 +8876,18 @@ void TwoFluidPipe::step(double dt)
         else
             sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
         implicitContentTransport(dt, pvAOld, pvRiders);
+        if (fcp && (cfg_.hydrateOn || cfg_.waxOn || cfg_.freezeoutOn))
+            applyFrozenReactionStores();
     }
     distFeedStep(dt); // 5.519 (DISTFEED): explicit source after the transport
     gasLiftStep(dt); // 5.527 (GLTRANS): casing + IPO valve gas injection
     terrainSlugStep(dt);
     purgeWaveStep(dt); // O3 (5.162): the blowdown front rides the final field
     entrainmentStep(dt);
-    hydrateStep(dt);
+    if (!fcp) hydrateStep(dt);
     sandStep(dt);
-    waxStep(dt);
-    freezeoutStep(dt); // 5.474 (F3): generic freezeout / ice precipitation
+    if (!fcp) waxStep(dt);
+    if (!fcp) freezeoutStep(dt); // 5.474 (F3): generic freezeout / ice precipitation
     asphalteneStep(dt);
     scaleStep(dt);
     refreshDepositDiameter(dt);
@@ -15681,11 +15816,11 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         // Newton solve (the same lagged top thermalStep's section solve sees),
         // and formationStep() marches the radial rock with the committed T
         // after the block, refreshing the wall-heat report at the new top.
-        if (c.sixEquation.fullyCoupled
-            && (c.hydrateOn || c.waxOn || c.freezeoutOn))
-            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                    " hydrate/wax/freezeout: their latent-heat sources ride"
-                    " thermalStep's right-hand side outside the block");
+        // 5.696: hydrate/wax/freezeout are accepted on fullyCoupled: their
+        // local increments are frozen at the old committed state before the
+        // warm-up, the hydrate gas sink enters R4 and latent release enters
+        // R5, and the increments are added to the transported stores after
+        // the block (the split local-reaction order, held lagged over Newton).
         // 5.694: blackOil{} is accepted on fullyCoupled: the block prices the
         // live black-oil inverted pressure p(alpha,mG,T) with exact dp/dm,
         // dp/dalpha and central-difference dp/dT columns; a positive

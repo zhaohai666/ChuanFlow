@@ -3856,6 +3856,8 @@ private:
     std::vector<TwoFluidSlugBody> slugRuns(double alphaThreshold,
                                            double minLength) const;
     void entrainmentStep(double dt);
+    void freezeFullyCoupledReactions(double dt);
+    void applyFrozenReactionStores();
     void hydrateStep(double dt);
     void sandStep(double dt);
     /// G1 composition flash step: per-cell PR tpFlash of the transported
@@ -4396,6 +4398,9 @@ private:
     std::vector<double> waxSat_;   // last x_sat per section (report column)
     std::vector<double> freeze_;      // 5.474 (F3): deposited freezeout fraction
     std::vector<double> freezeDelta_; // this step's freezeout change (latent)
+    // 5.696: lagged reaction increments frozen at the old committed state for
+    // the fullyCoupled five-row block (hydrate/wax/freezeout sources).
+    std::vector<double> fcpHydrateDh_, fcpWaxDw_, fcpFreezeDw_;
     std::vector<double> freezeSat_;   // last x_sat(T) per section (report)
     std::vector<double> freezeSup_;   // last supersaturation S = z/x_sat
     std::vector<double> asph_;     // 5.99: deposited asphaltene fraction

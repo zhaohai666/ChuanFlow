@@ -51,11 +51,13 @@ Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         without zone coupledFlash, non-implicit massTransfer, saddlePoint,
         blackOil (live inverted pressure p(alpha,mG,T), solution-gas point
         source with tauEff=relax+dt, independently replayed and checked
-        against the black-oil correlation set) and formation{} (lagged rock
-        top node as R5 wall temperature, radial rock march after the block).
+        against the black-oil correlation set), formation{} (lagged rock top
+        node as R5 wall temperature, radial rock march after the block) and
+        hydrate/wax/freezeout (old-state frozen reaction increments: hydrate
+        gas sink in R4, latent source in R5, store update after the block).
 Part E: loud refusals: enable false, no implicitPV, no
-        thermal{}, thermal phaseThermal, hydrate, wax, freezeout,
-        composition coupledFlash, unknown sixEquation key
+        thermal{}, thermal phaseThermal, composition coupledFlash, unknown
+        sixEquation key
         (real-gas eos is accepted and covered by
         check_two_fluid_fully_coupled_realgas.py).
 Part F: regression/performance guard: the 5-step full solve stays far under
@@ -219,6 +221,38 @@ def params(text):
     }
     P["area"] = math.pi * P["D"] * P["D"] / 4.0
     P["formOn"] = bool(re.search(r"\bformation\s*\{", s))
+    hym = re.search(r"\bhydrate\s*\{(.*?)\}", s, re.S)
+    wxm = re.search(r"\bwax\s*\{(.*?)\}", s, re.S)
+    fzm = re.search(r"\bfreezeout\s*\{(.*?)\}", s, re.S)
+    P["hyOn"] = bool(hym)
+    P["wxOn"] = bool(wxm)
+    P["fzOn"] = bool(fzm)
+    if hym:
+        b = hym.group(1)
+        P["hy"] = {"A": scal(b, "curveA"), "B": scal(b, "curveB"),
+                   "kg": scal(b, "growthRate", 0.0),
+                   "kd": scal(b, "dissociationRate", 0.0),
+                   "gc": scal(b, "gasContent", 0.0),
+                   "L": scal(b, "latentHeat", 0.0),
+                   "init": scal(b, "initial", 0.0)}
+    if wxm:
+        b = wxm.group(1)
+        P["wx"] = {"Tm": scal(b, "meltingTemperature"),
+                   "H": scal(b, "fusionEnthalpy"),
+                   "z": scal(b, "waxFraction"),
+                   "kg": scal(b, "growthRate", 0.0),
+                   "kd": scal(b, "dissolutionRate", 0.0),
+                   "L": scal(b, "latentHeat", 0.0),
+                   "init": scal(b, "initial", 0.0)}
+    if fzm:
+        b = fzm.group(1)
+        P["fz"] = {"Tm": scal(b, "meltingTemperature"),
+                   "H": scal(b, "fusionEnthalpy"),
+                   "z": scal(b, "dissolvedFraction"),
+                   "kg": scal(b, "growthRate", 0.0),
+                   "kd": scal(b, "dissolutionRate", 0.0),
+                   "L": scal(b, "latentHeat", 0.0),
+                   "init": scal(b, "initial", 0.0)}
     bom = re.search(r"\bblackOil\s*\{(.*?)\}", s, re.S)
     P["boOn"] = bool(bom)
     P["boTau"] = 0.0
@@ -415,7 +449,7 @@ def lf_flux(qa, qb, aL, aR):
         - 0.5 * lam * (aR - aL)
 
 
-def replay5(X, Xold, P, mode="full", wallT=None):
+def replay5(X, Xold, P, mode="full", wallT=None, frozen=None):
     """Independent five-row residual R(X; Xold, Xc = Xold).
 
     Returns (R, scale, absR, extras).  `scale[r]` is the largest absolute
@@ -654,6 +688,11 @@ def replay5(X, Xold, P, mode="full", wallT=None):
                    / (P["boTau"] + dt))
             t3.append(dt * gam / (rhoLc[i] * dx))
             t4.append(-dt * gam)
+        if frozen is not None and mode != "no_react":
+            if frozen["sink"][i] != 0.0:
+                t4.append(frozen["sink"][i])
+            if frozen["latent"][i] != 0.0:
+                t5.append(frozen["latent"][i])
         for r, ts in enumerate((t1, t2, t3, t4, t5)):
             R[5 * i + r] = sum(ts)
             terms[i][r] = ts
@@ -687,6 +726,59 @@ def replay5(X, Xold, P, mode="full", wallT=None):
     return R, scale, absR, extras
 
 
+def frozen_sources(cells, Xo, P):
+    """Old-state reaction increments, replayed from the previous frame's
+    reported state with the same formulas as the split hydrate/wax/freezeout
+    steps (the fullyCoupled block freezes them at Xc before the warm-up)."""
+    n = P["n"]
+    dx, dt, area = P["dx"], P["dt"], P["area"]
+    sink = [0.0] * n
+    latent = [0.0] * n
+    if P.get("hyOn"):
+        hy = P["hy"]
+        for i in range(n):
+            c = cells[i]
+            hOld = c.get("h", hy["init"])
+            water = c.get("water", 1.0 - hOld)
+            T = Xo[i]["T"]
+            p = max(c.get("p", P["pIn"]), 1.0)
+            Teq = hy["B"] / (math.log(p) - hy["A"])
+            dT = Teq - T
+            total = water + hOld
+            if dT >= 0.0:
+                hNew = ((hOld / dt + hy["kg"] * dT * total)
+                        / (1.0 / dt + hy["kg"] * dT))
+                trace = 1e-9 * P["rhoG"] * dx
+                dhMax = ((Xo[i]["m"] - trace)
+                         / (hy["gc"] * Xo[i]["a"] * dx))
+                hNew = min(hNew, hOld + max(dhMax, 0.0))
+            else:
+                hNew = hOld / (1.0 + dt * hy["kd"] * (-dT))
+            hNew = min(max(hNew, 0.0), total)
+            dh = hNew - hOld
+            sink[i] = hy["gc"] * Xo[i]["a"] * dh * dx
+            latent[i] = -hy["L"] * Xo[i]["a"] * dh * area * dx / dt
+    for key, pkey, field in (("wxOn", "wx", "wax"),
+                             ("fzOn", "fz", "frz")):
+        if not P.get(pkey):
+            continue
+        wx = P[pkey]
+        for i in range(n):
+            c = cells[i]
+            wOld = c.get(field, wx["init"])
+            T = Xo[i]["T"]
+            xSat = math.exp(-(wx["H"] / 8.314462618)
+                            * (1.0 / T - 1.0 / wx["Tm"]))
+            drive = wx["z"] - xSat
+            wEq = max(drive, 0.0)
+            k = wx["kg"] if drive > 0 else wx["kd"]
+            wNew = min(max((wOld / dt + k * wEq) / (1.0 / dt + k), 0.0),
+                       wx["z"])
+            dw = wNew - wOld
+            latent[i] += -wx["L"] * Xo[i]["a"] * dw * area * dx / dt
+    return {"sink": sink, "latent": latent}
+
+
 def norm_res(text, P, mode="full"):
     fr = parse_frames(text)
     worst = [0.0] * 5
@@ -699,7 +791,10 @@ def norm_res(text, P, mode="full"):
             fm = fr[k - 1].get("form", {})
             if len(fm) == P["n"]:
                 wallT = [fm[i][0] for i in range(P["n"])]
-        R, scale, absR, _ = replay5(X, Xo, P, mode, wallT)
+        frozen = None
+        if P.get("hyOn") or P.get("wxOn") or P.get("fzOn"):
+            frozen = frozen_sources(fr[k - 1]["cells"], Xo, P)
+        R, scale, absR, _ = replay5(X, Xo, P, mode, wallT, frozen)
         for r in range(5):
             worst[r] = max(worst[r], absR[r] / scale[r])
             worstAbs[r] = max(worstAbs[r], absR[r])
@@ -1201,6 +1296,57 @@ def main():
            any(abs(frF[-1]["form"][i][0] - 310.0) > 1e-9
                for i in range(PF["n"])))
 
+    # 5.696: hydrate/wax/freezeout on fullyCoupled freeze their local
+    # increments at the old committed state: hydrate gas sink in R4, latent
+    # source in R5, store increment applied after the block.
+    react_decks = {
+        "hydrate": baseA.replace("water 0;", "water 0.8;", 1) + (
+            "\nhydrate { curveA 33.0; curveB -5684; growthRate 0.01; "
+            "dissociationRate 0.05; gasContent 122; latentHeat 4.2e8; "
+            "initial 0.1; }\n"),
+        "wax": baseA + (
+            "\nwax { meltingTemperature 323.75; fusionEnthalpy 54890; "
+            "waxFraction 0.5; growthRate 1.0; dissolutionRate 0.1; "
+            "latentHeat 200000; initial 0.0; feedback no; "
+            "depositRoughness 0; }\n"),
+        "freezeout": baseA + (
+            "\nfreezeout { meltingTemperature 323.15; fusionEnthalpy 54890; "
+            "dissolvedFraction 0.5; growthRate 1.0; dissolutionRate 0.1; "
+            "latentHeat 200000; initial 0.0; }\n"),
+    }
+    react_field = {"hydrate": "h", "wax": "wax", "freezeout": "frz"}
+    for tag, deck in react_decks.items():
+        rcR, outR = run_text(deck, "D_" + tag)
+        frR = parse_frames(outR)
+        ok("D: %s fullyCoupled exits 0 and reports 6 frames" % tag,
+           rcR == 0 and len(frR) == 6
+           and all(len(f["fcp"]) == 10 for f in frR),
+           ("rc=%d " % rcR) + outR[-200:])
+        if rcR != 0 or len(frR) != 6:
+            continue
+        PR = params(deck)
+        wR, _, _ = norm_res(outR, PR)
+        ok("D: %s five-row residual closes with frozen reaction source "
+           "(max %.3e)" % (tag, max(wR)), max(wR) < 1e-8,
+           " ".join("%.3e" % v for v in wR))
+        wRn, _, _ = norm_res(outR, PR, "no_react")
+        if tag == "hydrate":
+            ok("D: %s negative control no_react fails R4/R5 (%.3e / %.3e)"
+               % (tag, wRn[3], wRn[4]),
+               wRn[3] > 1e-6 and wRn[4] > 1e-6,
+               " ".join("%.3e" % v for v in wRn))
+        else:
+            ok("D: %s negative control no_react fails R5 (%.3e)"
+               % (tag, wRn[4]), wRn[4] > 1e-6,
+               " ".join("%.3e" % v for v in wRn))
+        fld = react_field[tag]
+        mov = max(abs(frR[-1]["cells"][i][fld]
+                      - frR[0]["cells"][i][fld]) for i in range(PR["n"]))
+        ok("D: %s store moves under the block" % tag, mov > 1e-6,
+           "max store delta %.3e" % mov)
+        ok("D: %s trajectory differs from the reaction-free arm" % tag,
+           outR != outA)
+
     # ---- E. loud refusals ---------------------------------------------------
     print("Part E: loud refusals")
 
@@ -1235,18 +1381,6 @@ def main():
         initialGasTemperature 380;
     }
 }""")
-    rej["hydrate"] = baseA + \
-        "\nhydrate { curveA 33.0; curveB -5684; growthRate 0.01; " \
-        "dissociationRate 0.05; gasContent 122; latentHeat 4.2e8; " \
-        "initial 0.1; }\n"
-    rej["wax"] = baseA + \
-        "\nwax { meltingTemperature 323.75; fusionEnthalpy 54890; " \
-        "waxFraction 0.5; growthRate 0; dissolutionRate 0; latentHeat 0; " \
-        "initial 0.5; feedback yes; depositRoughness 0; }\n"
-    rej["freezeout"] = baseA + \
-        "\nfreezeout { meltingTemperature 273.15; fusionEnthalpy 6007; " \
-        "dissolvedFraction 0.5; growthRate 0.01; dissolutionRate 0.02; " \
-        "latentHeat 0; initial 0; }\n"
     rej["coupledFlash"] = baseA.replace(
         "composition { nPentane 0.5; nHexane 0.5; }",
         "composition { nPentane 0.5; nHexane 0.5; "
@@ -1258,9 +1392,6 @@ def main():
         "no implicitPV": "fullyCoupled needs implicitPV true",
         "no thermal": "fullyCoupled needs thermal{}",
         "phaseThermal": "conflicts with thermal phaseThermal",
-        "hydrate": "conflicts with hydrate/wax/freezeout",
-        "wax": "conflicts with hydrate/wax/freezeout",
-        "freezeout": "conflicts with hydrate/wax/freezeout",
         "coupledFlash": "conflicts with composition coupledFlash",
         "unknown key": "declares unknown key 'bogusKey'",
     }

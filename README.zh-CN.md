@@ -453,7 +453,7 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 - 能量方程可选变密度浮力与逐格变物性（保守焓：容量通量 `phi·(rho cp)_up`、面调和 kappa、仅
   implicit Euler），`energy { pRgh true; }` 把分层柱静水头移出求解压力；压力-速度耦合仍是不可压
   投影（无低马赫压力方程）。`cf_pvt` 物性适配器已下沉为 cf3d 侧库 `cf3d_pvt`
-  （`cf/fvm/PvtProperties.h` + `src/3d/pvt/PvtProperties.cpp`，实现 `IProperties`/`IEnergyFluid`/
+  （`src/3d/pvt/PvtProperties.h` + `src/3d/pvt/PvtProperties.cpp`，实现 `IProperties`/`IEnergyFluid`/
   `IDensityFromPressure`），`cf3d` 本体仍不链流体库；可压 app 的 PR 闭式（`RealGasEos.h`）与
   多相各相物性仍是分开的接线。
 - MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、

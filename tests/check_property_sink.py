@@ -4,7 +4,7 @@ cf3d (`cf3d_pvt`), not re-implemented in the application layer.
 
 Checks:
   * source layout: src/3d/apps/fluidProperties.cpp is gone, the provider lives
-    in src/3d/pvt/PvtProperties.cpp behind include/cf/fvm/PvtProperties.h, the
+    in src/3d/pvt/PvtProperties.cpp behind src/3d/pvt/PvtProperties.h, the
     app header is a forwarding include only, no app source defines a
     PvtProperties/BlockPvtProperties class, and the coupled block delegates to
     cf::loadProperties instead of carrying its own copy;
@@ -39,11 +39,11 @@ def main():
     check(not (src_root / "3d/apps/fluidProperties.cpp").exists(),
           "src/3d/apps/fluidProperties.cpp removed")
     pvt_cpp = src_root / "3d/pvt/PvtProperties.cpp"
-    pvt_hdr = src_root / "3d/include/cf/fvm/PvtProperties.h"
+    pvt_hdr = src_root / "3d/pvt/PvtProperties.h"
     check(pvt_cpp.exists() and pvt_hdr.exists(),
-          "provider lives in src/3d/pvt/PvtProperties.cpp + cf/fvm/PvtProperties.h")
+          "provider lives in src/3d/pvt/PvtProperties.cpp + 3d/pvt/PvtProperties.h")
     fwd = (src_root / "3d/apps/FluidProperties.h").read_text()
-    check("cf/fvm/PvtProperties.h" in fwd and "class PvtProperties" not in fwd
+    check("PvtProperties.h" in fwd and "class PvtProperties" not in fwd
           and len(fwd.splitlines()) < 10,
           "apps/FluidProperties.h is a forwarding include only")
     app_texts = list((src_root / "3d/apps").glob("*.cpp")) + \

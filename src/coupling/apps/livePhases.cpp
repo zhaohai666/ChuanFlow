@@ -3,7 +3,7 @@
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
-#include "cf/fvm/PvtProperties.h"
+#include "PvtProperties.h"
 #include "cf/pvt/FlowProperties.h"
 #include "cf/pvt/PvtCase.h"
 

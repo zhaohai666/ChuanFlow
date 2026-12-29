@@ -109,6 +109,7 @@ endif()
 # one adapter that carries both (and the app layer no longer compiles its own
 # copy per executable).
 add_library(cf3d_pvt STATIC pvt/PvtProperties.cpp)
+target_include_directories(cf3d_pvt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/pvt)
 target_link_libraries(cf3d_pvt PUBLIC cf3d cf_pvt)
 
 add_subdirectory(apps)

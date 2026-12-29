@@ -136,8 +136,10 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   convection `upwind | linear | central` in `fvm::div` plus the limited TVD family;
   `QUICK / NVD(SMART) / WENO` exist as deferred-correction paths wired in the
   reconstruction / compressible apps (not in the default `fvm::div` whitelist);
-  transient `Euler | backward | BDF2` (Crank–Nicolson exists only in
-  `chflow-3d-scalar-transport`, not in the main solvers), dual-time (RBNS) implicit Euler, residual / linear-solver /
+  transient `Euler | backward | BDF2` (opt-in Crank–Nicolson theta split on the
+  PISO momentum arm via `piso { cnTheta; }` and in `chflow-3d-scalar-transport`;
+  `fvm::ddt`, SIMPLE / energy / turbulence / VOF / Euler–Euler arms stay
+  `steady | Euler | backward`; `ddtExceptions` accepts `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
 - **Pressure–velocity** — pressure-based **SIMPLE**, transient **PISO** (geometric conservation
@@ -569,14 +571,16 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
 - Only ~34 of the 91 `src/3d/apps` executables advance fields on a real mesh; the rest are 0-D
   point elements or tooling. A capability that exists only as a point app is not yet a solver
   feature.
-- Crank–Nicolson exists only in `scalarTransportApp` (`fvm::ddt` itself and the
-  SIMPLE/PISO/EE/VOF time arms are `steady | Euler | backward`); no 3rd-order
-  time scheme anywhere.
+- Crank–Nicolson is opt-in on the PISO momentum arm (`piso { cnTheta; }`,
+  theta split) and in `scalarTransportApp`; `fvm::ddt` itself and the
+  SIMPLE/energy/turbulence/EE/VOF time arms are `steady | Euler | backward`;
+  no 3rd-order time scheme anywhere.
 - Absent from the whole 3D tree (0 hits): soot; NOx reachable from a field solver; spray
   injection size distribution (`Rosin-Rammler` / `lognormal`) and cone angle; LES inflow
   turbulence synthesis; granular kinetic theory (Gidaspow / Syamlal / KTGF), so fluidised beds
   are out; Euler–Euler is hard-limited to two phases (`alphaL = 1 − alphaG`); non-equilibrium
-  wall functions; 3D adjoint, optimisation and UQ.
+  wall functions; 3D flow-solver adjoint, optimisation and UQ (only the
+  steady linear scalar-transport app has opt-in `objective`/`adjoint`/`uq`).
 - The energy equation is opt-in variable density and opt-in per-cell variable properties
   (conservative enthalpy with capacity flux `phi·(rho cp)_up`, harmonic face kappa, implicit
   Euler only), and `energy { pRgh true; }` carries the stratified hydrostatic head outside the

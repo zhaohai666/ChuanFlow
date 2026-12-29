@@ -456,13 +456,15 @@ Schemes loadSchemes(const Dictionary& caseDict)
             const Dictionary::Node& nd = e.find(name);
             if (nd.kind != Dictionary::Kind::word)
                 cfFatal("schemes ddtExceptions '" + name + "' must be a word:"
-                        " Euler, backward or steady");
+                        " Euler, backward, CrankNicolson or steady");
             const std::string& w = nd.word;
-            if (w != "steady" && w != "Euler" && w != "backward")
+            if (w != "steady" && w != "Euler" && w != "backward"
+                && w != "CrankNicolson")
                 cfFatal("schemes ddtExceptions '" + name + "' = '" + w +
                         "' is not a time scheme: the transient step honours"
-                        " Euler and backward (BDF2); 'steady' means the field"
-                        " keeps the first-order step it has always taken");
+                        " Euler, backward (BDF2) and CrankNicolson; 'steady'"
+                        " means the field keeps the first-order step it has"
+                        " always taken");
             // The name must belong to an equation the kernel addresses, or a
             // misspelling would sit in the dictionary doing nothing - which reads
             // as "my exception had no effect" and gets blamed on the scheme.

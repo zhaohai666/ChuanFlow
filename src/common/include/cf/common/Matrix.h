@@ -54,6 +54,9 @@ private:
     std::vector<double> vals_;
 };
 
+/// 5.680 (K7): transpose of a CSR matrix, A^T (same ordered pattern).
+SparseMatrix transpose(const SparseMatrix& A);
+
 struct SolverReport
 {
     int iterations = 0;

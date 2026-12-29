@@ -61,6 +61,13 @@ struct DualTimeControls
 struct PisoControls
 {
     scalar dt = 0.01;
+    /// 5.678 (K3): theta weight of the Crank-Nicolson momentum arm
+    /// (`schemes { ddt CrankNicolson; }` and/or ddtExceptions U=CrankNicolson).
+    /// 0.5 is pure Crank-Nicolson (second order, A-stable); 1.0 is backward
+    /// Euler and is assembled bit for bit as the Euler arm. Values outside
+    /// [0.5, 1.0] are refused in the solver (theta < 0.5 is not A-stable).
+    /// Ignored unless the U time scheme is CrankNicolson.
+    scalar cnTheta = 0.5;
     int correctors = 2;             // pressure-velocity correctors per step
     scalar continuityTol = 1e-10;   // stop correcting below this max|div(phi)|
     scalar linearTol = 1e-8;

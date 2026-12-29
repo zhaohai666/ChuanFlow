@@ -132,6 +132,22 @@ void SparseMatrix::product(const std::vector<double>& x, std::vector<double>& y)
     }
 }
 
+SparseMatrix transpose(const SparseMatrix& A)
+{
+    const label n = A.size();
+    SparseMatrix::Builder b(n);
+    for (label r = 0; r < n; ++r)
+    {
+        for (label k = A.rowStart()[static_cast<std::size_t>(r)];
+             k < A.rowStart()[static_cast<std::size_t>(r) + 1]; ++k)
+        {
+            b.add(A.cols()[static_cast<std::size_t>(k)], r,
+                  A.vals()[static_cast<std::size_t>(k)]);
+        }
+    }
+    return b.finish();
+}
+
 std::vector<double> SparseMatrix::diagonal() const
 {
     std::vector<double> d(static_cast<std::size_t>(size()), 0.0);

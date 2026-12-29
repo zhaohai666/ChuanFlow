@@ -7846,3 +7846,36 @@ add_test(
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases)
 set_tests_properties(verify.pisoCheckpoint PROPERTIES TIMEOUT 600)
+
+# 5.678 (K3): PISO Crank-Nicolson theta momentum arm. Byte gate cnTheta=1
+# vs Euler, dt/2 order ladder (CN ~2, Euler ~1), analytic accuracy, and
+# loud refusals of unsupported features.
+add_test(
+    NAME verify.pisoCrankNicolson
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_piso_crank_nicolson.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases)
+set_tests_properties(verify.pisoCrankNicolson PROPERTIES TIMEOUT 600)
+
+# 5.679 (K4): distributed feed temperature source on the five-row
+# fully-coupled block Newton (feed conductance on R5 with its exact T
+# diagonal column; independent replay, temperature twins, preserved refusals).
+add_test(
+    NAME verify.twoFluidFeedCoupled
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_feed_coupled.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFeedCoupled/caseFeed.dict)
+set_tests_properties(verify.twoFluidFeedCoupled PROPERTIES TIMEOUT 300)
+
+# 5.680 (K7): 3D discrete-adjoint diffusivity sensitivity and minimal Monte
+# Carlo UQ on the scalar-transport equation (transpose solve vs central FD,
+# sample replay/statistics, zero opt-in footprint, loud refusals).
+add_test(
+    NAME verify.scalarAdjointUq
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_scalar_adjoint_uq.py
+        $<TARGET_FILE:chflow-scalar-transport>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/scalarAdjointUq/case.dict)
+set_tests_properties(verify.scalarAdjointUq PROPERTIES TIMEOUT 300)

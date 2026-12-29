@@ -138,6 +138,11 @@ public:
     /// Matrix diagonal (needed for SIMPLE: rAU = 1/A()).
     const Field<scalar>& aDiag(int comp) const { return diag_[static_cast<std::size_t>(comp)]; }
 
+    /// 5.680 (K7): assembled CSR system and static rhs of the last solve
+    /// (for discrete adjoints / sensitivity analysis).
+    const SparseMatrix& matrix(int comp = 0) const { return matrices_[static_cast<std::size_t>(comp)]; }
+    const Field<scalar>& baseRhs(int comp = 0) const { return baseRhs_[static_cast<std::size_t>(comp)]; }
+
     /// A x_off + rhs excluding the diagonal contribution: H(U) for SIMPLE.
     void explicitOperator(const Field<scalar>& xIn, int comp, Field<scalar>& h) const;
 
@@ -299,7 +304,15 @@ inline bool ddtScheme(fvMatrix& eqn, const Field<T>& oldField, scalar dt,
                       const Schemes& schemes, const std::string& field,
                       const TimeHistory<T>& hist, const char* tag)
 {
-    if (schemes.ddtFor(field) != "backward")
+    const std::string scheme = schemes.ddtFor(field);
+    if (scheme == "CrankNicolson")
+        cfFatal(std::string(tag) + ": CrankNicolson for '" + field + "' is not"
+                " available through fvm::ddtScheme: the theta split needs the"
+                " old-time spatial operator and is implemented by the PISO"
+                " momentum arm (pisoFoam incompressible laminar) and"
+                " scalarTransportApp; this equation carries Euler and backward"
+                " (BDF2) only");
+    if (scheme != "backward")
     {
         ddt(eqn, oldField, dt);
         return false;

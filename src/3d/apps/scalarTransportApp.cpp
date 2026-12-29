@@ -1,6 +1,12 @@
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <iomanip>
+#include <memory>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
@@ -11,6 +17,7 @@
 #include "cf/fvm/EnSightWriter.h"
 #include "cf/fvm/FluentWriter.h"
 #include "cf/fvm/Reconstruction.h"
+#include "cf/fvm/UQ.h"
 #include "cf/fvm/VtkWriter.h"
 #include "cf/fvm/WedgeSource.h"
 
@@ -23,6 +30,13 @@ void usage()
 {
     std::cerr << "usage: chflow-scalar-transport <case.dict>\n";
     std::exit(2);
+}
+
+std::string num17(double v)
+{
+    std::ostringstream os;
+    os << std::setprecision(17) << v;
+    return os.str();
 }
 
 } // namespace
@@ -83,7 +97,97 @@ int main(int argc, char** argv)
         const Schemes schemes = loadSchemes(caseDict);
         const scalar D = caseDict.getScalar("diffusivity");
 
+        // 5.680 (K7): opt-in discrete-adjoint parameter sensitivity and a
+        // minimal Monte Carlo UQ driver on the linear steady scalar system.
+        // `objective { cells (..); }` sets J = sum of T over those cells;
+        // `adjoint { }` reports dJ/dD (diffusivity) from the transpose solve;
+        // `uq { samples; relativeStddev|stddev; seed; reportSamples?; }`
+        // propagates a normal diffusivity spread through the same solve.
+        std::vector<label> objectiveCells;
+        if (caseDict.has("objective"))
+        {
+            const Dictionary& od = caseDict.getDict("objective");
+            for (const auto& k : od.keys())
+                if (k != "cells")
+                    cfFatal("scalarTransport: unknown objective key '" + k + "'");
+            const std::vector<double> raw = od.getScalarList("cells");
+            if (raw.empty())
+                cfFatal("scalarTransport: objective cells must not be empty");
+            std::vector<label> seen(static_cast<std::size_t>(mesh.nCells()), 0);
+            for (double v : raw)
+            {
+                const double r = std::round(v);
+                if (std::abs(v - r) > 1e-12 || r < 0
+                    || r >= static_cast<double>(mesh.nCells()))
+                    cfFatal("scalarTransport: objective cell out of range");
+                const label c = static_cast<label>(r);
+                if (seen[static_cast<std::size_t>(c)])
+                    cfFatal("scalarTransport: duplicate objective cell");
+                seen[static_cast<std::size_t>(c)] = 1;
+                objectiveCells.push_back(c);
+            }
+            log::info("scalarTransport: objective cells ", objectiveCells.size(),
+                      " (J = sum of T)");
+        }
+        const bool hasAdjoint = caseDict.has("adjoint");
+        const bool hasUq = caseDict.has("uq");
+        if (hasAdjoint || hasUq)
+        {
+            if (objectiveCells.empty())
+                cfFatal("scalarTransport: adjoint/uq needs objective { cells (..); }");
+            if (schemes.ddt != "steady")
+                cfFatal("scalarTransport: adjoint/uq needs schemes ddt steady");
+            if (reconstruction::isDeferredDivScheme(schemes.div))
+                cfFatal("scalarTransport: adjoint/uq supports the two-point linear"
+                        " convection schemes (upwind/linear/blend); limited deferred"
+                        " corrections are not differentiated here");
+        }
+        bool uqRelative = true;
+        int uqSamples = 0;
+        scalar uqSpread = 0.0;
+        std::uint64_t uqSeed = 1;
+        bool uqReportSamples = false;
+        if (hasAdjoint)
+        {
+            const Dictionary& ad = caseDict.getDict("adjoint");
+            if (!ad.keys().empty())
+                cfFatal("scalarTransport: unknown adjoint key '" + ad.keys()[0]
+                        + "'");
+        }
+        if (hasUq)
+        {
+            const Dictionary& ud = caseDict.getDict("uq");
+            for (const auto& k : ud.keys())
+                if (k != "samples" && k != "relativeStddev" && k != "stddev"
+                    && k != "seed" && k != "reportSamples")
+                    cfFatal("scalarTransport: unknown uq key '" + k + "'");
+            uqSamples = static_cast<int>(ud.getScalar("samples"));
+            if (uqSamples < 1)
+                cfFatal("scalarTransport: uq samples must be a positive integer");
+            if (ud.has("relativeStddev") == ud.has("stddev"))
+                cfFatal("scalarTransport: uq needs exactly one of relativeStddev"
+                        " or stddev");
+            uqRelative = ud.has("relativeStddev");
+            uqSpread = ud.getScalar(uqRelative ? "relativeStddev" : "stddev");
+            if (!(uqSpread > 0.0) || !std::isfinite(uqSpread))
+                cfFatal("scalarTransport: uq spread must be positive and finite");
+            if (ud.has("seed"))
+            {
+                const scalar sv = ud.getScalar("seed");
+                if (!(sv >= 0.0) || sv != std::floor(sv))
+                    cfFatal("scalarTransport: uq seed must be a non-negative integer");
+                uqSeed = static_cast<std::uint64_t>(sv);
+            }
+            const std::string rs = ud.getWordOr("reportSamples", "false");
+            if (rs == "true") uqReportSamples = true;
+            else if (rs != "false")
+                cfFatal("scalarTransport: uq reportSamples must be true or false");
+        }
+
         const WedgeSource wedge = WedgeSource::fromDict(caseDict);
+        if (wedge.active() && (hasAdjoint || hasUq))
+            cfFatal("scalarTransport: adjoint/uq does not support the"
+                    " axisymmetric wedge source");
         if (wedge.active())
             log::info("scalarTransport: axisymmetric wedge source on, origin (",
                       wedge.origin().x, " ", wedge.origin().y, " ", wedge.origin().z,
@@ -106,6 +210,9 @@ int main(int argc, char** argv)
         // single-step path below is byte-identical to before.
         if (schemes.ddt == "CrankNicolson")
         {
+            if (hasAdjoint || hasUq)
+                cfFatal("scalarTransport: adjoint/uq does not support the"
+                        " CrankNicolson transient arm");
             if (!caseDict.has("transient"))
                 cfFatal("scalarTransport: ddt CrankNicolson needs transient { steps;"
                         " deltaT; }");
@@ -243,9 +350,11 @@ int main(int argc, char** argv)
             ? static_cast<int>(caseDict.getScalarOr("correctionIters", 50.0)) : 1;
 
         SolverReport rep;
+        std::unique_ptr<fvMatrix> solvedEqn;
         for (int outer = 0; outer < outerMax; ++outer)
         {
-            fvMatrix eqn(mesh, viewOf(T), "TEqn");
+            auto eqnPtr = std::make_unique<fvMatrix>(mesh, viewOf(T), "TEqn");
+            fvMatrix& eqn = *eqnPtr;
             eqn.schemes() = schemes;
             if (schemes.ddt == "Euler")
             {
@@ -260,7 +369,11 @@ int main(int argc, char** argv)
             const Field<scalar> tOld = T.internalField();
             rep = eqn.solve(ctl);
             T.internalField() = eqn.solution()[0];
-            if (!limitedDiv) break;
+            if (!limitedDiv)
+            {
+                solvedEqn = std::move(eqnPtr);
+                break;
+            }
 
             scalar dmax = 0;
             for (std::size_t c = 0; c < T.internalField().size(); ++c)
@@ -279,6 +392,111 @@ int main(int argc, char** argv)
         log::info("T solved: ", rep.iterations, " iters, residual ", rep.finalResidual,
                   (rep.converged ? " (converged)" : " (NOT converged)"));
         log::info("T min/max: ", T.min(), " / ", T.max());
+
+        // ---- 5.680 (K7): objective, discrete adjoint, minimal UQ --------
+        if (!objectiveCells.empty() && (hasAdjoint || hasUq))
+        {
+            double J = 0.0;
+            for (const label c : objectiveCells)
+                J += T.internalField()[static_cast<std::size_t>(c)];
+            log::info("objective: cells ", objectiveCells.size(), " value ", num17(J));
+
+            if (hasAdjoint)
+            {
+                if (!solvedEqn)
+                    cfFatal("scalarTransport: adjoint needs the assembled primal"
+                            " equation");
+                const label n = mesh.nCells();
+                Field<scalar> gradJ(static_cast<std::size_t>(n), 0.0);
+                for (const label c : objectiveCells)
+                    gradJ[static_cast<std::size_t>(c)] = 1.0;
+                const SparseMatrix& A = solvedEqn->matrix(0);
+                const SparseMatrix AT = transpose(A);
+                Field<scalar> lam(static_cast<std::size_t>(n), 0.0);
+                const int restartAdj = std::max(
+                    1, std::min(120, static_cast<int>(n)));
+                const SolverReport ar = solveGMRES(
+                    AT, gradJ, lam, ctl.tol, ctl.maxIter, restartAdj);
+                if (!ar.converged)
+                    cfFatal("scalarTransport: adjoint transpose solve did not"
+                            " converge");
+                std::vector<double> ATl;
+                AT.product(std::vector<double>(lam.begin(), lam.end()), ATl);
+                double rmax = 0.0, gmax = 0.0, lmax = 0.0;
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t u = static_cast<std::size_t>(i);
+                    rmax = std::max(rmax, std::abs(ATl[u] - gradJ[u]));
+                    gmax = std::max(gmax, std::abs(gradJ[u]));
+                    lmax = std::max(lmax, std::abs(lam[u]));
+                }
+                // dA/dD is the unit-diffusivity Laplacian matrix (boundary
+                // linearisation included); db/dD is its static rhs.
+                fvMatrix dEqn(mesh, viewOf(T), "dTEqn");
+                dEqn.schemes() = schemes;
+                fvm::laplacian(dEqn, 1.0, schemes.laplacian, -1);
+                const SolverReport dr = dEqn.solve(ctl);
+                if (!dr.converged)
+                    cfFatal("scalarTransport: adjoint diffusivity matrix solve"
+                            " did not converge");
+                std::vector<double> lapT;
+                dEqn.matrix(0).product(
+                    std::vector<double>(T.internalField().begin(),
+                                        T.internalField().end()),
+                    lapT);
+                const Field<scalar>& blap = dEqn.baseRhs(0);
+                double sens = 0.0;
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t u = static_cast<std::size_t>(i);
+                    sens += lam[u] * (blap[u] - lapT[u]);
+                }
+                log::info("adjoint: rows ", n, " nnz ", A.vals().size(),
+                          " converged 1 lambdaResidual ",
+                          num17(rmax / std::max(1.0, gmax)),
+                          " lambdaMax ", num17(lmax), " dJdD ", num17(sens));
+            }
+
+            if (hasUq)
+            {
+                UqRng rng(uqSeed);
+                std::vector<double> vals;
+                vals.reserve(static_cast<std::size_t>(uqSamples));
+                const scalar spreadD = uqRelative ? D * uqSpread : uqSpread;
+                for (int s = 0; s < uqSamples; ++s)
+                {
+                    const double z = rng.normal();
+                    const scalar Dk = uqRelative ? D * (1.0 + uqSpread * z)
+                                                 : D + uqSpread * z;
+                    if (!(Dk > 0.0) || !std::isfinite(Dk))
+                        cfFatal("scalarTransport: uq sample diffusivity is"
+                                " non-positive or non-finite; reduce the spread");
+                    volScalarField Tu = T;
+                    fvMatrix eqU(mesh, viewOf(Tu), "TEqn");
+                    eqU.schemes() = schemes;
+                    fvm::div(eqU, phi.values(), schemes.div);
+                    fvm::laplacian(eqU, Dk, schemes.laplacian, -1);
+                    const SolverReport ru = eqU.solve(ctl);
+                    if (!ru.converged)
+                        cfFatal("scalarTransport: uq sample solve did not"
+                                " converge");
+                    double Jk = 0.0;
+                    for (const label c : objectiveCells)
+                        Jk += eqU.solution()[0][static_cast<std::size_t>(c)];
+                    vals.push_back(Jk);
+                    if (uqReportSamples)
+                        log::info("uq sample ", s, " z ", num17(z), " d ",
+                                  num17(Dk), " objective ", num17(Jk));
+                }
+                const UqStatistics st = summarizeUq(vals);
+                log::info("uq: samples ", st.samples, " mean ", num17(st.mean),
+                          " stddev ", num17(st.stddev), " min ", num17(st.min),
+                          " p05 ", num17(st.p05), " p50 ", num17(st.p50),
+                          " p95 ", num17(st.p95), " max ", num17(st.max),
+                          " parameter diffusivity meanD ", num17(D),
+                          " stddevD ", num17(spreadD));
+            }
+        }
 
         // ---- output ----
         if (caseDict.has("output"))

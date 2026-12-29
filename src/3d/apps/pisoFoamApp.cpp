@@ -330,14 +330,18 @@ int main(int argc, char** argv)
         // anything else the transient step cannot represent is refused.
         Schemes schemes = loadSchemes(caseDict);
         if (schemes.ddt.empty()) schemes.ddt = "Euler";
-        if (schemes.ddt != "Euler" && schemes.ddt != "backward")
+        if (schemes.ddt != "Euler" && schemes.ddt != "backward"
+            && schemes.ddt != "CrankNicolson")
         {
             log::error("piso-foam: schemes ddt '", schemes.ddt,
-                       "' is not a transient scheme: use Euler or backward");
+                       "' is not a transient scheme: use Euler, backward or"
+                       " CrankNicolson");
             std::exit(2);
         }
         log::info("time scheme: ", schemes.ddt == "backward"
-                                          ? "backward (2nd order)" : "Euler (1st order)");
+                    ? "backward (2nd order)"
+                    : (schemes.ddt == "CrankNicolson" ? "CrankNicolson (theta)"
+                                                      : "Euler (1st order)"));
 
         PisoControls ctl;
         // 5.418 (W4): the AMG setup cache outlives every step, so an
@@ -374,6 +378,11 @@ int main(int argc, char** argv)
             // here at parse time, before any assembly.
             ctl.linearSolver = sd.getWordOr("linearSolver", "");
             checkLinearSolverWord(ctl.linearSolver, "piso");
+            // 5.678 (K3): theta weight for a CrankNicolson momentum scheme.
+            ctl.cnTheta = sd.getScalarOr("cnTheta", ctl.cnTheta);
+            if (!(ctl.cnTheta >= 0.5 && ctl.cnTheta <= 1.0))
+                cfFatal("piso: cnTheta must lie in [0.5, 1.0] (0.5 is pure"
+                        " Crank-Nicolson, 1.0 is backward Euler)");
             if (ctl.linearSolver == "amg") ctl.amgCache = &amgCache;
             loadDualTime(sd, ctl);   // 5.413 (T9): absent block -> the plain step
             reportEvery = static_cast<int>(sd.getScalarOr("reportEvery", reportEvery));

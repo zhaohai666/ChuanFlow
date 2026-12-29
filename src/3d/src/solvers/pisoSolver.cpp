@@ -1,6 +1,7 @@
 #include "cf/fvm/PisoSolver.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "cf/common/Dictionary.h"
@@ -13,6 +14,164 @@
 
 namespace cf
 {
+
+namespace
+{
+
+// 5.678 (K3): Crank-Nicolson theta split helpers. The implicit half rides the
+// ordinary fvm::div / fvm::laplacian on theta*phi and theta*nu; these two
+// functions evaluate the SAME two-point convection and corrected diffusion
+// operators on the old time level so the remaining (1-theta) weight can be
+// added to the right-hand side. Byte gate: theta=1 must reproduce the Euler
+// assembly bit for bit (oc == 0 skips both helpers entirely).
+bool cnTwoPointDiv(const std::string& s)
+{
+    return s.empty() || s == "upwind" || s == "linear" || s == "blend";
+}
+
+Field<Vector> explicitDivOld(const polyMesh& mesh, volVectorField& U,
+                             const Field<Vector>& Uold,
+                             const Field<scalar>& phi, const std::string& scheme,
+                             scalar blendCoeff)
+{
+    const label nC = mesh.nCells();
+    Field<Vector> out(static_cast<std::size_t>(nC), Vector::zero());
+    const scalar alpha = scheme == "blend" ? blendCoeff
+                         : (scheme == "linear" ? 1.0 : 0.0);
+    const Field<scalar> ow = makeInternalOwnerWeights(mesh);
+    const auto& own = mesh.owner();
+    const auto& nb = mesh.neighbour();
+    for (label f = 0; f < mesh.nFaces(); ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        const scalar p = phi[u];
+        const label o = own[u];
+        if (f < mesh.nInternalFaces())
+        {
+            const label n = nb[u];
+            scalar wPo = p >= 0 ? 1.0 : 0.0;
+            scalar wNo = p >= 0 ? 0.0 : 1.0;
+            if (alpha > 0.0)
+            {
+                const scalar c = ow[u];
+                wPo = alpha * c + (1.0 - alpha) * wPo;
+                wNo = alpha * (1.0 - c) + (1.0 - alpha) * wNo;
+            }
+            const Vector flux = p * (wPo * Uold[static_cast<std::size_t>(o)]
+                                   + wNo * Uold[static_cast<std::size_t>(n)]);
+            out[static_cast<std::size_t>(o)] += flux;
+            out[static_cast<std::size_t>(n)] -= flux;
+        }
+        else
+        {
+            if (mesh.cyclicPartner(f) >= 0)
+                cfFatal("PISO: CrankNicolson momentum does not carry the cyclic"
+                        " boundary seam in the old-time convection operator");
+            Vector faceU(Vector::zero());
+            for (int comp = 0; comp < 3; ++comp)
+            {
+                scalar cB = 0, kB = 0;
+                U.linearise(f, comp, cB, kB);
+                faceU[comp] = cB * Uold[static_cast<std::size_t>(o)][comp] + kB;
+            }
+            out[static_cast<std::size_t>(o)] += p * faceU;
+        }
+    }
+    return out;
+}
+
+Field<Vector> explicitLapNegOld(const polyMesh& mesh, volVectorField& U,
+                                const Field<Vector>& Uold, scalar nu,
+                                const std::string& lapScheme,
+                                const std::string& gradScheme)
+{
+    const label nC = mesh.nCells();
+    Field<Vector> out(static_cast<std::size_t>(nC), Vector::zero());
+    if (lapScheme == "none" || nu == 0.0) return out;
+    const bool corrected = lapScheme == "corrected";
+    const std::size_t nc = static_cast<std::size_t>(nC);
+    std::array<Field<Vector>, 3> g;
+    if (corrected)
+    {
+        for (int comp = 0; comp < 3; ++comp)
+        {
+            Field<scalar> data(nc, 0.0);
+            for (label c = 0; c < nC; ++c)
+                data[static_cast<std::size_t>(c)] =
+                    Uold[static_cast<std::size_t>(c)][comp];
+            auto faceVal = makeFaceValueFn(mesh, viewOf(U), comp);
+            g[static_cast<std::size_t>(comp)] =
+                fvc::grad(mesh, data, faceVal, gradScheme);
+        }
+    }
+    const Field<scalar> ow = makeInternalOwnerWeights(mesh);
+    const auto& own = mesh.owner();
+    const auto& nb = mesh.neighbour();
+    for (label f = 0; f < mesh.nFaces(); ++f)
+    {
+        const std::size_t u = static_cast<std::size_t>(f);
+        const Vector d = mesh.deltaCoeffVec()[u];
+        const scalar d2 = mag2(d);
+        if (d2 <= 0.0) cfFatal("PISO: CrankNicolson diffusion hit a zero face distance");
+        const scalar coef = nu * dot(mesh.faceSf()[u], d) / d2;
+        const label o = own[u];
+        const std::size_t uo = static_cast<std::size_t>(o);
+        Vector flux(Vector::zero());
+        if (f < mesh.nInternalFaces())
+        {
+            const label n = nb[u];
+            const std::size_t un = static_cast<std::size_t>(n);
+            for (int comp = 0; comp < 3; ++comp)
+                flux[comp] = coef * (Uold[uo][comp] - Uold[un][comp]);
+            if (corrected)
+            {
+                const scalar dm = mag(d);
+                const Vector dh = d / dm;
+                const Vector sfv = mesh.faceSf()[u];
+                const Vector cfVec = sfv - dh * dot(sfv, dh);
+                for (int comp = 0; comp < 3; ++comp)
+                {
+                    const auto& gc = g[static_cast<std::size_t>(comp)];
+                    const Vector gradF = ow[u] * gc[uo] + (1.0 - ow[u]) * gc[un];
+                    flux[comp] += nu * dot(cfVec, gradF);
+                }
+            }
+            out[uo] += flux;
+            out[un] -= flux;
+        }
+        else
+        {
+            if (mesh.cyclicPartner(f) >= 0)
+                cfFatal("PISO: CrankNicolson momentum does not carry the cyclic"
+                        " boundary seam in the old-time diffusion operator");
+            Vector bc(Vector::zero());
+            for (int comp = 0; comp < 3; ++comp)
+            {
+                scalar cB = 0, kB = 0;
+                U.linearise(f, comp, cB, kB);
+                bc[comp] = cB * Uold[uo][comp] + kB;
+            }
+            for (int comp = 0; comp < 3; ++comp)
+                flux[comp] = coef * (Uold[uo][comp] - bc[comp]);
+            if (corrected)
+            {
+                const scalar dm = mag(d);
+                const Vector dh = d / dm;
+                const Vector sfv = mesh.faceSf()[u];
+                const Vector cfVec = sfv - dh * dot(sfv, dh);
+                for (int comp = 0; comp < 3; ++comp)
+                {
+                    const Vector gradF = g[static_cast<std::size_t>(comp)][uo];
+                    flux[comp] += nu * dot(cfVec, gradF);
+                }
+            }
+            out[uo] += flux;
+        }
+    }
+    return out;
+}
+
+} // namespace
 
 void loadDualTime(const Dictionary& pisoBlock, PisoControls& ctl)
 {
@@ -115,6 +274,65 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
                         "pressure patches: their flux law is volumetric while"
                         " the pressure Poisson closes on mass flux here");
         }
+    }
+
+    // 5.678 (K3): Crank-Nicolson theta method on the momentum equation.
+    // Opt-in via schemes { ddt CrankNicolson; } (or ddtExceptions U=...).
+    // Only the plain laminar fixed-mesh incompressible step carries the
+    // theta split: the implicit half is fvm::div(theta*phi,U) and
+    // fvm::laplacian(theta*nu,U), the explicit old half re-evaluates the
+    // SAME two-point convection and corrected diffusion on UOld. Every
+    // feature whose old-time operator or viscosity history this arm does
+    // not price is refused loudly rather than dropped.
+    const std::string ddtU = schemes.ddtFor("U");
+    const bool cnMomentum = !varDen && ddtU == "CrankNicolson";
+    if (cnMomentum)
+    {
+        if (!(ctl.cnTheta >= 0.5 && ctl.cnTheta <= 1.0))
+            cfFatal("PISO: CrankNicolson cnTheta = " + std::to_string(ctl.cnTheta)
+                    + " lies outside [0.5, 1.0]: theta < 0.5 is not A-stable"
+                      " and theta = 1 is backward Euler");
+        if (!cnTwoPointDiv(schemes.div))
+            cfFatal("PISO: CrankNicolson momentum carries the two-point"
+                    " convection words upwind/linear/blend only (got div '"
+                    + schemes.div + "'); a deferred-correction scheme is"
+                      " evaluated on the new iterate and has no old-time twin here");
+        if (schemes.laplacian != "none" && schemes.laplacian != "corrected")
+            cfFatal("PISO: CrankNicolson momentum carries laplacian none or"
+                    " corrected (got '" + schemes.laplacian + "')");
+        if (turb)
+            cfFatal("PISO: CrankNicolson momentum does not carry turbulence:"
+                    " the effective face viscosity changes in time and its old"
+                    " time level is not retained");
+        if (energy)
+            cfFatal("PISO: CrankNicolson momentum does not carry the energy"
+                    " coupling: buoyancy is re-priced inside the step and has"
+                    " no old-time level here");
+        if (ctl.dual.on)
+            cfFatal("PISO: CrankNicolson momentum does not carry dualTime:"
+                    " the pseudo-time iterate would re-evaluate the explicit"
+                    " old-time operator on a field that is not the old level");
+        if (ctl.porous || ctl.mrf || ctl.cellForce || ctl.continuitySource
+            || ctl.cellInvRho || ctl.compressibility || ctl.meshVertexVel
+            || ctl.cellVolumesOld || ctl.backflowPatch >= 0 || ctl.props)
+            cfFatal("PISO: CrankNicolson momentum does not carry porous zones,"
+                    " the rotating frame, an external cellForce, an axisymmetric"
+                    " continuity source, cellInvRho, Wood compressibility, ALE"
+                    " mesh motion, the backflow patch model or a property"
+                    " provider: none has an old-time operator priced here");
+        for (label patch = 0; patch < mesh.nPatches(); ++patch)
+        {
+            const std::string& ptype = mesh.patches()[static_cast<std::size_t>(patch)].type;
+            if (ptype == "totalPressure" || ptype == "cyclic")
+                cfFatal("PISO: CrankNicolson momentum does not carry patch '"
+                        + mesh.patches()[static_cast<std::size_t>(patch)].name
+                        + "' of type '" + ptype + "': its old-time flux is not"
+                          " reconstructed here");
+        }
+        for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f)
+            if (mesh.cyclicPartner(f) >= 0)
+                cfFatal("PISO: CrankNicolson momentum does not carry the cyclic"
+                        " boundary seam");
     }
 
     // ---------------- 5.446 (A1/A2): ALE relative flux ----------------
@@ -423,6 +641,12 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
         else
             fvm::ddt(UEqn, UOld, ctl.dt); // first step: no third level exists yet
     }
+    else if (cnMomentum)
+    {
+        // 5.678 (K3): d(U)/dt is the same backward-Euler difference; the
+        // theta weighting lives on the spatial operator below.
+        fvm::ddt(UEqn, UOld, ctl.dt);
+    }
     else if (schemes.ddtFor("U") == "Euler" || schemes.ddtFor("U").empty())
     {
         fvm::ddt(UEqn, UOld, ctl.dt);
@@ -430,7 +654,8 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
     else
     {
         cfFatal("piso: schemes ddt '" + schemes.ddt + "' is not a transient"
-                " scheme: the time step honours Euler and backward (BDF2)");
+                " scheme: the time step honours Euler, backward (BDF2) and"
+                " CrankNicolson");
     }
     // 5.446 (A2): price the history term on the OLD volume. fvm::ddt assembled
     // V_new/dt * U_old; the conservative ALE derivative d(V U)/dt wants
@@ -457,6 +682,29 @@ PisoStepResult solveTransientIncompressiblePiso(polyMesh& mesh,
             massFlux[f] = vdRhoFace[f] * phi.values()[f];
         fvm::div(UEqn, massFlux, schemes.div);
         fvm::laplacianFace(UEqn, vdMuFace, schemes.laplacian, -1);
+    }
+    else if (cnMomentum)
+    {
+        const scalar theta = ctl.cnTheta;
+        const scalar oc = 1.0 - theta;
+        Field<scalar> thetaPhi(phi.values().size());
+        for (std::size_t f = 0; f < thetaPhi.size(); ++f)
+            thetaPhi[f] = theta * phi.values()[f];
+        fvm::div(UEqn, thetaPhi, schemes.div);
+        fvm::laplacian(UEqn, theta * nu, schemes.laplacian, -1);
+        if (oc != 0.0)
+        {
+            const Field<Vector> divOld = explicitDivOld(mesh, U, UOld, phi.values(),
+                                                        schemes.div, schemes.blendCoeff);
+            const Field<Vector> lapOld = explicitLapNegOld(mesh, U, UOld, nu,
+                                                           schemes.laplacian, schemes.grad);
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                for (int comp = 0; comp < 3; ++comp)
+                    UEqn.addRhs(c, comp, -oc * (divOld[u][comp] + lapOld[u][comp]));
+            }
+        }
     }
     else
     {

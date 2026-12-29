@@ -5650,6 +5650,15 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 4, 2) += L * mtDgda * area;
             J.D(i, 4, 3) += L * mtDgdm * area;
         }
+        // 5.679 (K4 FEEDCPL): the distributed feed arrives at its declared
+        // temperature - the same conductance feedHeatK_ (W/K) to T_inj that
+        // thermalStep adds to the default energy row (5.551 FEEDSRC), now on
+        // the coupled energy residual with its exact T diagonal column.
+        if (cfg_.distFeedOn && !feedHeatK_.empty() && feedHeatK_[i] > 0.0)
+        {
+            R[5 * i + 4] += feedHeatK_[i] * T - feedHeatW_[i];
+            J.D(i, 4, 4) += feedHeatK_[i];
+        }
         // receiver-capacity phase enthalpy advection on the two adjacent
         // faces (only the downstream cell receives; the donor's capacity
         // loss is its own outflux)
@@ -15505,12 +15514,6 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
     if (c.distFeedOn)
         for (const TwoFluidDistFeed& fd : c.distFeeds)
         {
-            if (fd.temperatureDeclared && c.sixEquationOn
-                && c.sixEquation.fullyCoupled)
-                cfFatal("twoFluid: feed source '" + fd.name
-                        + "' temperature conflicts with sixEquation"
-                          " fullyCoupled: the block energy row has no feed"
-                          " source term");
             if (fd.liquidVelocityDeclared || fd.gasVelocityDeclared)
             {
                 if (c.sixEquationOn)

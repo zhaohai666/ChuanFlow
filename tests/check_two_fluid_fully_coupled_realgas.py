@@ -210,7 +210,7 @@ zone.write_text("""fluid
         pressure ( 1.0e6 3.0e6 5.0e6 );
         compositional
         {
-            composition { methane 0.95; propane 0.05; }
+            composition { methane 0.8; propane 0.2; }
             temperature 300.0;
             phase stable;
         }
@@ -222,7 +222,6 @@ fz = base + ('\nfluidZones\n{\n    Light { from 0; to 5; '
 rej = {
     "blackOil": (bo, "black-oil pressure closure"),
     "coupledFlash": (cf, "conflicts with composition coupledFlash"),
-    "fluidZones": (fz, "conflicts with fluidZones"),
 }
 for tag, (txt, needle) in rej.items():
     rc, out = run_text(txt, "C_" + tag)
@@ -230,6 +229,21 @@ for tag, (txt, needle) in rej.items():
     msg = last[-1] if last else ""
     ok("C: %s refused loudly (%r)" % (tag, needle),
        rc != 0 and needle in out and "fullyCoupled" in out, msg[:180])
+
+rcZ, outZ = run_text(fz, "C_fluidZones")
+frZ = parse_frames(outZ)
+ok("C: fluidZones without zone coupledFlash is accepted on PR "
+   "fullyCoupled", rcZ == 0 and "twoFluid solved: steps=5" in outZ,
+   outZ[-200:])
+ok("C: fluidZones PR arm reports 6 frames with fcp lines and zone "
+   "composition",
+   len(frZ) == 6 and all(len(f["cells"]) == 10 and len(f["fcp"]) == 10
+                         for f in frZ)
+   and abs(frZ[0]["cells"][0]["z0"] - 0.8) < 1e-12
+   and abs(frZ[0]["cells"][9]["z0"] - 0.95) < 1e-12,
+   len(frZ))
+ok("C: fluidZones PR arm moves the trajectory vs global composition",
+   outZ != outA)
 
 print()
 print("checks: %d, failures: %d" % (checks, len(failures)))

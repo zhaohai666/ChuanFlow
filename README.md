@@ -6,7 +6,7 @@
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)]()
 [![CI](https://github.com/zhaohai666/ChuanFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/zhaohai666/ChuanFlow/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/regression-617%2F617-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/regression-620%2F620-brightgreen)](CHANGELOG.md)
 
 🌐 **English** · [简体中文](README.zh-CN.md) · [Development log (§5.x index, zh-CN)](CHANGELOG.md)
 
@@ -133,14 +133,18 @@ Distributed two-fluid dynamics for start-up, shut-in and slugging studies.
 Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies by default.
 
 - **Discretisation** — `fvMatrix` with Gauss-linear / least-squares gradients and limiters,
-  convection `upwind | linear | central | QUICK | NVD(SMART) | WENO`, transient
-  `Euler | backward | BDF2`, dual-time (RBNS) implicit Euler, residual / linear-solver /
+  convection `upwind | linear | central` in `fvm::div` plus the limited TVD family;
+  `QUICK / NVD(SMART) / WENO` exist as deferred-correction paths wired in the
+  reconstruction / compressible apps (not in the default `fvm::div` whitelist);
+  transient `Euler | backward | BDF2` (Crank–Nicolson exists only in
+  `chflow-3d-scalar-transport`, not in the main solvers), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
 - **Pressure–velocity** — pressure-based **SIMPLE**, transient **PISO** (geometric conservation
   law on moving meshes), density-based explicit compressible route with **HLLC**, low-Mach
-  variable-density PISO, geometric multigrid, Krylov / Eigen / PETSc linear backends,
-  restart and checkpoint.
+  variable-density PISO (still a kinematic projection, not a low-Mach compressible
+  pressure equation), geometric multigrid, Krylov / Eigen / PETSc linear backends,
+  checkpoint / restart (1D transient, 3D Euler–Euler and PISO; not SIMPLE/VOF/compressible/combustion).
 - **Turbulence (full family)** — laminar; k-ε standard / realizable / RNG; k-ω SST / BSL;
   Spalart–Allmaras; γ–Reθ transition; **DES / DDES / IDDES**; **LES** (Smagorinsky, WALE,
   dynamic, wall-modelled LES); full second-moment closure (**LRR-IP, SSG**), SAS and v²-f;
@@ -230,7 +234,7 @@ ChuanFlow/
 **Scale at `dd45808`:** ≈155 k lines of C++ (`cf1d` 66 k, `cf3d` 61 k, `cf_pvt` 14 k,
 `cf_coupling` 6.3 k, bindings 4.8 k, `cf_common` 3.4 k), 3.9 k lines of Rust (CLI 0.43 k +
 GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **561** case decks, **527**
-`tests/check_*.py` checker scripts, **617** registered tests (MPI-enabled configuration).
+`tests/check_*.py` checker scripts, **620** registered tests (MPI-enabled configuration).
 
 ---
 
@@ -249,7 +253,7 @@ git clone https://github.com/zhaohai666/ChuanFlow.git
 cd ChuanFlow
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -j6         # 617 tests; ~20 min on an 8-core laptop
+ctest --test-dir build -j6         # 620 tests; ~20 min on an 8-core laptop
 ```
 
 ### Configure options
@@ -459,13 +463,13 @@ Single entry point: `ctest --test-dir build`.
 | `<module>.unit` | 21 | Library-level unit tests (`kernel`, `linear`, `network`, `transient`, `twoFluid`, `nodal`, `pvt`, `piso`, `mrf`, `cyclic`, `aleSolver`, `realGas`, `gmshMesh`, `turbulence`, `gradient`, `vof`, `plic`, `coupling`, …) |
 | `cli.*` | 4 | Dispatch, output pass-through, missing-kernel errors |
 | `gui.*` | 5 | Rust unit/build, frontend logic, DOM smoke, real-kernel GUI tests |
-| **total** | **617** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
+| **total** | **620** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
 
 On a machine without MPI the four distributed suites (`verify.mpiLinearSolver`,
 `verify.mpiFlowSolver`, `verify.mpiPisoSolver`, `verify.mpiScalingSmoke`) do not register and
 the same tree runs **599/599**; `verify.p1StructurePolyAmr` keeps its serial legs in both.
 
-With Python bindings enabled the `python.*` family is registered on top of the 617 (it is not
+With Python bindings enabled the `python.*` family is registered on top of the 620 (it is not
 part of the number quoted in the badge above), so always quote the configure flags together
 with a test count.
 
@@ -478,7 +482,7 @@ area-weighted flux conservation to machine precision, `∫S + ∮q·n = 0`) — 
 exit non-zero rather than silently fall back), and 257 re-derive a conservation identity or a
 closed-form result inside the checker.
 
-House rules that make the 617 tests meaningful:
+House rules that make the 620 tests meaningful:
 
 - new behaviour is **opt-in**; with no declaration the output stays **byte-identical**
   (verified by twin-arm runs);
@@ -544,7 +548,8 @@ What "verified" means here, stated plainly:
   extrapolation, tangent-linear and central-difference gradients, profile integration.
 - **Published experimental / field data — this is the weak spot.** One dataset ships:
   5 pressure-drop points from the WASP 18.5 km field line, at a single pressure and a single
-  geometry. `tests/external/` is empty; hydrate, wax and slug numbers are physically calibrated,
+  geometry. `tests/external/` does not exist (there is no external validation set on disk);
+  hydrate, wax and slug numbers are physically calibrated,
   not measured; some transcriptions (Duns–Ros, Orkiszewski, Gray, Ansari, Taitel–Dukler,
   Bell–Delaware, Pedersen C7+ α) were never re-checked against their source examples and are
   labelled "engineering estimate" in the development log.
@@ -564,8 +569,9 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
 - Only ~34 of the 91 `src/3d/apps` executables advance fields on a real mesh; the rest are 0-D
   point elements or tooling. A capability that exists only as a point app is not yet a solver
   feature.
-- No Crank–Nicolson and no 3rd-order time scheme (transient whitelist is
-  `steady | Euler | backward | BDF2`).
+- Crank–Nicolson exists only in `scalarTransportApp` (`fvm::ddt` itself and the
+  SIMPLE/PISO/EE/VOF time arms are `steady | Euler | backward`); no 3rd-order
+  time scheme anywhere.
 - Absent from the whole 3D tree (0 hits): soot; NOx reachable from a field solver; spray
   injection size distribution (`Rosin-Rammler` / `lognormal`) and cone angle; LES inflow
   turbulence synthesis; granular kinetic theory (Gidaspow / Syamlal / KTGF), so fluidised beds

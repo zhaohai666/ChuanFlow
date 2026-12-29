@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
-[![回归](https://img.shields.io/badge/regression-617%2F617-brightgreen)](CHANGELOG.md)
+[![回归](https://img.shields.io/badge/regression-620%2F620-brightgreen)](CHANGELOG.md)
 
 🌐 [English](README.md) · **简体中文** · [开发日志 §5.1–§5.659](CHANGELOG.md)
 
@@ -96,11 +96,16 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
 非结构多面体有限体积内核，C++20，默认零第三方依赖。
 
 - **离散**：`fvMatrix` + Gauss linear / least-squares 梯度与限幅器；对流
-  `upwind | linear | central | QUICK | NVD(SMART) | WENO`；时间
-  `Euler | backward | BDF2`；双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
+  `upwind | linear | central`（`fvm::div` 白名单）+ TVD 限幅族；`QUICK / NVD(SMART) / WENO`
+  目前只是 reconstruction / 可压 app 的延迟修正路径（不在默认 `fvm::div` 白名单）；时间
+  `Euler | backward | BDF2`（Crank–Nicolson 仅存在于 `chflow-3d-scalar-transport`，主求解器未接）；
+  双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
 - **压速耦合**：SIMPLE、瞬态 PISO（动网格满足 GCL）、密度基显式可压 + **HLLC**、低马赫变密度
-  PISO、几何多重网格、Krylov / Eigen / PETSc 后端、restart 与 checkpoint。
+  PISO（变密度路径仍是不可压投影，不是低马赫可压压力方程）、几何多重网格、
+  Krylov / Eigen / PETSc 后端、checkpoint / restart（1D 瞬态、3D Euler–Euler 与 PISO；
+  SIMPLE / VOF / 可压 / 燃烧未接）；1D 稳态 Newton 可选稀疏行存储求解
+  `solve { sparseNewton true; }`（`SparseSolve.h`，默认稠密逐字节不变）。
 - **湍流全族**：层流；k-ε 标准/realizable/RNG；k-ω SST/BSL；SA；γ–Reθ 转捩；
   **DES / DDES / IDDES**；**LES**（Smagorinsky、WALE、动态、壁模型 WMLES）；完整二阶矩
   **LRR-IP / SSG**；SAS；v²-f；y⁺/y* 报表 + 标准/增强/可缩放壁面函数。
@@ -170,7 +175,7 @@ tests/          561 份 case 字典、verify.* checker、单元测试、基准�
 `dd45808` 规模：**≈15.5 万行 C++**（cf1d 6.6 万 / cf3d 6.1 万 / cf_pvt 1.4 万 / coupling 0.63 万 /
 bindings 0.48 万 / common 0.34 万）、**Rust 3.9 k 行**（CLI 426 行 + GUI 宿主 3.5 k 行）、
 前端 **3.83 万行** JS/HTML/CSS、
-**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**617** 项在册回归（MPI 可用配置）。
+**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**620** 项在册回归（MPI 可用配置）。
 
 ---
 
@@ -187,7 +192,7 @@ git clone https://github.com/zhaohai666/ChuanFlow.git
 cd ChuanFlow
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -j6        # 617 项，8 核笔电约 20 分钟
+ctest --test-dir build -j6        # 620 项，8 核笔电约 20 分钟
 ```
 
 | 选项 | 缺省 | 说明 |
@@ -361,7 +366,7 @@ bash gui/package_app.sh          # 打包 macOS .app
 | `<module>.unit` | 21 | 库级单元测试（kernel / linear / network / transient / twoFluid / nodal / pvt / piso / mrf / cyclic / aleSolver / realGas / gmshMesh / turbulence / gradient / vof / plic / coupling …） |
 | `cli.*` | 4 | 分发、输出透传、缺内核报错 |
 | `gui.*` | 5 | Rust 单测与构建、前端逻辑、DOM 冒烟、真内核 GUI |
-| **合计** | **617** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
+| **合计** | **620** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
 
 无 MPI 的机器上四个分布式套件（`verify.mpiLinearSolver`、`verify.mpiFlowSolver`、
 `verify.mpiPisoSolver`、`verify.mpiScalingSmoke`）不注册，同一棵树跑 **599/599**；
@@ -425,7 +430,7 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 - **独立数值重推——强**。同一量用第二种方法再算一遍：自适应 Simpson 求积、二维有限差分
   Poisson + Richardson、tangent-linear 与中心差分梯度、剖面积分。
 - **发表实验/现场数据——最弱一环**。只有一套：WASP 18.5 km 现场管线 **5 个压降点**，且为
-  单压力单几何；`tests/external/` 为空目录。水合物、蜡、段塞频率等多为**物理校准**而非实测。
+  单压力单几何；`tests/external/` 目录不存在（磁盘上没有外部实测真值集）。水合物、蜡、段塞频率等多为**物理校准**而非实测。
 - **商业软件对算——无**。仓库内没有任何 Pipesim / OLGA / Fluent 案列对比。
 
 若用于决策级研究，请自行准备现场数据验证；欢迎把结果开成 issue，我们把它做成公开 `external` 基准。
@@ -440,13 +445,17 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 
 - 91 个 `src/3d/apps` 可执行文件里只有 **≈34 个真带网格场推进**，其余是 0D 点元或工具；
   **点元能力 ≠ 求解器功能**，这是三维侧最大的结构性差距。
-- 无 Crank–Nicolson、无三阶时间格式（时间词表只有 `steady | Euler | backward | BDF2`）。
+- Crank–Nicolson 仅存在于 `scalarTransportApp`（`fvm::ddt` 本体与 SIMPLE/PISO/EE/VOF 时间臂只有
+  `steady | Euler | backward`）；无三阶时间格式。
 - 全域 0 命中：soot；场级 NOx；喷雾注入粒径分布（`Rosin-Rammler` / `lognormal`）与锥角；
   LES 入口湍流合成；颗粒动理论（Gidaspow / Syamlal / KTGF，即流化床不可用）；
   Euler–Euler 硬限两相（`alphaL = 1 − alphaG`）；非平衡壁面函数；三维伴随 / 优化 / UQ。
 - 能量方程可选变密度浮力与逐格变物性（保守焓：容量通量 `phi·(rho cp)_up`、面调和 kappa、仅
   implicit Euler），`energy { pRgh true; }` 把分层柱静水头移出求解压力；压力-速度耦合仍是不可压
-  投影（无低马赫压力方程）。因 `cf3d ↛ cf_pvt` 架构门，真实气体/混合物只经 app 层适配器进入 3D。
+  投影（无低马赫压力方程）。`cf_pvt` 物性适配器已下沉为 cf3d 侧库 `cf3d_pvt`
+  （`cf/fvm/PvtProperties.h` + `src/3d/pvt/PvtProperties.cpp`，实现 `IProperties`/`IEnergyFluid`/
+  `IDensityFromPressure`），`cf3d` 本体仍不链流体库；可压 app 的 PR 闭式（`RealGasEos.h`）与
+  多相各相物性仍是分开的接线。
 - MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、
   无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证；串行聚合 AMG 有同机墙钟台账
   （`tests/data/amg_speedup_ledger.tsv`、`verify.amgSpeedup`：61k–128k 单元 PISO 槽道 1.05–1.13×，迭代数约 0.11–0.17×）。

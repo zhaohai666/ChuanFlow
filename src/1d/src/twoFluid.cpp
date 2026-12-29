@@ -5799,7 +5799,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         const double rhoGcap = agRaw > kDegFloor ? m / (agRaw * dx) : f.rhoG;
         const double cap = area * dx
                          * (a * rhoL * f.cL + agRaw * rhoGcap * f.cG);
-        const double tw = wallTemperatureAt(i, t_ + dt);
+        const double tw = cfg_.formationOn ? formT_[i][0]
+                                           : wallTemperatureAt(i, t_ + dt);
         const double kw = wallConductancePerLength(i) * dx;
         R[5 * i + 4] = cap / dt * (T - T0) + kw * (T - tw);
         J.D(i, 4, 4) = cap / dt + kw;
@@ -6093,7 +6094,8 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
     wallHeatRate_ = 0.0;
     for (int i = 0; i < n; ++i)
     {
-        const double tw = wallTemperatureAt(i, t_ + dt);
+        const double tw = cfg_.formationOn ? formT_[i][0]
+                                           : wallTemperatureAt(i, t_ + dt);
         if (cfg_.ambientScheduleOn) wallTUsed_[i] = tw;
         wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
                        * (tw - T_[i]);
@@ -8775,6 +8777,16 @@ void TwoFluidPipe::step(double dt)
     // energy row replaces the lagged single-temperature thermalStep solve);
     // the wall-heat report is filled by the driver.
     if (!fcp) thermalStep(dt);
+    else if (cfg_.formationOn)
+    {
+        // 5.695: march the radial rock with the committed coupled T, then
+        // report the wall exchange at the new rock top node.
+        formationStep(dt);
+        wallHeatRate_ = 0.0;
+        for (int i = 0; i < n_; ++i)
+            wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
+                           * (formT_[i][0] - T_[i]);
+    }
     emulsionRheologyStep(dt); // 5.531: rides the new T and vM
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
     slugCaptureStep(dt); // 5.533 (SLUGCAP): field-coupled slug capture
@@ -15664,10 +15676,11 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         // refreshed from the post-transport state and held as the step's wall
         // secant (wallConductancePerLength), the same series resistance
         // thermalStep uses.
-        if (c.sixEquation.fullyCoupled && c.formationOn)
-            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                    " formation{}: the radial formation march runs inside"
-                    " thermalStep");
+        // 5.695: formation{} is accepted on fullyCoupled. The rock top node
+        // formT_[i][0] is held as the step's wall temperature during the
+        // Newton solve (the same lagged top thermalStep's section solve sees),
+        // and formationStep() marches the radial rock with the committed T
+        // after the block, refreshing the wall-heat report at the new top.
         if (c.sixEquation.fullyCoupled
             && (c.hydrateOn || c.waxOn || c.freezeoutOn))
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"

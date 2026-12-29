@@ -49,12 +49,13 @@ Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         sixEquation deck with no implicitPV; the full arm differs from the
         split arm.  Accepted opt-in arms: htc{}, compositional fluidZones
         without zone coupledFlash, non-implicit massTransfer, saddlePoint,
-        and blackOil (live inverted pressure p(alpha,mG,T), solution-gas
-        point source with tauEff=relax+dt, independently replayed and checked
-        against the black-oil correlation set).
+        blackOil (live inverted pressure p(alpha,mG,T), solution-gas point
+        source with tauEff=relax+dt, independently replayed and checked
+        against the black-oil correlation set) and formation{} (lagged rock
+        top node as R5 wall temperature, radial rock march after the block).
 Part E: loud refusals: enable false, no implicitPV, no
-        thermal{}, thermal phaseThermal, formation, hydrate,
-        wax, freezeout, composition coupledFlash, unknown sixEquation key
+        thermal{}, thermal phaseThermal, hydrate, wax, freezeout,
+        composition coupledFlash, unknown sixEquation key
         (real-gas eos is accepted and covered by
         check_two_fluid_fully_coupled_realgas.py).
 Part F: regression/performance guard: the 5-step full solve stays far under
@@ -112,7 +113,7 @@ def parse_frames(text):
         if m:
             cur = {"t": float(m.group(1)), "vm": float(m.group(2)),
                    "dp": float(m.group(3)), "cells": {}, "faces": {},
-                   "fcp": {}, "fcpface": {}, "qwall": None}
+                   "fcp": {}, "fcpface": {}, "form": {}, "qwall": None}
             frames.append(cur)
             continue
         if cur is None:
@@ -150,6 +151,11 @@ def parse_frames(text):
             cur["fcpface"][int(m.group(1))] = (float(m.group(2)),
                                                float(m.group(3)),
                                                float(m.group(4)))
+            continue
+        m = re.match(r"\[chflow\] form (\d+) (.*)", line)
+        if m:
+            cur["form"][int(m.group(1))] = [
+                float(x) for x in m.group(2).split()]
             continue
         m = re.match(r"\[chflow\] thermal: qWall (\S+) qInlet (\S+)", line)
         if m:
@@ -212,6 +218,7 @@ def params(text):
         "newtonTol": 1e-8,
     }
     P["area"] = math.pi * P["D"] * P["D"] / 4.0
+    P["formOn"] = bool(re.search(r"\bformation\s*\{", s))
     bom = re.search(r"\bblackOil\s*\{(.*?)\}", s, re.S)
     P["boOn"] = bool(bom)
     P["boTau"] = 0.0
@@ -408,7 +415,7 @@ def lf_flux(qa, qb, aL, aR):
         - 0.5 * lam * (aR - aL)
 
 
-def replay5(X, Xold, P, mode="full"):
+def replay5(X, Xold, P, mode="full", wallT=None):
     """Independent five-row residual R(X; Xold, Xc = Xold).
 
     Returns (R, scale, absR, extras).  `scale[r]` is the largest absolute
@@ -628,8 +635,9 @@ def replay5(X, Xold, P, mode="full"):
         rhoGcap = mi / (agRaw * dx) if agRaw > kDeg else rhoG
         cap = area * dx * (ai * rhoLc[i] * P["cL"]
                            + agRaw * rhoGcap * P["cG"])
+        twi = wallT[i] if wallT is not None else P["tw"]
         t5 = [cap / dt * (T[i] - T0[i]),
-              useWall * dx * (T[i] - P["tw"]),
+              useWall * dx * (T[i] - twi),
               adv[i]]
         mtOn = useMt and (not noGas[i]) and (not noLiq[i])
         boOn = (P.get("boOn") and P["boTau"] > 0.0 and mode != "no_bo"
@@ -686,7 +694,12 @@ def norm_res(text, P, mode="full"):
     for k in range(1, len(fr)):
         X = state_of(fr[k])
         Xo = state_of(fr[k - 1])
-        R, scale, absR, _ = replay5(X, Xo, P, mode)
+        wallT = None
+        if P.get("formOn"):
+            fm = fr[k - 1].get("form", {})
+            if len(fm) == P["n"]:
+                wallT = [fm[i][0] for i in range(P["n"])]
+        R, scale, absR, _ = replay5(X, Xo, P, mode, wallT)
         for r in range(5):
             worst[r] = max(worst[r], absR[r] / scale[r])
             worstAbs[r] = max(worstAbs[r], absR[r])
@@ -1159,6 +1172,35 @@ def main():
     ok("D: blackOil relaxation moves the trajectory vs relaxation 0",
        rcB0 == 0 and outB0 != outBO)
 
+    # 5.695: formation{} on fullyCoupled holds the rock top node as R5 wall
+    # temperature during the block and marches the radial rock after it.
+    formDeck = baseA + ("\nformation\n{\n    conductivity 2;\n"
+                        "    outerRadius 0.2;\n    rhoC 10000;\n"
+                        "    shells 10;\n}\n")
+    rcF, outF = run_text(formDeck, "D_formation")
+    frF = parse_frames(outF)
+    ok("D: formation fullyCoupled exits 0 and reports 6 frames",
+       rcF == 0 and len(frF) == 6 and all(len(f["fcp"]) == 10 for f in frF),
+       ("rc=%d " % rcF) + outF[-200:])
+    if rcF == 0 and len(frF) == 6:
+        PF = params(formDeck)
+        wF, _, _ = norm_res(outF, PF)
+        ok("D: formation five-row residual closes with lagged rock top "
+           "(max %.3e)" % max(wF), max(wF) < 1e-8,
+           " ".join("%.3e" % v for v in wF))
+        qsum = 0.0
+        for i in range(PF["n"]):
+            top = frF[-1]["form"][i][0]
+            qsum += PF["kw"] * PF["dx"] * (top - frF[-1]["fcp"][i]["T"])
+        ok("D: formation reported qWall uses the new rock top (%.6g vs "
+           "%.6g)" % (frF[-1]["qwall"], qsum),
+           abs(frF[-1]["qwall"] - qsum) <= 1e-5 * max(1.0, abs(qsum)))
+        ok("D: formation rock march moves the trajectory vs constant wall",
+           outF != outA)
+        ok("D: formation rock top moved away from the initial 310 K",
+           any(abs(frF[-1]["form"][i][0] - 310.0) > 1e-9
+               for i in range(PF["n"])))
+
     # ---- E. loud refusals ---------------------------------------------------
     print("Part E: loud refusals")
 
@@ -1193,9 +1235,6 @@ def main():
         initialGasTemperature 380;
     }
 }""")
-    rej["formation"] = baseA + \
-        "\nformation { conductivity 2; outerRadius 0.2; rhoC 10000; " \
-        "shells 5; }\n"
     rej["hydrate"] = baseA + \
         "\nhydrate { curveA 33.0; curveB -5684; growthRate 0.01; " \
         "dissociationRate 0.05; gasContent 122; latentHeat 4.2e8; " \
@@ -1219,7 +1258,6 @@ def main():
         "no implicitPV": "fullyCoupled needs implicitPV true",
         "no thermal": "fullyCoupled needs thermal{}",
         "phaseThermal": "conflicts with thermal phaseThermal",
-        "formation": "conflicts with formation",
         "hydrate": "conflicts with hydrate/wax/freezeout",
         "wax": "conflicts with hydrate/wax/freezeout",
         "freezeout": "conflicts with hydrate/wax/freezeout",

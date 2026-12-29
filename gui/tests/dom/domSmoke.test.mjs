@@ -142,10 +142,10 @@ test('1 启动：项目树两组 + 状态区就绪（T0）', async (t) => {
   assert.equal(await edgeCount(), 2);
 });
 
-test('2 11 个主标签逐个点，每次仅一个 .tab-page.active（T0-01）', async (t) => {
+test('2 12 个主标签逐个点，每次仅一个 .tab-page.active（T0-01）', async (t) => {
   if (!await begin(t)) return;
   const tabs = await ev(`[...document.querySelectorAll('#mainTabs .tab')].map(b => b.dataset.tab)`);
-  assert.equal(tabs.length, 11);
+  assert.equal(tabs.length, 12);
   for (const tab of tabs) {
     await ev(`document.querySelector('#mainTabs [data-tab=${js(tab)}]').click()`);
     const r = await ev(`({
@@ -824,4 +824,132 @@ test('32 瞬态输出面 5.475：监测树出现「喷射泵」「全局」组�
   })()`);
   await waitFor(`/global:RMLGT/.test(document.getElementById('transientChart').textContent)`);
   assert.match(await text('#transientChart'), /global:RMLGT 998\.\.1\.00e\+3/);
+});
+
+// ---------------------------------------------------------------------------
+// 5.673 GUI 增量：缺词面板 / MPI 并行入口 / 批算·敏感性面板
+// ---------------------------------------------------------------------------
+
+test('33 缺词面板：覆盖率汇总 + 过滤 + 插入骨架 + 已有块不重复插入', async (t) => {
+  if (!await begin(t)) return;
+  await ev(`document.querySelector('#mainTabs [data-tab="dict"]').click()`);
+  await waitFor(`document.querySelectorAll('#dictCoverageList .dict-cov-miss').length > 0`);
+  const sum = await text('#dictCoverageSummary');
+  assert.match(sum, /内核 1D 顶层块词表[^0-9]*81/);
+  assert.match(sum, /GUI 已覆盖[^0-9]*45/);
+  assert.match(sum, /缺词[^0-9]*36/);
+  assert.match(sum, /44\.4%/);
+  assert.equal(await ev(`document.querySelectorAll('#dictCoverageList .dict-cov-miss').length`), 36,
+    '缺词列表应逐条列出 36 个缺词');
+  // 过滤
+  await setInput('#dictCoverageFilter', 'hydrate', 'input');
+  const filtered = await ev(`[...document.querySelectorAll('#dictCoverageList .dict-cov-miss')].map(x => x.dataset.word)`);
+  assert.ok(filtered.includes('hydrateDeposit') && filtered.length < 36,
+    `过滤 hydrate 结果异常：${JSON.stringify(filtered)}`);
+  // 插入骨架（hydrate 本身已被 flowAssurance 面板覆盖，不在缺词里；hydrateDeposit 是缺词）
+  await clickSel('#dictCoverageList .dict-cov-insert[data-word="hydrateDeposit"]');
+  await waitFor(`/hydrateDeposit\\s*\\{\\s*\\}/.test(document.getElementById('caseText').value)`);
+  assert.match(await text('#status'), /缺词 hydrateDeposit 的骨架块/);
+  // 已存在时不重复插入
+  const before = await ev(`document.getElementById('caseText').value`);
+  await clickSel('#dictCoverageList .dict-cov-insert[data-word="hydrateDeposit"]');
+  await waitFor(`/已有 hydrateDeposit/.test(document.getElementById('status').textContent)`);
+  const after = await ev(`document.getElementById('caseText').value`);
+  assert.equal(after, before, '已有块时不应再次追加');
+});
+
+test('34 并行运行入口：mpi_status → 对话框 → start_mpi_case(np=4) → 日志摘要进状态栏', async (t) => {
+  if (!await begin(t)) return;
+  await waitFor(`!!document.getElementById('tbRunMpi')`);
+  await clickId('tbRunMpi');
+  await waitFor(`!!document.getElementById('mpiDialog')`);
+  const launcher = await text('#mpiLauncher');
+  assert.match(launcher, /mpiexec: \/mock\/bin\/mpiexec/);
+  const opts = await ev(`[...document.querySelectorAll('#mpiEngine option')].map(o => ({v:o.value, dis:o.disabled, exe:o.dataset.exe}))`);
+  assert.ok(opts.some((o) => o.v === 'mpiAmr' && !o.dis && /chflow-3d-mpi-amr/.test(o.exe)),
+    `MPI 内核列表异常：${JSON.stringify(opts)}`);
+  assert.ok(opts.some((o) => o.v === 'mpiFlow' && o.dis), '未构建的 MPI 内核应禁用');
+  // 选 mpiAmr，np=4
+  await setInput('#mpiEngine', 'mpiAmr', 'change');
+  await setInput('#mpiRanks', '4', 'change');
+  await clickId('mpiRun');
+  await waitFor(`(globalThis.__CHFLOW_MPI_CALLS__ || []).length === 1`);
+  const call = await ev(`globalThis.__CHFLOW_MPI_CALLS__[0]`);
+  assert.equal(call.label, 'mpi');
+  assert.equal(call.np, 4);
+  assert.equal(call.mpiexec, '/mock/bin/mpiexec');
+  assert.match(call.exePath, /chflow-3d-mpi-amr$/);
+  assert.match(call.casePath, /chflow_gui_mpi_\d+\.dict$/);
+  assert.ok(await ev(`Object.keys(globalThis.__CHFLOW_VFS__).some(k => /chflow_gui_mpi_/.test(k))`),
+    '并行算例字典应写入临时文件');
+  await waitFor(`/MPI 并行作业完成 np=4/.test(document.getElementById('status').textContent)`, 8000);
+  assert.match(await text('#status'), /imbalBefore 24 imbalAfter 1/);
+  await waitFor(`document.getElementById('jobChip').textContent === '空闲'`);
+  // 日志里能看到 rank 行与摘要
+  await waitFor(`/MPI_AMR summary/.test(document.getElementById('logPanel').textContent)`, 8000);
+
+  // 5.673b：退出 0 但内核自报 rank 数与请求不一致（mpiexec 风味错配）→ 状态栏报错
+  await ev(`globalThis.__CHFLOW_MPI_FORCE_NP__ = 1`);
+  await clickId('tbRunMpi');
+  await waitFor(`!!document.getElementById('mpiDialog')`);
+  await setInput('#mpiRanks', '4', 'change');
+  await clickId('mpiRun');
+  await waitFor(`/不一致/.test(document.getElementById('status').textContent)`, 8000);
+  const mismatch = await text('#status');
+  assert.match(mismatch, /内核自报 np=1/);
+  assert.match(mismatch, /np=4/);
+  assert.match(mismatch, /CHFLOW_MPIEXEC/);
+  await ev(`globalThis.__CHFLOW_MPI_FORCE_NP__ = 0`);
+
+  // mpiexec 缺失：按钮禁用 + 明确提示
+  await ev(`globalThis.__CHFLOW_MPI_MISSING__ = true`);
+  await clickId('tbRunMpi');
+  await waitFor(`!!document.getElementById('mpiDialog')`);
+  assert.match(await text('#mpiLauncher'), /未找到 mpiexec/);
+  assert.equal(await ev(`document.getElementById('mpiRun').disabled`), true, '缺 mpiexec 时启动按钮应禁用');
+  await clickId('mpiCancel');
+  await ev(`globalThis.__CHFLOW_MPI_MISSING__ = false`);
+});
+
+test('35 批算·敏感性面板：两参数 × 三取值一次批算 → 结果表 + 敏感性排序', async (t) => {
+  if (!await begin(t)) return;
+  await ev(`document.querySelector('#mainTabs [data-tab="batch"]').click()`);
+  // 行 1：管段直径 P1
+  await clickId('batchAddRowBtn');
+  await waitFor(`document.querySelectorAll('#batchTable tbody tr[data-row]').length === 1`);
+  const row0 = await ev(`(() => { const tr = document.querySelector('#batchTable tbody tr[data-row="0"]');
+    return { param: tr.querySelector('.batch-param').value, target: tr.querySelector('.batch-target').value,
+      values: tr.querySelector('.batch-values').value }; })()`);
+  assert.equal(row0.param, 'pipeDiameter');
+  assert.equal(row0.target, 'P1');
+  assert.ok(row0.values.split(',').length === 3, `默认取值应给三点：${row0.values}`);
+  await setInput('#batchTable tr[data-row="0"] .batch-values', '0.016, 0.02, 0.025', 'change');
+  // 行 2：源注入率（改参数后 target 自动切到 sources）
+  await clickId('batchAddRowBtn');
+  await waitFor(`document.querySelectorAll('#batchTable tbody tr[data-row]').length === 2`);
+  await setInput('#batchTable tr[data-row="1"] .batch-param', 'sourceRate', 'change');
+  await waitFor(`document.querySelector('#batchTable tr[data-row="1"] .batch-target').value === 'S1'`);
+  await setInput('#batchTable tr[data-row="1"] .batch-values', '8e-7, 1e-6, 1.2e-6', 'change');
+  await setInput('#batchMetric', 'maxDp', 'change');
+  await clickId('batchRunBtn');
+  await waitFor(`/批算完成：7 个算例/.test(document.getElementById('batchStatus').textContent)`, 8000);
+  const st = await text('#batchStatus');
+  assert.match(st, /失败 0、未收敛 0/);
+  const rows = await ev(`document.querySelectorAll('#batchResultTable tbody tr').length`);
+  assert.equal(rows, 6, '基准之外的 6 个算例都应有一行');
+  const t0 = await ev(`document.querySelector('#batchResultTable tbody tr').textContent`);
+  assert.match(t0, /pipeDiameter/);
+  assert.match(t0, /收敛/);
+  const svg = await text('#batchSensChart');
+  assert.ok(/<svg|pipeDiameter@P1/.test(await ev(`document.getElementById('batchSensChart').innerHTML`)), '敏感性图应绘制 svg');
+  const labels = await ev(`[...document.querySelectorAll('#batchSensChart text')].map(x=>x.textContent)`);
+  const iD = labels.findIndex((x) => x.includes('pipeDiameter@P1'));
+  const iS = labels.findIndex((x) => x.includes('sourceRate@S1'));
+  assert.ok(iD >= 0 && iS >= 0, `敏感性标签缺失：${JSON.stringify(labels)}`);
+  assert.ok(iD < iS, `敏感性应按摆幅降序（管径 45% > 源 40%）：${JSON.stringify(labels)}`);
+
+  // 负取值拒收（前端守卫，不发批算）
+  await setInput('#batchTable tr[data-row="0"] .batch-values', '-1, 0.02', 'change');
+  await clickId('batchRunBtn');
+  await waitFor(`/取值必须是正数/.test(document.getElementById('batchStatus').textContent)`);
 });

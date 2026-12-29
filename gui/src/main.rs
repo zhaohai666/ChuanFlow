@@ -24,6 +24,8 @@ pub fn run() {
             commands::read_text_file,
             commands::write_text_file,
             commands::list_vtu_series,
+            commands::mpi_status,
+            commands::start_mpi_case,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run ChuanFlow GUI");

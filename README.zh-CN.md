@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
-[![回归](https://img.shields.io/badge/regression-603%2F603-brightgreen)](CHANGELOG.md)
+[![回归](https://img.shields.io/badge/regression-617%2F617-brightgreen)](CHANGELOG.md)
 
 🌐 [English](README.md) · **简体中文** · [开发日志 §5.1–§5.659](CHANGELOG.md)
 
@@ -170,7 +170,7 @@ tests/          561 份 case 字典、verify.* checker、单元测试、基准�
 `dd45808` 规模：**≈15.5 万行 C++**（cf1d 6.6 万 / cf3d 6.1 万 / cf_pvt 1.4 万 / coupling 0.63 万 /
 bindings 0.48 万 / common 0.34 万）、**Rust 3.9 k 行**（CLI 426 行 + GUI 宿主 3.5 k 行）、
 前端 **3.83 万行** JS/HTML/CSS、
-**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**603** 项在册回归（MPI 可用配置）。
+**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**617** 项在册回归（MPI 可用配置）。
 
 ---
 
@@ -187,7 +187,7 @@ git clone https://github.com/zhaohai666/ChuanFlow.git
 cd ChuanFlow
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -j6        # 603 项，8 核笔电约 20 分钟
+ctest --test-dir build -j6        # 617 项，8 核笔电约 20 分钟
 ```
 
 | 选项 | 缺省 | 说明 |
@@ -361,20 +361,20 @@ bash gui/package_app.sh          # 打包 macOS .app
 | `<module>.unit` | 21 | 库级单元测试（kernel / linear / network / transient / twoFluid / nodal / pvt / piso / mrf / cyclic / aleSolver / realGas / gmshMesh / turbulence / gradient / vof / plic / coupling …） |
 | `cli.*` | 4 | 分发、输出透传、缺内核报错 |
 | `gui.*` | 5 | Rust 单测与构建、前端逻辑、DOM 冒烟、真内核 GUI |
-| **合计** | **603** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
+| **合计** | **617** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
 
 无 MPI 的机器上四个分布式套件（`verify.mpiLinearSolver`、`verify.mpiFlowSolver`、
 `verify.mpiPisoSolver`、`verify.mpiScalingSmoke`）不注册，同一棵树跑 **599/599**；
 `verify.p1StructurePolyAmr` 的串行腿两种配置都在册。
 
-`python.*`（约 18 项）在启用 Python 绑定的独立构建目录里另计，不含在上述 603 之内——报数时务必连同 configure 参数一起写。
+`python.*`（约 18 项）在启用 Python 绑定的独立构建目录里另计，不含在上述 617 之内——报数时务必连同 configure 参数一起写。
 
 `verify.*` **不是** golden-file diff：每个 checker 从 case 自己**重推物理**（闭式解、独立
 Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` 不变量、Kirchhoff 节点连续、
 面积加权通量守恒到机器精度、`∫S + ∮q·n = 0`），并断言越界声明必须**大声拒收**。新增增量里约
 断言载体是 527 个 `tests/check_*.py`：其中 519 个包含拒收路径断言（越界声明必须非零退出，不得静默回退），257 个在 checker 内部复推守恒式或闭式解。
 
-让这 603 项有意义的四条家规：
+让这 617 项有意义的四条家规：
 
 - 新行为必须 **opt-in**，未声明档输出**逐字节不变**（孪生臂验证）；
 - 内核不得回读自己打印的报表——账本只对 case 字典闭合；

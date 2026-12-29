@@ -1138,6 +1138,20 @@ pub fn spawn_job(
     exe_path: &str,
     case_path: &str,
 ) -> Result<u64, String> {
+    let args = vec![case_path.to_string()];
+    spawn_program(registry, label, exe_path, &args, case_path)
+}
+
+/// 5.673: spawn an arbitrary program line (used by the MPI entry: program is
+/// `mpiexec`, args are `-np N <engine> <case>`). `case_path` only anchors the
+/// working directory next to the case file.
+pub fn spawn_program(
+    registry: &JobRegistry,
+    label: &str,
+    program: &str,
+    args: &[String],
+    case_path: &str,
+) -> Result<u64, String> {
     use std::process::{Command, Stdio};
 
     // Run the engine INSIDE the case file's directory. Several kernels write
@@ -1152,8 +1166,8 @@ pub fn spawn_job(
         .map(|p| p.to_path_buf())
         .filter(|p| p.is_dir());
 
-    let mut cmd = Command::new(exe_path);
-    cmd.arg(case_path)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = work_dir {
@@ -1161,7 +1175,7 @@ pub fn spawn_job(
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn '{exe_path}': {e}"))?;
+        .map_err(|e| format!("failed to spawn '{program}': {e}"))?;
 
     let out_buf: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let finished = Arc::new(AtomicBool::new(false));
@@ -1303,6 +1317,245 @@ pub fn start_case(
     state: tauri::State<JobRegistry>,
 ) -> Result<u64, String> {
     spawn_job(&state, &label, &exe_path, &case_path)
+}
+
+// ---------------------------------------------------------------------------
+// 5.673: MPI parallel-run entry
+// ---------------------------------------------------------------------------
+
+/// The MPI-capable 3D binaries the GUI can launch under `mpiexec`. Every row
+/// is a real CMake target built only when MPI was found (src/3d/apps), and
+/// each reads the same single case.dict argument as its serial twin.
+/// (frontend key, binary name, human label).
+pub const MPI_ENGINES: &[(&str, &str, &str)] = &[
+    ("mpiAmr", "chflow-3d-mpi-amr", "MPI 分布式 AMR（标记/负载迁移/分区聚合）"),
+    ("mpiPiso", "chflow-3d-mpi-piso", "MPI PISO 瞬态单相"),
+    ("mpiFlow", "chflow-3d-mpi-flow", "MPI flow 族并行求解"),
+    ("mpiPhysics", "chflow-3d-mpi-physics", "MPI 多相物理族"),
+    ("mpiNonConforming", "chflow-3d-mpi-nonconforming", "MPI 非共形界面"),
+];
+
+/// Rank ceiling honoured by the entry (the host's OpenMPI slot count is 6;
+/// asking for more used to die in `mpiexec` with a slots error instead of a
+/// message from this app).
+pub const MPI_MAX_RANKS: u32 = 6;
+
+/// Validate a requested rank count. 0 ranks or more than MPI_MAX_RANKS is
+/// refused loudly; 1 is the serial reference run.
+pub fn validate_mpi_ranks(np: u32) -> Result<u32, String> {
+    if np == 0 {
+        return Err("并行 rank 数必须 >= 1".to_string());
+    }
+    if np > MPI_MAX_RANKS {
+        return Err(format!("并行 rank 数 {np} 超过上限 {MPI_MAX_RANKS}（本机 mpiexec slot 限制）"));
+    }
+    Ok(np)
+}
+
+/// Locate `mpiexec`: explicit env override, packaged Resources/bin, PATH,
+/// common prefixes, then `$HOME/opt/*/bin/mpiexec` (dev OpenMPI installs).
+pub fn resolve_mpiexec_with(
+    env_override: Option<String>,
+    packaged: Option<PathBuf>,
+    path_var: Option<String>,
+    extra_dirs: &[PathBuf],
+) -> String {
+    resolve_mpiexec_with_build(env_override, None, packaged, path_var, extra_dirs)
+}
+
+/// 5.673b: same as `resolve_mpiexec_with`, with an extra candidate between the
+/// packaged launcher and PATH: the launcher the *engine build* recorded in the
+/// repository's CMakeCache (`MPIEXEC_EXECUTABLE`). This host has BOTH MPICH
+/// (mpich-4.2.3) and OpenMPI (openmpi-5.0.6); the engines are linked against
+/// whichever CMake found (OpenMPI here). Launching an OpenMPI-linked rank under
+/// MPICH's mpiexec does not fail cleanly — the ranks collapse to size 1 while
+/// mpiexec reports success, so the "parallel" run silently becomes serial.
+/// The dev app therefore prefers the build's own launcher.
+pub fn resolve_mpiexec_with_build(
+    env_override: Option<String>,
+    build_launcher: Option<String>,
+    packaged: Option<PathBuf>,
+    path_var: Option<String>,
+    extra_dirs: &[PathBuf],
+) -> String {
+    if let Some(p) = env_override {
+        if !p.trim().is_empty() && Path::new(p.trim()).is_file() {
+            return p.trim().to_string();
+        }
+    }
+    if let Some(p) = packaged {
+        if p.is_file() {
+            return path_text(&p);
+        }
+    }
+    if let Some(p) = build_launcher {
+        if !p.trim().is_empty() && Path::new(p.trim()).is_file() {
+            return p.trim().to_string();
+        }
+    }
+    if let Some(path_var) = path_var {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["mpiexec", "mpirun"] {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return path_text(&cand);
+                }
+            }
+        }
+    }
+    for dir in extra_dirs {
+        for name in ["mpiexec", "mpirun"] {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return path_text(&cand);
+            }
+        }
+    }
+    String::new()
+}
+
+fn mpiexec_extra_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/opt/openmpi/bin",
+        "/opt/local/bin",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Ok(home) = std::env::var("HOME") {
+        let opt = Path::new(&home).join("opt");
+        if let Ok(rd) = std::fs::read_dir(&opt) {
+            let mut subs: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path().join("bin"))
+                .collect();
+            subs.sort();
+            dirs.splice(0..0, subs);
+        }
+    }
+    dirs
+}
+
+/// Read `MPIEXEC_EXECUTABLE` from a CMakeCache.txt (first `NAME:...=value` line).
+pub fn parse_cmake_mpiexec(cache_text: &str) -> Option<String> {
+    for line in cache_text.lines() {
+        if let Some(rest) = line.strip_prefix("MPIEXEC_EXECUTABLE:") {
+            if let Some((_, v)) = rest.split_once('=') {
+                let v = v.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The launcher of the engine build next to the GUI source tree (dev layout:
+/// `<repo>/gui` + `<repo>/build/CMakeCache.txt`). Empty in a packaged install.
+fn build_tree_mpiexec_launcher() -> Option<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?;
+    for dir in ["build", "build2"] {
+        let cache = root.join(dir).join("CMakeCache.txt");
+        if let Ok(text) = std::fs::read_to_string(&cache) {
+            if let Some(exe) = parse_cmake_mpiexec(&text) {
+                if Path::new(&exe).is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_mpiexec() -> String {
+    let packaged = std::env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .find(|a| a.file_name().map(|n| n == "Contents").unwrap_or(false))
+            .map(|c| c.join("Resources/bin").join("mpiexec"))
+    });
+    resolve_mpiexec_with_build(
+        std::env::var("CHFLOW_MPIEXEC").ok(),
+        build_tree_mpiexec_launcher(),
+        packaged,
+        std::env::var("PATH").ok(),
+        &mpiexec_extra_dirs(),
+    )
+}
+
+#[derive(Serialize)]
+pub struct MpiEngineEntry {
+    pub key: String,
+    pub label: String,
+    pub exe: String,
+    pub exists: bool,
+}
+
+#[derive(Serialize)]
+pub struct MpiStatus {
+    pub mpiexec: String,
+    pub maxRanks: u32,
+    pub engines: Vec<MpiEngineEntry>,
+}
+
+/// Frontend hook: is `mpiexec` available, which MPI engines resolve (packaged
+/// Resources/bin first, then the developer build tree), and the rank ceiling.
+#[tauri::command]
+pub fn mpi_status() -> MpiStatus {
+    let mpiexec = resolve_mpiexec();
+    let engines = MPI_ENGINES
+        .iter()
+        .map(|(key, bin, label)| {
+            let exe = resolve_three_d_engine_named(bin);
+            let exists = Path::new(&exe).is_file();
+            MpiEngineEntry {
+                key: (*key).to_string(),
+                label: (*label).to_string(),
+                exe,
+                exists,
+            }
+        })
+        .collect();
+    MpiStatus {
+        mpiexec,
+        maxRanks: MPI_MAX_RANKS,
+        engines,
+    }
+}
+
+/// Start `<mpiexec> -np <np> <engine> <case>` as a stoppable background job
+/// (poll_job / stop_job work unchanged). Refuses a missing mpiexec, a
+/// non-file engine, and ranks outside 1..=MPI_MAX_RANKS.
+#[tauri::command]
+pub fn start_mpi_case(
+    label: String,
+    exe_path: String,
+    case_path: String,
+    np: u32,
+    mpiexec: String,
+    state: tauri::State<JobRegistry>,
+) -> Result<u64, String> {
+    let np = validate_mpi_ranks(np)?;
+    let launcher = if mpiexec.trim().is_empty() {
+        resolve_mpiexec()
+    } else {
+        mpiexec.trim().to_string()
+    };
+    if launcher.is_empty() || !Path::new(&launcher).is_file() {
+        return Err("未找到 mpiexec：设置 CHFLOW_MPIEXEC 指向 MPI 启动器，或把 mpiexec 放进 PATH".to_string());
+    }
+    if !Path::new(&exe_path).is_file() {
+        return Err(format!("MPI 内核不存在: {exe_path}"));
+    }
+    let args = vec![
+        "-np".to_string(),
+        np.to_string(),
+        exe_path,
+        case_path.clone(),
+    ];
+    spawn_program(&state, &label, &launcher, &args, &case_path)
 }
 
 /// Poll a job: the output delta since `offset` (bytes), the new total length,
@@ -2319,6 +2572,126 @@ pub fn run_pvt_text(case_text: String, exe_path: String) -> Result<String, Strin
 mod tests {
     use super::*;
     use std::path::Path;
+
+    // ---- 5.673 MPI parallel-run entry: rank gate + launcher resolution -----
+    #[test]
+    fn mpi_rank_gate_accepts_1_to_6_and_refuses_0_or_more() {
+        assert_eq!(validate_mpi_ranks(1), Ok(1));
+        assert_eq!(validate_mpi_ranks(2), Ok(2));
+        assert_eq!(validate_mpi_ranks(MPI_MAX_RANKS), Ok(MPI_MAX_RANKS));
+        assert!(validate_mpi_ranks(0).unwrap_err().contains(">= 1"));
+        let e = validate_mpi_ranks(MPI_MAX_RANKS + 1).unwrap_err();
+        assert!(e.contains("超过上限") && e.contains(&MPI_MAX_RANKS.to_string()), "{e}");
+    }
+
+    #[test]
+    fn mpi_engine_registry_is_consistent() {
+        assert_eq!(MPI_ENGINES.len(), 5);
+        let mut keys: Vec<&str> = MPI_ENGINES.iter().map(|r| r.0).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), MPI_ENGINES.len(), "duplicate engine key");
+        for (key, bin, label) in MPI_ENGINES {
+            assert!(!key.is_empty() && !label.is_empty());
+            assert!(bin.starts_with("chflow-3d-mpi-"), "{bin}");
+        }
+        // the AMR entry (5.672) is the default the dev verification exercises
+        assert!(MPI_ENGINES.iter().any(|r| r.1 == "chflow-3d-mpi-amr"));
+    }
+
+    #[test]
+    fn cmake_cache_mpiexec_launcher_is_parsed_and_preferred_over_path() {
+        let cache = "# comment\nMPIEXEC:FILEPATH=/usr/bin/false\nMPIEXEC_EXECUTABLE:FILEPATH=/opt/openmpi/bin/mpiexec\nMPIEXEC_EXECUTABLE-ADVANCED:INTERNAL=1\n";
+        assert_eq!(parse_cmake_mpiexec(cache).as_deref(), Some("/opt/openmpi/bin/mpiexec"));
+        assert_eq!(parse_cmake_mpiexec("OTHER=1\n"), None);
+        let td = std::env::temp_dir().join(format!("chflow_mpiexec_build_{}", std::process::id()));
+        let build_dir = td.join("build");
+        let pkg_dir = td.join("pkg");
+        for d in [&build_dir, &pkg_dir] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("mpiexec"), b"#!/bin/sh\n").unwrap();
+        }
+        let build_bin = build_dir.join("mpiexec");
+        let pkg_bin = pkg_dir.join("mpiexec");
+        // build-cache launcher beats PATH / extra dirs
+        let got = resolve_mpiexec_with_build(
+            None,
+            Some(path_text(&build_bin)),
+            None,
+            Some(path_text(&td)),
+            &[],
+        );
+        assert_eq!(got, path_text(&build_bin));
+        // packaged launcher still beats the build-cache launcher
+        let got = resolve_mpiexec_with_build(
+            None,
+            Some(path_text(&build_bin)),
+            Some(pkg_bin.clone()),
+            Some(path_text(&td)),
+            &[],
+        );
+        assert_eq!(got, path_text(&pkg_bin));
+        // env override beats everything
+        let got = resolve_mpiexec_with_build(
+            Some(path_text(&build_bin)),
+            None,
+            Some(pkg_bin.clone()),
+            None,
+            &[],
+        );
+        assert_eq!(got, path_text(&build_bin));
+        // a stale build-cache path is skipped
+        let got = resolve_mpiexec_with_build(
+            None,
+            Some(path_text(&td.join("gone"))),
+            None,
+            Some(path_text(&td)),
+            &[],
+        );
+        assert_eq!(got, "");
+        let _ = std::fs::remove_dir_all(&td);
+    }
+
+    #[test]
+    fn mpiexec_resolution_prefers_env_then_packaged_then_path() {
+        let td = std::env::temp_dir().join(format!("chflow_mpiexec_test_{}", std::process::id()));
+        let env_dir = td.join("env");
+        let pkg_dir = td.join("pkg");
+        let path_dir = td.join("path");
+        let extra_dir = td.join("extra");
+        for d in [&env_dir, &pkg_dir, &path_dir, &extra_dir] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("mpiexec"), b"#!/bin/sh\n").unwrap();
+        }
+        let env_bin = env_dir.join("mpiexec");
+        let pkg_bin = pkg_dir.join("mpiexec");
+        // 1. a real env override wins over packaged/PATH/extra
+        let got = resolve_mpiexec_with(
+            Some(path_text(&env_bin)),
+            Some(pkg_bin.clone()),
+            Some(path_text(&path_dir)),
+            &[extra_dir.clone()],
+        );
+        assert_eq!(got, path_text(&env_bin));
+        // 2. a bogus env override is skipped, packaged wins over PATH
+        let got = resolve_mpiexec_with(
+            Some(path_text(&td.join("nope"))),
+            Some(pkg_bin.clone()),
+            Some(path_text(&path_dir)),
+            &[extra_dir.clone()],
+        );
+        assert_eq!(got, path_text(&pkg_bin));
+        // 3. no packaged -> PATH wins over extra dirs
+        let got = resolve_mpiexec_with(None, None, Some(path_text(&path_dir)), &[extra_dir.clone()]);
+        assert_eq!(got, path_text(&path_dir.join("mpiexec")));
+        // 4. only extra dirs -> resolves there
+        let got = resolve_mpiexec_with(None, None, Some(String::new()), &[extra_dir.clone()]);
+        assert_eq!(got, path_text(&extra_dir.join("mpiexec")));
+        // 5. nothing anywhere -> empty string (frontend refuses to start)
+        let got = resolve_mpiexec_with(None, None, Some(String::new()), &[]);
+        assert_eq!(got, "");
+        let _ = std::fs::remove_dir_all(&td);
+    }
 
     const SAMPLE_CASE: &str = r#"
         // minimal three-node network

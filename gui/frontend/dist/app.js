@@ -95,6 +95,7 @@ import { outputVarGroups, lookupVar } from './outputVars.js';
 import {
   OLGA_BLOCKS, lookup, search, sectionsMatching, alignReport,
 } from './olgaKeywords.js';
+import { DICT_COVERAGE } from './dictCoverage.js';
 
 // ---------------------------------------------------------------------------
 // state
@@ -187,6 +188,8 @@ const state = {
   scenarios: [],
   scenarioSel: null,
   scenarioResults: null,
+  batch: { rows: [], results: null, sens: null, running: false },
+  mpi: null,
   pvt: { comps: [{ name: 'methane', z: 0.5 }, { name: 'nPentane', z: 0.5 }], parsed: null },
   coupled: null,
   coupledEdge: null,
@@ -2022,6 +2025,7 @@ setInterval(async () => {
   if (st.finished) {
     const label = state.job.label;
     const full = state.job.full;
+    const jobNp = state.job.np;
     setJobChip(false);
     state.job = { id: null, label: null, running: false, offset: 0, full: '' };
     flushLogJobDone();
@@ -2033,6 +2037,7 @@ setInterval(async () => {
       else if (label === 'coupled') onCoupledDone(full);
       else if (label === 'slug') onSlugDone(full);
       else if (label === '3d') on3DDone(full);
+      else if (label === 'mpi') onMpiDone(full, jobNp);
     } else {
       appendLog(`[job] ${label} 退出码 ${st.exit}`);
       setStatus(`${label} 求解失败（退出码 ${st.exit}），详见求解日志。`, 'error');
@@ -4106,6 +4111,15 @@ function applySteadyScenario(model, overrides) {
       const p = m.pipes.find((x) => x.name === o.target);
       if (!p) throw new Error(`稳态工况：管段 ${o.target} 不存在`);
       p[o.param === 'pipeDiameter' ? 'diameter' : 'length'] = Number(o.value);
+    } else if (o.param === 'nodePressure') {
+      // 5.673: 定压节点边界（批算/敏感性用）
+      const n = m.nodes.find((x) => x.name === o.target);
+      if (!n) throw new Error(`稳态工况：节点 ${o.target} 不存在`);
+      n.pressure = Number(o.value);
+    } else if (o.param === 'fluidMu' || o.param === 'fluidRho') {
+      // 5.673: 常物性流体的黏度/密度
+      m.fluid = { ...(m.fluid || { rho: 850, mu: 0.1 }) };
+      m.fluid[o.param === 'fluidMu' ? 'mu' : 'rho'] = Number(o.value);
     } else {
       throw new Error(`稳态工况不支持参数 ${o.param}（边界/阀门时序请切瞬态引擎）`);
     }
@@ -4319,7 +4333,8 @@ function renderScenarioResults() {
   // overlay chart
   const W = 600;
   const H = 150;
-  let svg = `<svg class="chart" aria-hidden="true" focusable="false" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let svg = `<svg class="chart" aria-hidden="true" focusable="false" viewBox="0 0 ${W} ${H}" ` +
+    `style="display:block;width:100%;height:${H}px" preserveAspectRatio="none">`;
   const legend = [];
   const seriesId = $('scenSeriesSel').value;
   const tRes = res.filter((r) => r.engine === 'transient' && r.row?.ok && r.row.series);
@@ -6423,6 +6438,454 @@ function renderOlgaAlignReport() {
     }
   });
 })();
+
+
+// ---------------------------------------------------------------------------
+// 5.673 GUI 增量（三件）：
+//   (a) 1D 词表覆盖 / 缺词面板 —— 数据源 dictCoverage.js（tests/check_gui_dict_coverage.py 生成）
+//   (b) MPI 并行运行入口 —— mpiexec -np N <MPI 内核> <case>，复用可停止作业/日志流
+//   (c) 批算 / 敏感性面板 —— 基准 + 每参数多取值一次并行批算 + 敏感性排序
+// ---------------------------------------------------------------------------
+
+// ---- (a) 词表覆盖 / 缺词面板 ------------------------------------------------
+
+function dictCoverageRowHtml(m) {
+  return `<div class="kv dict-cov-miss" data-word="${olgaEsc(m.word)}">` +
+    `<span><b>${olgaEsc(m.word)}</b> <small>${olgaEsc(m.where)}</small></span>` +
+    `<button class="mini dict-cov-insert" data-word="${olgaEsc(m.word)}" ` +
+    `title="把 ${olgaEsc(m.word)} { } 骨架追加到 case 字典末尾">插入骨架</button></div>`;
+}
+
+function renderDictCoverage() {
+  const sum = $('dictCoverageSummary');
+  const list = $('dictCoverageList');
+  if (!sum || !list) return;
+  const c = DICT_COVERAGE;
+  const pct = (x) => `${(x * 100).toFixed(1)}%`;
+  sum.innerHTML =
+    `<div class="kv"><span>内核 1D 顶层块词表（caseDict 字面量）</span><span><b>${c.total}</b></span></div>` +
+    `<div class="kv"><span>GUI 已覆盖（整词命中）</span><span><b>${c.covered}</b> (${pct(c.total ? c.covered / c.total : 0)})</span></div>` +
+    `<div class="kv"><span>缺词</span><span><b>${c.missingCount}</b> (${pct(c.missingRatio)})</span></div>`;
+  const q = ($('dictCoverageFilter').value || '').trim().toLowerCase();
+  const rows = (c.missing || []).filter((m) =>
+    !q || m.word.toLowerCase().includes(q) || String(m.where).toLowerCase().includes(q));
+  list.innerHTML = rows.length
+    ? rows.map(dictCoverageRowHtml).join('')
+    : '<p class="empty">没有匹配的缺词。</p>';
+}
+
+function initDictCoveragePanel() {
+  if (!$('dictCoveragePanel')) return;
+  renderDictCoverage();
+  $('dictCoverageFilter').addEventListener('input', renderDictCoverage);
+  $('dictCoverageList').addEventListener('click', (e) => {
+    const btn = e.target.closest('.dict-cov-insert');
+    if (!btn) return;
+    const w = btn.dataset.word;
+    const ta = $('caseText');
+    const text = ta.value || '';
+    const re = new RegExp('(^|[^A-Za-z0-9_])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{', 'm');
+    if (re.test(text)) {
+      setStatus(`case 字典里已有 ${w} { } 块，未重复插入。`, 'error');
+      return;
+    }
+    ta.value = text + (text.endsWith('\n') ? '' : '\n') +
+      `\n// dict-coverage: ${w} 未在 GUI 面板建模，骨架由缺词面板插入（字段见 ${btn.parentElement.querySelector('small')?.textContent || '内核'}）\n${w} { }\n`;
+    setStatus(`已把缺词 ${w} 的骨架块 ${w} { } 追加到 case 字典末尾（字段需按内核文档补全）。`, 'ok');
+  });
+}
+
+// ---- (b) MPI 并行运行入口 ---------------------------------------------------
+
+async function fetchMpiStatus() {
+  try {
+    state.mpi = await invoke('mpi_status');
+  } catch (e) {
+    state.mpi = { mpiexec: '', maxRanks: 6, engines: [], error: String(e) };
+  }
+  return state.mpi;
+}
+
+function closeMpiDialog() {
+  const old = $('mpiDialog');
+  if (old) old.remove();
+}
+
+async function openMpiDialog() {
+  if (state.job.running) {
+    setStatus('已有作业在运行，请先停止再启动并行作业。', 'error');
+    return;
+  }
+  const st = await fetchMpiStatus();
+  closeMpiDialog();
+  const overlay = document.createElement('div');
+  overlay.id = 'mpiDialog';
+  overlay.style.cssText = 'position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:9999';
+  const mpiOk = !!(st.mpiexec && st.mpiexec.trim());
+  const engines = st.engines || [];
+  const exeOpts = engines.map((e) =>
+    `<option value="${olgaEsc(e.key)}" data-exe="${olgaEsc(e.exe)}"${e.exists ? '' : ' disabled'}>` +
+    `${olgaEsc(e.label)}${e.exists ? '' : '（未构建）'}</option>`).join('');
+  const maxRanks = Math.max(1, Math.min(Number(st.maxRanks) || 6, 6));
+  const rankOpts = Array.from({ length: maxRanks }, (_, i) => i + 1)
+    .map((n) => `<option value="${n}"${n === 2 ? ' selected' : ''}>${n}${n === 1 ? '（串行参照）' : ''}</option>`).join('');
+  overlay.innerHTML =
+    '<div style="width:min(560px,92vw);background:var(--panel);border:1px solid var(--line);' +
+    'border-radius:8px;box-shadow:var(--shadow-md);padding:16px 18px;color:var(--text)">' +
+    '<div style="font-weight:600;margin-bottom:10px">并行运行（MPI 多 rank）</div>' +
+    `<div id="mpiLauncher" class="status ${mpiOk ? 'ok' : 'error'}" style="margin-bottom:10px">` +
+    (mpiOk ? `mpiexec: ${olgaEsc(st.mpiexec)}` : '未找到 mpiexec：设置环境变量 CHFLOW_MPIEXEC 指向 mpiexec，或安装 OpenMPI 后重新打开本面板。') +
+    '</div>' +
+    '<label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">MPI 内核</label>' +
+    `<select id="mpiEngine" style="width:100%;margin-bottom:10px">${exeOpts || '<option value="">无 MPI 内核</option>'}</select>` +
+    '<label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">MPI rank 数（mpiexec -np）</label>' +
+    `<select id="mpiRanks" style="width:100%;margin-bottom:10px">${rankOpts}</select>` +
+    '<div class="hint" style="margin-bottom:10px">case 来源：case 字典页当前文本（先「应用字典到模型」或直接编辑）。' +
+    '启动后输出进底部求解日志，可用工具栏「■ 停止」终止。</div>' +
+    '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+    '<button id="mpiCancel" class="mini">取消</button>' +
+    `<button id="mpiRun" class="primary"${mpiOk ? '' : ' disabled'}>启动并行</button></div></div>`;
+  document.body.appendChild(overlay);
+  $('mpiCancel').onclick = closeMpiDialog;
+  overlay.onclick = (ev) => { if (ev.target === overlay) closeMpiDialog(); };
+  $('mpiRun').onclick = () => runMpiFromDialog(st);
+}
+
+async function runMpiFromDialog(st) {
+  const sel = $('mpiEngine');
+  const opt = sel && sel.options[sel.selectedIndex];
+  if (!opt || !opt.dataset.exe) {
+    setStatus('没有可用的 MPI 内核（后端未构建 MPI 版 3D app）。', 'error');
+    return;
+  }
+  const exe = opt.dataset.exe;
+  const key = opt.value;
+  const np = Number($('mpiRanks').value) || 1;
+  const text = $('caseText').value;
+  if (!text || !text.trim()) {
+    setStatus('case 字典为空：先在 case 字典页写入算例。', 'error');
+    return;
+  }
+  let casePath;
+  try {
+    casePath = await writeCaseFile(text, 'mpi');
+  } catch (e) {
+    setStatus(`写入并行算例失败：${e}`, 'error');
+    return;
+  }
+  try {
+    const id = await invoke('start_mpi_case', {
+      label: 'mpi', exePath: exe, casePath, np, mpiexec: st.mpiexec || '',
+    });
+    state.job = { id, label: 'mpi', running: true, offset: 0, full: '', np, engineKey: key };
+    state.monitorStream = createMonitorState(1500);
+    setJobChip(true, `mpi ×${np}`);
+    appendLog(`[job ${id}] 启动 mpi: ${st.mpiexec} -np ${np} ${exe} ${casePath}`);
+    setStatus(`MPI 并行作业已启动（np=${np}，${exe.split('/').pop()}）。`);
+    closeMpiDialog();
+    switchTab('dict');
+  } catch (e) {
+    appendLog(`MPI 启动失败: ${e}`);
+    setStatus(`MPI 启动失败: ${e}`, 'error');
+  }
+}
+
+/** MPI 作业结束：从完整日志里摘出最要紧的一行摘要写进状态栏。 */
+function onMpiDone(full, jobNp) {
+  const lines = String(full || '').split('\n');
+  // prefer the summary / solve line; fall back to the last rank/aggregate line
+  let pick = lines.filter((l) => /MPI_AMR summary|mpiPisoSolver solve/.test(l));
+  if (!pick.length) {
+    pick = lines.filter((l) => /MPI_AMR (refined|distributedAggregate|distributed)|MPI_AMR rank 0:/.test(l));
+  }
+  const tail = pick.length ? pick[pick.length - 1].replace(/^\[chflow\]\s*/, '').trim() : '';
+  const np = jobNp ? ` np=${jobNp}` : '';
+  // 5.673b: catch a silent serial collapse — mpiexec of a different MPI flavour
+  // than the engine's (e.g. MPICH mpiexec launching an OpenMPI-linked rank)
+  // "succeeds" with a single rank. The app prints its real comm size (`np N`).
+  const rep = /MPI_AMR summary np (\d+)/.exec(full || '');
+  const reported = rep ? Number(rep[1]) : null;
+  if (jobNp && jobNp > 1 && reported !== null && reported !== jobNp) {
+    setStatus(`MPI 并行作业退出 0 但内核自报 np=${reported}，与请求的 np=${jobNp} 不一致（mpiexec 与内核 MPI 实现不匹配？设 CHFLOW_MPIEXEC 指向构建用的 mpiexec）`, 'error');
+    appendLog('[mpi] 警告：rank 数不匹配，实际退化为 ' + reported + ' rank。');
+    return;
+  }
+  setStatus(`MPI 并行作业完成${np}${tail ? `：${tail}` : ''}`, 'ok');
+  appendLog('[mpi] 作业完成，摘要行已写入状态栏。');
+}
+
+$('tbRunMpi').addEventListener('click', openMpiDialog);
+$('menuRunMpi').addEventListener('click', openMpiDialog);
+
+// ---- (c) 批算 / 敏感性统一面板 ---------------------------------------------
+
+const BATCH_METRIC_LABEL = { maxDp: '最大管段压降 dp', qEnd: '出口流量 Q', minP: '最低节点压力 p' };
+const BATCH_PARAMS = [
+  ['pipeDiameter', '管段直径', 'pipes'],
+  ['pipeLength', '管段长度', 'pipes'],
+  ['sourceRate', '源注入率', 'sources'],
+  ['nodePressure', '节点定压', 'nodes'],
+  ['fluidMu', '流体黏度 mu', 'fluid'],
+  ['fluidRho', '流体密度 rho', 'fluid'],
+];
+
+function batchParamSpec(param) {
+  const row = BATCH_PARAMS.find((r) => r[0] === param);
+  return row ? { value: row[0], label: row[1], obj: row[2] } : null;
+}
+
+function batchTargets(param) {
+  const spec = batchParamSpec(param);
+  if (!spec) return [];
+  if (spec.obj === 'pipes') return state.model.pipes.map((p) => p.name);
+  if (spec.obj === 'sources') return state.model.sources.map((s) => s.name);
+  if (spec.obj === 'nodes') return state.model.nodes.map((n) => n.name);
+  return ['fluid'];
+}
+
+function batchCurrentValue(param, target) {
+  if (param === 'sourceRate') {
+    const s = state.model.sources.find((x) => x.name === target);
+    return s ? Number(s.rate) : NaN;
+  }
+  if (param === 'pipeDiameter' || param === 'pipeLength') {
+    const p = state.model.pipes.find((x) => x.name === target);
+    if (!p) return NaN;
+    return Number(param === 'pipeDiameter' ? p.diameter : p.length);
+  }
+  if (param === 'nodePressure') {
+    const n = state.model.nodes.find((x) => x.name === target);
+    if (!n || n.pressure === null || n.pressure === undefined) return NaN;
+    return Number(n.pressure);
+  }
+  const f = state.model.fluid || { rho: 850, mu: 0.1 };
+  return Number(param === 'fluidMu' ? f.mu : f.rho);
+}
+
+function batchDefaultValues(param, target) {
+  const cur = batchCurrentValue(param, target);
+  if (!Number.isFinite(cur) || cur <= 0) return '';
+  return [0.8, 1.0, 1.2].map((k) => String(Number((cur * k).toPrecision(4)))).join(', ');
+}
+
+function renderBatchRows() {
+  const tb = $('batchTable').querySelector('tbody');
+  if (!tb) return;
+  if (!state.batch.rows.length) {
+    tb.innerHTML = '<tr><td colspan="4" class="empty">尚无参数行：点「＋ 添加参数」。</td></tr>';
+    return;
+  }
+  tb.innerHTML = state.batch.rows.map((r, i) => {
+    const params = BATCH_PARAMS.map(([v, lb]) =>
+      `<option value="${v}"${v === r.param ? ' selected' : ''}>${lb}</option>`).join('');
+    const tgts = batchTargets(r.param);
+    const tOpts = tgts.map((t) => `<option value="${olgaEsc(t)}"${t === r.target ? ' selected' : ''}>${olgaEsc(t)}</option>`).join('');
+    return `<tr data-row="${i}">` +
+      `<td><select class="batch-param">${params}</select></td>` +
+      `<td><select class="batch-target">${tOpts || '<option value="">（无对象）</option>'}</select></td>` +
+      `<td><input class="batch-values" type="text" spellcheck="false" value="${olgaEsc(r.values || '')}" placeholder="如 0.08, 0.1, 0.12"/></td>` +
+      '<td><button class="mini batch-del" title="删除该行">✕</button></td></tr>';
+  }).join('');
+}
+
+function syncBatchRowFromDom(tr) {
+  const i = Number(tr.dataset.row);
+  const r = state.batch.rows[i];
+  if (!r) return null;
+  r.param = tr.querySelector('.batch-param').value;
+  r.target = tr.querySelector('.batch-target').value;
+  r.values = tr.querySelector('.batch-values').value;
+  return r;
+}
+
+$('batchTable').addEventListener('change', (e) => {
+  const tr = e.target.closest('tr[data-row]');
+  if (!tr) return;
+  const prevParam = state.batch.rows[Number(tr.dataset.row)]?.param;
+  const r = syncBatchRowFromDom(tr);
+  if (!r) return;
+  if (e.target.classList.contains('batch-param') && r.param !== prevParam) {
+    const tgts = batchTargets(r.param);
+    r.target = tgts[0] || '';
+    r.values = batchDefaultValues(r.param, r.target);
+    renderBatchRows();
+  } else if (e.target.classList.contains('batch-target')) {
+    r.values = batchDefaultValues(r.param, r.target);
+    renderBatchRows();
+  }
+});
+
+$('batchTable').addEventListener('click', (e) => {
+  const del = e.target.closest('.batch-del');
+  if (!del) return;
+  const tr = del.closest('tr[data-row]');
+  if (!tr) return;
+  state.batch.rows.splice(Number(tr.dataset.row), 1);
+  renderBatchRows();
+});
+
+$('batchAddRowBtn').addEventListener('click', () => {
+  // new row: first parameter whose object list is non-empty
+  let param = 'pipeDiameter';
+  let targets = batchTargets(param);
+  if (!targets.length) {
+    for (const [v] of BATCH_PARAMS) {
+      const t = batchTargets(v);
+      if (t.length) { param = v; targets = t; break; }
+    }
+  }
+  const target = targets[0] || '';
+  state.batch.rows.push({ param, target, values: batchDefaultValues(param, target) });
+  renderBatchRows();
+});
+
+function batchMetric(summary, metric) {
+  if (!summary) return NaN;
+  const pipes = summary.pipes || [];
+  const nodes = summary.nodes || [];
+  if (metric === 'qEnd') return pipes.length ? Number(pipes[pipes.length - 1].q) : NaN;
+  if (metric === 'minP') return nodes.length ? Math.min(...nodes.map((n) => Number(n.p))) : NaN;
+  return pipes.length ? Math.max(...pipes.map((p) => Math.abs(Number(p.dp) || 0))) : NaN;
+}
+
+function batchParseValues(text) {
+  return String(text || '').split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean).map(Number);
+}
+
+async function runBatchSensitivity() {
+  if (state.batch.running) return;
+  if (state.job.running) {
+    setStatus('已有求解作业在运行，请先停止再批算。', 'error');
+    return;
+  }
+  const metric = $('batchMetric').value;
+  const rows = state.batch.rows.map((r) => ({ ...r, list: batchParseValues(r.values) }));
+  if (!rows.length) {
+    $('batchStatus').textContent = '没有参数行：先点「＋ 添加参数」并填写取值列表。';
+    return;
+  }
+  for (const r of rows) {
+    if (!r.target) { $('batchStatus').textContent = `参数 ${r.param} 没有作用对象（当前模型缺少对应对象）。`; return; }
+    if (!r.list.length) { $('batchStatus').textContent = `参数 ${r.param}@${r.target} 缺少取值列表。`; return; }
+    if (r.list.some((v) => !Number.isFinite(v) || v <= 0)) {
+      $('batchStatus').textContent = `参数 ${r.param}@${r.target} 的取值必须是正数（收到：${r.values}）。`;
+      return;
+    }
+  }
+  let texts;
+  try {
+    texts = [networkToCaseText(state.model)];
+    for (const r of rows) {
+      for (const v of r.list) {
+        texts.push(networkToCaseText(applySteadyScenario(state.model, [{
+          param: r.param, target: r.target, value: v,
+        }])));
+      }
+    }
+  } catch (e) {
+    $('batchStatus').textContent = `批算算例构造失败：${e.message || e}`;
+    return;
+  }
+  state.batch.running = true;
+  $('batchRunBtn').disabled = true;
+  $('batchStatus').textContent = `批算：基准 + ${texts.length - 1} 个算例已提交后端进程池并行求解…`;
+  let batch;
+  try {
+    batch = await invoke('run_case_texts', { texts, exePath: engines.steady });
+  } catch (e) {
+    state.batch.running = false;
+    $('batchRunBtn').disabled = false;
+    $('batchStatus').textContent = `批算失败：${e}`;
+    return;
+  }
+  state.batch.running = false;
+  $('batchRunBtn').disabled = false;
+  const baseRow = batch[0];
+  const baseVal = baseRow && baseRow.ok ? batchMetric(baseRow.summary, metric) : NaN;
+  const results = [];
+  let idx = 1;
+  for (const r of rows) {
+    for (const v of r.list) {
+      const res = batch[idx++];
+      const ok = !!(res && res.ok);
+      const val = ok ? batchMetric(res.summary, metric) : NaN;
+      results.push({
+        param: r.param, target: r.target, value: v, ok,
+        converged: ok ? !!res.summary.converged : false,
+        iterations: ok ? Number(res.summary.iterations) || 0 : 0,
+        residual: ok ? Number(res.summary.residual) || 0 : NaN,
+        metric: val,
+        deltaRel: (Number.isFinite(val) && Number.isFinite(baseVal) && baseVal !== 0)
+          ? (val - baseVal) / Math.abs(baseVal) : NaN,
+        error: ok ? null : String((res && res.error) || '未知错误'),
+      });
+    }
+  }
+  // sensitivity per parameter: |max - min| over its values, relative to |base|
+  const sens = rows.map((r) => {
+    const vals = results.filter((x) => x.param === r.param && x.target === r.target && x.ok && Number.isFinite(x.metric))
+      .map((x) => x.metric);
+    if (!vals.length) return { param: r.param, target: r.target, swing: NaN, rel: NaN, n: 0 };
+    const swing = Math.max(...vals) - Math.min(...vals);
+    return {
+      param: r.param, target: r.target, swing, n: vals.length,
+      rel: (Number.isFinite(baseVal) && baseVal !== 0) ? swing / Math.abs(baseVal) : NaN,
+    };
+  }).sort((a, b) => {
+    const av = Number.isFinite(a.rel) ? a.rel : -Infinity;
+    const bv = Number.isFinite(b.rel) ? b.rel : -Infinity;
+    return bv - av;
+  });
+  state.batch.results = { metric, baseVal, results, sens };
+  renderBatchResults();
+  const failed = results.filter((x) => !x.ok).length;
+  const unconv = results.filter((x) => x.ok && !x.converged).length;
+  const top = sens.find((s) => Number.isFinite(s.rel));
+  $('batchStatus').textContent =
+    `批算完成：${texts.length} 个算例（基准 1 + 参数 ${rows.length} 行），失败 ${failed}、未收敛 ${unconv}；` +
+    `基准 ${metric}=${Number.isFinite(baseVal) ? baseVal.toPrecision(6) : '—'}` +
+    (top ? `；最敏感 ${top.param}@${top.target}（|高−低|/|基准|=${(top.rel * 100).toFixed(1)}%）` : '');
+}
+
+function renderBatchResults() {
+  const data = state.batch.results;
+  const tb = $('batchResultTable').querySelector('tbody');
+  if (!tb || !data) return;
+  const fmtSci = (x, p = 5) => (Number.isFinite(x) ? Number(x).toPrecision(p) : '—');
+  tb.innerHTML = data.results.map((r) =>
+    `<tr data-param="${olgaEsc(r.param)}"><td>${olgaEsc(r.param)}</td><td>${olgaEsc(r.target)}</td>` +
+    `<td>${olgaEsc(String(r.value))}</td>` +
+    `<td>${r.ok ? (r.converged ? '收敛' : '未收敛') : '失败'}</td>` +
+    `<td>${r.ok ? r.iterations : '—'}</td><td>${r.ok ? fmtSci(r.residual, 3) : olgaEsc(r.error || '')}</td>` +
+    `<td>${fmtSci(r.metric, 6)}</td>` +
+    `<td>${Number.isFinite(r.deltaRel) ? (r.deltaRel >= 0 ? '+' : '') + (r.deltaRel * 100).toFixed(2) + '%' : '—'}</td></tr>`).join('');
+  const el = $('batchSensChart');
+  const sens = data.sens.filter((s) => Number.isFinite(s.rel));
+  if (!sens.length) {
+    el.innerHTML = '<p class="empty">没有可计算的敏感性（基准或取值指标无效）。</p>';
+    return;
+  }
+  const W = 560;
+  const rowH = 30;
+  const H = 30 + sens.length * rowH;
+  const maxRel = Math.max(...sens.map((s) => s.rel), 1e-12);
+  let svg = `<svg class="chart" aria-hidden="true" focusable="false" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  svg += `<text x="8" y="14" font-size="10" fill="var(--muted)">指标 ${olgaEsc(BATCH_METRIC_LABEL[data.metric] || data.metric)} · 基准 ${Number.isFinite(data.baseVal) ? data.baseVal.toPrecision(5) : '—'}</text>`;
+  sens.forEach((s, i) => {
+    const y = 26 + i * rowH;
+    const w = Math.max(2, (s.rel / maxRel) * 360);
+    svg += `<text x="8" y="${y + 14}" font-size="10" fill="var(--text)">${olgaEsc(s.param)}@${olgaEsc(s.target)}</text>`;
+    svg += `<rect x="170" y="${y + 3}" width="${w.toFixed(1)}" height="16" fill="var(--accent, #4ea1ff)" opacity="0.8"/>`;
+    svg += `<text x="${(176 + w).toFixed(1)}" y="${y + 15}" font-size="10" fill="var(--text)">${(s.rel * 100).toFixed(2)}%</text>`;
+  });
+  svg += '</svg>';
+  el.innerHTML = svg;
+}
+
+$('batchRunBtn').addEventListener('click', runBatchSensitivity);
+$('batchMetric').addEventListener('change', () => { if (state.batch.results) { /* metric changes on next run */ } });
+renderBatchRows();
+initDictCoveragePanel();
 
 freshModel(DEFAULT_CASE);
 applyUnits(UNIT_SYSTEMS.SI);

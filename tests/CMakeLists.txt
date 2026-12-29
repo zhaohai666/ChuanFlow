@@ -5040,7 +5040,8 @@ if(CHFLOW_GUI_CARGO AND CHFLOW_GUI_NODE)
             ${PROJECT_SOURCE_DIR}/gui/tests/dictBlocks.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/olgaSearch.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/pipeSubBlocks.test.mjs
-            ${PROJECT_SOURCE_DIR}/gui/tests/resultsExport.test.mjs)
+            ${PROJECT_SOURCE_DIR}/gui/tests/resultsExport.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/dictCoverage.test.mjs)
     # first offline resolution walks the full cached dependency tree
     set_tests_properties(gui.unit gui.build PROPERTIES TIMEOUT 900)
 
@@ -5063,6 +5064,18 @@ if(CHFLOW_GUI_CARGO AND CHFLOW_GUI_NODE)
         COMMAND ${CHFLOW_GUI_NODE} --test
             ${PROJECT_SOURCE_DIR}/gui/tests/dom/domKernel.test.mjs)
     set_tests_properties(gui.domKernel PROPERTIES TIMEOUT 300)
+endif()
+
+# 5.673: GUI dictionary coverage audit (dataset drift check + self-consistency).
+# Re-extracts the 1D kernel case-level top blocks from src/1d/src/*.cpp,
+# re-scans gui/frontend/dist/*.js (excluding the generated dataset itself) and
+# requires gui/frontend/dist/dictCoverage.js to equal a fresh regeneration.
+if(Python3_EXECUTABLE)
+    add_test(
+        NAME gui.dictCoverage
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_gui_dict_coverage.py
+            ${PROJECT_SOURCE_DIR} --check)
 endif()
 
 # 5.231 (H3): the separator AS a network row. The row clamps both outlet node

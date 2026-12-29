@@ -597,3 +597,26 @@
 
 - 六块挂在稳态管段属性页；瞬态页没有重复挂（`transient.cpp:3540-3547` 对管级热键 fatal，热块在瞬态本就无意义），controllers/leak/tracers/tracerInjection 虽在瞬态同样被读，本轮未做瞬态页面板。
 - 扁平热键 `heatCapacity` / `wallTemperature` / `surfaceTemperature` / `geothermalGradient` / `jouleThomson` 仍无数值输入口（模型序列化携带，界面靠字典）。
+
+## 十七、第十轮：缺词面板 + MPI 并行入口 + 批算/敏感性 + §5.673b 风味错配（§5.673，真实 dev 包）
+
+> 对象：`gui/dist-dev/ChuanFlow GUI Dev.app`（`cargo build` debug 二进制替换 `Contents/MacOS/chflow-gui` + ad-hoc codesign，`frontendDist` 编译期嵌入），`omni_device_use` 真实窗口 WKWebView、真实键盘粘贴/AX 读取/截图（首轮锁屏 `SCREEN_LOCKED` 等待数轮后才醒）。
+
+### 17.1 缺词面板（case 字典页）
+- 展开 `details#dictCoveragePanel`：`内核 1D 顶层块词表（caseDict 字面量） 81`、`GUI 已覆盖（整词命中） 45  (55.6%)`、`缺词 36  (44.4%)`。
+- 过滤框粘贴 `hydrate` → 列表只剩 `hydrateDeposit src/1d/src/twoFluid.cpp:14732`（`hydrate` 本身已在 flowAssurance 覆盖）。
+- 点「插入骨架」→ `#caseText` 末尾追加 `// dict-coverage: hydrateDeposit 未在 GUI 面板建模，骨架由缺词面板插入（字段见 src/1d/src/twoFluid.cpp:14732）
+hydrateDeposit { }`；状态栏同步。再次点击同词 → 状态栏 `已有 hydrateDeposit…未重复插入`（DOM 33 锁定）。
+
+### 17.2 并行入口（工具栏 ▶ 并行）
+- 对话框（修复后）：`mpiexec: /Users/haizai/opt/openmpi-5.0.6/bin/mpiexec`；内核默认 `MPI 分布式 AMR（标记/负载迁移/分区聚合）`；rank 默认 2。
+- 算例 `block { min (0 0 0); max (1 1 1); cells (8 8 8); } polyAmr { box (0 0 0 0.5 1 1); }` → 启动 → 日志 `[job 0] 启动 mpi: …/openmpi-5.0.6/bin/mpiexec -np 2 …/chflow-3d-mpi-amr /tmp/chflow_gui_mpi_14508.dict`；rank0 `256/256 → 6144, moved 128/128 → 3200`、rank1 `256/0 → 256, moved 128/128 → 3200`；`summary np 2 … imbalBefore 24 imbalAfter 1 movedOut 256 movedIn 256 markedAfterTotal 256 weightConserved 1`；`partition rank 0/1 refinedOwned 3200 volume 0.5`；`distributedAggregate refinedCells 6400 sum 1 serialVolume 1 partitionError 2.88880031007e-13`；状态栏 `MPI 并行作业完成 np=2：…`。
+- **§5.673b 缺陷**：初版 `$HOME/opt/*` 字典序选中 `mpich-4.2.3/bin/mpiexec`（引擎链接 OpenMPI 5.0.6）→ 日志 `No PMIx server was reachable…`、`ompi…shmem: mmap` 报错、退出 0、内核自报 `summary np 1`（静默串行）。修复：`mpiexec` 解析改为 `CHFLOW_MPIEXEC` > 打包 `Resources/bin/mpiexec` > 仓库 `build/CMakeCache.txt` 的 `MPIEXEC_EXECUTABLE` > PATH > 常见前缀/`$HOME/opt/*/bin`；前端 `onMpiDone` 校验自报 `np`，不符则状态栏报错（DOM 34 锁定）。关闭旧窗口重启后对话框显示 openmpi 路径，重复上述运行得 np=2 真实并行读数。
+
+### 17.3 批算 / 敏感性（新主标签）
+- 加默认行「管段直径 P1 0.016, 0.02, 0.024」→「▶ 批量求解 + 敏感性排序」→ 状态栏 `批算完成：4 个算例（基准 1 + 参数 1 行），失败 0、未收敛 0；基准 maxDp=5254.65；最敏感 pipeDiameter@P1（|高−低|/|基准|=31.5%）`。
+- 截图确认结果表 3 行（收敛/迭代 1/残差/指标值/Δ）：0.016 → 2.75e-15 / 6732.91 / +28.13%；0.02 → 7.41e-15 / 5254.65 / +0.00%；0.024 → 1.06e-15 / 6912.19 / +31.54%；敏感性条形 SVG 渲染 `pipeDiameter@P1`。首版 svg 无显式高度被 `.chart-box` 截断，补 `height:${H}px` 后重建 dev 包复跑确认。
+
+### 17.4 自动化层与边界
+- `gui.dictCoverage`（1.1 s）、`verify.mpiAmr`（2.1 s，196 判据）、`gui.unit` 51、`gui.frontend` 327（新增 `dictCoverage.test.mjs` 4 条）、`gui.dom` 36（#33–#35）。在册 CTest 617。
+- 缺词面板只插空块骨架不生成字段；`dictCoverage.js` 需在内核增删顶层块后重生成；自报 np 校验只对 `MPI_AMR summary np N` 生效；rank 上限 6 写死；敏感性仅单参数一阶摆幅。

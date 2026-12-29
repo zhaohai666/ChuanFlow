@@ -323,6 +323,15 @@ export async function defaultMockInvoke(distDir) {
     '[chflow] transient solved: steps=2',
     '',
   ].join('\n');
+  // 5.673: 假 MPI AMR 输出（poll_job 对 mpi 作业返回）：一行 rank 账 + summary + refined + 分区聚合。
+  const mpiOut = [
+    '[chflow] MPI_AMR rank 0: ownedBefore 256 marked 256 weightBefore 6144 movedOut 128 movedIn 128 ownedAfter 256 markedAfter 128 weightAfter 3200',
+    '[chflow] MPI_AMR rank 1: ownedBefore 256 marked 0 weightBefore 256 movedOut 128 movedIn 128 ownedAfter 256 markedAfter 128 weightAfter 3200',
+    '[chflow] MPI_AMR summary np 2 coarseCells 512 selected 256 totalWeight 6400 weightAfterAll 6400 imbalBefore 24 imbalAfter 1 movedOut 256 movedIn 256 markedAfterTotal 256 weightConserved 1',
+    '[chflow] MPI_AMR refined originalCells 512 selected 256 newCells 6400 newPoints 1881 newFaces 13632 internalFaces 12672 boundaryFaces 960 volume 1 volumeError 2.27e-13 boundaryArea 6 minVolume 8.138e-5',
+    '[chflow] MPI_AMR distributedAggregate refinedCells 6400 sum 1 serialVolume 1 partitionError 2.9e-13',
+    '',
+  ].join('\n');
   // 假稳态求解输出（poll_job 返回，驱动 T14-03 监测曲线）。
   const steadyOut = [
     '[chflow] node A p 30000',
@@ -341,6 +350,12 @@ export async function defaultMockInvoke(distDir) {
     var CASE_DICT = ${JSON.stringify(caseDict)};
     var STEADY_OUT = ${JSON.stringify(steadyOut)};
     var TRANSIENT_OUT = ${JSON.stringify(transientOut)};
+    var MPI_OUT = ${JSON.stringify(mpiOut)};
+    var MPI_ENGINES = [
+      { key: 'mpiAmr', label: 'MPI 分布式 AMR（标记/负载迁移/分区聚合）', exe: '/mock/bin/chflow-3d-mpi-amr', exists: true },
+      { key: 'mpiPiso', label: 'MPI PISO 瞬态单相', exe: '/mock/bin/chflow-3d-mpi-piso', exists: true },
+      { key: 'mpiFlow', label: 'MPI flow 族并行求解', exe: '/mock/bin/chflow-3d-mpi-flow', exists: false },
+    ];
     var JOB_LABELS = (globalThis.__CHFLOW_JOB_LABELS__ =
       globalThis.__CHFLOW_JOB_LABELS__ || {});
     switch (cmd) {
@@ -366,8 +381,44 @@ export async function defaultMockInvoke(distDir) {
         JOB_LABELS[seq] = args.label;
         return seq;
       }
+      case 'mpi_status': {
+        var missing = globalThis.__CHFLOW_MPI_MISSING__ ? '' : '/mock/bin/mpiexec';
+        return { mpiexec: missing, maxRanks: 6, engines: MPI_ENGINES };
+      }
+      case 'start_mpi_case': {
+        var calls = (globalThis.__CHFLOW_MPI_CALLS__ = globalThis.__CHFLOW_MPI_CALLS__ || []);
+        calls.push({ label: args.label, exePath: args.exePath, casePath: args.casePath,
+          np: args.np, mpiexec: args.mpiexec });
+        globalThis.__CHFLOW_MPI_LAST_NP__ = args.np;
+        var mseq = (globalThis.__CHFLOW_JOB_SEQ__ = (globalThis.__CHFLOW_JOB_SEQ__ || 0) + 1);
+        JOB_LABELS[mseq] = 'mpi';
+        return mseq;
+      }
+      case 'run_case_texts': {
+        return (args.texts || []).map(function (t) {
+          var mD = /diameter\s+([0-9.eE+-]+)/.exec(t);
+          var mR = /\brate\s+([0-9.eE+-]+)/.exec(t);
+          var d = mD ? Number(mD[1]) : 0.02;
+          var r = mR ? Number(mR[1]) : 1e-6;
+          var dp = 5000 * (0.02 / d) * (r / 1e-6);
+          var q = 1e-6 * (r / 1e-6) * (0.02 / d) * (0.02 / d);
+          return { ok: true, summary: {
+            converged: true, iterations: 4, residual: 1e-9,
+            nodes: [{ name: 'A', p: 30000 }, { name: 'E', p: 25000 }, { name: 'B', p: 20000 }],
+            pipes: [{ name: 'P1', q: q, dp: dp }, { name: 'P2', q: q, dp: dp * 0.5 }] } };
+        });
+      }
       case 'poll_job': {
-        var out = JOB_LABELS[args.id] === 'transient' ? TRANSIENT_OUT : STEADY_OUT;
+        var lbl = JOB_LABELS[args.id];
+        var mpiOut = MPI_OUT;
+        if (lbl === 'mpi') {
+          // 5.673b: the engine's self-reported comm size follows the requested np
+          // unless a test pins __CHFLOW_MPI_FORCE_NP__ (launcher/engine mismatch).
+          var repNp = globalThis.__CHFLOW_MPI_FORCE_NP__ || globalThis.__CHFLOW_MPI_LAST_NP__ || 2;
+          mpiOut = MPI_OUT.replace('summary np 2 ', 'summary np ' + repNp + ' ');
+        }
+        var out = lbl === 'transient' ? TRANSIENT_OUT
+          : lbl === 'mpi' ? mpiOut : STEADY_OUT;
         return { output: out, total: out.length, finished: true, exit: 0 };
       }
       case 'stop_job': return null;

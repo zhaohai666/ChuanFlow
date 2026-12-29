@@ -32,6 +32,7 @@
           <button id="menuRunTransient">运行瞬态（时序）</button>
           <button id="menuRunCoupled">运行 1D↔3D 耦合</button>
           <button id="menuRun3d">运行 3D（引擎族）</button>
+          <button id="menuRunMpi">运行并行（MPI 多 rank）…</button>
           <button id="menuRunPointElements">运行点元（设备闭式）</button>
           <hr />
           <button id="menuStop">停止当前作业</button>
@@ -66,6 +67,7 @@
       <button id="tbRunCoupled" title="运行 1D↔3D 耦合求解">▶ 耦合</button>
       <button id="tbStop" disabled title="停止当前作业">■ 停止</button>
       <button id="tbRun3d" title="运行 3D 求解（当前 3D 族成员，完成后自动载入 3D 场视图）">▶ 3D</button>
+      <button id="tbRunMpi" title="并行运行入口（MPI）：选择 MPI 内核与 rank 数，经 mpiexec 启动，日志进求解日志">▶ 并行</button>
       <span class="sep"></span>
       <button id="tbUnits" title="SI ↔ 油田单位">单位：SI</button>
       <button id="tbTheme" title="深色 ↔ 浅色">主题：深</button>
@@ -100,6 +102,7 @@
           <button data-tab="paramsets" class="tab">参数集</button>
           <button data-tab="pvt" class="tab">PVT 流体</button>
           <button data-tab="sweep" class="tab">参数扫描</button>
+          <button data-tab="batch" class="tab">批算·敏感性</button>
           <button data-tab="dict" class="tab">case 字典</button>
         </div>
 
@@ -533,6 +536,41 @@
             <div id="tornadoChart" class="chart-box"><p class="empty">龙卷风图：基准值居中，按 |高−低| 降序的双向条形。</p></div>
           </section>
 
+          <!-- 5.673: 批算 / 敏感性统一面板 -->
+          <section id="tab-batch" class="tab-page">
+            <div class="canvas-toolbar">
+              <span class="hint">基准 = 当前编辑器模型序列化的稳态字典；每行一个参数与取值列表，一次提交全部算例给后端进程池并行求解，再按指标摆幅给出敏感性排序。</span>
+            </div>
+            <table id="batchTable" class="data-table">
+              <thead><tr><th>参数</th><th>作用对象</th><th>取值（逗号分隔，SI 单位）</th><th>操作</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <div class="canvas-toolbar">
+              <button id="batchAddRowBtn" class="mini">＋ 添加参数</button>
+              <label>指标
+                <select id="batchMetric">
+                  <option value="maxDp">最大管段压降 dp</option>
+                  <option value="qEnd">出口流量 Q</option>
+                  <option value="minP">最低节点压力 p</option>
+                </select>
+              </label>
+              <button id="batchRunBtn" class="primary">▶ 批量求解 + 敏感性排序</button>
+              <span id="batchStatus" class="hint">尚未运行。</span>
+            </div>
+            <div class="sweep-grid">
+              <div>
+                <h3>批算结果表</h3>
+                <table id="batchResultTable" class="data-table"><thead><tr>
+                  <th>参数</th><th>对象</th><th>取值</th><th>收敛</th><th>迭代</th><th>残差</th><th>指标值</th><th>Δ vs 基准</th>
+                </tr></thead><tbody></tbody></table>
+              </div>
+              <div>
+                <h3>敏感性排序（|高−低| / |基准|）</h3>
+                <div id="batchSensChart" class="chart-box"><p class="empty">运行后按参数摆幅降序画条形。</p></div>
+              </div>
+            </div>
+          </section>
+
           <!-- case 字典 -->
           <section id="tab-dict" class="tab-page">
             <div class="dict-grid">
@@ -706,6 +744,21 @@
                 </label>
                 <button id="schedEsdBtn" class="primary">应用 ESD 预设</button>
                 <span class="hint" id="schedHint">相等相邻 t 为 STEP 关断；首尾值保持；事件表在 t+dt 采样。空事件表应用即从字典移除该块。</span>
+              </div>
+            </details>
+
+            <!-- 5.673: 1D 词表覆盖 / 缺词面板（数据源 dictCoverage.js 由 tests/check_gui_dict_coverage.py 生成） -->
+            <details class="fa-panel" id="dictCoveragePanel">
+              <summary>1D 词表覆盖 / 缺词面板（内核顶层块 vs GUI 词表）</summary>
+              <div class="dict-grid">
+                <div class="dict-col">
+                  <div id="dictCoverageSummary" class="status">加载中…</div>
+                  <label class="field"><span>过滤缺词（词或内核位置子串）</span>
+                    <input id="dictCoverageFilter" type="text" spellcheck="false" placeholder="如 hydrate 或 network.cpp" /></label>
+                </div>
+                <div class="dict-col">
+                  <div id="dictCoverageList" class="status"></div>
+                </div>
               </div>
             </details>
           </section>

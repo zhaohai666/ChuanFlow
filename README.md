@@ -6,7 +6,7 @@
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)]()
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)]()
 [![CI](https://github.com/zhaohai666/ChuanFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/zhaohai666/ChuanFlow/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/regression-603%2F603-brightgreen)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/regression-617%2F617-brightgreen)](CHANGELOG.md)
 
 🌐 **English** · [简体中文](README.zh-CN.md) · [Development log (§5.x index, zh-CN)](CHANGELOG.md)
 
@@ -230,7 +230,7 @@ ChuanFlow/
 **Scale at `dd45808`:** ≈155 k lines of C++ (`cf1d` 66 k, `cf3d` 61 k, `cf_pvt` 14 k,
 `cf_coupling` 6.3 k, bindings 4.8 k, `cf_common` 3.4 k), 3.9 k lines of Rust (CLI 0.43 k +
 GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **561** case decks, **527**
-`tests/check_*.py` checker scripts, **603** registered tests (MPI-enabled configuration).
+`tests/check_*.py` checker scripts, **617** registered tests (MPI-enabled configuration).
 
 ---
 
@@ -249,7 +249,7 @@ git clone https://github.com/zhaohai666/ChuanFlow.git
 cd ChuanFlow
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -j6         # 603 tests; ~20 min on an 8-core laptop
+ctest --test-dir build -j6         # 617 tests; ~20 min on an 8-core laptop
 ```
 
 ### Configure options
@@ -459,13 +459,13 @@ Single entry point: `ctest --test-dir build`.
 | `<module>.unit` | 21 | Library-level unit tests (`kernel`, `linear`, `network`, `transient`, `twoFluid`, `nodal`, `pvt`, `piso`, `mrf`, `cyclic`, `aleSolver`, `realGas`, `gmshMesh`, `turbulence`, `gradient`, `vof`, `plic`, `coupling`, …) |
 | `cli.*` | 4 | Dispatch, output pass-through, missing-kernel errors |
 | `gui.*` | 5 | Rust unit/build, frontend logic, DOM smoke, real-kernel GUI tests |
-| **total** | **603** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
+| **total** | **617** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
 
 On a machine without MPI the four distributed suites (`verify.mpiLinearSolver`,
 `verify.mpiFlowSolver`, `verify.mpiPisoSolver`, `verify.mpiScalingSmoke`) do not register and
 the same tree runs **599/599**; `verify.p1StructurePolyAmr` keeps its serial legs in both.
 
-With Python bindings enabled the `python.*` family is registered on top of the 603 (it is not
+With Python bindings enabled the `python.*` family is registered on top of the 617 (it is not
 part of the number quoted in the badge above), so always quote the configure flags together
 with a test count.
 
@@ -478,7 +478,7 @@ area-weighted flux conservation to machine precision, `∫S + ∮q·n = 0`) — 
 exit non-zero rather than silently fall back), and 257 re-derive a conservation identity or a
 closed-form result inside the checker.
 
-House rules that make the 603 tests meaningful:
+House rules that make the 617 tests meaningful:
 
 - new behaviour is **opt-in**; with no declaration the output stays **byte-identical**
   (verified by twin-arm runs);

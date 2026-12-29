@@ -5075,9 +5075,9 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     // own TX (and agX/mX): dp/drho is the exact isothermal derivative
     // realGasState returns, dpdm = dpdrho/(ag dx), dpda = dpdrho*rho/ag, and
     // dpdT is the central difference of the same PR state in T (h = 1e-5 T).
-    // blackOil and coupledFlash remain refused by the parser; fluidZones are
-    // refused before any solve, so no zone-table pressure is silently priced
-    // by the ideal-gas formula.
+    // 5.697: coupledFlash uses the coupled fixed-point PR pressure; fluidZones
+    // feed the per-cell PR closure; no zone-table pressure falls back to the
+    // ideal-gas formula.
     std::vector<double> pS(n), dpda(n, 0.0), dpdm(n, 0.0), dpdT(n, 0.0);
     if (cfg_.blackOilOn)
     {
@@ -5122,16 +5122,54 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
                 continue;
             }
             const double rho = mX[i] / (ag * dxs_[i]);
-            double p = 0.0, dpdrho = 0.0;
-            realGasState(y, TX[i], rho, p, dpdrho);
-            pS[i] = p;
-            dpdm[i] = dpdrho / (ag * dxs_[i]);
-            if (1.0 - aX[i] > kAgFloor) dpda[i] = dpdrho * rho / ag;
-            const double h = 1e-5 * TX[i];
-            double pP = 0.0, pM = 0.0, dTmp = 0.0;
-            realGasState(y, TX[i] + h, rho, pP, dTmp);
-            realGasState(y, TX[i] - h, rho, pM, dTmp);
-            dpdT[i] = (pP - pM) / (2.0 * h);
+            if (coupledFlashAtCell(i))
+            {
+                // 5.697: price the live coupled flash fixed point
+                // p = p_PR(rho, T, y*(rho,T)) at the block iterate. Both
+                // derivatives are central differences of the same coupled
+                // map (the density probes warm-start from the accepted y),
+                // so the composition response dy/drho and dy/dT is carried.
+                const std::vector<double> z = realGasFeedZ(i);
+                const CoupledFlashState st = coupledFlashAtRho(
+                    i, z, TX[i], rho, y);
+                if (!(st.p > 0.0))
+                    cfFatal("twoFluid: composition coupledFlash: PR pressure"
+                            " is not positive in cell " + std::to_string(i));
+                pS[i] = st.p;
+                const double h = 1.0e-6;
+                const double rhoP = rho * (1.0 + h);
+                const double rhoM = rho * (1.0 - h);
+                const CoupledFlashState sp = coupledFlashAtRho(
+                    i, z, TX[i], rhoP, st.y);
+                const CoupledFlashState sm = coupledFlashAtRho(
+                    i, z, TX[i], rhoM, st.y);
+                if (!(sp.p > 0.0) || !(sm.p > 0.0))
+                    cfFatal("twoFluid: composition coupledFlash: non-positive"
+                            " PR pressure on a density probe in cell "
+                            + std::to_string(i));
+                const double dpdrho = (sp.p - sm.p) / (rhoP - rhoM);
+                dpdm[i] = dpdrho / (ag * dxs_[i]);
+                if (1.0 - aX[i] > kAgFloor) dpda[i] = dpdrho * rho / ag;
+                const double hT = 1e-5 * TX[i];
+                const CoupledFlashState sTp = coupledFlashAtRho(
+                    i, z, TX[i] + hT, rho, st.y);
+                const CoupledFlashState sTm = coupledFlashAtRho(
+                    i, z, TX[i] - hT, rho, st.y);
+                dpdT[i] = (sTp.p - sTm.p) / (2.0 * hT);
+            }
+            else
+            {
+                double p = 0.0, dpdrho = 0.0;
+                realGasState(y, TX[i], rho, p, dpdrho);
+                pS[i] = p;
+                dpdm[i] = dpdrho / (ag * dxs_[i]);
+                if (1.0 - aX[i] > kAgFloor) dpda[i] = dpdrho * rho / ag;
+                const double h = 1e-5 * TX[i];
+                double pP = 0.0, pM = 0.0, dTmp = 0.0;
+                realGasState(y, TX[i] + h, rho, pP, dTmp);
+                realGasState(y, TX[i] - h, rho, pM, dTmp);
+                dpdT[i] = (pP - pM) / (2.0 * h);
+            }
         }
     }
     else
@@ -15826,23 +15864,12 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         // dp/dalpha and central-difference dp/dT columns; a positive
         // relaxation drives the solution-gas point exchange in the same block
         // with the frozen equilibrium gas fraction and tauEff=relax+dt.
-        if (c.sixEquation.fullyCoupled && c.compositionCoupledFlash)
-            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                    " composition coupledFlash: the fixed-point flash pressure"
-                    " derivative is not priced in this block");
-        // 5.693: compositional fluidZones are accepted on fullyCoupled when
-        // no zone overrides the flash route to the coupled fixed point: each
-        // cell's zone composition feeds the already-priced PR closure
-        // (realGasCellY/compRhoL), while a per-zone coupledFlash true keeps
-        // its own refusal because that fixed-point pressure derivative is not
-        // in this block.
-        if (c.sixEquation.fullyCoupled && !c.fluidZones.empty())
-            for (const TwoFluidFluidZone& zn : c.fluidZones)
-                if (zn.coupledFlash == 1)
-                    cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                            " fluidZones zone '" + zn.name + "' coupledFlash"
-                            " true: the fixed-point flash pressure derivative"
-                            " is not priced in this block");
+        // 5.697: coupledFlash is accepted on fullyCoupled. Every coupled cell
+        // prices p = p_PR(rho, T, y*(rho,T)) from the same coupledFlashAtRho
+        // fixed point the split closure uses, with dp/dm, dp/dalpha and dp/dT
+        // central differences of that coupled map (the warm-started flash
+        // carries dy/drho and dy/dT). Laged PR cells and per-zone coupledFlash
+        // overrides share the same per-cell branch (coupledFlashAtCell).
         // 5.691: non-implicit massTransfer is accepted on fullyCoupled: the
         // fractional point rate w*(mEq-m), w=dt/(tau+dt), is the same block
         // source with tauEff=tau+dt (exact alpha/mG columns + latent heat),

@@ -48,7 +48,8 @@ Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         deleted key on both fully-coupled decks, and on an explicit
         sixEquation deck with no implicitPV; the full arm differs from the
         split arm.  Accepted opt-in arms: htc{}, compositional fluidZones
-        without zone coupledFlash, non-implicit massTransfer, saddlePoint,
+        including per-zone coupledFlash overrides, coupledFlash, non-implicit
+        massTransfer, saddlePoint,
         blackOil (live inverted pressure p(alpha,mG,T), solution-gas point
         source with tauEff=relax+dt, independently replayed and checked
         against the black-oil correlation set), formation{} (lagged rock top
@@ -56,8 +57,7 @@ Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         hydrate/wax/freezeout (old-state frozen reaction increments: hydrate
         gas sink in R4, latent source in R5, store update after the block).
 Part E: loud refusals: enable false, no implicitPV, no
-        thermal{}, thermal phaseThermal, composition coupledFlash, unknown
-        sixEquation key
+        thermal{}, thermal phaseThermal, unknown sixEquation key
         (real-gas eos is accepted and covered by
         check_two_fluid_fully_coupled_realgas.py).
 Part F: regression/performance guard: the 5-step full solve stays far under
@@ -1160,9 +1160,14 @@ def main():
                                            f0.get("y0", 0),
                                            f9.get("y0", 0)))
     rcZC, outZC = run_text(zone_deck("caseZones.dict"), "D_fc_zones_coupled")
-    ok("D: fluidZones with per-zone coupledFlash true still refused loudly",
-       rcZC != 0 and "fluidZones zone 'Light' coupledFlash" in outZC,
-       outZC.splitlines()[-1] if outZC else "")
+    frZC = parse_frames(outZC)
+    ok("D: fluidZones with per-zone coupledFlash true is accepted on "
+       "fullyCoupled", rcZC == 0 and "twoFluid solved: steps=4" in outZC,
+       ("rc=%d " % rcZC) + outZC[-200:])
+    ok("D: fluidZones per-zone coupledFlash reports five frames with fcp",
+       len(frZC) == 5 and all(len(f["fcp"]) == 10 for f in frZC[1:]))
+    ok("D: fluidZones per-zone coupledFlash moves the trajectory vs the "
+       "lagged zone twin", rcZC == 0 and outZC != outZ)
     # 5.691: non-implicit massTransfer is priced in the same five-row block
     # with tauEff = tau + dt; replay the full five-row residual with that tau.
     mtNI = baseA.replace("implicit true;", "implicit false;")
@@ -1381,10 +1386,6 @@ def main():
         initialGasTemperature 380;
     }
 }""")
-    rej["coupledFlash"] = baseA.replace(
-        "composition { nPentane 0.5; nHexane 0.5; }",
-        "composition { nPentane 0.5; nHexane 0.5; "
-        "eos pengRobinson; coupledFlash true; }")
     rej["unknown key"] = baseA.replace(
         "fullyCoupled true;", "bogusKey true;")
     needles = {
@@ -1392,7 +1393,6 @@ def main():
         "no implicitPV": "fullyCoupled needs implicitPV true",
         "no thermal": "fullyCoupled needs thermal{}",
         "phaseThermal": "conflicts with thermal phaseThermal",
-        "coupledFlash": "conflicts with composition coupledFlash",
         "unknown key": "declares unknown key 'bogusKey'",
     }
     for tag, txt in rej.items():

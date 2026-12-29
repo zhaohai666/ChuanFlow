@@ -10,8 +10,10 @@ p_PR(y, T, rhoG) the transient realGasState closure uses, evaluated at the
 block's own iterate X = [uG, uL, alpha, mG, T]: dp/dm = dpdrho/(ag dx) and
 dp/dalpha = dpdrho rho/ag from the exact isothermal PR derivative, dp/dT from
 the central difference of the same PR state in T. blackOil and compositional
-fluidZones without a per-zone coupledFlash true are accepted; coupledFlash
-stays a loud refusal.
+fluidZones without a per-zone coupledFlash true are accepted; coupledFlash and
+per-zone coupledFlash overrides are accepted and priced at the live coupled
+fixed point (density and temperature derivatives central differences of the
+same map).
 
 Part A: the committed frame pressures match an independent Python PR
         evaluation at the reported (alpha, m, T, y) to round-off; the wall
@@ -22,9 +24,12 @@ Part B: `fullyCoupled false` is byte-identical to the deleted key on the PR
         deck; removing `eos pengRobinson` (ideal twin) changes the trajectory;
         the split PR arm differs from the full arm and still reports PR
         pressure.
-Part C: accepted blackOil (inverted black-oil EOS priced in the block) and
-        compositional fluidZones without zone coupledFlash; loud refusal:
-        composition coupledFlash.
+Part C: accepted blackOil (inverted black-oil EOS priced in the block),
+        compositional fluidZones without zone coupledFlash, and coupledFlash
+        on a two-phase methane/propane high-density deck whose reported
+        pressure matches independent PR(y_reported,T,rho) and whose gas
+        composition leaves z; coupledFlash false is byte-identical to the
+        deleted key and the split coupled twin has the same t=0 state.
 """
 import math
 import re
@@ -222,15 +227,61 @@ zone.write_text("""fluid
 """)
 fz = base + ('\nfluidZones\n{\n    Light { from 0; to 5; '
              'file "%s"; }\n}\n' % str(zone))
-rej = {
-    "coupledFlash": (cf, "conflicts with composition coupledFlash"),
-}
-for tag, (txt, needle) in rej.items():
-    rc, out = run_text(txt, "C_" + tag)
-    last = [l for l in out.splitlines() if "error" in l]
-    msg = last[-1] if last else ""
-    ok("C: %s refused loudly (%r)" % (tag, needle),
-       rc != 0 and needle in out and "fullyCoupled" in out, msg[:180])
+# 5.697: coupledFlash on a two-phase methane/propane deck at high gas density
+# solves the coupled fixed point p = p_PR(rho, T, y*(rho,T)) inside the block.
+cfc = base.replace(comp_block,
+                   "composition { methane 0.5; propane 0.5; "
+                   "eos pengRobinson; coupledFlash true; }")
+cfc = cfc.replace("rhoG 22.661103947", "rhoG 120")
+cfc = cfc.replace("gas 22.661103946925287", "gas 120")
+rcCF, outCF = run_text(cfc, "C_coupledFlash")
+frCF = parse_frames(outCF)
+ok("C: coupledFlash is accepted on fullyCoupled and solves all 5 steps",
+   rcCF == 0 and "twoFluid solved: steps=5" in outCF and "error" not in outCF,
+   ("rc=%d " % rcCF) + outCF[-240:])
+ok("C: coupledFlash arm reports 6 frames with 10 cells and fcp lines",
+   len(frCF) == 6 and all(len(f["cells"]) == 10 and len(f["fcp"]) == 10
+                          for f in frCF))
+max_cf_rel = 0.0
+max_lag_rel = 0.0
+max_dy = 0.0
+if len(frCF) == 6:
+    for f in frCF:
+        for i, c in f["cells"].items():
+            fc = f["fcp"][i]
+            a = fc["alpha"]
+            rho = fc["m"] / (max(1.0 - a, 1e-12) * 1.0)
+            p_cf = pr_pressure(fc["T"], rho, (c["y0"], c["y1"]))
+            max_cf_rel = max(max_cf_rel, abs(p_cf - c["p"]) / c["p"])
+            p_lag = pr_pressure(fc["T"], rho, (0.5, 0.5))
+            max_lag_rel = max(max_lag_rel, abs(p_lag - c["p"]) / c["p"])
+            max_dy = max(max_dy, abs(c["y0"] - 0.5))
+ok("C: coupledFlash reported pressure matches independent PR at the "
+   "coupled gas composition (max rel %.3e)" % max_cf_rel,
+   max_cf_rel < 1e-9, "max_rel=%.3e" % max_cf_rel)
+ok("C: coupledFlash composition leaves z=0.5 (max |y0-z0| %.3f) and "
+   "pressure differs from lagged z PR (max rel %.3f)" % (max_dy,
+                                                         max_lag_rel),
+   max_dy > 0.05 and max_lag_rel > 0.02,
+   "max_dy=%.3e lag=%.3e" % (max_dy, max_lag_rel))
+rcCFF, outCFF = run_text(cfc.replace("coupledFlash true;",
+                                     "coupledFlash false;"), "C_cf_false")
+rcCFD, outCFD = run_text(cfc.replace("coupledFlash true;", ""), "C_cf_del")
+ok("C: coupledFlash false is byte-identical to the deleted key and differs "
+   "from the coupled arm",
+   rcCFF == 0 and rcCFD == 0 and outCFF == outCFD and outCFF != outCF,
+   "rc=%d/%d len=%d/%d" % (rcCFF, rcCFD, len(outCFF), len(outCFD)))
+rcCFS, outCFS = run_text(cfc.replace("fullyCoupled true;",
+                                     "fullyCoupled false;"), "C_cf_split")
+frCFS = parse_frames(outCFS)
+ok("C: split coupledFlash twin solves and its t=0 cell state matches the "
+   "full arm", rcCFS == 0 and len(frCFS) == 6
+   and all(abs(frCFS[0]["cells"][i]["p"] - frCF[0]["cells"][i]["p"])
+           < 1e-6 * max(1.0, abs(frCF[0]["cells"][i]["p"]))
+           for i in range(10)),
+   ("rc=%d " % rcCFS) + outCFS[-160:])
+ok("C: fullyCoupled coupledFlash trajectory differs from the split twin",
+   rcCFS == 0 and outCFS != outCF)
 
 rcBO, outBO = run_text(bo, "C_blackOil")
 frBO = parse_frames(outBO)

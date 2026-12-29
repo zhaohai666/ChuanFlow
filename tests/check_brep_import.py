@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""5.670 (BRAPSTEP): verify chflow-3d-brep-import, the planar-facet STEP B-rep
+importer, against hand-built ISO 10303-21 fixtures whose answer is known in
+closed form, and then feed its ASCII STL output to chflow-3d-stl-repair to
+confirm the triangulation is a closed, watertight solid of the same volume.
+
+Fixtures (all generated here, independent of the solver):
+  A  unit cube                 faces 6  edges 12 vertices 8  tris 12  area 6  volume 1
+  B  translated box (1x1.5x1)  volume 1.5  area 8  bbox checked
+  C  L-shaped prism (concave)  volume 3 (= area 3 x height 1)  area 14
+     faces 8  edges 18  vertices 12  tris 20  (the ear clipper must cut the
+     two hexagon caps of a reflex polygon into 4 triangles each)
+  D  flipped convention        the same cube written with every PLANE z
+     pointing inward, FACE sameSense .F., loop CCW about that inward z;
+     the importer must still emit the same outward solid (volume +1, closed)
+  E  rejections, each exit != 0 with the message naming the cause:
+     cylindrical surface, circle edge, inner bound (hole), vertex off plane,
+     complex entity instance, dangling reference, loop not connected,
+     degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file, and the
+     dictionary gates (unknown key, missing tolerance, tolerance <= 0).
+
+usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
+"""
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+# ------------------------------------------------------------------ STEP writer
+class Step:
+    def __init__(self):
+        self.lines = []
+        self.next = 1
+
+    def add(self, text):
+        i = self.next
+        self.next += 1
+        self.lines.append("#%d = %s;" % (i, text))
+        return i
+
+    def text(self):
+        head = ("ISO-10303-21;\nHEADER;\n"
+                "FILE_DESCRIPTION((''),'2;1');\n"
+                "FILE_NAME('fixture','2026-01-01T00:00:00',(''),(''),'','','');\n"
+                "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
+        return head + "\n".join(self.lines) + "\nENDSEC;\nEND-ISO-10303-21;\n"
+
+
+def fnum(x):
+    s = "%.12g" % x
+    if "." not in s and "e" not in s and "E" not in s:
+        s += "."
+    return s
+
+
+def fvec(v):
+    return "(" + ",".join(fnum(c) for c in v) + ")"
+
+
+def sub(a, b):
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0]]
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def unit(v):
+    m = math.sqrt(dot(v, v))
+    return [c / m for c in v]
+
+
+class SolidBuilder:
+    """Writes one or more MANIFOLD_SOLID_BREP solids sharing vertices/edges."""
+
+    def __init__(self, st):
+        self.s = st
+        self.verts = {}   # rounded point -> CARTESIAN_POINT ref, VERTEX_POINT ref
+        self.edges = {}   # (v1, v2) -> (EDGE_CURVE ref, stored orientation)
+        self.faces = []
+
+    def vertex(self, p):
+        key = tuple(round(c, 9) for c in p)
+        if key not in self.verts:
+            pt = self.s.add("CARTESIAN_POINT('',%s)" % fvec(p))
+            vp = self.s.add("VERTEX_POINT('',#%d)" % pt)
+            self.verts[key] = (pt, vp, list(p))
+        return self.verts[key]
+
+    def edge(self, p0, p1):
+        """Return (EDGE_CURVE ref, orientation T if stored p0->p1)."""
+        v0 = self.vertex(p0)
+        v1 = self.vertex(p1)
+        forward = True
+        key = (v0[1], v1[1])
+        if key in self.edges:
+            return self.edges[key]
+        rkey = (v1[1], v0[1])
+        if rkey in self.edges:
+            return self.edges[rkey][0], False
+        d = sub(p1, p0)
+        if dot(d, d) == 0:
+            raise ValueError("zero edge")
+        dirn = self.s.add("DIRECTION('',%s)" % fvec(unit(d)))
+        vec = self.s.add("VECTOR('',#%d,1.)" % dirn)
+        line = self.s.add("LINE('',#%d,#%d)" % (v0[0], vec))
+        ec = self.s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0[1], v1[1], line))
+        self.edges[key] = (ec, forward)
+        return ec, forward
+
+    def face(self, pts, normal):
+        """Add a planar face. `pts` must be CCW seen from outside (along
+        `normal`); the PLANE z is the outward normal, sameSense .T."""
+        n = len(pts)
+        # pick x direction along first edge
+        xdir = sub(pts[1], pts[0])
+        zdir = unit(normal)
+        axis = self.s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)"
+                          % (self.vertex(pts[0])[0],
+                             self.s.add("DIRECTION('',%s)" % fvec(zdir)),
+                             self.s.add("DIRECTION('',%s)" % fvec(unit(xdir)))))
+        plane = self.s.add("PLANE('',#%d)" % axis)
+        oes = []
+        for i in range(n):
+            ec, fwd = self.edge(pts[i], pts[(i + 1) % n])
+            oes.append(self.s.add("ORIENTED_EDGE('',*,*,#%d,%s)"
+                                  % (ec, ".T." if fwd else ".F.")))
+        loop = self.s.add("EDGE_LOOP('',(%s))" % ",".join("#%d" % o for o in oes))
+        bound = self.s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+        return self.s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bound, plane))
+
+    def solid(self, face_refs):
+        shell = self.s.add("CLOSED_SHELL('',(%s))"
+                           % ",".join("#%d" % f for f in face_refs))
+        return self.s.add("MANIFOLD_SOLID_BREP('solid',#%d)" % shell)
+
+
+def add_box(sb, lo, hi, flip=False):
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    faces_spec = [
+        # (4 corners CCW seen from outside, outward normal)
+        ([(x0, y0, z0), (x0, y1, z0), (x1, y1, z0), (x1, y0, z0)], (0, 0, -1)),
+        ([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1)),
+        ([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], (0, -1, 0)),
+        ([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1, 0, 0)),
+        ([(x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)], (0, 1, 0)),
+        ([(x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)], (-1, 0, 0)),
+    ]
+    refs = []
+    for pts, n in faces_spec:
+        if flip:
+            refs.append(add_flipped_face(sb, pts, n))
+        else:
+            refs.append(sb.face(pts, n))
+    return sb.solid(refs)
+
+
+def add_flipped_face(sb, pts, normal):
+    """Write the same face with the PLANE z pointing INWARD and sameSense .F.
+    (the loop is CCW about the inward z, i.e. reversed from `pts`)."""
+    zdir = [-c for c in normal]
+    # reorder so that the loop is CCW about zdir: reversed(pts)
+    rp = list(reversed(pts))
+    xdir = unit(sub(rp[1], rp[0]))
+    axis = sb.s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)"
+                    % (sb.vertex(rp[0])[0],
+                       sb.s.add("DIRECTION('',%s)" % fvec(zdir)),
+                       sb.s.add("DIRECTION('',%s)" % fvec(xdir))))
+    plane = sb.s.add("PLANE('',#%d)" % axis)
+    oes = []
+    n = len(rp)
+    for i in range(n):
+        ec, fwd = sb.edge(rp[i], rp[(i + 1) % n])
+        oes.append(sb.s.add("ORIENTED_EDGE('',*,*,#%d,%s)"
+                            % (ec, ".T." if fwd else ".F.")))
+    loop = sb.s.add("EDGE_LOOP('',(%s))" % ",".join("#%d" % o for o in oes))
+    bound = sb.s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    return sb.s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (bound, plane))
+
+
+def add_lprism(sb, z0=0.0, z1=1.0):
+    poly = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]  # CCW, area 3
+    bot = [(x, y, z0) for x, y in poly]
+    top = [(x, y, z1) for x, y in poly]
+    faces = []
+    faces.append(sb.face(list(reversed(bot)), (0, 0, -1)))
+    faces.append(sb.face(top, (0, 0, 1)))
+    n = len(poly)
+    for i in range(n):
+        a = bot[i]
+        b = bot[(i + 1) % n]
+        a2 = top[i]
+        b2 = top[(i + 1) % n]
+        # outward normal = edge_dir x z
+        faces.append(sb.face([a, b, b2, a2], cross(sub(b, a), [0, 0, 1])))
+    return sb.solid(faces)
+
+
+def write(tmp, name, text):
+    p = os.path.join(tmp, name)
+    with open(p, "w") as f:
+        f.write(text)
+    return p
+
+
+def main():
+    brep = os.path.abspath(sys.argv[1])
+    repair = os.path.abspath(sys.argv[2])
+    work = tempfile.mkdtemp(prefix="chflow_brep_")
+    fails = []
+
+    def check(name, cond, detail=""):
+        print("%s %s %s" % ("ok:  " if cond else "FAIL:", name, detail))
+        if not cond:
+            fails.append(name)
+
+    def run_brep(step_path, tag, extra="", tol="1e-9", out="out.stl", raw_dict=None):
+        d = os.path.join(work, tag)
+        os.makedirs(d, exist_ok=True)
+        case = raw_dict if raw_dict is not None else (
+            "brepImport\n{\n    input \"%s\";\n    output \"%s\";\n"
+            "    tolerance %s;\n%s}\n" % (step_path, out, tol, extra))
+        with open(os.path.join(d, "case.dict"), "w") as f:
+            f.write(case)
+        r = subprocess.run([brep, "case.dict"], cwd=d, capture_output=True,
+                           text=True)
+        return r, d
+
+    def parse_out(out):
+        m = re.search(r"brepImport: input (\S+) solids (\d+) faces (\d+) edges "
+                      r"(\d+) vertices (\d+) triangles (\d+)", out)
+        g = re.search(r"brepImport: geometry points (\d+) area (\S+) volume "
+                      r"(\S+) bboxMin \((\S+) (\S+) (\S+)\) bboxMax \((\S+) (\S+) "
+                      r"(\S+)\)", out)
+        if not m or not g:
+            return None
+        return {
+            "solids": int(m.group(2)), "faces": int(m.group(3)),
+            "edges": int(m.group(4)), "vertices": int(m.group(5)),
+            "triangles": int(m.group(6)), "points": int(g.group(1)),
+            "area": float(g.group(2)), "volume": float(g.group(3)),
+            "bmin": [float(g.group(i)) for i in (4, 5, 6)],
+            "bmax": [float(g.group(i)) for i in (7, 8, 9)],
+        }
+
+    def check_repair(stl, tag, expvol, exparea, exptris):
+        d = os.path.join(work, tag + "_repair")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "case.dict"), "w") as f:
+            f.write("stlRepair\n{\n    input \"%s\";\n    tolerance 1e-9;\n}\n" % stl)
+        r = subprocess.run([repair, "case.dict"], cwd=d, capture_output=True,
+                           text=True)
+        out = r.stdout
+        m = re.search(r"trianglesOut (\d+) .* area (\S+) volume (\S+)", out)
+        c = re.search(r"result closed (\d+) watertight (\d+)", out)
+        ok = (r.returncode == 0 and m and c and int(c.group(1)) == 1
+              and int(c.group(2)) == 1 and int(m.group(1)) == exptris
+              and abs(float(m.group(3)) - expvol) < 1e-9
+              and abs(float(m.group(2)) - exparea) < 1e-9)
+        check(tag + ": stl-repair closed, watertight, volume/area/tris match",
+              ok, "" if ok else (out[-400:] + r.stderr[-300:]))
+
+    # ---------------------------------------------------------- A unit cube
+    st = Step()
+    sb = SolidBuilder(st)
+    add_box(sb, (0, 0, 0), (1, 1, 1))
+    pa = write(work, "cube.step", st.text())
+    r, d = run_brep(pa, "A")
+    check("A: cube exits 0", r.returncode == 0, r.stderr[-300:])
+    o = parse_out(r.stdout)
+    check("A: cube report parsed", o is not None)
+    if o:
+        check("A: counts 1/6/12/8/12/8",
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 6, 12, 8, 12, 8), str(o))
+        check("A: area 6", abs(o["area"] - 6.0) < 1e-9, str(o["area"]))
+        check("A: volume 1", abs(o["volume"] - 1.0) < 1e-9, str(o["volume"]))
+        check("A: bbox (0,0,0)-(1,1,1)",
+              max(abs(c) for c in o["bmin"]) < 1e-12
+              and max(abs(c - 1.0) for c in o["bmax"]) < 1e-12)
+    check_repair(os.path.join(d, "out.stl"), "A", 1.0, 6.0, 12)
+
+    # ---------------------------------------------------------- B translated box
+    st = Step()
+    sb = SolidBuilder(st)
+    add_box(sb, (2, -1, 0.25), (3, 0.5, 1.25))  # 1 x 1.5 x 1
+    pb = write(work, "box.step", st.text())
+    r, d = run_brep(pb, "B")
+    o = parse_out(r.stdout)
+    check("B: box exits 0 and parsed", r.returncode == 0 and o is not None,
+          r.stderr[-300:])
+    if o:
+        check("B: volume 1.5", abs(o["volume"] - 1.5) < 1e-9, str(o["volume"]))
+        check("B: area 8", abs(o["area"] - 8.0) < 1e-9, str(o["area"]))
+        check("B: bbox shifted",
+              o["bmin"] == [2.0, -1.0, 0.25] and o["bmax"] == [3.0, 0.5, 1.25],
+              str((o["bmin"], o["bmax"])))
+    check_repair(os.path.join(d, "out.stl"), "B", 1.5, 8.0, 12)
+
+    # ---------------------------------------------------------- C L-prism
+    st = Step()
+    sb = SolidBuilder(st)
+    add_lprism(sb)
+    pc = write(work, "lprism.step", st.text())
+    r, d = run_brep(pc, "C")
+    o = parse_out(r.stdout)
+    check("C: L-prism exits 0 and parsed", r.returncode == 0 and o is not None,
+          r.stderr[-300:])
+    if o:
+        check("C: counts 1/8/18/12/20",
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"]) == (1, 8, 18, 12, 20), str(o))
+        check("C: concave volume 3", abs(o["volume"] - 3.0) < 1e-9,
+              str(o["volume"]))
+        check("C: area 14", abs(o["area"] - 14.0) < 1e-9, str(o["area"]))
+    check_repair(os.path.join(d, "out.stl"), "C", 3.0, 14.0, 20)
+
+    # ---------------------------------------------------------- D flipped
+    st = Step()
+    sb = SolidBuilder(st)
+    add_box(sb, (0, 0, 0), (1, 1, 1), flip=True)
+    pd = write(work, "flip.step", st.text())
+    r, d = run_brep(pd, "D")
+    o = parse_out(r.stdout)
+    check("D: flipped-convention cube exits 0", r.returncode == 0 and o is not None,
+          r.stderr[-300:])
+    if o:
+        check("D: volume still +1", abs(o["volume"] - 1.0) < 1e-9,
+              str(o["volume"]))
+        check("D: area 6", abs(o["area"] - 6.0) < 1e-9, str(o["area"]))
+    check_repair(os.path.join(d, "out.stl"), "D", 1.0, 6.0, 12)
+
+    # ---------------------------------------------------------- E rejections
+    def case_text():
+        st = Step()
+        sb = SolidBuilder(st)
+        add_box(sb, (0, 0, 0), (1, 1, 1))
+        return st, sb
+
+    def expect_fail(tag, path_or_text, needle, extra="", tol="1e-9",
+                    raw_dict=None):
+        if raw_dict is None:
+            if "\n" in path_or_text or path_or_text.startswith("ISO-10303-21"):
+                path = write(work, tag + ".step", path_or_text)
+            else:
+                path = path_or_text
+            r, _ = run_brep(path, tag, extra=extra, tol=tol)
+        else:
+            r, _ = run_brep(None, tag, raw_dict=raw_dict)
+        blob = (r.stdout + r.stderr)
+        ok = r.returncode != 0 and needle.lower() in blob.lower()
+        check("E %s: rejected (%s)" % (tag, needle), ok,
+              "" if ok else "rc=%d %s" % (r.returncode, blob[-300:]))
+
+    # E1 cylindrical surface
+    st, sb = case_text()
+    cyl = st.add("CYLINDRICAL_SURFACE('',#1,0.5)")
+    txt = st.text()
+    expect_fail("E1_cylinder", txt, "outside the planar-facet subset")
+
+    # E2 circle edge
+    st, sb = case_text()
+    circ = st.add("CIRCLE('',#1,0.5)")
+    expect_fail("E2_circle", st.text(), "outside the planar-facet subset")
+
+    # E3 inner bound (hole)
+    st, sb = case_text()
+    # inject a FACE_INNER_BOUND entity before the closing of DATA is fine
+    inner = st.add("FACE_INNER_BOUND('',#2,.T.)")
+    expect_fail("E3_inner_bound", st.text(), "FACE_INNER_BOUND")
+
+    # E4 vertex off plane: tilt one face's PLANE normal so its vertices no
+    # longer lie on the plane (the edges stay on their own LINEs)
+    st, sb = case_text()
+    txt = st.text().replace("DIRECTION('',(0.,0.,1.))",
+                            "DIRECTION('',(0.,0.1,1.))", 1)
+    txt = txt.replace("DIRECTION('',(1.,0.,0.))",
+                      "DIRECTION('',(1.,0.,0.))", 1)
+    check("E4 fixture changed", "0.1,1." in txt)
+    expect_fail("E4_off_plane", txt, "off its PLANE")
+
+    # E5 complex entity instance
+    st, sb = case_text()
+    txt = st.text().replace("ENDSEC;\nEND-ISO-10303-21;",
+                            "#%d = (GEOMETRIC_REPRESENTATION_ITEM() "
+                            "REPRESENTATION_ITEM(''));\nENDSEC;\nEND-ISO-10303-21;"
+                            % (st.next + 5))
+    expect_fail("E5_complex", txt, "complex entity")
+
+    # E6 dangling reference
+    st, sb = case_text()
+    txt = re.sub(r"ENDSEC;\nEND-ISO-10303-21;",
+                 "#999 = ADVANCED_FACE('bad',(#9999),#9999,.T.);\nENDSEC;\n"
+                 "END-ISO-10303-21;", st.text())
+    # reach it through the shell: replace first face id in CLOSED_SHELL by #999
+    m = re.search(r"CLOSED_SHELL\('',\(#(\d+)", st.text())
+    txt = txt.replace("CLOSED_SHELL('',(#%s" % m.group(1),
+                      "CLOSED_SHELL('',(#999", 1)
+    expect_fail("E6_dangling", txt, "not defined")
+
+    # E7 loop not connected: flip the orientation of the first ORIENTED_EDGE
+    st, sb = case_text()
+    txt = st.text()
+    m = re.search(r"(ORIENTED_EDGE\('',\*,\*,#\d+,)\.T\.", txt)
+    txt = txt[:m.start(1)] + m.group(1) + ".F." + txt[m.end():]
+    expect_fail("E7_broken_loop", txt, "not connected")
+
+    # E8 degenerate face: append a collinear triangle face to the cube shell
+    st, sb = case_text()
+    txt = st.text()
+    m = re.search(r"CLOSED_SHELL\('',\((#[0-9,#]+)\)\)", txt)
+    deg = """#900 = CARTESIAN_POINT('',(0.,0.,0.));
+#901 = CARTESIAN_POINT('',(1.,0.,0.));
+#902 = CARTESIAN_POINT('',(0.5,0.,0.));
+#903 = VERTEX_POINT('',#900);
+#904 = VERTEX_POINT('',#901);
+#905 = VERTEX_POINT('',#902);
+#906 = DIRECTION('',(1.,0.,0.));
+#907 = VECTOR('',#906,1.);
+#908 = LINE('',#900,#907);
+#909 = EDGE_CURVE('',#903,#905,#908,.T.);
+#910 = EDGE_CURVE('',#905,#904,#908,.T.);
+#911 = EDGE_CURVE('',#904,#903,#908,.T.);
+#912 = ORIENTED_EDGE('',*,*,#909,.T.);
+#913 = ORIENTED_EDGE('',*,*,#910,.T.);
+#914 = ORIENTED_EDGE('',*,*,#911,.T.);
+#915 = EDGE_LOOP('',(#912,#913,#914));
+#916 = FACE_OUTER_BOUND('',#915,.T.);
+#917 = DIRECTION('',(0.,0.,1.));
+#918 = AXIS2_PLACEMENT_3D('',#900,#917,#906);
+#919 = PLANE('',#918);
+#920 = ADVANCED_FACE('',(#916),#919,.T.);
+"""
+    txt = txt.replace("ENDSEC;\nEND-ISO-10303-21;", deg + "ENDSEC;\nEND-ISO-10303-21;")
+    txt = txt.replace("CLOSED_SHELL('',(%s))" % m.group(1),
+                      "CLOSED_SHELL('',(%s,#920))" % m.group(1))
+    expect_fail("E8_degenerate", txt, "degenerate")
+
+    # E9 endpoints off LINE: retarget a LINE's own DIRECTION so the edge is
+    # no longer parallel to the curve it references
+    st, sb = case_text()
+    txt = st.text()
+    ids = {int(k): v for k, v in re.findall(r"#(\d+) = (.*);", txt)}
+    vec_id = next(int(re.match(r"LINE\('',#\d+,#(\d+)", v).group(1))
+                  for v in ids.values() if v.startswith("LINE("))
+    dir_id = int(re.search(r"VECTOR\('',#(\d+)", ids[vec_id]).group(1))
+    old = ids[dir_id]
+    v = [float(x) for x in re.findall(r"\(([^()]*)\)", old)[-1].split(",")]
+    newd = (0.0, 0.0, 1.0) if abs(v[2]) < 0.5 else (1.0, 0.0, 0.0)
+    txt = txt.replace("#%d = %s;" % (dir_id, old),
+                      "#%d = DIRECTION('',%s);" % (dir_id, fvec(newd)))
+    expect_fail("E9_off_line", txt, "LINE")
+
+    # E10 OPEN_SHELL instead of CLOSED_SHELL
+    st, sb = case_text()
+    txt = st.text().replace("CLOSED_SHELL(", "OPEN_SHELL(")
+    expect_fail("E10_open_shell", txt, "outside the planar-facet subset")
+
+    # E11 not a STEP file
+    expect_fail("E11_not_step", "solid foo\nendsolid foo\n", "ISO-10303-21")
+
+    # E12 dictionary gates
+    r, _ = run_brep(pa, "E12_unknown", extra="    foo 1;\n")
+    check("E12 unknown key rejected",
+          r.returncode != 0 and "unknown key" in (r.stdout + r.stderr))
+    r, _ = run_brep(pa, "E12_notol", raw_dict='brepImport\n{\n    input "%s";\n}\n' % pa)
+    check("E12 missing tolerance rejected",
+          r.returncode != 0 and "needs tolerance" in (r.stdout + r.stderr))
+    r, _ = run_brep(pa, "E12_negtol", tol="-1e-9")
+    check("E12 negative tolerance rejected",
+          r.returncode != 0 and "tolerance" in (r.stdout + r.stderr))
+    r, _ = run_brep(os.path.join(work, "nope.step"), "E12_missing")
+    check("E12 missing input file rejected",
+          r.returncode != 0 and "cannot open" in (r.stdout + r.stderr))
+
+    shutil.rmtree(work, ignore_errors=True)
+    if fails:
+        print("brep import verification FAILED (%d)" % len(fails))
+        raise SystemExit(1)
+    print("brep import verification OK")
+
+
+if __name__ == "__main__":
+    main()

@@ -506,6 +506,18 @@ add_test(
         $<TARGET_FILE:chflow-3d-stl-repair>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/stlRepair/case.dict)
 
+# 5.670 (BRAPSTEP): planar-facet STEP B-rep import -> triangulated ASCII STL.
+# Fixtures with closed-form answers: unit cube, translated box, concave L-prism
+# (ear-clipped hexagon caps), flipped PLANE convention; their STL output is fed
+# to chflow-3d-stl-repair and must come out closed/watertight with the same
+# volume; 12 unsupported/malformed inputs are refused loudly.
+add_test(
+    NAME verify.brepImport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_brep_import.py
+        $<TARGET_FILE:chflow-3d-brep-import>
+        $<TARGET_FILE:chflow-3d-stl-repair>)
+
 add_test(
     NAME verify.sparseDirect
     COMMAND ${Python3_EXECUTABLE}

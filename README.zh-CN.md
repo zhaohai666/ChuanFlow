@@ -448,8 +448,9 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
   投影（无低马赫压力方程）。因 `cf3d ↛ cf_pvt` 架构门，真实气体/混合物只经 app 层适配器进入 3D。
 - MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、
   无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证。
-- 前处理断链：只支持 Gmsh ASCII 与 OpenFOAM ASCII 导入，无 CAD/B-rep；非共形界面只支持平面
-  1:2 单界面（Schur 补）；棱柱需三角面片输入。
+- 前处理断链：Gmsh ASCII / OpenFOAM ASCII 之外新增**平面面片 STEP B-rep 子集**导入
+  （`chflow-3d-brep-import`：PLANE+LINE 的 `MANIFOLD_SOLID_BREP` → 耳切三角化 ASCII STL；
+  曲面、孔、非直线边响亮拒收）；非共形界面只支持平面 1:2 单界面（Schur 补）；棱柱需三角面片输入。
 - 未随包提供工业规模算例：`tests/meshes` 最大网格文件 7.5 KB，GUI 实测均在 100–1000 单元上。
 
 **一维 vs Pipesim / OLGA**

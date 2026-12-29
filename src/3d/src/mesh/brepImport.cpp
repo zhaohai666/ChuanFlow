@@ -1,0 +1,762 @@
+// 5.670 (BRAPSTEP): ISO 10303-21 planar-facet B-rep import -> triangulation.
+#include "cf/fvm/BrepImport.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "cf/common/Error.h"
+
+namespace cf
+{
+
+namespace
+{
+
+// ------------------------------------------------------------------ STEP values
+struct Val
+{
+    enum Kind
+    {
+        Num,
+        Str,
+        Enum,
+        Ref,
+        List,
+        None,
+        Derived
+    } kind = None;
+    double num = 0;
+    std::string word;
+    int ref = 0;
+    std::vector<Val> list;
+
+    bool isRef() const { return kind == Ref; }
+    bool isList() const { return kind == List; }
+    bool isNum() const { return kind == Num; }
+    bool isTrue() const { return kind == Enum && word == "T"; }
+};
+
+struct Entity
+{
+    std::string type;
+    std::vector<Val> args;
+    bool present = false;
+    int line = 0;
+};
+
+std::string trim(const std::string& s)
+{
+    std::size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
+        ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
+        --b;
+    return s.substr(a, b - a);
+}
+
+// Parse one STEP construct: number, string, enum, $, *, #ref, ( ... ).
+class ValParser
+{
+public:
+    ValParser(const std::string& s, std::size_t pos = 0) : s_(s), p_(pos) {}
+
+    void skipWs()
+    {
+        while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\r' || s_[p_] == '\n'))
+            ++p_;
+    }
+
+    bool atEnd()
+    {
+        skipWs();
+        return p_ >= s_.size();
+    }
+
+    Val parse()
+    {
+        skipWs();
+        if (p_ >= s_.size()) cfFatal("STEP parse: unexpected end of input");
+        const char c = s_[p_];
+        Val v;
+        if (c == '(')
+        {
+            ++p_;
+            v.kind = Val::List;
+            skipWs();
+            if (p_ < s_.size() && s_[p_] == ')')
+            {
+                ++p_;
+                return v;
+            }
+            while (true)
+            {
+                v.list.push_back(parse());
+                skipWs();
+                if (p_ >= s_.size())
+                    cfFatal("STEP parse: unterminated list");
+                if (s_[p_] == ',')
+                {
+                    ++p_;
+                    continue;
+                }
+                if (s_[p_] == ')')
+                {
+                    ++p_;
+                    break;
+                }
+                cfFatal("STEP parse: expected ',' or ')' in list");
+            }
+            return v;
+        }
+        if (c == '\'')
+        {
+            ++p_;
+            v.kind = Val::Str;
+            while (p_ < s_.size())
+            {
+                if (s_[p_] == '\'')
+                {
+                    if (p_ + 1 < s_.size() && s_[p_ + 1] == '\'')
+                    {
+                        v.word += '\'';
+                        p_ += 2;
+                        continue;
+                    }
+                    ++p_;
+                    break;
+                }
+                v.word += s_[p_++];
+            }
+            return v;
+        }
+        if (c == '#')
+        {
+            ++p_;
+            v.kind = Val::Ref;
+            int id = 0;
+            bool any = false;
+            while (p_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[p_])))
+            {
+                id = id * 10 + (s_[p_++] - '0');
+                any = true;
+            }
+            if (!any) cfFatal("STEP parse: bad entity reference");
+            v.ref = id;
+            return v;
+        }
+        if (c == '$')
+        {
+            ++p_;
+            v.kind = Val::None;
+            return v;
+        }
+        if (c == '*')
+        {
+            ++p_;
+            v.kind = Val::Derived;
+            return v;
+        }
+        if (c == '.')
+        {
+            ++p_;
+            v.kind = Val::Enum;
+            while (p_ < s_.size() && s_[p_] != '.')
+                v.word += s_[p_++];
+            if (p_ >= s_.size()) cfFatal("STEP parse: unterminated enum");
+            ++p_;
+            return v;
+        }
+        // number (leading sign allowed)
+        {
+            const std::size_t start = p_;
+            if (p_ < s_.size() && (s_[p_] == '+' || s_[p_] == '-')) ++p_;
+            bool any = false;
+            while (p_ < s_.size()
+                   && (std::isdigit(static_cast<unsigned char>(s_[p_])) || s_[p_] == '.'
+                       || s_[p_] == 'e' || s_[p_] == 'E'
+                       || ((s_[p_] == '+' || s_[p_] == '-') && p_ > start
+                           && (s_[p_ - 1] == 'e' || s_[p_ - 1] == 'E'))))
+            {
+                ++p_;
+                any = true;
+            }
+            if (!any) cfFatal("STEP parse: unexpected character '" + std::string(1, c) + "'");
+            v.kind = Val::Num;
+            v.num = std::stod(s_.substr(start, p_ - start));
+            return v;
+        }
+    }
+
+private:
+    const std::string& s_;
+    std::size_t p_;
+};
+
+// Split a STEP DATA section into statements on ';' at depth 0 outside strings
+// and comments. Comments (/* ... */) are stripped.
+std::vector<std::string> splitStatements(const std::string& text)
+{
+    std::string clean;
+    clean.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();)
+    {
+        if (i + 1 < text.size() && text[i] == '/' && text[i + 1] == '*')
+        {
+            const std::size_t e = text.find("*/", i + 2);
+            if (e == std::string::npos) cfFatal("STEP: unterminated comment");
+            clean += ' ';
+            i = e + 2;
+            continue;
+        }
+        clean += text[i++];
+    }
+    std::vector<std::string> out;
+    std::string cur;
+    int depth = 0;
+    bool inStr = false;
+    for (std::size_t i = 0; i < clean.size(); ++i)
+    {
+        const char c = clean[i];
+        if (inStr)
+        {
+            cur += c;
+            if (c == '\'')
+            {
+                if (i + 1 < clean.size() && clean[i + 1] == '\'')
+                {
+                    cur += clean[++i];
+                }
+                else
+                {
+                    inStr = false;
+                }
+            }
+            continue;
+        }
+        if (c == '\'')
+        {
+            inStr = true;
+            cur += c;
+            continue;
+        }
+        if (c == '(') ++depth;
+        if (c == ')') --depth;
+        if (c == ';' && depth == 0)
+        {
+            const std::string st = trim(cur);
+            if (!st.empty()) out.push_back(st);
+            cur.clear();
+            continue;
+        }
+        cur += c;
+    }
+    const std::string rest = trim(cur);
+    if (!rest.empty()) out.push_back(rest);
+    return out;
+}
+
+std::string upper(std::string s)
+{
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// ------------------------------------------------------------------ model
+struct Files
+{
+    std::map<int, Entity> ents;
+
+    const Entity& get(int id, const std::string& expect) const
+    {
+        const auto it = ents.find(id);
+        if (it == ents.end() || !it->second.present)
+            cfFatal("STEP: reference #" + std::to_string(id) + " is not defined");
+        if (it->second.type != expect)
+            cfFatal("STEP: #" + std::to_string(id) + " is " + it->second.type + ", expected "
+                    + expect);
+        return it->second;
+    }
+
+    const Val& arg(const Entity& e, std::size_t i) const
+    {
+        if (e.args.size() <= i)
+            cfFatal("STEP: " + e.type + " has too few arguments");
+        return e.args[i];
+    }
+
+    int refArg(const Entity& e, std::size_t i) const
+    {
+        const Val& v = arg(e, i);
+        if (!v.isRef()) cfFatal("STEP: " + e.type + " argument " + std::to_string(i + 1)
+                                + " is not an entity reference");
+        return v.ref;
+    }
+};
+
+void parseStep(const std::string& path, Files& f)
+{
+    std::ifstream in(path);
+    if (!in) cfFatal("STEP: cannot open '" + path + "'");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+    if (text.find("ISO-10303-21") == std::string::npos)
+        cfFatal("STEP: '" + path + "' is not an ISO-10303-21 exchange file");
+    const std::size_t dataPos = text.find("DATA;");
+    const std::size_t endPos = text.rfind("ENDSEC;");
+    if (dataPos == std::string::npos)
+        cfFatal("STEP: missing DATA section");
+    const std::string body = text.substr(dataPos + 5,
+                                         endPos == std::string::npos or endPos < dataPos
+                                             ? std::string::npos
+                                             : endPos - dataPos - 5);
+    const auto stmts = splitStatements(body);
+    for (const auto& st : stmts)
+    {
+        if (st.empty() || st[0] != '#')
+        {
+            // non-entity statements (e.g. leftover HEADER) are ignored here
+            continue;
+        }
+        const std::size_t eq = st.find('=');
+        if (eq == std::string::npos)
+            cfFatal("STEP: malformed entity instance: " + st.substr(0, 60));
+        int id = 0;
+        {
+            const std::string idText = trim(st.substr(1, eq - 1));
+            if (idText.empty()) cfFatal("STEP: empty entity id");
+            for (char c : idText)
+            {
+                if (!std::isdigit(static_cast<unsigned char>(c)))
+                    cfFatal("STEP: malformed entity id #" + idText);
+                id = id * 10 + (c - '0');
+            }
+        }
+        const std::string rhs = trim(st.substr(eq + 1));
+        if (rhs.empty()) cfFatal("STEP: empty definition for #" + std::to_string(id));
+        if (rhs[0] == '(')
+            cfFatal("STEP: complex entity instance #" + std::to_string(id)
+                    + " is not supported");
+        std::size_t p = 0;
+        while (p < rhs.size() && (std::isalnum(static_cast<unsigned char>(rhs[p])) || rhs[p] == '_'))
+            ++p;
+        const std::string type = rhs.substr(0, p);
+        if (type.empty() || p >= rhs.size() || rhs[p] != '(')
+            cfFatal("STEP: malformed entity #" + std::to_string(id));
+        if (f.ents.count(id) && f.ents[id].present)
+            cfFatal("STEP: duplicate entity #" + std::to_string(id));
+        ValParser vp(rhs, p);
+        Val v = vp.parse();
+        if (!vp.atEnd())
+            cfFatal("STEP: trailing text after entity #" + std::to_string(id));
+        Entity e;
+        e.type = type;
+        e.args = std::move(v.list);
+        e.present = true;
+        f.ents[id] = std::move(e);
+    }
+    if (f.ents.empty()) cfFatal("STEP: DATA section holds no entities");
+}
+
+// ------------------------------------------------------------------ geometry
+Vector cartesianPoint(const Files& f, int ref)
+{
+    const Entity& e = f.get(ref, "CARTESIAN_POINT");
+    const Val& c = f.arg(e, 1);
+    if (!c.isList() || c.list.size() != 3 || !c.list[0].isNum() || !c.list[1].isNum()
+        || !c.list[2].isNum())
+        cfFatal("STEP: CARTESIAN_POINT #" + std::to_string(ref) + " is not a 3D point");
+    const Vector p{c.list[0].num, c.list[1].num, c.list[2].num};
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+        cfFatal("STEP: CARTESIAN_POINT #" + std::to_string(ref) + " is not finite");
+    return p;
+}
+
+Vector direction(const Files& f, int ref)
+{
+    const Entity& e = f.get(ref, "DIRECTION");
+    const Val& c = f.arg(e, 1);
+    if (!c.isList() || c.list.size() != 3)
+        cfFatal("STEP: DIRECTION #" + std::to_string(ref) + " is not a 3D direction");
+    Vector d{c.list[0].num, c.list[1].num, c.list[2].num};
+    const scalar m = mag(d);
+    if (!(m > 0) || !std::isfinite(m))
+        cfFatal("STEP: DIRECTION #" + std::to_string(ref) + " is zero");
+    return d / m;
+}
+
+Vector vertexPoint(const Files& f, int ref)
+{
+    const Entity& e = f.get(ref, "VERTEX_POINT");
+    return cartesianPoint(f, f.refArg(e, 1));
+}
+
+struct Placement
+{
+    Vector o = Vector::zero();
+    Vector x{1, 0, 0};
+    Vector y{0, 1, 0};
+    Vector z{0, 0, 1};
+};
+
+Placement placement(const Files& f, int ref)
+{
+    const Entity& e = f.get(ref, "AXIS2_PLACEMENT_3D");
+    Placement pl;
+    pl.o = cartesianPoint(f, f.refArg(e, 1));
+    const Val& zArg = f.arg(e, 2);
+    if (!zArg.isRef()) cfFatal("STEP: AXIS2_PLACEMENT_3D #" + std::to_string(ref)
+                               + " has no axis direction");
+    pl.z = direction(f, zArg.ref);
+    const Val& xArg = f.arg(e, 3);
+    if (xArg.isRef())
+    {
+        pl.x = direction(f, xArg.ref);
+    }
+    else
+    {
+        // derived / absent x direction: pick any perpendicular axis
+        const Vector helper = std::abs(pl.z.x) < 0.9 ? Vector{1, 0, 0} : Vector{0, 1, 0};
+        pl.x = helper - pl.z * dot(helper, pl.z);
+        pl.x = pl.x / mag(pl.x);
+    }
+    const scalar d = dot(pl.x, pl.z);
+    if (std::abs(d) > 1e-6)
+        cfFatal("STEP: AXIS2_PLACEMENT_3D #" + std::to_string(ref)
+                + " x and z directions are not orthogonal");
+    pl.x = pl.x - pl.z * dot(pl.x, pl.z);
+    pl.x = pl.x / mag(pl.x);
+    pl.y = cross(pl.z, pl.x);
+    return pl;
+}
+
+struct V2
+{
+    scalar u, v;
+};
+
+scalar cross2(const V2& a, const V2& b, const V2& c)
+{
+    return (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u);
+}
+
+// Ear clipping of a simple (possibly concave) CCW polygon in 2D. Collinear
+// vertices are dropped first. Returns triangle vertex indices into `poly`.
+std::vector<std::array<int, 3>> earClip(const std::vector<V2>& poly, scalar areaEps,
+                                        const char* what)
+{
+    const int n0 = static_cast<int>(poly.size());
+    if (n0 < 3) cfFatal(std::string("STEP: ") + what + " loop has fewer than 3 vertices");
+    // drop collinear vertices (keep first and last distinct)
+    std::vector<int> idx;
+    for (int i = 0; i < n0; ++i) idx.push_back(i);
+    bool changed = true;
+    while (changed && idx.size() > 3)
+    {
+        changed = false;
+        for (std::size_t k = 0; k < idx.size(); ++k)
+        {
+            const int a = idx[(k + idx.size() - 1) % idx.size()];
+            const int b = idx[k];
+            const int c = idx[(k + 1) % idx.size()];
+            if (std::abs(cross2(poly[a], poly[b], poly[c])) <= areaEps)
+            {
+                idx.erase(idx.begin() + static_cast<std::ptrdiff_t>(k));
+                changed = true;
+                break;
+            }
+        }
+    }
+    std::vector<std::array<int, 3>> tris;
+    auto inside = [](const V2& p, const V2& a, const V2& b, const V2& c) -> bool
+    {
+        const scalar d1 = cross2(a, b, p);
+        const scalar d2 = cross2(b, c, p);
+        const scalar d3 = cross2(c, a, p);
+        return d1 >= -1e-300 && d2 >= -1e-300 && d3 >= -1e-300;
+    };
+    while (idx.size() > 3)
+    {
+        bool found = false;
+        const std::size_t m = idx.size();
+        for (std::size_t k = 0; k < m; ++k)
+        {
+            const int a = idx[(k + m - 1) % m];
+            const int b = idx[k];
+            const int c = idx[(k + 1) % m];
+            if (cross2(poly[a], poly[b], poly[c]) <= areaEps) continue; // reflex or flat
+            bool empty = true;
+            for (std::size_t j = 0; j < m; ++j)
+            {
+                const int o = idx[j];
+                if (o == a || o == b || o == c) continue;
+                if (inside(poly[o], poly[a], poly[b], poly[c]))
+                {
+                    empty = false;
+                    break;
+                }
+            }
+            if (!empty) continue;
+            tris.push_back({a, b, c});
+            idx.erase(idx.begin() + static_cast<std::ptrdiff_t>(k));
+            found = true;
+            break;
+        }
+        if (!found) cfFatal(std::string("STEP: ") + what + " loop is not a simple polygon");
+    }
+    if (idx.size() == 3)
+    {
+        if (std::abs(cross2(poly[idx[0]], poly[idx[1]], poly[idx[2]])) > areaEps)
+            tris.push_back({idx[0], idx[1], idx[2]});
+    }
+    if (tris.empty()) cfFatal(std::string("STEP: ") + what + " face triangulated to nothing");
+    return tris;
+}
+
+} // namespace
+
+BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
+{
+    if (!(tolerance > 0) || !std::isfinite(tolerance))
+        cfFatal("STEP: tolerance must be finite and > 0");
+    Files f;
+    parseStep(path, f);
+
+    BrepImportResult res;
+    // unique welded points for the report
+    std::map<std::tuple<long long, long long, long long>, int> grid;
+    bool first = true;
+    auto addPoint = [&](const Vector& p)
+    {
+        if (first)
+        {
+            res.bboxMin = p;
+            res.bboxMax = p;
+            first = false;
+        }
+        res.bboxMin = {std::min(res.bboxMin.x, p.x), std::min(res.bboxMin.y, p.y),
+                       std::min(res.bboxMin.z, p.z)};
+        res.bboxMax = {std::max(res.bboxMax.x, p.x), std::max(res.bboxMax.y, p.y),
+                       std::max(res.bboxMax.z, p.z)};
+        const auto key = std::make_tuple(static_cast<long long>(std::llround(p.x / tolerance)),
+                                         static_cast<long long>(std::llround(p.y / tolerance)),
+                                         static_cast<long long>(std::llround(p.z / tolerance)));
+        if (grid.emplace(key, 0).second) ++res.points;
+    };
+
+    // Refuse unsupported entity types that show up in a typical B-rep: a
+    // curved surface or curve would otherwise be read as if it were planar.
+    static const std::set<std::string> refused = {
+        "CYLINDRICAL_SURFACE", "CONICAL_SURFACE", "SPHERICAL_SURFACE", "TOROIDAL_SURFACE",
+        "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
+        "SURFACE_OF_REVOLUTION", "SURFACE_OF_LINEAR_EXTRUSION", "OFFSET_SURFACE",
+        "CIRCLE", "ELLIPSE", "B_SPLINE_CURVE_WITH_KNOTS", "B_SPLINE_CURVE",
+        "RATIONAL_B_SPLINE_CURVE", "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
+        "FACE_INNER_BOUND", "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
+        "FACETED_BREP_SHAPE_REPRESENTATION", "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
+    };
+    for (const auto& kv : f.ents)
+    {
+        if (!kv.second.present) continue;
+        if (refused.count(kv.second.type))
+            cfFatal("STEP: entity #" + std::to_string(kv.first) + " (" + kv.second.type
+                    + ") is outside the planar-facet subset (not supported)");
+    }
+
+    std::vector<int> solids;
+    for (const auto& kv : f.ents)
+        if (kv.second.present && kv.second.type == "MANIFOLD_SOLID_BREP")
+            solids.push_back(kv.first);
+    if (solids.empty())
+        cfFatal("STEP: no MANIFOLD_SOLID_BREP solid found");
+
+    std::set<int> seenEdges;
+    std::set<int> seenVertices;
+    const scalar areaEps = 1e-24;
+
+    for (int sid : solids)
+    {
+        const Entity& solid = f.get(sid, "MANIFOLD_SOLID_BREP");
+        const int shellId = f.refArg(solid, 1);
+        const Entity& shell = f.get(shellId, "CLOSED_SHELL");
+        const Val& faces = f.arg(shell, 1);
+        if (!faces.isList() || faces.list.empty())
+            cfFatal("STEP: CLOSED_SHELL #" + std::to_string(shellId) + " has no faces");
+        ++res.solids;
+        for (const Val& fv : faces.list)
+        {
+            if (!fv.isRef()) cfFatal("STEP: CLOSED_SHELL face list holds a non-reference");
+            const int faceId = fv.ref;
+            const Entity& face = f.get(faceId, "ADVANCED_FACE");
+            const Val& bounds = f.arg(face, 1);
+            const Val& surfV = f.arg(face, 2);
+            const Val& senseV = f.arg(face, 3);
+            if (!surfV.isRef()) cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
+                                        + " has no surface");
+            const Entity& surf = f.get(surfV.ref, "PLANE");
+            const Placement pl = placement(f, f.refArg(surf, 1));
+            if (senseV.kind != Val::Enum)
+                cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
+                        + " has no orientation flag");
+            const bool faceSense = senseV.isTrue();
+            if (!bounds.isList() || bounds.list.size() != 1)
+                cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
+                        + " must have exactly one outer bound (inner bounds/holes are not "
+                          "supported)");
+            const Val& bv = bounds.list[0];
+            if (!bv.isRef()) cfFatal("STEP: ADVANCED_FACE bound is not a reference");
+            const Entity& bound = f.get(bv.ref, "FACE_OUTER_BOUND");
+            const Val& orientV = f.arg(bound, 2);
+            const bool boundOrient = orientV.kind == Val::Enum ? orientV.isTrue() : true;
+            const Entity& loop = f.get(f.refArg(bound, 1), "EDGE_LOOP");
+            const Val& oeList = f.arg(loop, 1);
+            if (!oeList.isList() || oeList.list.size() < 3)
+                cfFatal("STEP: EDGE_LOOP of face #" + std::to_string(faceId)
+                        + " has fewer than 3 oriented edges");
+
+            // build the ordered loop of points
+            std::vector<Vector> pts;
+            for (const Val& ov : oeList.list)
+            {
+                if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
+                const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
+                const int ecId = f.refArg(oe, 3);
+                const Val& oeOrient = f.arg(oe, 4);
+                if (oeOrient.kind != Val::Enum)
+                    cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                            + " has no orientation flag");
+                const Entity& ec = f.get(ecId, "EDGE_CURVE");
+                const int v1 = f.refArg(ec, 1);
+                const int v2 = f.refArg(ec, 2);
+                const int curveId = f.refArg(ec, 3);
+                const Entity& curve = f.get(curveId, "LINE");
+                const Vector lp = cartesianPoint(f, f.refArg(curve, 1));
+                const Entity& vecE = f.get(f.refArg(curve, 2), "VECTOR");
+                const Vector ld = direction(f, f.refArg(vecE, 1)) * f.arg(vecE, 2).num;
+                if (!(mag(ld) > 0)) cfFatal("STEP: LINE #" + std::to_string(curveId) + " has zero length direction");
+                const Vector a = vertexPoint(f, v1);
+                const Vector b = vertexPoint(f, v2);
+                seenEdges.insert(ecId);
+                seenVertices.insert(v1);
+                seenVertices.insert(v2);
+                // both endpoints must lie on the line and the segment along it
+                const Vector dx = b - a;
+                const scalar len = mag(dx);
+                if (!(len > 0))
+                    cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId) + " has zero length");
+                const scalar sinAng = mag(cross(dx, ld)) / (len * mag(ld));
+                if (sinAng > 1e-6)
+                    cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                            + " endpoints do not lie along its LINE");
+                const scalar offA = mag(cross(a - lp, ld)) / mag(ld);
+                const scalar offB = mag(cross(b - lp, ld)) / mag(ld);
+                if (offA > std::max(tolerance, 1e-7 * (len + mag(lp - a)))
+                    || offB > std::max(tolerance, 1e-7 * (len + mag(lp - b))))
+                    cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                            + " is not on its LINE");
+                const bool forward = oeOrient.isTrue();
+                const Vector p0 = forward ? a : b;
+                const Vector p1 = forward ? b : a;
+                if (!pts.empty() && mag(pts.back() - p0) > std::max(tolerance, 1e-9))
+                    cfFatal("STEP: loop of face #" + std::to_string(faceId)
+                            + " is not connected (edge start does not meet previous edge end)");
+                pts.push_back(p0);
+                pts.push_back(p1);
+                (void)p1;
+            }
+            // remove closing duplicate and consecutive duplicates
+            {
+                std::vector<Vector> clean;
+                for (const auto& p : pts)
+                {
+                    if (!clean.empty() && mag(clean.back() - p) <= tolerance) continue;
+                    clean.push_back(p);
+                }
+                if (clean.size() > 1 && mag(clean.front() - clean.back()) <= tolerance)
+                    clean.pop_back();
+                else if (clean.size() > 1 && mag(clean.front() - clean.back()) > 1e-9)
+                    cfFatal("STEP: loop of face #" + std::to_string(faceId) + " is not closed");
+                pts.swap(clean);
+            }
+            if (pts.size() < 3)
+                cfFatal("STEP: face #" + std::to_string(faceId) + " loop has fewer than 3 distinct vertices");
+            // project to the plane, check planarity
+            std::vector<V2> uv;
+            uv.reserve(pts.size());
+            for (const auto& p : pts)
+            {
+                const Vector d = p - pl.o;
+                const scalar dz = dot(d, pl.z);
+                if (std::abs(dz) > std::max(tolerance, 1e-7 * (mag(d) + 1.0)))
+                    cfFatal("STEP: face #" + std::to_string(faceId)
+                            + " vertex is off its PLANE by " + std::to_string(dz));
+                uv.push_back({dot(d, pl.x), dot(d, pl.y)});
+            }
+            // signed area sign
+            scalar sarea = 0;
+            for (std::size_t k = 0; k < uv.size(); ++k)
+            {
+                const V2& p = uv[k];
+                const V2& q = uv[(k + 1) % uv.size()];
+                sarea += p.u * q.v - q.u * p.v;
+            }
+            sarea *= 0.5;
+            const bool boundFlipped = boundOrient == false;
+            bool loopCcw = sarea > 0;
+            if (std::abs(sarea) <= 1e-18)
+                cfFatal("STEP: face #" + std::to_string(faceId) + " is degenerate (zero area)");
+            // reverse to CCW for the ear clipper
+            bool reversed = false;
+            if (!loopCcw)
+            {
+                std::reverse(uv.begin(), uv.end());
+                std::reverse(pts.begin(), pts.end());
+                reversed = true;
+            }
+            // normal orientation: +z of the placement when the loop is CCW as
+            // seen along +z, flipped by the bound orientation and face sense
+            bool alongZ = !reversed;
+            if (boundFlipped) alongZ = !alongZ;
+            const Vector n = (alongZ == faceSense) ? pl.z : (pl.z * -1.0);
+            const auto tris = earClip(uv, areaEps, "face");
+            for (const auto& t : tris)
+            {
+                StlTriangle tr{pts[t[0]], pts[t[1]], pts[t[2]]};
+                // 2D CCW triangles have cross(b-a,c-a) along +z
+                const Vector nn = cross(tr.b - tr.a, tr.c - tr.a);
+                if (dot(nn, n) < 0) std::swap(tr.b, tr.c);
+                const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                if (!(a > 0)) cfFatal("STEP: face #" + std::to_string(faceId) + " produced a zero-area triangle");
+                res.tris.push_back(tr);
+                res.area += a;
+                addPoint(tr.a);
+                addPoint(tr.b);
+                addPoint(tr.c);
+            }
+            ++res.faces;
+        }
+    }
+    res.edges = static_cast<int>(seenEdges.size());
+    res.vertices = static_cast<int>(seenVertices.size());
+    res.triangles = static_cast<int>(res.tris.size());
+    // signed volume by the divergence theorem
+    scalar vol = 0;
+    for (const auto& t : res.tris)
+        vol += dot(t.a, cross(t.b, t.c)) / 6.0;
+    res.volume = vol;
+    if (!(std::abs(res.volume) > 0))
+        cfFatal("STEP: solid has zero volume");
+    if (res.volume < 0)
+        cfFatal("STEP: solid came out with inward normals (negative volume)");
+    return res;
+}
+
+} // namespace cf

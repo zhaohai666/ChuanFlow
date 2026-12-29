@@ -578,9 +578,10 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
 - MPI covers single-phase incompressible SIMPLE / PISO (PISO laminar only) and scalar halo
   transport: no distributed pressure–velocity coupling, no parallel AMG, no parallel AMR load
   migration, no GPU build on real hardware.
-- Pre-processing: Gmsh ASCII and OpenFOAM ASCII import only, no CAD / B-rep; non-conforming
-  interfaces limited to a single planar 1:2 patch (Schur complement); prisms need triangulated
-  input.
+- Pre-processing: Gmsh ASCII and OpenFOAM ASCII import, plus a planar-facet STEP B-rep
+  subset (`chflow-3d-brep-import`: PLANE + LINE `MANIFOLD_SOLID_BREP` → ear-clipped ASCII
+  STL; curved surfaces, holes and non-linear edges are refused); non-conforming interfaces
+  limited to a single planar 1:2 patch (Schur complement); prisms need triangulated input.
 - No industrial-scale case with physics is shipped — the largest mesh file in `tests/meshes` is
   7.5 KB, and GUI measurements were taken on 100–1000-cell blocks.
 

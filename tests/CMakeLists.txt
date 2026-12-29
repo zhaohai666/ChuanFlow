@@ -7566,6 +7566,15 @@ add_test(
         $<TARGET_FILE:chflow-3d-soot>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/combustionFixedOxidiser/case.dict)
 set_tests_properties(verify.combustionSoot PROPERTIES TIMEOUT 60)
+
+# 5.703 (P1): registered industrial-scale case - 1,000,000-cell duct, 1 PISO step.
+add_test(
+    NAME verify.industrialDuct
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_industrial_duct.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/industrialDuct/case.dict)
+set_tests_properties(verify.industrialDuct PROPERTIES TIMEOUT 300)
 # 5.600 MESHDEFORM: structured 2D weighted-Jacobi Laplace mesh deformation with
 # quad quality metrics. Checker compares independent Python Jacobi, analytic
 # shear/translate fields, boundary area, negative/zero amplitude arms and 19

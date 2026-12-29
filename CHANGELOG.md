@@ -3556,3 +3556,15 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - `node --test gui/tests/enginePanel.test.mjs gui/tests/frontend.test.mjs`：**253 passed**（5 + 248）。
   - `node --test gui/tests/dom/domSmoke.test.mjs`：**37 passed**；顺带把旧 DOM 用例 2 的主标签数更新为 13、用例 33 对齐 §5.698 的 81/81 全覆盖与扩展块模板插入。
 - **边界（如实）**：面板是通用“选择二进制 + 当前 case 字典运行”入口，不是给 72 个二进制逐个定制参数表单/模板；每个引擎的具体 case 语法仍由该引擎自己的字典解析器决定；`all_engines` 只扫描已构建/已随包二进制，未构建的 engine 不会出现。
+
+## §5.703（P1 工业规模注册算例）1,000,000 单元管道注册 + `verify.industrialDuct`
+
+- **问题**（对标缺口评审 P1）：“`tests/meshes` 最大 7.5 KB、无工业规模算例”，此前只有 `tests/benchmarks/scaling3d.py` 临时跑 1e6 单元并记台账，测试用例库内没有注册的工业规模 case。
+- **改法**：新增注册算例 `tests/cases/industrialDuct/case.dict`（200×100×50 = **1,000,000** 单元，1×0.5×0.5 m 直管，入口 0.05 m/s、四壁/上下对称，dt=endTime=0.02，1 个 PISO 步，reportEvery=1），并新增独立 checker `tests/check_industrial_duct.py` 注册为 `verify.industrialDuct`（TIMEOUT 300）。
+- **checker 实测（本机实测 32.6 s / 约 3.3 GB 峰值）**：
+  - 算例网格 1,000,000 单元；`mesh:` 行报 cells 1,000,000；解析内部面 `2,965,000` 与实际一致；总面 `3,035,000` 一致；6 patches、0 periodic；体积 0.25（容差 1e-9，受 12 位打印精度限制）。
+  - 时间步行：t=0.02、uMax=0.0501408（0.049..0.051）、worstContinuity=6.437e-12 < 1e-8、correctors=1。
+  - 压力：2.418e-6..1.441e-3 Pa（有限、非负、非退化、span 1.438e-3 在 1e-4..1e-2）。
+  - `piso done`：steps=1、endTime=0.02、maxCorrectors=1、worstContinuity 与时间步行一致到 1e-15。
+  - 展向 profile 输出 5000 行（app 打印两份，取最后 ny=100 个中心 y=0.0025..0.4975，均匀间距 1e-9）；u 全部有限且位于 0.04952..0.05007；stdout 无 nan/inf。
+- **边界（如实）**：这是**注册的工业规模网格算例 + 单步 PISO 正确性/账本验收**，不是工业装置全耦合多物理算例，也不替代全量 10 步性能基准（性能秒数仍在 `scaling3d.tsv` 台账）；测试耗时约 33 s、内存约 3.3 GB。

@@ -1,0 +1,38 @@
+// 5.703 (P1): registered industrial-scale 1,000,000-cell duct (200x100x50), 1 PISO step.
+block
+{
+    min   (0 0 0);
+    max   (1 0.5 0.5);
+    cells (200 100 50);
+
+    xmin  { name left;   type inlet;    }
+    xmax  { name right;  type outlet;   }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 1.0e-5;
+
+patches
+{
+    left  { U (0.05 0 0); UType fixedValue;  pType zeroGradient; }
+    right { UType zeroGradient; p 0;        pType fixedValue;   }
+    bottom{ U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+initial { U (0.05 0 0); }
+
+schemes { ddt Euler; div upwind; laplacian corrected; grad corrected; }
+
+piso
+{
+    dt            0.02;
+    endTime       0.02;
+    correctors    2;
+    continuityTol 1e-8;
+    pcorrTol      1e-7;
+    reportEvery   1;
+}

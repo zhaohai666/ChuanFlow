@@ -1373,8 +1373,9 @@ struct TwoFluidSixEquation
     /// split step is skipped for the deck when fullyCoupled is on).
     /// Needs implicitPV true and thermal{} enabled (single-temperature
     /// thermal block; phaseThermal{}, formation{}, hydrate/wax/freezeout
-    /// latent-heat blocks, blackOil pressure closures and fluidZones/
-    /// coupledFlash remain refused loudly). htc{} is accepted since 5.692
+    /// latent-heat blocks, blackOil pressure closures and coupledFlash
+    /// remain refused loudly; compositional fluidZones without coupledFlash
+    /// true are accepted since 5.693). htc{} is accepted since 5.692
     /// (film coefficient refreshed from the post-transport state and held as
     /// the wall secant), saddlePoint is a redundant no-op (5.690) and
     /// massTransfer implicit false is priced with tauEff=tau+dt (5.691).

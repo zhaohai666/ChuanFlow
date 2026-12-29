@@ -15564,10 +15564,19 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " composition coupledFlash: the fixed-point flash pressure"
                     " derivative is not priced in this block");
+        // 5.693: compositional fluidZones are accepted on fullyCoupled when
+        // no zone overrides the flash route to the coupled fixed point: each
+        // cell's zone composition feeds the already-priced PR closure
+        // (realGasCellY/compRhoL), while a per-zone coupledFlash true keeps
+        // its own refusal because that fixed-point pressure derivative is not
+        // in this block.
         if (c.sixEquation.fullyCoupled && !c.fluidZones.empty())
-            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                    " fluidZones: zone-table pressure closures are not priced"
-                    " in this block yet");
+            for (const TwoFluidFluidZone& zn : c.fluidZones)
+                if (zn.coupledFlash == 1)
+                    cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                            " fluidZones zone '" + zn.name + "' coupledFlash"
+                            " true: the fixed-point flash pressure derivative"
+                            " is not priced in this block");
         // 5.691: non-implicit massTransfer is accepted on fullyCoupled: the
         // fractional point rate w*(mEq-m), w=dt/(tau+dt), is the same block
         // source with tauEff=tau+dt (exact alpha/mG columns + latent heat),

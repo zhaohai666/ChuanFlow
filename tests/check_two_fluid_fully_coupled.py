@@ -797,6 +797,64 @@ def main():
         ok("D: htc qWall matches the film/wall series conductance sum "
            "(%.6g vs %.6g)" % (qwall or 0.0, qsum),
            qwall is not None and abs(qwall - qsum) <= 1e-5 * max(1.0, abs(qsum)))
+    # 5.693: compositional fluidZones without a per-zone coupledFlash true
+    # feed each cell's zone composition into the priced PR closure.
+    zd = CASE_A.parent.parent / "twoFluidTransientFluidZones"
+    def zone_deck(name):
+        z = (zd / name).read_text()
+        z = z.replace("fluid { rhoL 800; rhoG 20; muL 0.005; muG 1e-5; "
+                      "gasR 500; }",
+                      "fluid { rhoL 800; rhoG 20; cL 4180; cG 2150; "
+                      "muL 0.005; muG 1e-5; gasR 500; }")
+        z = z.replace("closure { stratified off; model wallis; "
+                      "slipVelocity 0; }",
+                      "closure { stratified off; model dynamic; "
+                      "interfacialDrag 2.0; }")
+        z = z.replace('"zoneLight.dict"', '"%s"' % (zd / "zoneLight.dict"))
+        z = z.replace('"zoneHeavy.dict"', '"%s"' % (zd / "zoneHeavy.dict"))
+        z = z.replace("inlet  { type fixedPressure; p 4e6; alpha 0.5; "
+                      "zInlet (0.1 0.3 0.6); }",
+                      "inlet  { type fixedPressure; p 4e6; alpha 0.5; "
+                      "temperature 300; zInlet (0.1 0.3 0.6); }")
+        z = z.replace("outlet { type fixedPressure; p 2e6; alpha 0.5; }",
+                      "outlet { type fixedPressure; p 2e6; alpha 0.5; "
+                      "temperature 300; }")
+        z = z.replace(
+            "time { dt 0.02; endTime 0.3; reportEvery 1; }",
+            "thermal { wallHeatTransfer 120; wallModel constant; "
+            "wallTemperature 310; }\n"
+            "sixEquation { enable true; implicitPV true; fullyCoupled true; "
+            "newtonTol 1e-11; newtonMaxIter 25; }\n"
+            "time { dt 0.005; endTime 0.02; reportEvery 1; }")
+        return z
+    rcZ, outZ = run_text(zone_deck("caseTwin.dict"), "D_fc_zones")
+    frZ = parse_frames(outZ)
+    ok("D: fluidZones fullyCoupled exits 0", rcZ == 0,
+       outZ.splitlines()[-1] if outZ else "")
+    ok("D: fluidZones fullyCoupled reports four steps / five fcp frames",
+       len(frZ) == 5 and all(len(f["fcp"]) == 10 for f in frZ[1:]))
+    if len(frZ) == 5:
+        c0 = frZ[0]["cells"][0]
+        c9 = frZ[0]["cells"][9]
+        ok("D: fluidZones initial composition maps Light[0,50] vs "
+           "Heavy[50,100] (z0 %.4g vs %.4g)" % (c0.get("z0", -1),
+                                                c9.get("z0", -1)),
+           abs(c0.get("z0", -1) - 0.8) < 1e-12
+           and abs(c9.get("z0", -1) - 0.1) < 1e-12)
+        f0 = frZ[-1]["cells"][0]
+        f9 = frZ[-1]["cells"][9]
+        ok("D: fluidZones prices distinct per-zone PR liquid densities "
+           "(%.4g vs %.4g)" % (f0.get("rL", 0), f9.get("rL", 0)),
+           abs(f0.get("rL", 0) - f9.get("rL", 0)) > 1.0
+           and abs(f0.get("y0", 0) - f9.get("y0", 0)) > 0.02,
+           "rL %.6g/%.6g y0 %.6g/%.6g" % (f0.get("rL", 0),
+                                           f9.get("rL", 0),
+                                           f0.get("y0", 0),
+                                           f9.get("y0", 0)))
+    rcZC, outZC = run_text(zone_deck("caseZones.dict"), "D_fc_zones_coupled")
+    ok("D: fluidZones with per-zone coupledFlash true still refused loudly",
+       rcZC != 0 and "fluidZones zone 'Light' coupledFlash" in outZC,
+       outZC.splitlines()[-1] if outZC else "")
     # 5.691: non-implicit massTransfer is priced in the same five-row block
     # with tauEff = tau + dt; replay the full five-row residual with that tau.
     mtNI = baseA.replace("implicit true;", "implicit false;")

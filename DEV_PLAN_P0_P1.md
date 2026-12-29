@@ -433,4 +433,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.691，P0 fullyCoupled 拒收-2）**：`massTransfer implicit false` 纳入五排块：用 `tauEff=tau+dt` 的同一线性源 `Gamma`（含精确 α/mG 列与 R5 潜热），`massTransferStep` 对 fullyCoupled 跳过避免二次计入；独立复算残差最大 5.892e-10，负控 no_mt/no_latent 均显著失败。`verify.twoFluidFullyCoupled` 81 条通过；`massTransfer momentum true` 仍需 implicit true。
 
 **进展（§5.692，P0 fullyCoupled 拒收-3）**：接受 `thermal htc{}`：`refreshFilmCoefficients()` 从输运后状态刷新膜系数并作为该步壁面割线冻结（与 thermalStep 共用），R5 壁面换热走 `wallConductancePerLength` 串联阻力；独立核对 qWall 与 htc/壁面串联和一致（888.794679603 W），轨迹较常量壁面系数改变。81 条与 97 项 twoFluid 全绿；边界：膜系数不随 Newton 迭代求导。剩余 6 类 fullyCoupled 拒收：phaseThermal/formation/hydrate+wax+freezeout/blackOil/coupledFlash/fluidZones。
+**进展（§5.693，P0 fullyCoupled 拒收-4）**：接受无 `coupledFlash true` 的组分 `fluidZones{}`：两区 Light/Heavy 初始组分分别进入 `realGasCellY`/`compRhoL` 定价的 PR 闭包；实测 4 步 5 帧 fcp，末帧两区 rL `616.1 vs 613.3 kg/m3`、y0 明显不同；某区 `coupledFlash true` 仍拒收。`verify.twoFluidFullyCoupled` 86 条通过。剩余 5 类 fullyCoupled 拒收：phaseThermal/formation/hydrate+wax+freezeout/blackOil/coupledFlash。
 

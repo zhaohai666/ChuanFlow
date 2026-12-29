@@ -23,7 +23,9 @@ namespace cf
 ///   discretised with chord sagitta <= tolerance; a cylindrical/conical lateral face
 ///   (full or partial circular bounds sharing one angular interval) is
 ///   tessellated between its two circular bounds with the same angular count.
-///   `segments = clamp(ceil(span/(2*acos(1-tol/r))), 1, 4096)`.) `segments = max(8, ceil(2*pi/(2*acos(1-tol/r))))` (capped 4096).
+///   `segments = clamp(ceil(span/(2*acos(1-tol/r))), 1, 4096)`. Multiple
+///   MANIFOLD_SOLID_BREP solids in one file are tessellated into one STL and
+///   reported separately (`solids`), without product-structure assembly moves.
 ///
 /// Every face loop is projected into its own plane and ear-clipped (concave
 /// polygons included, collinear vertices dropped); planar inner loops are

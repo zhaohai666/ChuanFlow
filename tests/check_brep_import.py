@@ -23,6 +23,7 @@ Fixtures (all generated here, independent of the solver):
      prism volume/area in closed form, watertight in stl-repair.
   G  half-disc D-prism (semicircle arc + chord caps + partial cylinder [0,pi]).
   H  cone frustum r=1..1.01 h=1 (two circular caps + CONICAL_SURFACE).
+  J  two disjoint unit cubes in one STEP file (2 MANIFOLD_SOLID_BREP)
   I  square plate 2x2x1 with a circular through-hole r=0.5 (planar top/bottom
      faces with FACE_INNER_BOUND + inner cylindrical face); annular caps
      triangulated by hole bridging.
@@ -708,6 +709,28 @@ def main():
               ("curved planarFaces 6 cylindricalFaces 1 circleEdges 4" in r.stdout),
               r.stdout[-300:])
     check_repair(os.path.join(d, "out.stl"), "I", vol, area, tris, rel=1e-5)
+
+    # ---------------------------------------------------------- J multi-solid file
+    st = Step()
+    sb = SolidBuilder(st)
+    add_box(sb, (0, 0, 0), (1, 1, 1))
+    add_box(sb, (2, 0, 0), (3, 1, 1))
+    ph = write(work, "two_boxes.step", st.text())
+    r, d = run_brep(ph, "J", tol="1e-9")
+    check("J: two MANIFOLD_SOLID_BREP exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("J: multi-solid report parsed", o is not None)
+    if o:
+        check("J: two disjoint cubes counts 2/12/24/16/24/16",
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (2, 12, 24, 16, 24, 16), str(o))
+        check("J: two cubes volume 2 and area 12",
+              abs(o["volume"] - 2.0) < 1e-12 and abs(o["area"] - 12.0) < 1e-12,
+              "%r %r" % (o["volume"], o["area"]))
+        check("J: two cubes bbox spans x=0..3",
+              o["bmin"] == [0.0, 0.0, 0.0] and o["bmax"] == [3.0, 1.0, 1.0],
+              "%r %r" % (o["bmin"], o["bmax"]))
+    check_repair(os.path.join(d, "out.stl"), "J", 2.0, 12.0, 24, rel=1e-9)
 
     # ---------------------------------------------------------- E rejections
     def case_text():

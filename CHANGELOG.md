@@ -3595,3 +3595,9 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - I 2×2×1 方板 + r=0.5 圆通孔（上下平面各一个 FACE_INNER_BOUND + 内圆柱面 `sameSense .F.`，tol=0.05）：`N=7`，1/7 面/16 边/12 顶点/44 三角形/22 点；`planarFaces 6 cylindricalFaces 1 circleEdges 4`；体积 `3.31589745284`（= 4 − 0.684102547160 孔多边形柱体）与面积 `17.6689810795`（= 2×(4−孔面积)+外侧 8 + 内柱面 7×弦长×1）与独立闭式一致到 `1e-9`；stl-repair `closed=1 watertight=1`。
   - E3 改为孔心偏移到板外 `cx=5`，断言失败信息「lies outside its outer loop」；其余 A–H、E1/E2 与 E4–E12 全绿。
 - **边界（如实）**：仅平面面多内环；曲面内环、多实体装配、球/环面/NURBS、体网格接线仍未做；耳切为 O(n²) 桥接，密集多孔仍可用但未做大孔数性能认证；孔角度离散与相邻圆柱面焊点依赖同一弦高分段规则（本例均为 N=7 吻合）。
+
+## §5.706（P1 CAD B-rep 续）同文件多实体（多 MANIFOLD_SOLID_BREP）
+
+- **现状核查**：导入器本来就是遍历文件中所有 `MANIFOLD_SOLID_BREP` 累加三角形并单独计数，但没有注册验收，装配体中的多实体路径属于未验证状态。
+- **checker 实测**（`tests/check_brep_import.py` 新增 J）：两个分离单位立方体 `x∈[0,1]` 与 `x∈[2,3]`（同一 CLOSED_SHELL 各 6 面）→ `solids 2 faces 12 edges 24 vertices 16 triangles 24 points 16`；体积 `2.0`、面积 `12.0`、bbox `(0,0,0)..(3,1,1)` 精确匹配；stl-repair 双壳 `closed=1 watertight=1`。
+- **边界（如实）**：仅同坐标系的多个 B-rep 实体；STEP 产品结构（`NEXT_ASSEMBLY_USAGE_OCCURRENCE` / `ITEM_DEFINED_TRANSFORMATION` 的装配实例平移旋转）尚未解析，遇到时不会应用变换（仍按原 BREP 坐标导入）；体网格接线、球/环面/NURBS 仍未做。

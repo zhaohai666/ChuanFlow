@@ -454,3 +454,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.704，P1 CAD 曲面 B-rep 续）**：`brepImport` 支持部分圆弧（平面盖面任意弧 + 圆柱侧面同角区间部分弧）与 `CONICAL_SURFACE`（`r(s)=baseRadius+s*tan(semiAngle)`，锥面斜母线缝边中点校验）。`verify.brepImport` 新增 G 半圆 D 形棱柱（N=5，4 面/6 边/8 顶点/20 三角，体积 1.46946313073、面积 8.02909620521，stl-repair closed）与 H 锥台 r=1..1.01（N=10，3 面/36 三角，体积 2.96841348829、面积 12.1484474274，stl-repair closed）；原 A–F 与拒收（球面/椭圆等）全绿。边界：球/环面/NURBS/内环孔/装配体/体网格未做；锥度大于约 1% 时上下盖与侧面分段数不同会留 T 形接缝。
 
 **进展（§5.705，P1 CAD 曲面 B-rep 续）**：`brepImport` 支持平面带孔面（`FACE_INNER_BOUND` 任意内环、桥接 + 耳切；校验孔越界/重叠/off-plane）。`verify.brepImport` 新增 I 2×2×1 方板 r=0.5 圆通孔（N=7，7 面/16 边/12 顶点/44 三角/22 点，体积 3.31589745284、面积 17.6689810795，stl-repair closed），E3 改为孔越界拒收；A–H 与原拒收臂全绿。边界：仅平面内环，曲面内环/装配体/球环面/NURBS/体网格未做。
+
+**进展（§5.706，P1 CAD B-rep 续）**：注册多实体验收 J：同 STEP 两个分离单位立方体 → `solids 2/12 面/24 边/16 顶点/24 三角/16 点`，体积 2、面积 12、stl-repair closed；未解析 STEP 产品结构装配变换（仅多 BREP 原坐标导入）。

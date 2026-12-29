@@ -14,10 +14,13 @@ Fixtures (all generated here, independent of the solver):
      pointing inward, FACE sameSense .F., loop CCW about that inward z;
      the importer must still emit the same outward solid (volume +1, closed)
   E  rejections, each exit != 0 with the message naming the cause:
-     cylindrical surface, circle edge, inner bound (hole), vertex off plane,
-     complex entity instance, dangling reference, loop not connected,
-     degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file, and the
-     dictionary gates (unknown key, missing tolerance, tolerance <= 0).
+     conical surface, ellipse edge, partial circle arc, inner bound (hole),
+     vertex off plane, complex entity instance, dangling reference, loop not
+     connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
+     and the dictionary gates (unknown key, missing tolerance, tolerance <= 0).
+  F  cylinder r=1 h=2 (two circular planar caps + one CYLINDRICAL_SURFACE):
+     N segments from the chord-sagitta rule, triangles 4N-4, polygonal
+     prism volume/area in closed form, watertight in stl-repair.
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -188,6 +191,56 @@ def add_flipped_face(sb, pts, normal):
     return sb.s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (bound, plane))
 
 
+def add_cylinder(sb, radius, z0, z1):
+    """Unit-test cylinder along +z: two circular planar caps + lateral
+    CYLINDRICAL_SURFACE with two full CIRCLE edges and two seam LINEs."""
+    s = sb.s
+    origin = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (origin, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((radius, 0, z0)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(radius)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+
+    origin1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (origin1, zdir, xdir))
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((radius, 0, z1)))
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(radius)))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+
+    cyl = s.add("CYLINDRICAL_SURFACE('',#%d,%s)" % (ax0, fnum(radius)))
+    dz = z1 - z0
+    dn = s.add("DIRECTION('',(0.,0.,-1.))" if dz > 0 else "DIRECTION('',(0.,0.,1.))")
+    vec = s.add("VECTOR('',#%d,%s)" % (dn, fnum(abs(dz))))
+    lineD = s.add("LINE('',#%d,#%d)" % (p1, vec))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, lineD))
+    dup = s.add("DIRECTION('',(0.,0.,1.))")
+    vecU = s.add("VECTOR('',#%d,%s)" % (dup, fnum(abs(dz))))
+    lineU = s.add("LINE('',#%d,#%d)" % (p0, vecU))
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, lineU))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, cyl))
+    return sb.solid([f0, f1, fl])
+
+
 def add_lprism(sb, z0=0.0, z1=1.0):
     poly = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]  # CCW, area 3
     bot = [(x, y, z0) for x, y in poly]
@@ -253,7 +306,7 @@ def main():
             "bmax": [float(g.group(i)) for i in (7, 8, 9)],
         }
 
-    def check_repair(stl, tag, expvol, exparea, exptris):
+    def check_repair(stl, tag, expvol, exparea, exptris, rel=1e-9):
         d = os.path.join(work, tag + "_repair")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "case.dict"), "w") as f:
@@ -265,8 +318,8 @@ def main():
         c = re.search(r"result closed (\d+) watertight (\d+)", out)
         ok = (r.returncode == 0 and m and c and int(c.group(1)) == 1
               and int(c.group(2)) == 1 and int(m.group(1)) == exptris
-              and abs(float(m.group(3)) - expvol) < 1e-9
-              and abs(float(m.group(2)) - exparea) < 1e-9)
+              and abs(float(m.group(3)) - expvol) <= rel * max(abs(expvol), 1.0)
+              and abs(float(m.group(2)) - exparea) <= rel * max(abs(exparea), 1.0))
         check(tag + ": stl-repair closed, watertight, volume/area/tris match",
               ok, "" if ok else (out[-400:] + r.stderr[-300:]))
 
@@ -340,6 +393,42 @@ def main():
         check("D: area 6", abs(o["area"] - 6.0) < 1e-9, str(o["area"]))
     check_repair(os.path.join(d, "out.stl"), "D", 1.0, 6.0, 12)
 
+    # ---------------------------------------------------------- F cylinder
+    st = Step()
+    sb = SolidBuilder(st)
+    add_cylinder(sb, 1.0, 0.0, 2.0)
+    pf = write(work, "cylinder.step", st.text())
+    r, d = run_brep(pf, "F", tol="0.05")
+    check("F: cylinder exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("F: cylinder report parsed", o is not None)
+    if o:
+        ratio = 0.05 / 1.0
+        n = max(8, min(4096, math.ceil(2.0 * math.pi /
+                                         (2.0 * math.acos(1.0 - ratio)))))
+        cap_area = 0.5 * n * 1.0 * 1.0 * math.sin(2.0 * math.pi / n)
+        side_area = n * (2.0 * 1.0 * math.sin(math.pi / n)) * 2.0
+        vol = cap_area * 2.0
+        area = 2.0 * cap_area + side_area
+        check("F: cylinder counts 1/3/4/2/%d/%d" % (4*n - 4, 2*n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 3, 4, 2, 4*n - 4, 2*n),
+              "N=%d %s" % (n, str(o)))
+        check("F: polygon-prism volume closed form",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("F: polygon-prism area closed form",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("F: cylindrical face reported",
+              ("curved planarFaces 2 cylindricalFaces 1 circleEdges 4" in
+               r.stdout),
+              r.stdout[-300:])
+        check("F: bbox spans z 0..2 with radius 1",
+              abs(o["bmin"][2]) < 1e-12 and abs(o["bmax"][2] - 2.0) < 1e-12
+              and abs(o["bmax"][0] - 1.0) < 1e-12
+              and abs(o["bmin"][0] + 1.0) < 1e-12)
+    check_repair(os.path.join(d, "out.stl"), "F", vol, area, 4*n - 4, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -362,16 +451,47 @@ def main():
         check("E %s: rejected (%s)" % (tag, needle), ok,
               "" if ok else "rc=%d %s" % (r.returncode, blob[-300:]))
 
-    # E1 cylindrical surface
+    # E1 conical surface (outside the planar + cylindrical subset)
     st, sb = case_text()
-    cyl = st.add("CYLINDRICAL_SURFACE('',#1,0.5)")
+    cone = st.add("CONICAL_SURFACE('',#1,0.5,0.2)")
     txt = st.text()
-    expect_fail("E1_cylinder", txt, "outside the planar-facet subset")
+    expect_fail("E1_cone", txt, "outside the planar-facet subset")
 
-    # E2 circle edge
+    # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()
-    circ = st.add("CIRCLE('',#1,0.5)")
-    expect_fail("E2_circle", st.text(), "outside the planar-facet subset")
+    ell = st.add("ELLIPSE('',#1,0.5,0.25)")
+    expect_fail("E2_ellipse", st.text(), "outside the planar-facet subset")
+
+    # E2b partial circle arc: take the cylinder fixture and point the top
+    # circle EDGE_CURVE at two distinct vertices
+    st = Step()
+    sb = SolidBuilder(st)
+    add_cylinder(sb, 1.0, 0.0, 2.0)
+    txt = st.text()
+    ids = {int(k): v for k, v in re.findall(r"#(\d+) = (.*);", txt)}
+    vv = [k for k, v in ids.items() if v.startswith("VERTEX_POINT")]
+    def zof(v_id):
+        cp = int(re.match(r"VERTEX_POINT\('',#(\d+)\)", ids[v_id]).group(1))
+        coords = re.search(r",\(([^)]*)\)\)$", ids[cp]).group(1).split(",")
+        return float(coords[2])
+    v_top = [k for k in vv if abs(zof(k) - 2.0) < 1e-9][0]
+    v_bot = [k for k in vv if abs(zof(k) - 0.0) < 1e-9][0]
+    circle_ids = {k for k, v in ids.items() if v.startswith("CIRCLE(")}
+    circ_ecs = [k for k, v in ids.items() if v.startswith("EDGE_CURVE")]
+    # replace the top circle EDGE_CURVE's two vertex refs with distinct top/bottom
+    for ec in circ_ecs:
+        m = re.match(r"EDGE_CURVE\('',#(\d+),#(\d+),#(\d+),\.T\.\)", ids[ec])
+        if m and int(m.group(3)) not in circle_ids:
+            continue
+        if m and int(m.group(1)) == int(m.group(2)):
+            cp = int(re.match(r"VERTEX_POINT\('',#(\d+)\)", ids[int(m.group(1))]).group(1))
+            coords = re.search(r",\(([^)]*)\)\)$", ids[cp]).group(1).split(",")
+            if abs(float(coords[2]) - 2.0) < 1e-9:
+                txt = txt.replace("#%d = %s;" % (ec, ids[ec]),
+                                  "#%d = EDGE_CURVE('',#%d,#%d,#%s,.T.);"
+                                  % (ec, v_top, v_bot, m.group(3)))
+                break
+    expect_fail("E2b_partial_arc", txt, "partial CIRCLE arc")
 
     # E3 inner bound (hole)
     st, sb = case_text()

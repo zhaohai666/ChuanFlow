@@ -57,6 +57,9 @@ int main(int argc, char** argv)
         log::info("brepImport: geometry points ", r.points, " area ", num(r.area),
                   " volume ", num(r.volume), " bboxMin ", vec(r.bboxMin), " bboxMax ",
                   vec(r.bboxMax));
+        if (r.cylindricalFaces > 0)
+            log::info("brepImport: curved planarFaces ", r.planarFaces, " cylindricalFaces ",
+                      r.cylindricalFaces, " circleEdges ", r.circleEdges);
         if (d.has("output"))
             writeAsciiStl(d.getWord("output"), r.tris);
         return 0;

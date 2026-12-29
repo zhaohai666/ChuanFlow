@@ -3529,3 +3529,16 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - `tests/check_combustion_soot.py`（`verify.combustionSoot`，24 判据）：40 单元每单元对独立 RK4 max rel `4.388e-12/4.567e-12/4.820e-12`（质量/数密度/fv），`massMax/massMean/numberMean/fvMax/tEnd/cellAtMax` 逐项闭合（cellAtMax=39），场非均匀（max 5.098e-4 vs min 5.013e-4）；最热单元与 `chflow-3d-soot` 点 app 质量/数密度/fv 相对差 <1e-12；删 `soot{}` 孪生无 soot 行且旧 combustion 4 组行逐字节一致；无 thermal、未知键、缺 p、零 dt、零 steps、负 A_ox、负 XC2H2 7 条拒收全绿。
   - 既有 `verify.combustionFixedOxidiser / combustionThermal / combustionNox / combustionDetailed / combustionField` 5/5 通过；新增两个测试后 ctest 在册 +2。
 - **边界（如实）**：soot 为**单分散球形初核 + 用户声明动力学常数**的两方程点核/燃烧 T 场后处理，不是 3D 输运 soot 组分；未实现 coagulation/表面分数/多分散矩方法（既有 QMOM app 独立）；未与辐射/能量双向耦合（仅后处理）；动力学常数无内置文献默认值，需案例声明。
+
+## §5.701（P1 CAD 曲面 B-rep）圆柱面与圆边 STEP 导入（`verify.brepImport` 扩展）
+
+- **问题**（对标缺口评审 P1）：CAD 仅平面 B-rep（`PLANE`+`LINE`），曲面 B-rep 与圆形边界被响亮拒收，工业曲面零件空白。
+- **改法**（`src/3d/include/cf/fvm/BrepImport.h`、`src/3d/src/mesh/brepImport.cpp`、`src/3d/apps/brepImportApp.cpp`）：
+  - 放开 `CYLINDRICAL_SURFACE` 与 `CIRCLE`；`PLANE` 面外环支持完整圆边（`EDGE_CURVE` v1==v2），按弦高 `tolerance` 定角分段 `N=max(8,min(4096,ceil(2π/(2 acos(1-tol/r)))))`，从顶点角起点按 `EDGE_CURVE same_sense × ORIENTED_EDGE orientation` 采样成多边形后沿用既有投影+裁剪定向（法向仍由 loop 有向面积、bound orientation 与 face sameSense 决定）。
+  - `CYLINDRICAL_SURFACE` 侧面：校验两个完整圆边同轴同半径且轴向站位不同，允许两条平行轴线缝边（仅校验落在柱面）；在 `[sMin,sMax]` 之间按同一 `N` 生成 `2N` 个三角形，环绕方向遵守 `ADVANCED_FACE sameSense`。
+  - 结果对象新增 `planarFaces/cylindricalFaces/circleEdges` 计数；app 仅在存在柱面时追加 `brepImport: curved planarFaces ... cylindricalFaces ... circleEdges ...` 行，纯平面旧输出逐字节不变。
+  - 继续响亮拒收：部分圆弧（v1!=v2）、非同轴圆、半径不匹配、轴线不平行缝边、锥/球/环面/B 样条/NURBS/旋转/拉伸/偏移曲面、椭圆/B 样条边、内环孔、OPEN_SHELL 等。
+- **checker 实测**（`tests/check_brep_import.py`，沿用 `verify.brepImport`）：
+  - 新增 F 圆柱臂 `r=1, h=2, tol=0.05`：`N=10`，报告 1 实体/3 面（2 平面+1 柱面）/4 边/2 顶点/36 三角形/20 焊点；多边形棱柱闭式体积 `5.87785252292`、面积 `18.2385322979` 与独立公式一致到 `1e-9`；`stl-repair` 复核 `closed=1 watertight=1`（36 三角形，体积/面积相对误差 ≤1e-5，受 STL 6 位输出精度限制）；`curved planarFaces 2 cylindricalFaces 1 circleEdges 4` 行出现；bbox z=0..2、x=-1..1 核对。
+  - 拒收臂改为 E1 锥面、E2 椭圆边，并新增 E2b 部分圆弧（把顶部圆边改成两个不同顶点），全部响亮拒绝；原 A/B/C/D 平面算例与 E3–E12 拒收全绿。
+- **边界（如实）**：支持**完整圆弧/整圆柱面**子集，尚无部分圆弧（可拼合分段圆柱）、锥面/球面/环面/NURBS、内环孔（带孔盖面）、装配体、曲面参数域裁剪，也未接入最终体网格生成；F 圆柱只验证三角化闭合/体积/面积，不是曲面网格化精度认证。

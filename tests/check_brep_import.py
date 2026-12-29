@@ -14,13 +14,15 @@ Fixtures (all generated here, independent of the solver):
      pointing inward, FACE sameSense .F., loop CCW about that inward z;
      the importer must still emit the same outward solid (volume +1, closed)
   E  rejections, each exit != 0 with the message naming the cause:
-     conical surface, ellipse edge, partial circle arc, inner bound (hole),
+     spherical surface, ellipse edge, mismatched angular bounds, inner bound (hole),
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
      and the dictionary gates (unknown key, missing tolerance, tolerance <= 0).
   F  cylinder r=1 h=2 (two circular planar caps + one CYLINDRICAL_SURFACE):
      N segments from the chord-sagitta rule, triangles 4N-4, polygonal
      prism volume/area in closed form, watertight in stl-repair.
+  G  half-disc D-prism (semicircle arc + chord caps + partial cylinder [0,pi]).
+  H  cone frustum r=1..1.01 h=1 (two circular caps + CONICAL_SURFACE).
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -241,6 +243,124 @@ def add_cylinder(sb, radius, z0, z1):
     return sb.solid([f0, f1, fl])
 
 
+def add_frustum(sb, r0, r1, z0, z1):
+    """Cone frustum along +z: two circular planar caps + CONICAL_SURFACE."""
+    s = sb.s
+    origin0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    origin1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (origin0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (origin1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((r0, 0, z0)))
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((r1, 0, z1)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(r0)))
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(r1)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+    h = z1 - z0
+    tanA = (r1 - r0) / h
+    semi = math.atan(tanA)
+    cone = s.add("CONICAL_SURFACE('',#%d,%s,%s)" % (ax0, fnum(r0), fnum(semi)))
+    down = unit((r0 - r1, 0, -h))  # from top seam point down the generator
+    up = unit((r1 - r0, 0, h))
+    dD = s.add("DIRECTION('',%s)" % fvec(down))
+    vD = s.add("VECTOR('',#%d,%s)" % (dD, fnum(math.sqrt(h*h + (r1-r0)**2))))
+    lD = s.add("LINE('',#%d,#%d)" % (p1, vD))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, lD))
+    dU = s.add("DIRECTION('',%s)" % fvec(up))
+    vU = s.add("VECTOR('',#%d,%s)" % (dU, fnum(math.sqrt(h*h + (r1-r0)**2))))
+    lU = s.add("LINE('',#%d,#%d)" % (p0, vU))
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, lU))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, cone))
+    return sb.solid([f0, f1, fl])
+
+
+def add_dprism(sb, z0=0.0, z1=1.0):
+    """Half-disc prism (D-shape): semicircle arc + chord planar caps, flat
+    rectangular face, and a PARTIAL CYLINDRICAL_SURFACE spanning [0, pi]."""
+    s = sb.s
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    ydir = s.add("DIRECTION('',(0.,1.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    pR0 = s.add("CARTESIAN_POINT('',%s)" % fvec((1, 0, z0)))
+    pL0 = s.add("CARTESIAN_POINT('',%s)" % fvec((-1, 0, z0)))
+    pR1 = s.add("CARTESIAN_POINT('',%s)" % fvec((1, 0, z1)))
+    pL1 = s.add("CARTESIAN_POINT('',%s)" % fvec((-1, 0, z1)))
+    vR0 = s.add("VERTEX_POINT('',#%d)" % pR0)
+    vL0 = s.add("VERTEX_POINT('',#%d)" % pL0)
+    vR1 = s.add("VERTEX_POINT('',#%d)" % pR1)
+    vL1 = s.add("VERTEX_POINT('',#%d)" % pL1)
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    planeB = s.add("PLANE('',#%d)" % ax0)
+    planeT = s.add("PLANE('',#%d)" % ax1)
+    circB = s.add("CIRCLE('',#%d,1.)" % ax0)
+    circT = s.add("CIRCLE('',#%d,1.)" % ax1)
+    ecArcB = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vR0, vL0, circB))
+    ecArcT = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vR1, vL1, circT))
+    oeArcB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecArcB)
+    oeArcT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecArcT)
+    # bottom cap (outward -z): arc R0->L0 then chord L0->R0, CCW about +z
+    # with plane sameSense .F.
+    ecChB, fwdB = sb.edge((-1, 0, z0), (1, 0, z0))
+    oeChB = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (ecChB, ".T." if fwdB else ".F."))
+    loopB = s.add("EDGE_LOOP('',(#%d,#%d))" % (oeArcB, oeChB))
+    bndB = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loopB)
+    fB = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (bndB, planeB))
+    # top cap (outward +z): same CCW loop, sameSense .T.
+    ecChT, fwdT = sb.edge((-1, 0, z1), (1, 0, z1))
+    oeChT = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (ecChT, ".T." if fwdT else ".F."))
+    loopT = s.add("EDGE_LOOP('',(#%d,#%d))" % (oeArcT, oeChT))
+    bndT = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loopT)
+    fT = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bndT, planeT))
+    # flat face y=0 outward -y, rectangle CCW about -y
+    pts = [(-1, 0, z0), (1, 0, z0), (1, 0, z1), (-1, 0, z1)]
+    ny = (0, -1, 0)
+    ya = s.add("CARTESIAN_POINT('',%s)" % fvec(pts[0]))
+    yz = s.add("DIRECTION('',%s)" % fvec(ny))
+    yx = s.add("DIRECTION('',%s)" % fvec(unit(sub(pts[1], pts[0]))))
+    yax = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (ya, yz, yx))
+    ypl = s.add("PLANE('',#%d)" % yax)
+    yoes = []
+    for i in range(4):
+        ec, fw = sb.edge(pts[i], pts[(i + 1) % 4])
+        yoes.append(s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (ec, ".T." if fw else ".F.")))
+    yloop = s.add("EDGE_LOOP('',(%s))" % ",".join("#%d" % o for o in yoes))
+    ybnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % yloop)
+    fFlat = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (ybnd, ypl))
+    # partial cylindrical lateral, angular interval [0, pi]
+    cyl = s.add("CYLINDRICAL_SURFACE('',#%d,1.)" % ax0)
+    seamL, fwL = sb.edge((-1, 0, z0), (-1, 0, z1))
+    seamR, fwR = sb.edge((1, 0, z0), (1, 0, z1))
+    oeSL = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (seamL, ".T." if fwL else ".F."))
+    oeSR = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (seamR, ".T." if fwR else ".F."))
+    lloop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeArcT, oeSL, oeArcB, oeSR))
+    lbnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % lloop)
+    fSide = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (lbnd, cyl))
+    return sb.solid([fB, fT, fFlat, fSide])
+
+
 def add_lprism(sb, z0=0.0, z1=1.0):
     poly = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]  # CCW, area 3
     bot = [(x, y, z0) for x, y in poly]
@@ -429,6 +549,79 @@ def main():
               and abs(o["bmin"][0] + 1.0) < 1e-12)
     check_repair(os.path.join(d, "out.stl"), "F", vol, area, 4*n - 4, rel=1e-5)
 
+    # ---------------------------------------------------------- G D-prism (partial arc)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_dprism(sb, 0.0, 1.0)
+    pg = write(work, "dprism.step", st.text())
+    r, d = run_brep(pg, "G", tol="0.05")
+    check("G: half-disc prism exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("G: D-prism report parsed", o is not None)
+    if o:
+        ratio = 0.05
+        n = max(1, min(4096, math.ceil((math.pi) / (2.0 * math.acos(1.0 - ratio)))))
+        cap_area = 0.5 * n * math.sin(math.pi / n)  # upper semicircle fan
+        side_area = n * (2.0 * math.sin(math.pi / (2 * n))) * 1.0
+        vol = cap_area * 1.0
+        area = 2.0 * cap_area + side_area + 2.0 * 1.0
+        tris = 2 * (n + 1 - 2) + 2 * n + 2  # caps + lateral + flat face
+        check("G: D-prism counts 1/4/6/8/%d/%d" % (tris, 2 * (n + 1)),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 4, 6, 8, tris, 2 * (n + 1)), "N=%d %s" % (n, str(o)))
+        check("G: partial arc face reported", "planarFaces 3 cylindricalFaces 1" in r.stdout)
+        check("G: D-prism half-disc volume closed form",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("G: D-prism area closed form (2 caps + flat + curved)",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+    check_repair(os.path.join(d, "out.stl"), "G", vol, area, tris, rel=1e-5)
+
+    # ---------------------------------------------------------- H cone frustum
+    st = Step()
+    sb = SolidBuilder(st)
+    add_frustum(sb, 1.0, 1.01, 0.0, 1.0)
+    ph = write(work, "frustum.step", st.text())
+    r, d = run_brep(ph, "H", tol="0.05")
+    check("H: cone frustum exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("H: cone frustum report parsed", o is not None)
+    if o:
+        n0 = max(8, min(4096, math.ceil(2*math.pi/(2*math.acos(1-0.05/1.0)))))
+        n1 = max(8, min(4096, math.ceil(2*math.pi/(2*math.acos(1-0.05/1.01)))))
+        check("H: frustum N0=N1=10 so rings share vertices", (n0, n1) == (10, 10), "%d %d" % (n0, n1))
+        n = max(n0, n1)
+        A0 = 0.5 * n * 1.0**2 * math.sin(2*math.pi/n)
+        A1 = 0.5 * n * 1.01**2 * math.sin(2*math.pi/n)
+        vol = (A0 + A1 + math.sqrt(A0*A1)) / 3.0
+        def tri_area(a, b, c):
+            u = [b[i]-a[i] for i in range(3)]
+            v = [c[i]-a[i] for i in range(3)]
+            cr = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+            return 0.5 * math.sqrt(sum(x*x for x in cr))
+        side = 0.0
+        for k in range(n):
+            t0a = 2*math.pi*k/n; t1a = 2*math.pi*(k+1)/n
+            b0 = [1.0*math.cos(t0a), 1.0*math.sin(t0a), 0.0]
+            b1 = [1.0*math.cos(t1a), 1.0*math.sin(t1a), 0.0]
+            top0 = [1.01*math.cos(t0a), 1.01*math.sin(t0a), 1.0]
+            top1 = [1.01*math.cos(t1a), 1.01*math.sin(t1a), 1.0]
+            side += tri_area(b0, b1, top1) + tri_area(b0, top1, top0)
+        area = A0 + A1 + side
+        tris = 2 * (n - 2) + 2 * n
+        check("H: frustum counts 1/3/4/2/%d/%d" % (tris, 2*n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 3, 4, 2, tris, 2*n), str(o))
+        check("H: polygonal frustum volume closed form",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("H: polygonal frustum area closed form",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("H: conical face reported",
+              ("curved planarFaces 2 cylindricalFaces 1 circleEdges 4" in r.stdout),
+              r.stdout[-300:])
+    check_repair(os.path.join(d, "out.stl"), "H", vol, area, tris, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -451,47 +644,15 @@ def main():
         check("E %s: rejected (%s)" % (tag, needle), ok,
               "" if ok else "rc=%d %s" % (r.returncode, blob[-300:]))
 
-    # E1 conical surface (outside the planar + cylindrical subset)
+    # E1 spherical surface (outside the planar + cylindrical + conical subset)
     st, sb = case_text()
-    cone = st.add("CONICAL_SURFACE('',#1,0.5,0.2)")
-    txt = st.text()
-    expect_fail("E1_cone", txt, "outside the planar-facet subset")
+    sphere = st.add("SPHERICAL_SURFACE('',#1,0.5)")
+    expect_fail("E1_sphere", st.text(), "outside the planar-facet subset")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()
     ell = st.add("ELLIPSE('',#1,0.5,0.25)")
     expect_fail("E2_ellipse", st.text(), "outside the planar-facet subset")
-
-    # E2b partial circle arc: take the cylinder fixture and point the top
-    # circle EDGE_CURVE at two distinct vertices
-    st = Step()
-    sb = SolidBuilder(st)
-    add_cylinder(sb, 1.0, 0.0, 2.0)
-    txt = st.text()
-    ids = {int(k): v for k, v in re.findall(r"#(\d+) = (.*);", txt)}
-    vv = [k for k, v in ids.items() if v.startswith("VERTEX_POINT")]
-    def zof(v_id):
-        cp = int(re.match(r"VERTEX_POINT\('',#(\d+)\)", ids[v_id]).group(1))
-        coords = re.search(r",\(([^)]*)\)\)$", ids[cp]).group(1).split(",")
-        return float(coords[2])
-    v_top = [k for k in vv if abs(zof(k) - 2.0) < 1e-9][0]
-    v_bot = [k for k in vv if abs(zof(k) - 0.0) < 1e-9][0]
-    circle_ids = {k for k, v in ids.items() if v.startswith("CIRCLE(")}
-    circ_ecs = [k for k, v in ids.items() if v.startswith("EDGE_CURVE")]
-    # replace the top circle EDGE_CURVE's two vertex refs with distinct top/bottom
-    for ec in circ_ecs:
-        m = re.match(r"EDGE_CURVE\('',#(\d+),#(\d+),#(\d+),\.T\.\)", ids[ec])
-        if m and int(m.group(3)) not in circle_ids:
-            continue
-        if m and int(m.group(1)) == int(m.group(2)):
-            cp = int(re.match(r"VERTEX_POINT\('',#(\d+)\)", ids[int(m.group(1))]).group(1))
-            coords = re.search(r",\(([^)]*)\)\)$", ids[cp]).group(1).split(",")
-            if abs(float(coords[2]) - 2.0) < 1e-9:
-                txt = txt.replace("#%d = %s;" % (ec, ids[ec]),
-                                  "#%d = EDGE_CURVE('',#%d,#%d,#%s,.T.);"
-                                  % (ec, v_top, v_bot, m.group(3)))
-                break
-    expect_fail("E2b_partial_arc", txt, "partial CIRCLE arc")
 
     # E3 inner bound (hole)
     st, sb = case_text()

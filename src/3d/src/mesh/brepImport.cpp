@@ -561,6 +561,19 @@ int circleSegments(scalar radius, scalar tolerance)
     return n;
 }
 
+int arcSegments(scalar radius, scalar tolerance, scalar span)
+{
+    const scalar c = tolerance / radius;
+    scalar thetaMax = 3.14159265358979323846;
+    if (c < 2.0)
+        thetaMax = 2.0 * std::acos(std::max(-1.0, 1.0 - c));
+    if (!(thetaMax > 0)) thetaMax = 3.14159265358979323846;
+    int n = static_cast<int>(std::ceil(span / thetaMax));
+    n = std::max(n, 1);
+    n = std::min(n, 4096);
+    return n;
+}
+
 Vector circlePoint(const CircleGeometry& g, scalar angle, scalar s)
 {
     return g.pl.o + g.pl.x * (g.radius * std::cos(angle))
@@ -601,7 +614,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     // Refuse unsupported entity types that show up in a typical B-rep: a
     // curved surface or curve would otherwise be read as if it were planar.
     static const std::set<std::string> refused = {
-        "CONICAL_SURFACE", "SPHERICAL_SURFACE", "TOROIDAL_SURFACE",
+        "SPHERICAL_SURFACE", "TOROIDAL_SURFACE",
         "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
         "SURFACE_OF_REVOLUTION", "SURFACE_OF_LINEAR_EXTRUSION", "OFFSET_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE_WITH_KNOTS", "B_SPLINE_CURVE",
@@ -732,34 +745,48 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                     }
                     else if (curve.type == "CIRCLE")
                     {
-                        if (v1 != v2)
-                            cfFatal("STEP: partial CIRCLE arc on face #"
-                                    + std::to_string(faceId) + " is not supported"
-                                    " (only full-circle boundaries are tessellated)");
                         const CircleGeometry g = readCircle(f, curveId);
                         ++res.circleEdges;
-                        const Vector v = vertexPoint(f, v1);
-                        const Vector rel = v - g.pl.o;
-                        const scalar radErr = std::abs(mag(rel) - g.radius);
-                        const scalar planeErr = std::abs(dot(rel, g.pl.z));
-                        if (radErr > std::max(tolerance, 1e-7 * g.radius)
-                            || planeErr > std::max(tolerance, 1e-7 * g.radius))
-                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
-                                    + " vertex is not on the circle");
-                        const scalar theta0 = std::atan2(dot(rel, g.pl.y), dot(rel, g.pl.x));
+                        const Vector va = vertexPoint(f, v1);
+                        const Vector vb = vertexPoint(f, v2);
+                        for (const Vector& v : {va, vb})
+                        {
+                            const Vector rel = v - g.pl.o;
+                            const scalar radErr = std::abs(mag(rel) - g.radius);
+                            const scalar planeErr = std::abs(dot(rel, g.pl.z));
+                            if (radErr > std::max(tolerance, 1e-7 * g.radius)
+                                || planeErr > std::max(tolerance, 1e-7 * g.radius))
+                                cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                        + " vertex is not on the circle");
+                        }
+                        const Vector pStart = forward ? va : vb;
+                        const Vector pEnd = forward ? vb : va;
+                        const Vector rs = pStart - g.pl.o;
+                        const Vector re = pEnd - g.pl.o;
+                        const scalar theta0 = std::atan2(dot(rs, g.pl.y), dot(rs, g.pl.x));
+                        const scalar theta1 = std::atan2(dot(re, g.pl.y), dot(re, g.pl.x));
                         const scalar dir = (same ? 1.0 : -1.0) * (forward ? 1.0 : -1.0);
-                        const int n = circleSegments(g.radius, tolerance);
-                        if (haveLast && mag(last - v) > std::max(tolerance, 1e-9))
+                        const scalar twoPi = 2.0 * 3.14159265358979323846;
+                        scalar delta = twoPi;
+                        if (v1 != v2)
+                        {
+                            const scalar raw = dir * (theta1 - theta0);
+                            delta = raw - twoPi * std::floor(raw / twoPi);
+                            if (delta < 1e-12) delta += twoPi;
+                        }
+                        if (haveLast && mag(last - pStart) > std::max(tolerance, 1e-9))
                             cfFatal("STEP: loop of face #" + std::to_string(faceId)
                                     + " is not connected (edge start does not meet previous edge end)");
+                        const int n = arcSegments(g.radius, tolerance, delta);
                         for (int k = 0; k <= n; ++k)
                         {
-                            const scalar th = theta0 + dir * 2.0 * 3.14159265358979323846
+                            const scalar th = theta0 + dir * delta
                                               * static_cast<scalar>(k) / static_cast<scalar>(n);
-                            const Vector p = circlePoint(g, th, 0.0);
+                            const Vector p = g.pl.o + g.pl.x * (g.radius * std::cos(th))
+                                          + g.pl.y * (g.radius * std::sin(th));
                             if (pts.empty() || mag(pts.back() - p) > tolerance) pts.push_back(p);
                         }
-                        last = v;
+                        last = pEnd;
                         haveLast = true;
                     }
                     else
@@ -834,76 +861,163 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 }
                 ++res.planarFaces;
             }
-            else if (surf.type == "CYLINDRICAL_SURFACE")
+            else if (surf.type == "CYLINDRICAL_SURFACE"
+                     || surf.type == "CONICAL_SURFACE")
             {
+                const bool isCone = surf.type == "CONICAL_SURFACE";
                 const Placement pl = placement(f, f.refArg(surf, 1));
                 const Val& rv = f.arg(surf, 2);
-                if (!rv.isNum()) cfFatal("STEP: CYLINDRICAL_SURFACE #" + std::to_string(surfV.ref)
+                if (!rv.isNum()) cfFatal("STEP: " + surf.type + " #" + std::to_string(surfV.ref)
                                          + " radius is not a number");
-                const scalar radius = rv.num;
-                if (!(radius > 0) || !std::isfinite(radius))
-                    cfFatal("STEP: CYLINDRICAL_SURFACE #" + std::to_string(surfV.ref)
+                const scalar baseRadius = rv.num;
+                if (!(baseRadius > 0) || !std::isfinite(baseRadius))
+                    cfFatal("STEP: " + surf.type + " #" + std::to_string(surfV.ref)
                             + " radius must be positive and finite");
+                scalar semiAngle = 0.0;
+                if (isCone)
+                {
+                    const Val& av = f.arg(surf, 3);
+                    if (!av.isNum()) cfFatal("STEP: CONICAL_SURFACE #"
+                                             + std::to_string(surfV.ref)
+                                             + " semi-angle is not a number");
+                    semiAngle = av.num;
+                    if (!std::isfinite(semiAngle) || std::abs(semiAngle) >= 1.5)
+                        cfFatal("STEP: CONICAL_SURFACE #" + std::to_string(surfV.ref)
+                                + " semi-angle must be finite with |angle| < 1.5 rad");
+                }
+                const scalar tanA = isCone ? std::tan(semiAngle) : 0.0;
+                auto radiusAt = [&](scalar s) { return baseRadius + s * tanA; };
+
                 scalar sMin = 0, sMax = 0;
                 bool haveS = false;
                 int fullCircles = 0;
-                auto onCylinder = [&](const Vector& p, const char* what, int id)
+                int arcCircles = 0;
+                scalar refA0 = 0, refSpan = 0;
+                bool haveArcRef = false;
+                auto onSurface = [&](const Vector& p, const char* what, int id, scalar* sOut)
                 {
                     const Vector rel = p - pl.o;
                     const scalar s = dot(rel, pl.z);
                     const Vector rad = rel - pl.z * s;
                     const scalar rr = mag(rad);
-                    if (std::abs(rr - radius) > std::max(tolerance, 1e-7 * radius))
+                    const scalar want = radiusAt(s);
+                    if (!(want > 0) || std::abs(rr - want) > std::max(tolerance, 1e-7 * want))
                         cfFatal(std::string("STEP: ") + what + " #" + std::to_string(id)
-                                + " is not on its CYLINDRICAL_SURFACE");
-                    return s;
+                                + " is not on its " + surf.type);
+                    if (sOut) *sOut = s;
                 };
                 for (const Val& ov : oeList.list)
                 {
                     if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
                     const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
                     const int ecId = f.refArg(oe, 3);
+                    const Val& oeOrient = f.arg(oe, 4);
+                    if (oeOrient.kind != Val::Enum)
+                        cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                                + " has no orientation flag");
+                    const bool forward = oeOrient.isTrue();
                     const Entity& ec = f.get(ecId, "EDGE_CURVE");
                     const int v1 = f.refArg(ec, 1);
                     const int v2 = f.refArg(ec, 2);
                     const int curveId = f.refArg(ec, 3);
                     const Entity& curve = f.entity(curveId);
+                    const Val& sameV = f.arg(ec, 4);
+                    if (sameV.kind != Val::Enum)
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                                + " has no same_sense flag");
+                    const bool same = sameV.isTrue();
                     seenEdges.insert(ecId);
                     seenVertices.insert(v1);
                     seenVertices.insert(v2);
                     if (curve.type == "CIRCLE")
                     {
-                        if (v1 != v2)
-                            cfFatal("STEP: partial CIRCLE arc on cylindrical face #"
-                                    + std::to_string(faceId) + " is not supported");
                         const CircleGeometry g = readCircle(f, curveId);
-                        const Vector a = vertexPoint(f, v1);
-                        onCylinder(a, "circle vertex", curveId);
-                        if (std::abs(g.radius - radius) > std::max(tolerance, 1e-7 * radius))
-                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
-                                    + " radius does not match its CYLINDRICAL_SURFACE");
+                        const Vector va = vertexPoint(f, v1);
+                        const Vector vb = vertexPoint(f, v2);
+                        scalar sa = 0, sb = 0;
+                        onSurface(va, "circle vertex", curveId, &sa);
+                        onSurface(vb, "circle vertex", curveId, &sb);
                         const Vector rc = g.pl.o - pl.o;
-                        const scalar s = dot(rc, pl.z);
-                        const Vector offAxis = rc - pl.z * s;
-                        if (mag(offAxis) > std::max(tolerance, 1e-7 * (radius + std::abs(s)))
+                        const scalar sC = dot(rc, pl.z);
+                        const Vector offAxis = rc - pl.z * sC;
+                        const scalar rAt = radiusAt(sC);
+                        if (std::abs(g.radius - rAt) > std::max(tolerance, 1e-7 * rAt))
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " radius does not match its " + surf.type);
+                        if (mag(offAxis) > std::max(tolerance, 1e-7 * (rAt + std::abs(sC)))
                             || mag(cross(g.pl.z, pl.z)) > 1e-6)
                             cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
-                                    + " is not coaxial with its CYLINDRICAL_SURFACE");
-                        if (!haveS) { sMin = sMax = s; haveS = true; }
-                        else { sMin = std::min(sMin, s); sMax = std::max(sMax, s); }
-                        ++fullCircles;
+                                    + " is not coaxial with its " + surf.type);
+                        // angular interval in the SURFACE's axis frame (the
+                        // circle placement axis may be anti-parallel)
+                        const scalar axisSign = dot(g.pl.z, pl.z) >= 0 ? 1.0 : -1.0;
+                        const scalar twoPi = 2.0 * 3.14159265358979323846;
+                        scalar a0 = 0.0, span = twoPi;
+                        if (v1 != v2)
+                        {
+                            const Vector ras = (forward ? va : vb) - pl.o;
+                            const Vector rae = (forward ? vb : va) - pl.o;
+                            const scalar th0 = std::atan2(dot(ras, pl.y), dot(ras, pl.x));
+                            const scalar th1 = std::atan2(dot(rae, pl.y), dot(rae, pl.x));
+                            const scalar dir = axisSign * (same ? 1.0 : -1.0)
+                                               * (forward ? 1.0 : -1.0);
+                            const scalar raw = dir * (th1 - th0);
+                            span = raw - twoPi * std::floor(raw / twoPi);
+                            if (span < 1e-12) span += twoPi;
+                            a0 = (dir > 0) ? th0 : (th0 - span);
+                            a0 -= twoPi * std::floor(a0 / twoPi);
+                            ++arcCircles;
+                        }
+                        else
+                        {
+                            ++fullCircles;
+                        }
+                        if (v1 == v2)
+                        {
+                            a0 = 0.0;
+                            span = twoPi;
+                        }
+                        if (!haveArcRef)
+                        {
+                            refA0 = a0;
+                            refSpan = span;
+                            haveArcRef = true;
+                        }
+                        else
+                        {
+                            scalar da = std::remainder(a0 - refA0, twoPi);
+                            if (std::abs(da) > std::max(1e-6, tolerance / std::max(g.radius, 1e-12))
+                                || std::abs(span - refSpan)
+                                       > std::max(1e-6, tolerance / std::max(g.radius, 1e-12)))
+                                cfFatal("STEP: circular bounds of " + surf.type + " face #"
+                                        + std::to_string(faceId)
+                                        + " do not span the same angular interval");
+                        }
+                        if (!haveS) { sMin = sMax = sa; haveS = true; }
+                        else { sMin = std::min(sMin, std::min(sa, sb));
+                               sMax = std::max(sMax, std::max(sa, sb)); }
                         ++res.circleEdges;
                     }
                     else if (curve.type == "LINE")
                     {
                         const Vector a = vertexPoint(f, v1);
                         const Vector b = vertexPoint(f, v2);
-                        const scalar sa = onCylinder(a, "seam vertex", ecId);
-                        const scalar sb = onCylinder(b, "seam vertex", ecId);
+                        scalar sa = 0, sb = 0;
+                        onSurface(a, "seam vertex", ecId, &sa);
+                        onSurface(b, "seam vertex", ecId, &sb);
                         const Vector dx = b - a;
-                        if (mag(dx) > 0 && mag(cross(dx, pl.z)) > 1e-6 * mag(dx))
+                        if (!isCone && mag(dx) > 0 && mag(cross(dx, pl.z)) > 1e-6 * mag(dx))
                             cfFatal("STEP: seam LINE #" + std::to_string(curveId)
-                                    + " is not parallel to the cylinder axis");
+                                    + " is not parallel to the " + surf.type + " axis");
+                        if (isCone && mag(dx) > 0)
+                        {
+                            // a cone seam is a generator: its midpoint must lie
+                            // on the cone too (a chord between two surface
+                            // points would cut inside and be caught here)
+                            const Vector mid = (a + b) * 0.5;
+                            scalar sm = 0;
+                            onSurface(mid, "seam midpoint", curveId, &sm);
+                        }
                         if (haveS)
                         {
                             sMin = std::min(sMin, std::min(sa, sb));
@@ -917,40 +1031,46 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                                 + " is outside the supported LINE/CIRCLE edge subset");
                     }
                 }
-                if (fullCircles < 2 || !haveS || !(sMax - sMin > tolerance))
-                    cfFatal("STEP: cylindrical face #" + std::to_string(faceId)
+                const int totalCircles = fullCircles + arcCircles;
+                if (totalCircles < 2 || !haveS || !(sMax - sMin > tolerance)
+                    || !haveArcRef || !(refSpan > 1e-12))
+                    cfFatal("STEP: " + surf.type + " face #" + std::to_string(faceId)
                             + " needs two circular bounds with distinct axial stations");
-                const int n = circleSegments(radius, tolerance);
+                const scalar rMin = radiusAt(sMin), rMax = radiusAt(sMax);
+                if (!(rMin > 1e-12) || !(rMax > 1e-12))
+                    cfFatal("STEP: " + surf.type + " face #" + std::to_string(faceId)
+                            + " radius collapses to non-positive at a bound");
+                const int n = arcSegments(std::max(rMin, rMax), tolerance, refSpan);
                 const scalar twoPi = 2.0 * 3.14159265358979323846;
-                auto surfPoint = [&](int k, scalar s)
+                auto surfPoint = [&](int k, scalar s, scalar r)
                 {
-                    const scalar th = twoPi * static_cast<scalar>(k) / static_cast<scalar>(n);
-                    return pl.o + pl.z * s
-                         + pl.x * (radius * std::cos(th)) + pl.y * (radius * std::sin(th));
+                    const scalar th = refA0 + refSpan * static_cast<scalar>(k)
+                                      / static_cast<scalar>(n);
+                    return pl.o + pl.z * s + pl.x * (r * std::cos(th))
+                         + pl.y * (r * std::sin(th));
                 };
                 for (int k = 0; k < n; ++k)
                 {
-                    const int j = (k + 1) % n;
-                    const Vector b0 = surfPoint(k, sMin);
-                    const Vector b1 = surfPoint(j, sMin);
-                    const Vector t0 = surfPoint(k, sMax);
-                    const Vector t1 = surfPoint(j, sMax);
+                    // partial arcs share the same angular interval; full
+                    // circles wrap k=n back to 0.
+                    const scalar thJ = refA0 + refSpan * static_cast<scalar>(k + 1)
+                                       / static_cast<scalar>(n);
+                    const Vector b0 = surfPoint(k, sMin, rMin);
+                    const Vector b1 = pl.o + pl.z * sMin + pl.x * (rMin * std::cos(thJ))
+                                      + pl.y * (rMin * std::sin(thJ));
+                    const Vector t0 = surfPoint(k, sMax, rMax);
+                    const Vector t1 = pl.o + pl.z * sMax + pl.x * (rMax * std::cos(thJ))
+                                      + pl.y * (rMax * std::sin(thJ));
                     std::array<StlTriangle, 2> quads = {
                         StlTriangle{b0, b1, t1}, StlTriangle{b0, t1, t0}};
                     for (StlTriangle tr : quads)
                     {
-                        // canonical winding has an outward radial normal; flip
-                        // when the face orientation says the normal points in.
                         const Vector nrm = cross(tr.b - tr.a, tr.c - tr.a);
-                        const Vector mid = (tr.a + tr.b + tr.c) / 3.0;
-                        const Vector radial = mid - pl.o
-                                              - pl.z * dot(mid - pl.o, pl.z);
                         if (!faceSense) std::swap(tr.b, tr.c);
                         const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
                         if (!(a > 0) || !(mag(nrm) > 0))
-                            cfFatal("STEP: cylindrical face #" + std::to_string(faceId)
+                            cfFatal("STEP: " + surf.type + " face #" + std::to_string(faceId)
                                     + " produced a zero-area triangle");
-                        (void)radial;
                         res.tris.push_back(tr);
                         res.area += a;
                         addPoint(tr.a);
@@ -958,6 +1078,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                         addPoint(tr.c);
                     }
                 }
+                (void)twoPi;
                 ++res.cylindricalFaces;
             }
             else

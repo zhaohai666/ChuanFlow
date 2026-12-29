@@ -768,6 +768,62 @@ def main():
            outF != (outA if tag == "caseClosed" else outB))
         ok("D: %s split twin has no fcp lines (four-row path untouched)"
            % tag, "fcp " not in outF and "fcpface" not in outF)
+    # 5.692: htc{} on fullyCoupled refreshes the film coefficients and holds
+    # them as the wall secant; verify the reported qWall equals the series
+    # conductance sum and that the trajectory moves vs the constant wallH.
+    htcTxt = baseA.replace(
+        "thermal { wallHeatTransfer 120; wallModel constant; "
+        "wallTemperature 310; }",
+        "thermal { wallHeatTransfer 120; wallModel constant; "
+        "wallTemperature 310; htc { enabled yes; liquidConductivity 0.6; "
+        "gasConductivity 0.03; } }")
+    rcH, outH = run_text(htcTxt, "D_htc")
+    frH = parse_frames(outH)
+    ok("D: htc fullyCoupled exits 0", rcH == 0,
+       outH.splitlines()[-1] if outH else "")
+    ok("D: htc fullyCoupled reports all five fcp frames",
+       len(frH) == 6 and all(len(f["fcp"]) == 10 for f in frH[1:]))
+    ok("D: htc fullyCoupled moves the trajectory vs constant wall conductance",
+       outH != outA)
+    if len(frH) == 6:
+        qms = re.findall(r"thermal: qWall (\S+)", outH)
+        qwall = float(qms[-1]) if qms else None
+        qsum = 0.0
+        for i in sorted(frH[-1]["cells"]):
+            d = frH[-1]["cells"][i]
+            gFilm = d["htc"] * math.pi * PA["D"]
+            g = 1.0 / (1.0 / gFilm + 1.0 / 120.0)
+            qsum += g * PA["dx"] * (310.0 - d["T"])
+        ok("D: htc qWall matches the film/wall series conductance sum "
+           "(%.6g vs %.6g)" % (qwall or 0.0, qsum),
+           qwall is not None and abs(qwall - qsum) <= 1e-5 * max(1.0, abs(qsum)))
+    # 5.691: non-implicit massTransfer is priced in the same five-row block
+    # with tauEff = tau + dt; replay the full five-row residual with that tau.
+    mtNI = baseA.replace("implicit true;", "implicit false;")
+    rcNI, outNI = run_text(mtNI, "D_mt_non_implicit")
+    frNI = parse_frames(outNI)
+    ok("D: non-implicit massTransfer fullyCoupled exits 0", rcNI == 0,
+       outNI.splitlines()[-1] if outNI else "")
+    ok("D: non-implicit massTransfer reports all five fcp frames",
+       len(frNI) == 6 and all(len(f["fcp"]) == 10 for f in frNI[1:]))
+    ok("D: non-implicit massTransfer moves the trajectory vs implicit true",
+       outNI != outA)
+    if len(frNI) == 6:
+        PA_NI = dict(PA)
+        PA_NI["tau"] = PA["tau"] + PA["dt"]
+        PA_NI["mtOn"] = True
+        wNI, wNIabs, _ = norm_res(outNI, PA_NI)
+        ok("D: non-implicit five-row residual closes (max %.3e)"
+           % max(wNI), max(wNI) < 1e-8,
+           " ".join("%.3e" % v for v in wNI))
+        wNInm, _, _ = norm_res(outNI, PA_NI, "no_mt")
+        ok("D: non-implicit negative control no_mt fails R3/R4/R5 "
+           "(%.3e / %.3e / %.3e)" % (wNInm[2], wNInm[3], wNInm[4]),
+           wNInm[2] > 1e-5 and wNInm[3] > 1e-3 and wNInm[4] > 1e-3,
+           " ".join("%.3e" % v for v in wNInm))
+        wNInl, _, _ = norm_res(outNI, PA_NI, "no_latent")
+        ok("D: non-implicit negative control no_latent fails R5 (%.3e)"
+           % wNInl[4], wNInl[4] > 1e-3)
     # 5.690: saddlePoint true is redundant on the fullyCoupled arm (the block
     # always carries the live pressure columns); it must be byte-identical.
     rcS, outS = run_text(baseA.replace(
@@ -837,12 +893,6 @@ def main():
         initialGasTemperature 380;
     }
 }""")
-    rej["htc"] = baseA.replace(
-        "thermal { wallHeatTransfer 120; wallModel constant; "
-        "wallTemperature 310; }",
-        "thermal { wallHeatTransfer 120; wallModel constant; "
-        "wallTemperature 310; htc { enabled yes; liquidConductivity 0.6; "
-        "gasConductivity 0.03; } }")
     rej["formation"] = baseA + \
         "\nformation { conductivity 2; outerRadius 0.2; rhoC 10000; " \
         "shells 5; }\n"
@@ -868,8 +918,6 @@ def main():
         "    waterViscosity 1e-3;\n    surfaceTension 0.03;\n" \
         "    relaxation 1.0;\n}\n"
     rej["blackOil"] = bo
-    rej["massTransfer non-implicit"] = baseA.replace(
-        "implicit true;", "implicit false;")
     rej["unknown key"] = baseA.replace(
         "fullyCoupled true;", "bogusKey true;")
     needles = {
@@ -877,14 +925,12 @@ def main():
         "no implicitPV": "fullyCoupled needs implicitPV true",
         "no thermal": "fullyCoupled needs thermal{}",
         "phaseThermal": "conflicts with thermal phaseThermal",
-        "htc": "conflicts with thermal htc",
         "formation": "conflicts with formation",
         "hydrate": "conflicts with hydrate/wax/freezeout",
         "wax": "conflicts with hydrate/wax/freezeout",
         "freezeout": "conflicts with hydrate/wax/freezeout",
         "coupledFlash": "conflicts with composition coupledFlash",
         "blackOil": "black-oil pressure closure",
-        "massTransfer non-implicit": "needs massTransfer implicit true",
         "unknown key": "declares unknown key 'bogusKey'",
     }
     for tag, txt in rej.items():

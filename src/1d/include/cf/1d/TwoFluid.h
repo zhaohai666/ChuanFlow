@@ -1372,10 +1372,13 @@ struct TwoFluidSixEquation
     /// instead of thermalStep running a lagged split solve afterwards (that
     /// split step is skipped for the deck when fullyCoupled is on).
     /// Needs implicitPV true and thermal{} enabled (single-temperature
-    /// thermal block; phaseThermal{}, htc{}, formation{}, hydrate/wax/
-    /// freezeout latent-heat blocks, realGas/blackOil pressure closures and
-    /// saddlePoint are refused loudly, and massTransfer{} must be implicit
-    /// true). Undeclared (false) every existing path is byte-identical.
+    /// thermal block; phaseThermal{}, formation{}, hydrate/wax/freezeout
+    /// latent-heat blocks, blackOil pressure closures and fluidZones/
+    /// coupledFlash remain refused loudly). htc{} is accepted since 5.692
+    /// (film coefficient refreshed from the post-transport state and held as
+    /// the wall secant), saddlePoint is a redundant no-op (5.690) and
+    /// massTransfer implicit false is priced with tauEff=tau+dt (5.691).
+    /// Undeclared (false) every existing path is byte-identical.
     bool fullyCoupled = false;
 };
 
@@ -4044,6 +4047,7 @@ private:
     /// 5.521 (HTC): flow-regime internal film coefficient h_mix (W/(m2 K))
     /// of section i from the current holdup/phase velocities/conductivities.
     double cellFilmCoefficient(int i);
+    void refreshFilmCoefficients();
     /// 5.521 (HTC): effective wall conductance per unit pipe length
     /// (W/(m K)): wallHeatTransfer verbatim when htc is off, otherwise the
     /// series combination of htc_[i] * pi * D and wallHeatTransfer (> 0).

@@ -5410,13 +5410,25 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         const double grav = kGravity * sinT_[i];
         const double mEff = std::max(m, mFloor * dx);
 
-        const bool mtOn = cfg_.massTransferOn && cfg_.massTransferImplicit
+        // 5.691: the fullyCoupled block owns the transfer source on BOTH
+        // massTransfer implicit arms. With implicit true the rate is the
+        // declared Gamma = (mEq - m)/tau; with implicit false the same
+        // fractional point update is priced in the block with tauEff =
+        // tau + dt so dt*Gamma equals w*(mEq-m), w=dt/(tau+dt), and its
+        // latent heat stays in the same Newton row (massTransferStep skips
+        // fullyCoupled, so the source is never counted twice).
+        const bool mtOn = cfg_.massTransferOn
+                       && (cfg_.massTransferImplicit
+                           || (cfg_.sixEquationOn
+                               && cfg_.sixEquation.fullyCoupled))
                        && !noGas[i] && !noLiq[i];
         double mtGamma = 0.0, mtDgda = 0.0, mtDgdm = 0.0;
         if (mtOn)
         {
             const double wV = compWV_[i];
-            const double tau = cfg_.massTransferTau;
+            const double tau = cfg_.massTransferImplicit
+                                   ? cfg_.massTransferTau
+                                   : cfg_.massTransferTau + dt;
             mtGamma = (wV * (m + rhoL * a * dx) - m) / tau;
             mtDgda = wV * rhoL * dx / tau;
             mtDgdm = (wV - 1.0) / tau;
@@ -5794,6 +5806,11 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
     const std::vector<double>& uLOld,
     const std::vector<double>& TOld)
 {
+    // 5.692: the five-row block prices the same wall conductance
+    // wallConductancePerLength() thermalStep uses; refresh htc_ from the
+    // current (post-transport) state and hold it frozen as the step's wall
+    // secant.
+    if (cfg_.thermal.htcOn) refreshFilmCoefficients();
     const TwoFluidFluid& f = cfg_.fluid;
     const TwoFluidSixEquation& se = cfg_.sixEquation;
     const int n = n_;
@@ -5931,7 +5948,9 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
     std::vector<double> slipOld(n);
     for (int i = 0; i < n; ++i) slipOld[i] = uGOld[i] - uLOld[i];
     recomputeImplicitFaceFluxes(slipOld, aOld);
-    if (cfg_.massTransferOn && cfg_.massTransferImplicit)
+    if (cfg_.massTransferOn
+        && (cfg_.massTransferImplicit
+            || (cfg_.sixEquationOn && cfg_.sixEquation.fullyCoupled)))
         for (int i = 0; i < n; ++i)
         {
             const double a0 = aOld[i];
@@ -5945,8 +5964,11 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
             const double wV = compWV_[i];
             const double m = gasMass_[i];
             const double a = alpha_[i];
+            const double tau = cfg_.massTransferImplicit
+                                   ? cfg_.massTransferTau
+                                   : cfg_.massTransferTau + dt;
             const double gamma
-                = (wV * (m + rhoL * a * dxs_[i]) - m) / cfg_.massTransferTau;
+                = (wV * (m + rhoL * a * dxs_[i]) - m) / tau;
             massTransferDelta_[i] = dt * gamma;
         }
     // the wall-heat report thermalStep used to fill, and the ambient wall
@@ -7743,6 +7765,9 @@ void TwoFluidPipe::massTransferStep(double dt)
     // must not run again and double-count it. The per-cell delta is filled
     // there after the converged commit (for the latent-heat rider).
     if (cfg_.massTransferImplicit) return;
+    // 5.691: the fullyCoupled block already priced and committed the transfer
+    // (including latent heat); the split point update must not double-count.
+    if (cfg_.sixEquationOn && cfg_.sixEquation.fullyCoupled) return;
     const double r = dt / cfg_.massTransferTau;
     const double w = r / (1.0 + r);
     for (int i = 0; i < n_; ++i)
@@ -9300,6 +9325,22 @@ void TwoFluidPipe::phaseThermalStep(double dt)
     }
 }
 
+// 5.692: refresh the opt-in flow-regime film coefficients from the current
+// holdup/phase state. Called by thermalStep (split thermal solve) and by the
+// fullyCoupled block before its Newton loop, where the coefficients are held
+// frozen as wall-exchange secants (like drag/friction) for the step.
+void TwoFluidPipe::refreshFilmCoefficients()
+{
+    const TwoFluidThermal& th = cfg_.thermal;
+    if (!th.htcOn) return;
+    if (static_cast<int>(htc_.size()) != n_) htc_.assign(n_, 0.0);
+    if (static_cast<int>(htcMapRegime_.size()) != n_)
+        htcMapRegime_.assign(n_, 0);
+    if (static_cast<int>(htcMapPattern_.size()) != n_)
+        htcMapPattern_.assign(n_, 0);
+    for (int i = 0; i < n_; ++i) htc_[i] = cellFilmCoefficient(i);
+}
+
 void TwoFluidPipe::thermalStep(double dt)
 {
     if (!cfg_.thermalOn) return;
@@ -9312,15 +9353,7 @@ void TwoFluidPipe::thermalStep(double dt)
     // this thermal solve sees), then held for the source and the reported
     // wall exchange below. Undeclared, htc_ stays empty and every wall
     // conductance is wallHeatTransfer verbatim.
-    if (th.htcOn)
-    {
-        if (static_cast<int>(htc_.size()) != n_) htc_.assign(n_, 0.0);
-        if (static_cast<int>(htcMapRegime_.size()) != n_)
-            htcMapRegime_.assign(n_, 0);
-        if (static_cast<int>(htcMapPattern_.size()) != n_)
-            htcMapPattern_.assign(n_, 0);
-        for (int i = 0; i < n_; ++i) htc_[i] = cellFilmCoefficient(i);
-    }
+    if (th.htcOn) refreshFilmCoefficients();
 
     // 5.534 (THPHASE): opt-in two-temperature non-equilibrium with wall
     // boiling/condensation; leaves the 5.521/5.528 single-temperature
@@ -15510,10 +15543,10 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " thermal phaseThermal: the two-temperature split owns"
                     " Tl/Tg outside the block");
-        if (c.sixEquation.fullyCoupled && c.thermal.htcOn)
-            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                    " thermal htc: the flow-regime film coefficient is a"
-                    " post-transport closure not priced in the block yet");
+        // 5.692: htc{} is accepted on fullyCoupled: the film coefficient is
+        // refreshed from the post-transport state and held as the step's wall
+        // secant (wallConductancePerLength), the same series resistance
+        // thermalStep uses.
         if (c.sixEquation.fullyCoupled && c.formationOn)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " formation{}: the radial formation march runs inside"
@@ -15535,11 +15568,10 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " fluidZones: zone-table pressure closures are not priced"
                     " in this block yet");
-        if (c.sixEquation.fullyCoupled && c.massTransferOn
-            && !c.massTransferImplicit)
-            cfFatal("twoFluid: sixEquation fullyCoupled with massTransfer{}"
-                    " needs massTransfer implicit true: the transfer source"
-                    " has to enter the block");
+        // 5.691: non-implicit massTransfer is accepted on fullyCoupled: the
+        // fractional point rate w*(mEq-m), w=dt/(tau+dt), is the same block
+        // source with tauEff=tau+dt (exact alpha/mG columns + latent heat),
+        // and massTransferStep skips the block-owned update.
         // 5.544 (P0-1): the limiter now also drives the implicitPV arm (the
         // limited slopes are frozen per Newton solve and refreshed in an
         // outer Picard loop); the explicit arm keeps its Godunov transport.

@@ -2724,6 +2724,11 @@ public:
     /// (frozen holdup), the slip update, then explicit Godunov transport of
     /// alpha and the water cut. Fatals when dt violates the CFL condition.
     void step(double dt);
+    /// 5.689: opt-in adaptive time step from the explicit Godunov holdup
+    /// signal speed: clamp(cfl * dx_min / max|dF/dalpha|, dtMin, dtMax).
+    /// Returns dtMax when implicitPV owns the step (the block solver lifts the
+    /// explicit kinematic bound) or the flow is at rest.
+    double cflTimeStep(double cfl, double dtMin, double dtMax) const;
 
     double time() const { return t_; }
     int sections() const { return n_; }
@@ -4119,6 +4124,7 @@ private:
     // current mixture velocity (algebraic closures; the dynamic closure
     // builds face-local coefficients from the slip state)
     void fluxCoeffs(double& qa, double& qb, double& qc) const;
+    double holdupWaveSpeed() const;
     void gasFluxCoeffs(double& qa, double& qb, double& qc) const;
     // cell >= 0 lets an algebraic-closure caller ask for the
     // gravity-projected drift (closure gravitySlip) at that section;

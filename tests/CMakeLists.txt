@@ -4876,6 +4876,14 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidSixEquation/case.dict
         ${CMAKE_CURRENT_BINARY_DIR}/twoFluidSixEquation_tmp)
 
+# 5.689: opt-in explicit Godunov CFL-adaptive time step (time cfl/dtMin/dtMax)
+add_test(
+    NAME verify.twoFluidAdaptiveCfl
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_adaptive_cfl.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_BINARY_DIR}/twoFluidAdaptiveCfl_tmp)
+
 # 5.433 (T35 increment B): the fully-implicit main pressure-velocity
 # (-holdup-mass) block Newton. Byte-identical default, a coarse arm the
 # explicit CFL guard refuses, fine-dt agreement with the explicit arm,

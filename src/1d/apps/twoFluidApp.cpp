@@ -204,11 +204,33 @@ int main(int argc, char** argv)
     {
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
 
-        const double dt = caseDict.getDict("time").getScalar("dt");
-        const double endTime = caseDict.getDict("time").getScalar("endTime");
+        const Dictionary& timeDict = caseDict.getDict("time");
+        const double dt = timeDict.getScalar("dt");
+        const double endTime = timeDict.getScalar("endTime");
         const int reportEvery = static_cast<int>(
-            caseDict.getDict("time").getScalarOr("reportEvery", 1.0));
+            timeDict.getScalarOr("reportEvery", 1.0));
         const int report = reportEvery > 0 ? reportEvery : 1;
+        // 5.689: opt-in explicit Godunov CFL-adaptive step. cfl present =>
+        // fixed dt is only the first step; subsequent steps are
+        // clamp(cfl*dx_min/max|dF/dalpha|, dtMin, dtMax) from the committed
+        // state and the last step is clipped to endTime. Absent cfl keeps
+        // the historical fixed-step path byte-identical.
+        const bool adaptive = timeDict.has("cfl");
+        double cflTarget = 0.0, dtMin = 0.0, dtMax = dt;
+        if (adaptive)
+        {
+            cflTarget = timeDict.getScalar("cfl");
+            if (!(cflTarget > 0.0))
+                cfFatal("twoFluid time: cfl must be positive");
+            dtMin = timeDict.getScalarOr("dtMin", 0.0);
+            dtMax = timeDict.getScalarOr("dtMax", dt);
+            if (dtMin < 0.0 || !(dtMax > 0.0) || dtMin > dtMax)
+                cfFatal("twoFluid time: require 0 <= dtMin <= dtMax with"
+                        " dtMax > 0");
+        }
+        else if (timeDict.has("dtMin") || timeDict.has("dtMax"))
+            cfFatal("twoFluid time: dtMin/dtMax need cfl to enable the"
+                    " adaptive step");
         const int nSteps = static_cast<int>(std::round(endTime / dt));
 
         if (caseDict.has("network"))
@@ -1500,13 +1522,43 @@ int main(int argc, char** argv)
         };
 
         emit(sim);
-        for (int i = 1; i <= nSteps; ++i)
+        if (!adaptive)
         {
-            sim.step(dt);
-            if (i % report == 0 || i == nSteps) emit(sim);
+            for (int i = 1; i <= nSteps; ++i)
+            {
+                sim.step(dt);
+                if (i % report == 0 || i == nSteps) emit(sim);
+            }
+            log::info("twoFluid solved: steps=", nSteps);
+            return 0;
         }
-        log::info("twoFluid solved: steps=", nSteps);
-        return 0;
+        {
+            double tNext = std::min(dt, dtMax);
+            int stepNo = 0;
+            const double tEnd = endTime;
+            while (sim.time() < tEnd - 1e-12 * std::max(1.0, tEnd))
+            {
+                if (stepNo >= 10000000)
+                    cfFatal("twoFluid time: adaptive stepping exceeded"
+                            " 10000000 steps - raise dtMin/cfl or shorten"
+                            " endTime");
+                double h = std::min(tNext, tEnd - sim.time());
+                if (!(h > 1e-15 * std::max(1.0, tEnd)))
+                {
+                    // absorb a tiny residual by one last clipped step only
+                    // when its Courant bound is satisfied
+                    if (!(h > 0.0)) break;
+                }
+                sim.step(h);
+                ++stepNo;
+                if (stepNo % report == 0
+                    || sim.time() >= tEnd - 1e-12 * std::max(1.0, tEnd))
+                    emit(sim);
+                tNext = sim.cflTimeStep(cflTarget, dtMin, dtMax);
+            }
+            log::info("twoFluid solved: steps=", stepNo);
+            return 0;
+        }
     }
     catch (const std::exception& e)
     {

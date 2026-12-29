@@ -6203,6 +6203,106 @@ void TwoFluidPipe::implicitContentTransport(
     }
 }
 
+// 5.689: the explicit Godunov holdup signal speed max|dF/dalpha| over all
+// faces, shared by the hard CFL guard and the opt-in adaptive step scheduler.
+double TwoFluidPipe::holdupWaveSpeed() const
+{
+    double qa = 0, qb = 0, qc = 0;
+    if (!slipClosure()) fluxCoeffs(qa, qb, qc);
+    auto faceSlipAt = [&](int j)
+    {
+        return j == 0 ? slip_[0]
+             : (j == n_ ? slip_[n_ - 1]
+                        : 0.5 * (slip_[j - 1] + slip_[j]));
+    };
+    auto faceDriftAt = [&](int j) -> double
+    {
+        if (cfg_.closure.stratified)
+        {
+            const int l = j == 0 ? 0 : j - 1;
+            const int r = j == n_ ? n_ - 1 : j;
+            const bool pl = stratLiveAt(l), pr = stratLiveAt(r);
+            if (pl && pr) return 0.5 * (stratSlip_[l] + stratSlip_[r]);
+            if (pl) return stratSlip_[l];
+            if (pr) return stratSlip_[r];
+        }
+        const double sinFace =
+            j == 0 ? sinT_[0]
+                   : (j == n_ ? sinT_[n_ - 1]
+                              : 0.5 * (sinT_[j - 1] + sinT_[j]));
+        const double base = cfg_.closure.model == 0
+                                ? cfg_.closure.slipVelocity
+                                : cfg_.closure.driftVelocity;
+        return base * sinFace;
+    };
+    auto liquidCoeffsAt = [&](int j, double& fqa, double& fqb, double& fqc)
+    {
+        const double d = faceDriftAt(j);
+        if (cfg_.closure.model == 0)
+        {
+            fqa = d;
+            fqb = vM_ - d;
+            fqc = 0.0;
+        }
+        else
+        {
+            fqa = 0.0;
+            fqb = cfg_.closure.c0 * vM_ + d;
+            fqc = vM_ * (1.0 - cfg_.closure.c0) - d;
+        }
+    };
+    const bool faceLocal = !slipClosure()
+                    && (cfg_.closure.gravitySlip || stratActive_);
+    double cmax = 0.0;
+    if (slipClosure())
+    {
+        for (int j = 0; j <= n_; ++j)
+        {
+            const double s = faceSlipAt(j);
+            cmax = std::max(cmax, std::max(std::abs(vM_ - s),
+                                           std::abs(vM_ + s)));
+        }
+    }
+    else if (faceLocal)
+    {
+        for (int j = 0; j <= n_; ++j)
+        {
+            double fqa, fqb, fqc;
+            liquidCoeffsAt(j, fqa, fqb, fqc);
+            cmax = std::max(cmax, std::max(std::abs(fqb),
+                                           std::abs(2.0 * fqa + fqb)));
+        }
+    }
+    else
+    {
+        cmax = std::max(std::abs(qb), std::abs(2.0 * qa + qb));
+    }
+    if (cfg_.entrainmentOn)
+        for (int i = 0; i < n_; ++i)
+            cmax = std::max(cmax,
+                            std::abs(gasVelocity(alpha_[i],
+                                                 slipClosure()
+                                                     ? slip_[i]
+                                                     : 0.0, i)));
+    return cmax;
+}
+
+double TwoFluidPipe::cflTimeStep(double cfl, double dtMin,
+                                 double dtMax) const
+{
+    if (!(cfl > 0.0)) cfFatal("twoFluid: cflTimeStep needs cfl > 0");
+    if (!(dtMax > 0.0)) cfFatal("twoFluid: cflTimeStep needs dtMax > 0");
+    if (dtMin < 0.0 || dtMin > dtMax)
+        cfFatal("twoFluid: cflTimeStep needs 0 <= dtMin <= dtMax");
+    if (cfg_.sixEquation.implicitPV) return dtMax;
+    const double c = holdupWaveSpeed();
+    const double dxMin = dxs_.empty() ? 1.0
+        : *std::min_element(dxs_.begin(), dxs_.end());
+    double dt = c > 1e-300 ? cfl * dxMin / c : dtMax;
+    dt = std::min(std::max(dt, dtMin), dtMax);
+    return dt;
+}
+
 void TwoFluidPipe::transportStep(double dt)
 {
     if (cfg_.closure.stratified) refreshStratified();   // 5.410 (T3)
@@ -6267,42 +6367,9 @@ void TwoFluidPipe::transportStep(double dt)
                     && (cfg_.closure.gravitySlip || stratActive_);
 
     // CFL guard for the explicit Godunov transport (monotone under
-    // dt * max|F'| / dx <= 1; F' is monotone so the extremes sit at 0 and 1;
-    // the dynamic closure has a face-local flux, so take the max over faces)
-    double cmax = 0;
-    if (slipClosure())
-    {
-        for (int j = 0; j <= n_; ++j)
-        {
-            const double s = faceSlip(j);
-            cmax = std::max(cmax, std::max(std::abs(vM_ - s),
-                                           std::abs(vM_ + s)));
-        }
-    }
-    else if (faceLocal)
-    {
-        for (int j = 0; j <= n_; ++j)
-        {
-            double fqa, fqb, fqc;
-            liquidCoeffsAt(j, fqa, fqb, fqc);
-            cmax = std::max(cmax, std::max(std::abs(fqb),
-                                           std::abs(2.0 * fqa + fqb)));
-        }
-    }
-    else
-    {
-        cmax = std::max(std::abs(qb), std::abs(2.0 * qa + qb));
-    }
-    // entrained droplets ride the gas itself (not alpha_g vG), a speed the
-    // F' bounds already cover for the algebraic closures - keep the guard
-    // explicit so a closure change cannot silently outrun the CFL
-    if (cfg_.entrainmentOn)
-        for (int i = 0; i < n_; ++i)
-            cmax = std::max(cmax,
-                            std::abs(gasVelocity(alpha_[i],
-                                                 slipClosure()
-                                                     ? slip_[i]
-                                                     : 0.0, i)));
+    // dt * max|F'| / dx <= 1). The signal speed is shared with the opt-in
+    // adaptive time-step scheduler (cflTimeStep below).
+    const double cmax = holdupWaveSpeed();
     const double dxMin = *std::min_element(dxs_.begin(), dxs_.end());
     // 5.433 (T35): with implicitPV the kinematic-wave Courant bound is the
     // very thing the block Newton lifts - the warm-up transports past it and

@@ -6482,6 +6482,20 @@ add_test(
 # 15360-cell arms dominate) -- the old 600 s cap lost even the serial rerun
 set_tests_properties(verify.linearAmg PROPERTIES TIMEOUT 1800)
 
+# 5.671 (P2-AMG): wall-clock speed-up ledger for the aggregation AMG. The
+# ledger tests/data/amg_speedup_ledger.tsv comes from
+# run_amg_speedup_ledger.py (same case, arms differ only in linearSolver
+# amg|diagonal, one process at a time). The checker grades the ledger (iter
+# ratio <= 0.25 per group, recorded wall speed-up >= 1.0, >= 1.1 on the 5-step
+# 128000-cell group, honest setup counters) and re-runs the 15360-cell case
+# live, asserting the iteration ratio and that both arms reach the same field.
+add_test(
+    NAME verify.amgSpeedup
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_amg_speedup.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/data/amg_speedup_ledger.tsv)
+
 # 5.647 (P1-15): native CSR sparse-LU `linearSolver direct` on the field
 # pressure equation (SIMPLE and PISO), one factor+solve per non-orth pass,
 # matches the diagonal Krylov twin, and unknown words stay refused.

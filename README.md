@@ -577,7 +577,9 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   adapters because of the `cf3d ↛ cf_pvt` gate.
 - MPI covers single-phase incompressible SIMPLE / PISO (PISO laminar only) and scalar halo
   transport: no distributed pressure–velocity coupling, no parallel AMG, no parallel AMR load
-  migration, no GPU build on real hardware.
+  migration, no GPU build on real hardware. The serial aggregation AMG has a measured wall-clock
+  ledger (`tests/data/amg_speedup_ledger.tsv`, `verify.amgSpeedup`): 1.05–1.13× on 61k–128k-cell
+  PISO channel runs, iteration count ~0.11–0.17× the native diagonal solve.
 - Pre-processing: Gmsh ASCII and OpenFOAM ASCII import, plus a planar-facet STEP B-rep
   subset (`chflow-3d-brep-import`: PLANE + LINE `MANIFOLD_SOLID_BREP` → ear-clipped ASCII
   STL; curved surfaces, holes and non-linear edges are refused); non-conforming interfaces

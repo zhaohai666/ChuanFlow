@@ -447,7 +447,8 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
   implicit Euler），`energy { pRgh true; }` 把分层柱静水头移出求解压力；压力-速度耦合仍是不可压
   投影（无低马赫压力方程）。因 `cf3d ↛ cf_pvt` 架构门，真实气体/混合物只经 app 层适配器进入 3D。
 - MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、
-  无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证。
+  无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证；串行聚合 AMG 有同机墙钟台账
+  （`tests/data/amg_speedup_ledger.tsv`、`verify.amgSpeedup`：61k–128k 单元 PISO 槽道 1.05–1.13×，迭代数约 0.11–0.17×）。
 - 前处理断链：Gmsh ASCII / OpenFOAM ASCII 之外新增**平面面片 STEP B-rep 子集**导入
   （`chflow-3d-brep-import`：PLANE+LINE 的 `MANIFOLD_SOLID_BREP` → 耳切三角化 ASCII STL；
   曲面、孔、非直线边响亮拒收）；非共形界面只支持平面 1:2 单界面（Schur 补）；棱柱需三角面片输入。

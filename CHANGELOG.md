@@ -3331,3 +3331,16 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **响亮拒收**：非平面曲面（`CYLINDRICAL_SURFACE`/`CONICAL_SURFACE`/`SPHERICAL_SURFACE`/`TOROIDAL_SURFACE`/B 样条曲面…）、非直线边（`CIRCLE`/`ELLIPSE`/`B_SPLINE_CURVE*`/`POLYLINE`/`TRIMMED_CURVE`…）、`FACE_INNER_BOUND`（孔）、`OPEN_SHELL`/`SHELL_BASED_SURFACE_MODEL`/`FACETED_BREP`、复杂实体实例 `#id = ( A() B() )`、悬空引用、环路不连通、退化面（零面积）、边端点不在其 `LINE` 上、平面外顶点、`CLOSED_SHELL` 多面/无面、非 ISO-10303-21 文件、字典缺 input/tolerance、负 tolerance、未知键。
 - **checker 实测**（`verify.brepImport`，夹具全在 Python 里现造，37 条判据 + 15 条拒收）：**A 单位立方** faces 6 / edges 12 / vertices 8 / triangles 12 / points 8 / area 6 / volume 1 / bbox (0,0,0)-(1,1,1)；**B 平移盒** 1×1.5×1：volume 1.5、area 8、bbox (2,−1,0.25)-(3,0.5,1.25)；**C 凹 L 形棱柱**（六边形双帽耳切成各 4 个三角形）：faces 8 / edges 18 / vertices 12 / triangles 20 / area 14 / volume 3；**D 翻向约定**（全部 PLANE z 朝内、sameSense .F.、环按内法向逆时针）仍得体积 **+1**、area 6。四者输出 STL 喂 `chflow-3d-stl-repair`：全部 `closed=1 watertight=1`、三角形数 12/12/20/12、体积/面积与解析 1e-9。**E 拒收**：圆柱面、圆边、内环、偏面、复杂实体、悬空引用、断环、共线退化面、离 `LINE` 端点、OPEN_SHELL、非 STEP 文件（11 条）+ 未知键/缺 tolerance/负 tolerance/缺输入文件（4 条）均非零退出且消息点名原因。在册 ctest 613→614。
 - **边界（如实）**：仅**平面面片**子集（PLANE + LINE），无曲面/孔/多环面/装配/变换/单位换算（按文件自身数值，单位=建模单位）；无 STEP AP 语义校验（不查实体完整性）；`output` 是三角化 STL（网格生成仍走既有前处理），不是原生多面体网格；耳切法 O(n²)，只面向中小面环路；与求解器/耦合边未接线。
+
+## §5.671（P2 / P1-15 AMG）聚合 AMG 真加速比台账：同机两臂墙钟实测 TSV + 台账/实测双检查器（`verify.amgSpeedup`）
+
+- **问题**：§5.418 落地 opt-in 聚合 AMG（`linearSolver amg`）时只按「迭代数下降」报过数（CTest `verify.linearAmg` A–G 段测迭代数与解一致性，**无墙钟**）；仓库口径第 5 条明言「只报同机同文件对照实测，不允许把迭代数下降写成加速比提升」。缺一份把**实际墙钟**摆上台面的台账。
+- **键与律**：新增 `tests/run_amg_speedup_ledger.py`（可复现生成脚本）与 `tests/check_amg_speedup.py`（检查器），台账 `tests/data/amg_speedup_ledger.tsv`（16 行，字段 `cells steps correctors arm rep wall_s linear_iterations setups reuses continuity`）。脚本对同一入口槽道 PISO 算例（60×16×16 / 60×32×32 / 80×40×40，正确器 2，dt 0.01，linearTol/continuityTol 1e-10，linearMaxIter 8000）跑两臂——只差 `piso{ linearSolver amg|diagonal; }` 一词，逐进程串行，每臂 2 次重复。
+- **实测（本机，同机同文件，中位数）**：
+  - 15360 单元 1 步：amg 0.78 s / 34 迭代 vs diag 0.83 s / 206 迭代 → 迭代比 **0.165**，墙钟 **1.069×**；
+  - 61440 单元 1 步：amg 3.56 s / 47 vs diag 3.75 s / 383 → **0.123**，**1.053×**；
+  - 128000 单元 1 步：amg 7.62 s / 51 vs diag 8.14 s / 482 → **0.106**，**1.068×**；
+  - 128000 单元 5 步：amg 26.33 s / 267 vs diag 29.80 s / 2442 → **0.109**，**1.132×**。
+  - setup 计数诚实：diagonal 臂 0/0；amg 臂 `setups == steps`、`reuses == 0`（同一步内 3 个非正交 pass 共享 1 层层次：`amg: comp 0 setups 1 levels 4 coarsest 94 passes 3`；**跨步不复用**，5 步即 5 次建层）。连续性两臂都落 1e-12 级。
+- **checker 实测**（`verify.amgSpeedup`）：① 台账体检——表头/分组齐全（4 组 ≥ 3 个规模、两臂等重复数）、同臂重复迭代数逐位相同（确定性）、每组 AMG/对角迭代比 ≤ 0.25、每组记录墙钟加速 ≥ 1.0（5 步 128000 组 ≥ 1.1）、setup/reuse 计数与规则一致、两臂连续性 ≤ 1e-10；② 现场重跑 15360 单元两臂——AMG 迭代 ≤ 0.25×对角（34 vs 206）、两臂连续性都 ≤ 1e-10、解一致（max|Δp|/max|p| **1e-10**、max|ΔU| **3e-12**），并打印现场墙钟（单次不设断言，仅记录）。在册 ctest 614→615。
+- **边界（如实）**：加速比是**本机同进程对照**（Apple clang 构建、进程内计时含 VTK 写出），不是跨机基准；只覆盖 PISO 不可压单相入口槽道 + 压力方程这一路；n=1 步时 AMG 建层成本与对角迭代成本同量级，**15360 小算例现场单次实测可互有胜负**（台账中位数 1.07×，现场单次 0.77 vs 0.72 s）——即「小算例无收益，≥60k 单元 + 多步才稳定 1.05–1.13×」；跨步层次复用（`reuses` 现为 0）是已知可做未做项；并行 AMG 不在本件范围。

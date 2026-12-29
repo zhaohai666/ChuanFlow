@@ -7809,3 +7809,15 @@ if(TARGET chflow-3d-structure AND TARGET chflow-3d-poly-amr)
         ${_p1_struct_659_args})
     set_tests_properties(verify.p1StructurePolyAmr PROPERTIES TIMEOUT 240)
 endif()
+
+# 5.674 (K2): 1D steady sparse Newton. Dense (default) and `solve {
+# sparseNewton true; }` must share the exact stdout (bit-identical node
+# pressures/flows), the sparse ledger must publish the structural nnz, the
+# 1200-node chain must stay O(N) in stored Jacobian entries, and a malformed
+# `sparseNewton maybe` must be refused loudly.
+add_test(
+    NAME verify.steadySparseNewton
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_sparse_newton.py
+        $<TARGET_FILE:chflow-1d-steady>)
+set_tests_properties(verify.steadySparseNewton PROPERTIES TIMEOUT 600)

@@ -1616,6 +1616,8 @@ struct SteadyControls
     // a thermal fixed point starts within a few pascal of where it will land
     // and re-climbing from the datum would price a full Newton per sweep.
     std::vector<double> pressureSeed;
+    // 5.674 (K2): opt-in sparse Newton (`solve { sparseNewton true; }`).
+    bool sparseNewton = false;
 };
 
 /// The published laminar-turbulent transition locus of a yielded pipe. Wilson &
@@ -2022,6 +2024,10 @@ struct SteadyNetworkResult
     // carries thermal physics; on a bare pipe it is the inlet, so the node
     // balance a checker closes has both ends of every stream in one place).
     std::vector<double> pipeOutletTemperature;
+    // 5.674 (K2): which linear solver the pressure Newton ran and how many
+    // nonzeros its Jacobian carried at the final evaluate ("dense" / "sparse").
+    std::string newtonSolver = "dense";
+    std::size_t jacobianNnz = 0;
 };
 
 /// 5.424 (T27): the steady stream-property (tracer) transport pass.

@@ -29,6 +29,7 @@
 #include "cf/pvt/Viscosity.h"
 
 #include "DenseSolve.h"
+#include "SparseSolve.h"
 
 namespace cf
 {
@@ -2393,6 +2394,7 @@ struct PressureMap
     std::size_t nFree = 0;
 };
 
+template <typename Jac>
 double evaluateHydraulic(const OneDNetwork& net,
                          const std::vector<double>& pv,
                          const PressureMap& pm,
@@ -2400,7 +2402,7 @@ double evaluateHydraulic(const OneDNetwork& net,
                          const std::vector<double>& forcedRates,
                          SteadyNetworkResult& res,
                          std::vector<double>& r,
-                         std::vector<std::vector<double>>& j,
+                         Jac& j,
                          bool withJacobian,
                          std::vector<double>* pAllOut = nullptr)
 {
@@ -2428,7 +2430,7 @@ double evaluateHydraulic(const OneDNetwork& net,
         }
         if (pAllOut) *pAllOut = pAll;
         r.assign(nFree, 0.0);
-        if (withJacobian) j.assign(nFree, std::vector<double>(nFree, 0.0));
+        if (withJacobian) detail::jacReset(j, nFree);
 
         double maxRes = 0;
         // 5.231 (H3): the marched rows book to the MASTER unknown -- a derived
@@ -2696,8 +2698,9 @@ double evaluateHydraulic(const OneDNetwork& net,
 // (marchPvtPipe is defined later in this file).
 void applyHxTwoPassSteady(const OneDNetwork& net, SteadyNetworkResult& res);
 
-SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
-                                       const SteadyControls& ctl)
+template <typename Jac>
+SteadyNetworkResult solveSteadyNetworkImpl(const OneDNetwork& net,
+                                           const SteadyControls& ctl)
 {
     SteadyNetworkResult res;
     const std::size_t n = net.nNodes();
@@ -2809,7 +2812,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
 
     auto evaluate = [&](const std::vector<double>& pv,
                         std::vector<double>& r,
-                        std::vector<std::vector<double>>& j,
+                        Jac& j,
                         bool withJacobian) -> double
     {
         return evaluateHydraulic(net, pv, pm, pInit, forcedRates,
@@ -2817,7 +2820,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
     };
 
     std::vector<double> r;
-    std::vector<std::vector<double>> j;
+    Jac j;
     double maxRes = evaluate(p, r, j, true);
     // 5.246: a valve network may carry no source at all, and then injection
     // sums to zero - normalising by 1e-300 turns 7e-18 Pa-scale noise into a
@@ -2846,7 +2849,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
         {
             std::vector<double> negR(r.size());
             for (std::size_t i = 0; i < r.size(); ++i) negR[i] = -r[i];
-            detail::solveDenseLinear(j, negR);
+            detail::solveLinear(j, negR);
             const std::vector<double> pOld = p;
             // Globalization along the Newton ray. The two-phase law has a
             // static-head knee: below it the residual is a flat plateau
@@ -2928,7 +2931,7 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
     {
         std::vector<double> negR(r.size());
         for (std::size_t i = 0; i < r.size(); ++i) negR[i] = -r[i];
-        detail::solveDenseLinear(j, negR);
+        detail::solveLinear(j, negR);
         std::vector<double> pTry = p;
         bool feasible = true;
         for (std::size_t i = 0; i < nFree && feasible; ++i)
@@ -3284,10 +3287,30 @@ SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                           " node delivers nothing for the flash to split");
         }
     }
+    // 5.674 (K2): publish which linear path this solve used and how many
+    // nonzeros its Jacobian carried, so a ledger can read sparsity directly.
+    if (nFree > 0)
+    {
+        const bool sparse = std::is_same<Jac, detail::SparseJac>::value;
+        res.newtonSolver = sparse ? "sparse" : "dense";
+        res.jacobianNnz = detail::jacNnz(j);
+    }
     // 5.477 (HX2P): fold the two-pass exchanger's duty into the two streams'
     // passive thermal marches (inert unless hxTwoPass{} is declared).
     if (net.hxTwoPass.declared) applyHxTwoPassSteady(net, res);
     return res;
+}
+
+SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
+                                       const SteadyControls& ctl)
+{
+    // 5.674 (K2): opt-in sparse Newton. Default stays the dense path bit for
+    // bit; `solve { sparseNewton true; }` routes the same assembled Jacobian
+    // through the row-sparse solver (map-backed rows, same equilibration and
+    // partial pivoting, zero-filled dense fallback never allocated).
+    if (ctl.sparseNewton)
+        return solveSteadyNetworkImpl<detail::SparseJac>(net, ctl);
+    return solveSteadyNetworkImpl<std::vector<std::vector<double>>>(net, ctl);
 }
 
 // 5.400 (G6f): the steady pressure-temperature solve, one loop around the
@@ -10759,6 +10782,8 @@ SteadyControls loadSteadyControls(const Dictionary& caseDict)
         ctl.maxIter = static_cast<int>(sd.getScalarOr("maxIter", ctl.maxIter));
         ctl.tol = sd.getScalarOr("tol", ctl.tol);
         ctl.relax = sd.getScalarOr("relax", ctl.relax);
+        if (sd.has("sparseNewton"))
+            ctl.sparseNewton = sd.getBool("sparseNewton");
     }
     return ctl;
 }

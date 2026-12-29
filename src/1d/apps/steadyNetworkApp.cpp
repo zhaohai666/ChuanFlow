@@ -2298,6 +2298,11 @@ int main(int argc, char** argv)
         log::info("steady solved: iterations=", res.iterations,
                   " residual=", num(res.relativeResidual),
                   res.converged ? " (converged)" : " (NOT converged)");
+        // 5.674 (K2): opt-in sparse Newton prints its linear-path ledger; every
+        // default (dense) run stays byte-identical.
+        if (ctl.sparseNewton)
+            log::info("steady newton solver=", res.newtonSolver,
+                      " jacobianNnz=", res.jacobianNnz);
 
         // 5.424 (T27): steady stream-property (tracer) transport. A post-solve,
         // flow-following readout: it reads the solved rates and writes nothing, so

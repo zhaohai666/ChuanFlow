@@ -456,8 +456,128 @@ scalar cross2(const V2& a, const V2& b, const V2& c)
 
 // Ear clipping of a simple (possibly concave) CCW polygon in 2D. Collinear
 // vertices are dropped first. Returns triangle vertex indices into `poly`.
+bool pointInLoop(const V2& p, const std::vector<V2>& poly,
+                 const std::vector<int>& ids)
+{
+    bool in = false;
+    const std::size_t n = ids.size();
+    for (std::size_t k = 0; k < n; ++k)
+    {
+        const V2& a = poly[ids[k]];
+        const V2& b = poly[ids[(k + 1) % n]];
+        const bool cross = ((a.v > p.v) != (b.v > p.v))
+                           && (p.u < (b.u - a.u) * (p.v - a.v) / (b.v - a.v + 1e-300) + a.u);
+        if (cross) in = !in;
+    }
+    return in;
+}
+
+bool segsProperIntersect(const V2& a, const V2& b, const V2& c, const V2& d,
+                         scalar eps)
+{
+    auto orient = [](const V2& p, const V2& q, const V2& r)
+    {
+        return (q.u - p.u) * (r.v - p.v) - (q.v - p.v) * (r.u - p.u);
+    };
+    const scalar o1 = orient(a, b, c);
+    const scalar o2 = orient(a, b, d);
+    const scalar o3 = orient(c, d, a);
+    const scalar o4 = orient(c, d, b);
+    return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
+           && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps));
+}
+
+// Merge hole loops into the outer loop with zero-width bridges (earcut's
+// classic two-vertex bridge).  allUv holds every loop point; outer/holes are
+// index lists (outer CCW, holes CW).  Returns the merged polygon as global
+// indices; bridge duplicates refer to the same global vertex.
+std::vector<int> bridgeHoles(const std::vector<V2>& allUv, std::vector<int> poly,
+                             const std::vector<std::vector<int>>& holes,
+                             const char* what)
+{
+    const scalar eps = 1e-18;
+    for (std::size_t h = 0; h < holes.size(); ++h)
+    {
+        const auto& hole = holes[h];
+        if (hole.empty()) cfFatal(std::string("STEP: ") + what + " empty inner loop");
+        int hi = 0;
+        for (int k = 1; k < static_cast<int>(hole.size()); ++k)
+            if (allUv[hole[k]].u > allUv[hole[hi]].u) hi = k;
+        const int hG = hole[hi];
+        const V2 hv = allUv[hG];
+        auto visible = [&](int vG) -> bool
+        {
+            const V2 vv = allUv[vG];
+            if (std::hypot(vv.u - hv.u, vv.v - hv.v) <= eps) return false;
+            // segment must not properly cross or touch any non-incident edge
+            auto edgeBlocks = [&](int aG, int bG) -> bool
+            {
+                if (aG == vG || bG == vG || aG == hG || bG == hG) return false;
+                const V2& a = allUv[aG];
+                const V2& b = allUv[bG];
+                if (segsProperIntersect(hv, vv, a, b, eps)) return true;
+                // collinear point-on-segment
+                const scalar cr = (b.u - a.u) * (vv.v - hv.v) - (b.v - a.v) * (vv.u - hv.u);
+                if (std::abs(cr) <= 1e-15 * (1.0 + std::hypot(b.u-a.u, b.v-a.v)))
+                {
+                    const scalar dotp = (a.u-hv.u)*(vv.u-hv.u)+(a.v-hv.v)*(vv.v-hv.v);
+                    const scalar len2 = (vv.u-hv.u)*(vv.u-hv.u)+(vv.v-hv.v)*(vv.v-hv.v);
+                    if (dotp > len2 || dotp < -eps) return true;
+                }
+                return false;
+            };
+            for (std::size_t k = 0; k < poly.size(); ++k)
+            {
+                const int aG = poly[k];
+                const int bG = poly[(k + 1) % poly.size()];
+                if (aG == vG || bG == vG) continue;
+                if (edgeBlocks(aG, bG)) return false;
+            }
+            for (std::size_t hh = 0; hh < holes.size(); ++hh)
+            {
+                const auto& loop = holes[hh];
+                for (std::size_t k = 0; k < loop.size(); ++k)
+                {
+                    const int aG = loop[k];
+                    const int bG = loop[(k + 1) % loop.size()];
+                    if (hh == h && (aG == hG || bG == hG)) continue;
+                    if (aG == vG || bG == vG || aG == hG || bG == hG) continue;
+                    if (edgeBlocks(aG, bG)) return false;
+                }
+            }
+            const V2 mid{0.5 * (hv.u + vv.u), 0.5 * (hv.v + vv.v)};
+            if (!pointInLoop(mid, allUv, poly)) return false;
+            for (std::size_t hh = 0; hh < holes.size(); ++hh)
+                if (pointInLoop(mid, allUv, holes[hh])) return false;
+            return true;
+        };
+        int bestPos = -1;
+        scalar bestD2 = 1e300;
+        for (int pos = 0; pos < static_cast<int>(poly.size()); ++pos)
+        {
+            const int vG = poly[pos];
+            const scalar d2 = (allUv[vG].u - hv.u)*(allUv[vG].u - hv.u)
+                              + (allUv[vG].v - hv.v)*(allUv[vG].v - hv.v);
+            if (d2 >= bestD2) continue;
+            if (!visible(vG)) continue;
+            bestD2 = d2;
+            bestPos = pos;
+        }
+        if (bestPos < 0)
+            cfFatal(std::string("STEP: ") + what + " inner loop cannot be bridged to its outer loop");
+        std::vector<int> insert;
+        insert.push_back(hG);
+        for (int k = 1; k < static_cast<int>(hole.size()); ++k)
+            insert.push_back(hole[(hi + k) % hole.size()]);
+        insert.push_back(hG);
+        insert.push_back(poly[bestPos]);
+        poly.insert(poly.begin() + bestPos + 1, insert.begin(), insert.end());
+    }
+    return poly;
+}
+
 std::vector<std::array<int, 3>> earClip(const std::vector<V2>& poly, scalar areaEps,
-                                        const char* what)
+                                        const char* what, bool dropCollinear = true)
 {
     const int n0 = static_cast<int>(poly.size());
     if (n0 < 3) cfFatal(std::string("STEP: ") + what + " loop has fewer than 3 vertices");
@@ -465,7 +585,7 @@ std::vector<std::array<int, 3>> earClip(const std::vector<V2>& poly, scalar area
     std::vector<int> idx;
     for (int i = 0; i < n0; ++i) idx.push_back(i);
     bool changed = true;
-    while (changed && idx.size() > 3)
+    while (dropCollinear && changed && idx.size() > 3)
     {
         changed = false;
         for (std::size_t k = 0; k < idx.size(); ++k)
@@ -504,6 +624,9 @@ std::vector<std::array<int, 3>> earClip(const std::vector<V2>& poly, scalar area
             {
                 const int o = idx[j];
                 if (o == a || o == b || o == c) continue;
+                if ((poly[o].u == poly[a].u && poly[o].v == poly[a].v)
+                    || (poly[o].u == poly[b].u && poly[o].v == poly[b].v)
+                    || (poly[o].u == poly[c].u && poly[o].v == poly[c].v)) continue;
                 if (inside(poly[o], poly[a], poly[b], poly[c]))
                 {
                     empty = false;
@@ -619,7 +742,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
         "SURFACE_OF_REVOLUTION", "SURFACE_OF_LINEAR_EXTRUSION", "OFFSET_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE_WITH_KNOTS", "B_SPLINE_CURVE",
         "RATIONAL_B_SPLINE_CURVE", "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
-        "FACE_INNER_BOUND", "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
+        "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
         "FACETED_BREP_SHAPE_REPRESENTATION", "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
     };
     for (const auto& kv : f.ents)
@@ -665,10 +788,12 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no orientation flag");
             const bool faceSense = senseV.isTrue();
-            if (!bounds.isList() || bounds.list.size() != 1)
+            if (!bounds.isList() || bounds.list.empty())
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
-                        + " must have exactly one outer bound (inner bounds/holes are not "
-                          "supported)");
+                        + " has no bound");
+            if (surf.type != "PLANE" && bounds.list.size() != 1)
+                cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
+                        + " inner bounds/holes are only supported on PLANE faces");
             const Val& bv = bounds.list[0];
             if (!bv.isRef()) cfFatal("STEP: ADVANCED_FACE bound is not a reference");
             const Entity& bound = f.get(bv.ref, "FACE_OUTER_BOUND");
@@ -683,12 +808,12 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
             if (surf.type == "PLANE")
             {
                 const Placement pl = placement(f, f.refArg(surf, 1));
-                // build the ordered loop of points; LINE edges contribute their
-                // two endpoints, CIRCLE edges a full discretised circle.
-                std::vector<Vector> pts;
-                Vector last;
-                bool haveLast = false;
-                for (const Val& ov : oeList.list)
+                auto parseLoop = [&](const Val& oeListArg) -> std::vector<Vector>
+                {
+                    std::vector<Vector> pts;
+                    Vector last;
+                    bool haveLast = false;
+                for (const Val& ov : oeListArg.list)
                 {
                     if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
                     const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
@@ -811,6 +936,45 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 }
                 if (pts.size() < 3)
                     cfFatal("STEP: face #" + std::to_string(faceId) + " loop has fewer than 3 distinct vertices");
+                    return pts;
+                };
+                auto parseAndProject = [&](const Val& boundVal,
+                                           std::vector<Vector>& pts,
+                                           std::vector<V2>& uv)
+                {
+                    if (!boundVal.isRef())
+                        cfFatal("STEP: ADVANCED_FACE inner bound is not a reference");
+                    const Entity& bnd = f.entity(boundVal.ref);
+                    if (bnd.type != "FACE_INNER_BOUND" && bnd.type != "FACE_BOUND")
+                        cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
+                                + " second bound #" + std::to_string(boundVal.ref)
+                                + " is not FACE_INNER_BOUND");
+                    const Entity& lp = f.get(f.refArg(bnd, 1), "EDGE_LOOP");
+                    const Val& oes = f.arg(lp, 1);
+                    if (!oes.isList() || oes.list.empty())
+                        cfFatal("STEP: EDGE_LOOP of face #" + std::to_string(faceId)
+                                + " inner bound has no oriented edges");
+                    pts = parseLoop(oes);
+                    if (pts.size() < 3)
+                        cfFatal("STEP: face #" + std::to_string(faceId)
+                                + " inner loop has fewer than 3 distinct vertices");
+                    uv.clear();
+                    uv.reserve(pts.size());
+                    for (const auto& p : pts)
+                    {
+                        const Vector d = p - pl.o;
+                        const scalar dz = dot(d, pl.z);
+                        if (std::abs(dz) > std::max(tolerance, 1e-7 * (mag(d) + 1.0)))
+                            cfFatal("STEP: face #" + std::to_string(faceId)
+                                    + " inner-bound vertex is off its PLANE by "
+                                    + std::to_string(dz));
+                        uv.push_back({dot(d, pl.x), dot(d, pl.y)});
+                    }
+                };
+                std::vector<Vector> pts = parseLoop(oeList);
+                if (pts.size() < 3)
+                    cfFatal("STEP: face #" + std::to_string(faceId)
+                            + " loop has fewer than 3 distinct vertices");
                 // project to the plane, check planarity
                 std::vector<V2> uv;
                 uv.reserve(pts.size());
@@ -823,20 +987,24 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                                 + " vertex is off its PLANE by " + std::to_string(dz));
                     uv.push_back({dot(d, pl.x), dot(d, pl.y)});
                 }
-                scalar sarea = 0;
-                for (std::size_t k = 0; k < uv.size(); ++k)
+                auto signedArea = [](const std::vector<V2>& loopUv)
                 {
-                    const V2& p = uv[k];
-                    const V2& q = uv[(k + 1) % uv.size()];
-                    sarea += p.u * q.v - q.u * p.v;
-                }
-                sarea *= 0.5;
+                    scalar a = 0;
+                    for (std::size_t k = 0; k < loopUv.size(); ++k)
+                    {
+                        const V2& p = loopUv[k];
+                        const V2& q = loopUv[(k + 1) % loopUv.size()];
+                        a += p.u * q.v - q.u * p.v;
+                    }
+                    return 0.5 * a;
+                };
+                const scalar sarea = signedArea(uv);
                 const bool boundFlipped = boundOrient == false;
-                bool loopCcw = sarea > 0;
                 if (std::abs(sarea) <= 1e-18)
-                    cfFatal("STEP: face #" + std::to_string(faceId) + " is degenerate (zero area)");
+                    cfFatal("STEP: face #" + std::to_string(faceId)
+                            + " is degenerate (zero area)");
                 bool reversed = false;
-                if (!loopCcw)
+                if (sarea < 0)
                 {
                     std::reverse(uv.begin(), uv.end());
                     std::reverse(pts.begin(), pts.end());
@@ -845,19 +1013,85 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 bool alongZ = !reversed;
                 if (boundFlipped) alongZ = !alongZ;
                 const Vector n = (alongZ == faceSense) ? pl.z : (pl.z * -1.0);
-                const auto tris = earClip(uv, areaEps, "face");
-                for (const auto& t : tris)
+
+                std::vector<std::vector<int>> holeIds;
+                std::vector<Vector> allPts = pts;
+                std::vector<V2> allUv = uv;
+                std::vector<int> outerIds(pts.size());
+                for (std::size_t k = 0; k < pts.size(); ++k)
+                    outerIds[k] = static_cast<int>(k);
+                for (std::size_t bi = 1; bi < bounds.list.size(); ++bi)
                 {
-                    StlTriangle tr{pts[t[0]], pts[t[1]], pts[t[2]]};
-                    const Vector nn = cross(tr.b - tr.a, tr.c - tr.a);
-                    if (dot(nn, n) < 0) std::swap(tr.b, tr.c);
-                    const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
-                    if (!(a > 0)) cfFatal("STEP: face #" + std::to_string(faceId) + " produced a zero-area triangle");
-                    res.tris.push_back(tr);
-                    res.area += a;
-                    addPoint(tr.a);
-                    addPoint(tr.b);
-                    addPoint(tr.c);
+                    std::vector<Vector> hpts;
+                    std::vector<V2> huv;
+                    parseAndProject(bounds.list[bi], hpts, huv);
+                    const scalar ha = signedArea(huv);
+                    if (std::abs(ha) <= 1e-18)
+                        cfFatal("STEP: face #" + std::to_string(faceId)
+                                + " inner loop is degenerate (zero area)");
+                    // normalise holes to clockwise so the bridged loop stays CCW
+                    if (ha > 0)
+                    {
+                        std::reverse(hpts.begin(), hpts.end());
+                        std::reverse(huv.begin(), huv.end());
+                    }
+                    std::vector<int> hids;
+                    for (std::size_t k = 0; k < hpts.size(); ++k)
+                    {
+                        const V2& v = huv[k];
+                        if (!pointInLoop(v, allUv, outerIds))
+                            cfFatal("STEP: face #" + std::to_string(faceId)
+                                    + " inner loop lies outside its outer loop");
+                        for (const auto& prev : holeIds)
+                            if (pointInLoop(v, allUv, prev))
+                                cfFatal("STEP: face #" + std::to_string(faceId)
+                                        + " inner loops overlap");
+                        const int gid = static_cast<int>(allPts.size());
+                        allPts.push_back(hpts[k]);
+                        allUv.push_back(huv[k]);
+                        hids.push_back(gid);
+                    }
+                    holeIds.push_back(hids);
+                }
+
+                if (holeIds.empty())
+                {
+                    const auto tris = earClip(uv, areaEps, "face");
+                    for (const auto& t : tris)
+                    {
+                        StlTriangle tr{pts[t[0]], pts[t[1]], pts[t[2]]};
+                        const Vector nn = cross(tr.b - tr.a, tr.c - tr.a);
+                        if (dot(nn, n) < 0) std::swap(tr.b, tr.c);
+                        const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                        if (!(a > 0)) cfFatal("STEP: face #" + std::to_string(faceId) + " produced a zero-area triangle");
+                        res.tris.push_back(tr);
+                        res.area += a;
+                        addPoint(tr.a);
+                        addPoint(tr.b);
+                        addPoint(tr.c);
+                    }
+                }
+                else
+                {
+                    const std::vector<int> poly = bridgeHoles(allUv, outerIds, holeIds, "face");
+                    std::vector<V2> mergedUv;
+                    mergedUv.reserve(poly.size());
+                    for (int g : poly) mergedUv.push_back(allUv[g]);
+                    const auto mtris = earClip(mergedUv, areaEps, "face", false);
+                    for (const auto& t : mtris)
+                    {
+                        StlTriangle tr{allPts[poly[t[0]]], allPts[poly[t[1]]],
+                                       allPts[poly[t[2]]]};
+                        const Vector nn = cross(tr.b - tr.a, tr.c - tr.a);
+                        if (dot(nn, n) < 0) std::swap(tr.b, tr.c);
+                        const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                        if (!(a > 0)) cfFatal("STEP: face #" + std::to_string(faceId) + " produced a zero-area triangle");
+                        res.tris.push_back(tr);
+                        res.area += a;
+                        addPoint(tr.a);
+                        addPoint(tr.b);
+                        addPoint(tr.c);
+                    }
                 }
                 ++res.planarFaces;
             }

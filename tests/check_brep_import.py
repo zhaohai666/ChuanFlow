@@ -14,7 +14,7 @@ Fixtures (all generated here, independent of the solver):
      pointing inward, FACE sameSense .F., loop CCW about that inward z;
      the importer must still emit the same outward solid (volume +1, closed)
   E  rejections, each exit != 0 with the message naming the cause:
-     spherical surface, ellipse edge, mismatched angular bounds, inner bound (hole),
+     spherical surface, ellipse edge, inner bound outside outer,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
      and the dictionary gates (unknown key, missing tolerance, tolerance <= 0).
@@ -23,6 +23,9 @@ Fixtures (all generated here, independent of the solver):
      prism volume/area in closed form, watertight in stl-repair.
   G  half-disc D-prism (semicircle arc + chord caps + partial cylinder [0,pi]).
   H  cone frustum r=1..1.01 h=1 (two circular caps + CONICAL_SURFACE).
+  I  square plate 2x2x1 with a circular through-hole r=0.5 (planar top/bottom
+     faces with FACE_INNER_BOUND + inner cylindrical face); annular caps
+     triangulated by hole bridging.
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -379,6 +382,60 @@ def add_lprism(sb, z0=0.0, z1=1.0):
     return sb.solid(faces)
 
 
+def add_plate_hole(sb, L=2.0, h=1.0, r=0.5, cx=0.0, cy=0.0):
+    s=sb.s
+    def axis(origin,zdir,xdir):
+        return s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)"%(
+            s.add("CARTESIAN_POINT('',%s)"%fvec(origin)),
+            s.add("DIRECTION('',%s)"%fvec(unit(zdir))),
+            s.add("DIRECTION('',%s)"%fvec(unit(xdir)))))
+    def face_hole(pts, normal, cz):
+        n=len(pts); xdir=sub(pts[1],pts[0]); zdir=unit(normal)
+        ax=axis(pts[0],zdir,xdir); plane=s.add("PLANE('',#%d)"%ax)
+        oes=[]
+        for i in range(n):
+            ec,fwd=sb.edge(pts[i],pts[(i+1)%n])
+            oes.append(s.add("ORIENTED_EDGE('',*,*,#%d,%s)"%(ec,'.T.' if fwd else '.F.')))
+        loop=s.add("EDGE_LOOP('',(%s))"%",".join("#%d"%o for o in oes))
+        outer=s.add("FACE_OUTER_BOUND('',#%d,.T.)"%loop)
+        # inner circle at z=cz centered (0,0,cz), axis +z
+        cax=axis((cx,cy,cz),(0,0,1),(1,0,0))
+        pt=s.add("CARTESIAN_POINT('',%s)"%fvec((cx+r,cy,cz)))
+        vp=s.add("VERTEX_POINT('',#%d)"%pt)
+        circ=s.add("CIRCLE('',#%d,%s)"%(cax,fnum(r)))
+        ec=s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)"%(vp,vp,circ))
+        oe=s.add("ORIENTED_EDGE('',*,*,#%d,.T.)"%ec)
+        il=s.add("EDGE_LOOP('',(#%d))"%oe)
+        inner=s.add("FACE_INNER_BOUND('',#%d,.T.)"%il)
+        return s.add("ADVANCED_FACE('',(#%d,#%d),#%d,.T.)"%(outer,inner,plane))
+    x0,x1=-L/2,L/2; y0,y1=-L/2,L/2; z0,z1=0.0,h
+    refs=[]
+    refs.append(face_hole([(x0,y0,z1),(x1,y0,z1),(x1,y1,z1),(x0,y1,z1)],(0,0,1),z1))
+    refs.append(face_hole([(x0,y0,z0),(x0,y1,z0),(x1,y1,z0),(x1,y0,z0)],(0,0,-1),z0))
+    # 4 outer side faces via sb.face
+    sides=[([(x0,y0,z0),(x1,y0,z0),(x1,y0,z1),(x0,y0,z1)],(0,-1,0)),
+           ([(x1,y0,z0),(x1,y1,z0),(x1,y1,z1),(x1,y0,z1)],(1,0,0)),
+           ([(x1,y1,z0),(x0,y1,z0),(x0,y1,z1),(x1,y1,z1)],(0,1,0)),
+           ([(x0,y1,z0),(x0,y0,z0),(x0,y0,z1),(x0,y1,z1)],(-1,0,0))]
+    for pts,n in sides: refs.append(sb.face(pts,n))
+    # inner cylindrical hole face
+    ax=axis((cx,cy,0),(0,0,1),(1,0,0))
+    cyl=s.add("CYLINDRICAL_SURFACE('',#%d,%s)"%(ax,fnum(r)))
+    def circ_at(z):
+        a=axis((cx,cy,z),(0,0,1),(1,0,0))
+        p=s.add("CARTESIAN_POINT('',%s)"%fvec((cx+r,cy,z)))
+        v=s.add("VERTEX_POINT('',#%d)"%p)
+        c=s.add("CIRCLE('',#%d,%s)"%(a,fnum(r)))
+        ec=s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)"%(v,v,c))
+        oe=s.add("ORIENTED_EDGE('',*,*,#%d,.T.)"%ec)
+        return v,oe
+    vb,oe0=circ_at(z0); vt,oe1=circ_at(z1)
+    loop=s.add("EDGE_LOOP('',(#%d,#%d))"%(oe0,oe1))
+    bd=s.add("FACE_OUTER_BOUND('',#%d,.T.)"%loop)
+    refs.append(s.add("ADVANCED_FACE('',(#%d),#%d,.F.)"%(bd,cyl)))
+    return sb.solid(refs)
+
+
 def write(tmp, name, text):
     p = os.path.join(tmp, name)
     with open(p, "w") as f:
@@ -622,6 +679,36 @@ def main():
               r.stdout[-300:])
     check_repair(os.path.join(d, "out.stl"), "H", vol, area, tris, rel=1e-5)
 
+    # ---------------------------------------------------------- I plate with circular hole
+    st = Step()
+    sb = SolidBuilder(st)
+    add_plate_hole(sb, L=2.0, h=1.0, r=0.5)
+    ph = write(work, "plate_hole.step", st.text())
+    r, d = run_brep(ph, "I", tol="0.05")
+    check("I: plate with circular hole exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("I: plate-hole report parsed", o is not None)
+    if o:
+        n = max(8, min(4096, math.ceil(2*math.pi/(2*math.acos(1-0.05/0.5)))))
+        # arcSegments uses the same chord-sagitta rule without the floor at 8
+        n = max(1, min(4096, math.ceil(2*math.pi/(2*math.acos(1-0.05/0.5)))))
+        holeA = 0.5 * n * 0.5**2 * math.sin(2*math.pi/n)
+        area = 2*(4.0 - holeA) + 8.0 + n*(2*0.5*math.sin(math.pi/n))*1.0
+        vol = 4.0 - holeA
+        tris = 2 * (4 + n + 2 - 2) + 8 + 2*n
+        check("I: N=%d plate-hole counts 1/7/16/12/%d/%d" % (n, tris, 2*(4+n)),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 7, 16, 12, tris, 2*(4+n)), str(o))
+        check("I: plate-hole volume closed form",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("I: plate-hole area closed form",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("I: inner-bound hole reported",
+              ("curved planarFaces 6 cylindricalFaces 1 circleEdges 4" in r.stdout),
+              r.stdout[-300:])
+    check_repair(os.path.join(d, "out.stl"), "I", vol, area, tris, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -654,11 +741,11 @@ def main():
     ell = st.add("ELLIPSE('',#1,0.5,0.25)")
     expect_fail("E2_ellipse", st.text(), "outside the planar-facet subset")
 
-    # E3 inner bound (hole)
-    st, sb = case_text()
-    # inject a FACE_INNER_BOUND entity before the closing of DATA is fine
-    inner = st.add("FACE_INNER_BOUND('',#2,.T.)")
-    expect_fail("E3_inner_bound", st.text(), "FACE_INNER_BOUND")
+    # E3 inner bound lying outside its outer loop (hole validity)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_plate_hole(sb, L=2.0, h=1.0, r=0.5, cx=5.0)
+    expect_fail("E3_inner_outside", st.text(), "lies outside its outer loop")
 
     # E4 vertex off plane: tilt one face's PLANE normal so its vertices no
     # longer lie on the plane (the edges stay on their own LINEs)

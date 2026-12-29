@@ -25,6 +25,7 @@ Fixtures (all generated here, independent of the solver):
   H  cone frustum r=1..1.01 h=1 (two circular caps + CONICAL_SURFACE).
   K  bound-free closed SPHERICAL_SURFACE r=1 (UV sphere, watertight)
   M  hemisphere solid: SPHERICAL_SURFACE cap r=1 + planar disk (circle bound)
+  N  closed sphere from north+south spherical cap faces (shared equator edge)
   L  bound-free closed TOROIDAL_SURFACE R=1 r=0.25 (ring torus, watertight)
   J  two disjoint unit cubes in one STEP file (2 MANIFOLD_SOLID_BREP)
   I  square plate 2x2x1 with a circular through-hole r=0.5 (planar top/bottom
@@ -485,6 +486,32 @@ def add_hemisphere(sb, R=1.0):
     return sb.solid([f1, f2])
 
 
+
+def add_two_hemisphere_sphere(sb, R=1.0):
+    """Closed sphere from two SPHERICAL_SURFACE faces sharing the equator
+    circle: north face edge .T. (CCW => north cap), south face edge .F.
+    (clockwise => south cap)."""
+    s = sb.s
+    ax = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (
+        s.add("CARTESIAN_POINT('',(0.,0.,0.))"),
+        s.add("DIRECTION('',(0.,0.,1.))"),
+        s.add("DIRECTION('',(1.,0.,0.))")))
+    sphere = s.add("SPHERICAL_SURFACE('',#%d,%s)" % (ax, fnum(R)))
+    p = s.add("CARTESIAN_POINT('',%s)" % fvec((R,0,0)))
+    vp = s.add("VERTEX_POINT('',#%d)" % p)
+    circ = s.add("CIRCLE('',#%d,%s)" % (ax, fnum(R)))
+    ec = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vp, vp, circ))
+    oeN = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec)
+    oeS = s.add("ORIENTED_EDGE('',*,*,#%d,.F.)" % ec)
+    lN = s.add("EDGE_LOOP('',(#%d))" % oeN)
+    lS = s.add("EDGE_LOOP('',(#%d))" % oeS)
+    bN = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % lN)
+    bS = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % lS)
+    fN = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bN, sphere))
+    fS = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bS, sphere))
+    return sb.solid([fN, fS])
+
+
 def write(tmp, name, text):
     p = os.path.join(tmp, name)
     with open(p, "w") as f:
@@ -939,6 +966,60 @@ def main():
         check("M: cap spherical face reported",
               "closedSurface sphericalFaces 1 toroidalFaces 0" in r.stdout)
     check_repair(os.path.join(d, "out.stl"), "M", exp_vol, exp_area, tris_n, rel=1e-5)
+
+    # ---------------------------------------------------------- N north+south caps closed sphere
+    st = Step()
+    sb = SolidBuilder(st)
+    add_two_hemisphere_sphere(sb, R=1.0)
+    ph = write(work, "two_hemispheres.step", st.text())
+    r, d = run_brep(ph, "N", tol="0.05")
+    check("N: two-cap closed sphere exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("N: two-cap sphere report parsed", o is not None)
+    if o:
+        nLon = max(3, min(4096, math.ceil(2*math.pi/(2*math.acos(1-0.05/1.0)))))
+        thmax = 2*math.acos(1-0.05/1.0)
+        m = max(1, math.ceil((math.pi/2)/thmax))
+        def tri_stats(tris):
+            area = 0.0; vol = 0.0
+            for a,b,c in tris:
+                cr = cross(sub(b,a), sub(c,a))
+                area += 0.5*math.sqrt(dot(cr,cr))
+                vol += dot(a, cross(b,c))/6.0
+            return area, vol
+        def cap(theta0, thetaEnd, pole):
+            rings = []
+            for k in range(m):
+                th = theta0 + (thetaEnd-theta0)*k/m
+                rings.append([[math.sin(th)*math.cos(2*math.pi*j/nLon),
+                               math.sin(th)*math.sin(2*math.pi*j/nLon),
+                               math.cos(th)] for j in range(nLon)])
+            tris = []
+            for k in range(m-1):
+                for j in range(nLon):
+                    jn=(j+1)%nLon
+                    tris.append((rings[k][j], rings[k+1][j], rings[k+1][jn]))
+                    tris.append((rings[k][j], rings[k+1][jn], rings[k][jn]))
+            for j in range(nLon):
+                tris.append((rings[m-1][j], pole, rings[m-1][(j+1)%nLon]))
+            out = []
+            for a,b,c in tris:
+                cen = [(a[k]+b[k]+c[k])/3 for k in range(3)]
+                if dot(cross(sub(b,a), sub(c,a)), cen) < 0: b, c = c, b
+                out.append((a,b,c))
+            return out
+        tris = cap(math.pi/2, 0.0, [0,0,1]) + cap(math.pi/2, math.pi, [0,0,-1])
+        exp_area, exp_vol = tri_stats(tris)
+        tris_n = len(tris); pts_n = 2*(m*nLon+1) - nLon
+        check("N: two caps counts 1/2/1/1/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 2, 1, 1, tris_n, pts_n), str(o))
+        check("N: two-cap sphere area/volume vs independent triangulation",
+              abs(o["area"]-exp_area) < 1e-8 and abs(o["volume"]-exp_vol) < 1e-8,
+              "%r %r vs %r %r" % (o["area"], o["volume"], exp_area, exp_vol))
+        check("N: two spherical faces reported",
+              "closedSurface sphericalFaces 2 toroidalFaces 0" in r.stdout)
+    check_repair(os.path.join(d, "out.stl"), "N", exp_vol, exp_area, tris_n, rel=1e-5)
 
     # ---------------------------------------------------------- E rejections
     def case_text():

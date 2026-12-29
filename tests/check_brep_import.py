@@ -481,7 +481,7 @@ def add_hemisphere(sb, R=1.0):
     f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, sphere))
     axp = axis((0,0,0), (0,0,-1), (1,0,0))
     plane = s.add("PLANE('',#%d)" % axp)
-    b2 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    b2 = s.add("FACE_OUTER_BOUND('',#%d,.F.)" % loop)
     f2 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b2, plane))
     return sb.solid([f1, f2])
 
@@ -510,6 +510,44 @@ def add_two_hemisphere_sphere(sb, R=1.0):
     fN = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bN, sphere))
     fS = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bS, sphere))
     return sb.solid([fN, fS])
+
+
+def add_sphere_zone_solid(sb, R=1.0, z0=-0.5, z1=0.5):
+    """Spherical zone between two latitude circles (two circular bounds on
+    one SPHERICAL_SURFACE) closed by two planar circular caps. Both circles
+    share the +x angular frame; radii follow from z0/z1 on the sphere."""
+    s = sb.s
+    def axis(o, z, x):
+        return s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (
+            s.add("CARTESIAN_POINT('',%s)" % fvec(o)),
+            s.add("DIRECTION('',%s)" % fvec(unit(z))),
+            s.add("DIRECTION('',%s)" % fvec(unit(x)))))
+    ax = axis((0, 0, 0), (0, 0, 1), (1, 0, 0))
+    sphere = s.add("SPHERICAL_SURFACE('',#%d,%s)" % (ax, fnum(R)))
+    circles = []
+    loops = []
+    for z in (z0, z1):
+        rc = math.sqrt(max(0.0, R*R - z*z))
+        axz = axis((0, 0, z), (0, 0, 1), (1, 0, 0))
+        circ = s.add("CIRCLE('',#%d,%s)" % (axz, fnum(rc)))
+        pt = s.add("CARTESIAN_POINT('',%s)" % fvec((rc, 0, z)))
+        vp = s.add("VERTEX_POINT('',#%d)" % pt)
+        ec = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vp, vp, circ))
+        oe = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec)
+        loop = s.add("EDGE_LOOP('',(#%d))" % oe)
+        circles.append(circ)
+        loops.append(loop)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loops[0])
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loops[1])
+    fz = s.add("ADVANCED_FACE('',(#%d,#%d),#%d,.T.)" % (b0, b1, sphere))
+    plTop = s.add("PLANE('',#%d)" % axis((0, 0, z1), (0, 0, 1), (1, 0, 0)))
+    plBot = s.add("PLANE('',#%d)" % axis((0, 0, z0), (0, 0, -1), (1, 0, 0)))
+    fTop = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (
+        s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loops[1]), plTop))
+    # bottom cap normal is -z, so its +z-ordered circle bound is reversed
+    fBot = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (
+        s.add("FACE_OUTER_BOUND('',#%d,.F.)" % loops[0]), plBot))
+    return sb.solid([fz, fTop, fBot])
 
 
 def write(tmp, name, text):
@@ -1021,6 +1059,68 @@ def main():
               "closedSurface sphericalFaces 2 toroidalFaces 0" in r.stdout)
     check_repair(os.path.join(d, "out.stl"), "N", exp_vol, exp_area, tris_n, rel=1e-5)
 
+    # ---------------------------------------------------------- O spherical zone + two caps
+    st = Step()
+    sb = SolidBuilder(st)
+    add_sphere_zone_solid(sb, R=1.0, z0=-0.5, z1=0.5)
+    ph = write(work, "sphere_zone.step", st.text())
+    r, d = run_brep(ph, "O", tol="0.05")
+    check("O: spherical zone with two caps exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("O: spherical zone report parsed", o is not None)
+    if o:
+        R = 1.0; z0 = -0.5; z1 = 0.5; tol = 0.05
+        rc = math.sqrt(R*R - z0*z0)
+        nLon = max(3, min(4096, math.ceil(2*math.pi/(2*math.acos(1 - tol/rc)))))
+        thmax = 2*math.acos(1 - tol/R)
+        th0 = math.acos(z1/R); th1 = math.acos(z0/R)
+        m = max(1, math.ceil((th1-th0)/thmax))
+        def tri_stats(tris):
+            area = 0.0; vol = 0.0
+            for a,b,c in tris:
+                cr = cross(sub(b,a), sub(c,a))
+                area += 0.5*math.sqrt(dot(cr,cr))
+                vol += dot(a, cross(b,c))/6.0
+            return area, vol
+        def fan(c, ring, flip=False):
+            out = []
+            for j in range(nLon):
+                a, b = ring[j], ring[(j+1)%nLon]
+                if flip: a, b = b, a
+                out.append((c, a, b))
+            return out
+        rings = []
+        for k in range(m+1):
+            th = th0 + (th1-th0)*k/m
+            rings.append([[R*math.sin(th)*math.cos(2*math.pi*j/nLon),
+                           R*math.sin(th)*math.sin(2*math.pi*j/nLon),
+                           R*math.cos(th)] for j in range(nLon)])
+        tris = []
+        for k in range(m):
+            for j in range(nLon):
+                jn = (j+1)%nLon
+                tris.append((rings[k][j], rings[k+1][j], rings[k+1][jn]))
+                tris.append((rings[k][j], rings[k+1][jn], rings[k][jn]))
+        out = []
+        for a,b,c in tris:
+            cen = [(a[i]+b[i]+c[i])/3 for i in range(3)]
+            if dot(cross(sub(b,a), sub(c,a)), cen) < 0: b, c = c, b
+            out.append((a,b,c))
+        out += fan([0,0,z1], rings[0], flip=False)
+        out += fan([0,0,z0], rings[m], flip=True)
+        exp_area, exp_vol = tri_stats(out)
+        exp_vol = abs(exp_vol)
+        tris_n = 2*m*nLon + 2*(nLon-2); pts_n = (m+1)*nLon
+        check("O: zone counts 1/3/2/2/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 3, 2, 2, tris_n, pts_n), str(o))
+        check("O: zone area/volume vs independent triangulation",
+              abs(o["area"]-exp_area) < 1e-8 and abs(o["volume"]-exp_vol) < 1e-8,
+              "%r %r vs %r %r" % (o["area"], o["volume"], exp_area, exp_vol))
+        check("O: spherical face reported",
+              "closedSurface sphericalFaces 1 toroidalFaces 0" in r.stdout)
+    check_repair(os.path.join(d, "out.stl"), "O", exp_vol, exp_area, tris_n, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -1070,6 +1170,12 @@ def main():
     sb = SolidBuilder(st)
     add_closed_surface(sb, "torus", R=1.0, r=1.0)
     expect_fail("E14_torus_minor", st.text(), "major_radius > minor_radius")
+
+    # E15 spherical zone with both circular bounds at the same latitude
+    st = Step()
+    sb = SolidBuilder(st)
+    add_sphere_zone_solid(sb, R=1.0, z0=0.5, z1=0.5)
+    expect_fail("E15_zone_same_station", st.text(), "same axial station")
 
     # E4 vertex off plane: tilt one face's PLANE normal so its vertices no
     # longer lie on the plane (the edges stay on their own LINEs)

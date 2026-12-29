@@ -3635,3 +3635,13 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - 同一 `CIRCLE` 边：北面 `ORIENTED_EDGE .T.`（北冠）、南面 `.F.`（南冠），两 `SPHERICAL_SURFACE` 同 R=1，`1` 实体/`2` 面/`1` 边/`1` 顶点/`100` 三角（每冠 50）/`52` 点（赤道 10 点共享）；面积 `11.7418519208`、体积 `3.65607404249` 与独立 Python 双冠三角化一致（`<1e-8`）；stl-repair `closed=1 watertight=1`；`closedSurface sphericalFaces 2 toroidalFaces 0`。
   - A–N 与 E1–E14 全绿。
 - **边界（如实）**：仍未支持双圆边界球带（`两纬圈`）、部分环面、NURBS/旋转/拉伸/偏移曲面、曲面内环、STEP 装配变换、体网格接线；球/球冠仍是内接多面体近似。
+
+
+## §5.710（P1 CAD 曲面 B-rep 续）双圆边界球带 + 双端圆盘闭合
+
+- **目的**：§5.708–5.709 只支持单圆边界球冠/半球；评审文档点名“双圆边界球带”未做。本包在 `SPHERICAL_SURFACE` 上允许两条完整 `CIRCLE` 边界，按两轴向站位切出球带，并与上下平面圆盘共享圆边闭合。
+- **实现**：
+  - 放宽曲面边界数量检查：`SPHERICAL_SURFACE` 允许 1–2 个边界；两条边界各自校验为单边完整 `CIRCLE`，圆心同轴、边界点落在球面、圆半径等于 `sqrt(R²−s0²)`；两边界轴向站位相同、角度基准不一致（`x/y` 帧点积 `<1−1e-9`）或 `arcSegments` 分段数不同均 `cfFatal`。
+  - 球带：取 `theta0=min(acos(s0/R),acos(s1/R))`、`theta1=max(...)`，经向按 `ceil((theta1−theta0)/thetaMax)` 分段、纬向复用边界圆分段；逐三角按质心径向校外人向再按 `faceSense` 翻向；累计 `circleEdges/sphericalFaces`。
+  - 修正验收夹具：半球/球带底盖圆边界为 +z 绕向而平面法向 −z，按 STEP 语义将底盖 `FACE_OUTER_BOUND` 置 `.F.`，消除底盖内向三角（`stl-repair` 不再报 `orientationFlips`）；半球体积不变（底盖在 z=0，对散度体积无贡献）。
+- **验收**：`tests/check_brep_import.py` 新增 O `R=1, z=−0.5..0.5` 球带 + 双圆盘（1 solid / 3 faces / 2 edges / 2 vertices / 56 triangles / 30 points，面积 `10.3590152703`、体积 `2.56276858661`，独立 Python 三角化 `<1e-8`，stl-repair closed/watertight）；E15 同纬双边界拒收；A–O 与 E1–E15 全绿。边界：非对称站位（两圆分段数不同）仍拒收、部分环面、NURBS/旋转拉伸/偏移曲面、曲面内环、装配变换与体网格未做。

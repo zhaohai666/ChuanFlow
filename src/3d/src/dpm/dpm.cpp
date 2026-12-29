@@ -37,12 +37,32 @@ constexpr scalar sigmaSB = 5.670374419e-8;
 ///   u_k = (k+0.5)/count,  d_k = dMean * (-ln(1-u_k))^(1/n),
 /// clamped to [minDiameter,maxDiameter]. No RNG: a checker rebuilds d_k from the
 /// declaration alone.
+scalar normalQuantile(scalar p)
+{
+    if (!(p > 0.0)) return -38.0;
+    if (!(p < 1.0)) return 38.0;
+    scalar lo = -9.0, hi = 9.0;
+    const scalar target = 2.0 * p - 1.0;
+    for (int it = 0; it < 100; ++it)
+    {
+        const scalar mid = 0.5 * (lo + hi);
+        if (std::erf(mid / std::sqrt(2.0)) < target) lo = mid;
+        else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
 scalar streamDiameter(const DpmStream& s, int k)
 {
-    if (!s.rosinRammler) return s.diameter;
+    if (!s.rosinRammler && !s.lognormal) return s.diameter;
     const scalar u = (static_cast<scalar>(k) + 0.5) / static_cast<scalar>(s.count);
-    const scalar d = s.rrMeanDiameter
-        * std::pow(-std::log(1.0 - u), 1.0 / s.rrSpread);
+    scalar d = 0.0;
+    if (s.lognormal)
+        d = s.rrMeanDiameter
+          * std::exp(std::log(s.rrSpread) * normalQuantile(u));
+    else
+        d = s.rrMeanDiameter
+          * std::pow(-std::log(1.0 - u), 1.0 / s.rrSpread);
     return std::clamp(d, s.rrMinDiameter, s.rrMaxDiameter);
 }
 
@@ -262,7 +282,7 @@ void DpmConfig::validate() const
         if (s.count < 1)
             cfFatal("dpm: stream " + std::to_string(i) + " count must be >= 1");
         // 5.663 (P1): Rosin-Rammler / cone validation.
-        if (s.rosinRammler)
+        if (s.rosinRammler || s.lognormal)
         {
             if (!(s.rrMeanDiameter > 0) || !std::isfinite(s.rrMeanDiameter))
                 cfFatal("dpm: stream " + std::to_string(i)
@@ -272,6 +292,10 @@ void DpmConfig::validate() const
                 cfFatal("dpm: stream " + std::to_string(i)
                         + " sizeDistribution spread must be finite and"
                           " positive");
+            if (s.lognormal && s.rrSpread < 1.0)
+                cfFatal("dpm: stream " + std::to_string(i)
+                        + " lognormal sizeDistribution spread is the geometric"
+                          " standard deviation and must be >= 1");
             if (!(s.rrMinDiameter >= 0) || !std::isfinite(s.rrMinDiameter))
                 cfFatal("dpm: stream " + std::to_string(i)
                         + " sizeDistribution minDiameter must be finite and"
@@ -469,15 +493,17 @@ DpmConfig readDpmConfig(const Dictionary& caseDict)
         {
             const Dictionary& zd = sd.getDict("sizeDistribution");
             const std::string model = zd.getWordOr("model", "rosinRammler");
-            if (model != "rosinRammler")
+            if (model != "rosinRammler" && model != "lognormal")
                 cfFatal("dpm: " + key + " sizeDistribution model '" + model
-                        + "' is unknown; it understands 'rosinRammler'");
+                        + "' is unknown; it understands 'rosinRammler' and"
+                          " 'lognormal'");
             for (const std::string& zk : zd.keys())
                 if (zk != "model" && zk != "meanDiameter" && zk != "spread"
                     && zk != "minDiameter" && zk != "maxDiameter")
                     cfFatal("dpm: " + key + " sizeDistribution unknown key '"
                             + zk + "'");
-            s.rosinRammler = true;
+            s.rosinRammler = (model == "rosinRammler");
+            s.lognormal = (model == "lognormal");
             s.rrMeanDiameter = zd.getScalar("meanDiameter");
             s.rrSpread = zd.getScalar("spread");
             s.rrMinDiameter = zd.getScalarOr("minDiameter", 0.0);

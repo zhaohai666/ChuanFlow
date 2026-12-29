@@ -106,8 +106,11 @@ WallFamily parseWallFamily(const std::string& word)
     if (word == "standard") return WallFamily::Standard;
     if (word == "enhanced" || word == "enhancedWallTreatment") return WallFamily::Enhanced;
     if (word == "scalable" || word == "scalableWallFunction") return WallFamily::Scalable;
+    if (word == "nonEquilibrium" || word == "nonEquilibriumWallFunction")
+        return WallFamily::NonEquilibrium;
     throw std::runtime_error("wallFunctionFamily: unknown family '" + word
-                             + "' (expected standard | enhanced | scalable)");
+                             + "' (expected standard | enhanced | scalable |"
+                               " nonEquilibrium)");
 }
 
 const char* wallFamilyName(WallFamily f)
@@ -117,13 +120,35 @@ const char* wallFamilyName(WallFamily f)
         case WallFamily::Standard: return "standard";
         case WallFamily::Enhanced: return "enhanced";
         case WallFamily::Scalable: return "scalable";
+        case WallFamily::NonEquilibrium: return "nonEquilibrium";
     }
     return "standard";
+}
+
+WallState wallStateNonEquilibrium(scalar uParallel, scalar y, scalar nu,
+                                  scalar kCell)
+{
+    if (!(uParallel > 0) || !(y > 0) || !(nu > 0))
+        return WallState{};
+    const scalar cmu = 0.09;
+    const scalar uStar = std::pow(cmu, 0.25) * std::sqrt(std::max(kCell, 0.0));
+    if (!(uStar > 0)) return wallState(uParallel, y, nu);
+    const scalar yStar = uStar * y / nu;
+    if (yStar <= 11.225) return wallState(uParallel, y, nu);
+    const scalar denom = std::max(std::log(turb::logE * yStar), 0.5);
+    const scalar uTau2 = turb::kappa * uStar * uParallel / denom;
+    WallState s;
+    s.uTau = std::sqrt(std::max(uTau2, 0.0));
+    s.yPlus = s.uTau * y / nu;
+    s.nut = std::max(s.uTau * s.uTau * y / uParallel - nu, 0.0);
+    return s;
 }
 
 WallState wallStateWith(scalar uParallel, scalar y, scalar nu, WallFamily family)
 {
     if (family == WallFamily::Standard) return wallState(uParallel, y, nu);
+    if (family == WallFamily::NonEquilibrium)
+        return wallState(uParallel, y, nu); // no k argument: viscous fallback
     WallState s;
     if (!(uParallel > 0) || !(y > 0) || !(nu > 0)) return s;
     const scalar a = uParallel * y / nu;

@@ -56,11 +56,19 @@ WallState wallState(scalar uParallel, scalar y, scalar nu);
 ///   enhanced  - Reichardt composite law blending viscous sublayer and log layer
 ///   scalable  - log law clipped at y+_limit = 11.06 so coarse/resolved cells
 ///               cannot drive the log argument to the viscous limit
-enum class WallFamily { Standard, Enhanced, Scalable };
+///   nonEquilibrium - Launder-Spalding non-equilibrium wall function: the
+///               friction velocity is anchored on the wall-cell TKE through
+///               u_star = Cmu^{1/4} sqrt(k), the log-layer shear is
+///               tau_w/rho = kappa u_star U / ln(E y_star) with
+///               y_star = u_star y / nu, and a y_star <= 11.225 cell falls
+///               back to the viscous Spalding state.
+enum class WallFamily { Standard, Enhanced, Scalable, NonEquilibrium };
 WallFamily parseWallFamily(const std::string& word);
 const char* wallFamilyName(WallFamily f);
 scalar reichardtUPlus(scalar yPlus);
 WallState wallStateWith(scalar uParallel, scalar y, scalar nu, WallFamily family);
+WallState wallStateNonEquilibrium(scalar uParallel, scalar y, scalar nu,
+                                  scalar kCell);
 
 /// Jayatilleke's thermal log-layer resistance P (dimensionless): the additive
 /// intercept the temperature log law carries when the molecular Prandtl number

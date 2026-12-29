@@ -423,3 +423,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.684，K5）**：`chflow-3d-mpi-piso` 新增 `piso { pressurePreconditioner diag|amg; }`，`amg` 用每 rank owned 主子矩阵的聚合 AMG V-cycle 作分布式 CG 的块 Jacobi 预条件；`AmgPreconditioner::refreshValues` 支持同稀疏模式跨步刷新 Galerkin 算子与粗层分解；`verify.mpiPisoAmg` 1.4 s：np=1/2/4 下 cgIts diag 179 vs amg 5/25/65，builds=np、reuses=refreshes=4·np，amg 与 diag 场差 ≤9.6e-12，np 分解不变性 ≤1.3e-13，默认 diag 删键逐字节一致，非法词拒收。在册 625→626。边界：仅域内块 Jacobi AMG（无跨 rank 聚合/全局粗层）、仅 128 单元 started channel 迭代数佐证、串行 AMG 台账行为未改、MPI 12 类物理拒收未放开。
 
 **进展（§5.685，P1 热-水力单体）**：`thermalCoupling mode monolithic` 壁面松弛/电壁源/可控 HX 行的 `J_tp` 改为确定性 `marchPvtPipe` 出口压力隐式微分 `dq/dpUp=-(∂pOut/∂pUp)/(∂pOut/∂q)`、`dq/dpLow=1/(∂pOut/∂q)`；热源行审计改中心差分（容差 5e-7 对应 bracket 噪声），无热源行逐位保持；march 出口非正绝对温度响亮 `cfFatal`。`verify.thermalMonolithic` 25 条接受 + 8 条拒收全绿，5 项热窄回归通过；在册 626。边界：setpoint 夹持拐点/EOS-JT/黑油/live-flash 仍拒收，其余 P0/P1/P2 大项未动。
+
+**进展（§5.686，P1 3D）**：DPM `sizeDistribution model lognormal`（d50/σ_g 分层逆正态 CDF，独立 Python 复算 3.183e-12，σ_g<1 响亮拒收）；`wallFunctionFamily nonEquilibrium` Launder–Spalding 壁面函数接入 kEpsilon 场壁面层（四族均通过 `verify.p1DiagnosticsAcoustics`）。在册 ctest 仍 626（现有 checker 扩展覆盖，未新增测试名）。其余 P0/P1/P2 项未完成。

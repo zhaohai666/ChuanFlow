@@ -404,8 +404,13 @@ void RansModel::computeWallLayer()
         const Vector un = n * dot(up, n);
         const scalar parallel = mag(up - un);
 
-        const WallState ws = wallStateWith(parallel, wallDist_[i], nu_,
-                                           parseWallFamily(cfg_.wallFunctionFamily));
+        const WallFamily fam = parseWallFamily(cfg_.wallFunctionFamily);
+        const std::size_t ownC = static_cast<std::size_t>(own[u]);
+        const WallState ws = (fam == WallFamily::NonEquilibrium
+                              && static_cast<std::size_t>(k_.internalField().size()) > ownC)
+            ? wallStateNonEquilibrium(parallel, wallDist_[i], nu_,
+                                      k_.internalField()[ownC])
+            : wallStateWith(parallel, wallDist_[i], nu_, fam);
         uTau_[i] = ws.uTau;
         yPlus_[i] = ws.yPlus;
         // The laminar model reports the y+ its mesh produces but must leave the

@@ -20,12 +20,17 @@ namespace cf
 ///
 /// 5.663 (P1): two opt-in per-stream upgrades lift the single-diameter / single
 /// direction launch to a spray:
-///  - `sizeDistribution{ rosinRammler; meanDiameter; spread; minDiameter;
-///    maxDiameter; }` samples each particle's diameter from a Rosin-Rammler
-///    distribution F(d)=1-exp(-(d/dMean)^n) by deterministic stratified inverse
-///    CDF: u_k=(k+0.5)/count, d_k=dMean*(-ln(1-u_k))^(1/n), clamped to
-///    [minDiameter,maxDiameter]. No RNG seed: the k-th diameter is a closed form
-///    the checker rebuilds from the declaration alone.
+///  - `sizeDistribution{ model rosinRammler|lognormal; meanDiameter; spread;
+///    minDiameter; maxDiameter; }` samples each particle's diameter by
+///    deterministic stratified inverse CDF (u_k=(k+0.5)/count), clamped to
+///    [minDiameter,maxDiameter]:
+///      * rosinRammler: F(d)=1-exp(-(d/dMean)^n),
+///        d_k=dMean*(-ln(1-u_k))^(1/n);
+///      * lognormal (5.686): meanDiameter is the median (geometric mean) d50,
+///        spread is the geometric standard deviation sigma_g >= 1,
+///        ln d ~ N(ln d50, ln(sigma_g)^2), d_k=d50*exp(ln(sigma_g)*z_k)
+///        with z_k the standard-normal quantile of u_k.
+///    No RNG seed: the k-th diameter is rebuilt from the declaration alone.
 ///  - `coneAngle <deg>` (FULL apex angle) spreads the launch direction over a
 ///    cone of half-angle theta=coneAngle/2 about the stream velocity axis, at
 ///    preserved speed. Deterministic golden-ratio spiral: f_k=(k+0.5)/count,
@@ -41,6 +46,8 @@ struct DpmStream
     int count = 0;
     // 5.663 (P1): opt-in Rosin-Rammler size distribution.
     bool rosinRammler = false;
+    // 5.686 (P1): opt-in lognormal size distribution (mutually exclusive).
+    bool lognormal = false;
     scalar rrMeanDiameter = 0;  // dMean, m (>0)
     scalar rrSpread = 0;        // n, dimensionless (>0)
     scalar rrMinDiameter = 0;   // clamp lower bound, m (>=0)

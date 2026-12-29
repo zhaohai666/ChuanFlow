@@ -67,7 +67,7 @@ for field in ["yPlus", "wallShear", "errorIndicator", "M0", "M1", "M2", "M3"]:
 cleanup(d)
 check("scalable wall family reported", "wallFunctionFamily=scalable" in out)
 
-for fam in ["standard", "enhanced", "scalable"]:
+for fam in ["standard", "enhanced", "scalable", "nonEquilibrium"]:
     t = base_simple.replace("nu 0.01;", "nu 0.01;\nturbulence { model kEpsilon; wallFunctionFamily " + fam + "; }\nyPlus true;")
     rc, out, _, d = run(SIMPLE, t)
     m = re.search(r"turbulence: u_tau=(" + F + r") y\+ mean=(" + F + r") max=(" + F + ") wallFunctionFamily=([A-Za-z]+)", out)

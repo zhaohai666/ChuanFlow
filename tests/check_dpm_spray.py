@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import statistics
 
 if len(sys.argv) != 3:
     raise SystemExit(__doc__)
@@ -91,10 +92,14 @@ for key in re.findall(r"\b(stream\d+)\s*\{", DPM):
     cone = scalar(sb, "coneAngle", 0.0)
     zd = bracket(sb, "sizeDistribution")
     rr = None
+    model = None
     if zd.strip():
+        m = re.search(r"\bmodel\s+(\w+)\s*;", zd)
+        model = m.group(1) if m else "rosinRammler"
         rr = (scalar(zd, "meanDiameter"), scalar(zd, "spread"),
               scalar(zd, "minDiameter", 0.0), scalar(zd, "maxDiameter"))
-    STREAMS[key] = dict(vel=vel, count=count, diam=diam, cone=cone, rr=rr)
+    STREAMS[key] = dict(vel=vel, count=count, diam=diam, cone=cone, rr=rr,
+                        model=model)
 
 
 def expected_diameter(st, k):
@@ -102,7 +107,11 @@ def expected_diameter(st, k):
         return st["diam"]
     dmean, n, dmin, dmax = st["rr"]
     u = (k + 0.5) / st["count"]
-    d = dmean * (-math.log(1.0 - u)) ** (1.0 / n)
+    if st.get("model") == "lognormal":
+        z = statistics.NormalDist().inv_cdf(u)
+        d = dmean * math.exp(math.log(n) * z)
+    else:
+        d = dmean * (-math.log(1.0 - u)) ** (1.0 / n)
     return min(max(d, dmin), dmax)
 
 
@@ -212,11 +221,36 @@ with tempfile.TemporaryDirectory(prefix="cf_dpm_spray_") as TD:
           [la["id"] for la in sorted(launches, key=lambda x: x["id"])]
           == list(range(total)))
 
+    # ---- 5.686 (P1): lognormal PSD arm -------------------------------------
+    LN_BASE = BASE.replace("model rosinRammler;", "model lognormal;").replace(
+        "spread 2.5;", "spread 1.8;")
+    ln_launches = run(LN_BASE, "lognormal")
+    ln_by = {}
+    for la in ln_launches:
+        ln_by.setdefault(la["stream"], []).append(la)
+    st_ln = dict(STREAMS["stream0"])
+    st_ln["rr"] = (1e-3, 1.8, 2e-4, 3e-3)
+    st_ln["model"] = "lognormal"
+    lns0 = sorted(ln_by.get(0, []), key=lambda x: x["id"])
+    worst_ln = max(abs(la["d"] - expected_diameter(st_ln, k))
+                   / expected_diameter(st_ln, k)
+                   for k, la in enumerate(lns0))
+    check("lognormal stream0 diameters = stratified inverse lognormal CDF",
+          len(lns0) == st_ln["count"] and worst_ln < 1e-9,
+          f"n={len(lns0)} worst rel {worst_ln:.3e}")
+    check("lognormal stream0 respects the declared clamp",
+          all(2e-4 - 1e-12 <= la["d"] <= 3e-3 + 1e-12 for la in lns0))
+    check("lognormal stream1 (no PSD) stays the single declared diameter",
+          all(la["d"] == STREAMS["stream1"]["diam"] for la in ln_by.get(1, [])))
+
     # ---- loud refusals -----------------------------------------------------
     probes = [
         ("unknown sizeDistribution model",
-         BASE.replace("model rosinRammler;", "model lognormal;"),
+         BASE.replace("model rosinRammler;", "model weibull;"),
          "is unknown"),
+        ("lognormal spread below 1",
+         LN_BASE.replace("spread 1.8;", "spread 0.5;"),
+         "geometric"),
         ("unknown sizeDistribution key",
          BASE.replace("spread 2.5;", "spread 2.5; bogus 1;"),
          "unknown key"),
@@ -247,6 +281,6 @@ with tempfile.TemporaryDirectory(prefix="cf_dpm_spray_") as TD:
 
 if fails:
     raise SystemExit(f"dpmSpray FAILED: {len(fails)} checks -> {fails}")
-print("dpmSpray OK: Rosin-Rammler diameters + golden-ratio cone directions"
-      " re-derived per particle, no-upgrade stream bit-identical, multi-stream,"
-      " 7 loud refusals")
+print("dpmSpray OK: Rosin-Rammler + lognormal diameters + golden-ratio cone"
+      " directions re-derived per particle, no-upgrade stream bit-identical,"
+      " multi-stream, 8 loud refusals")

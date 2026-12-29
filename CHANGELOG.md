@@ -3474,3 +3474,12 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - `solveSteadyNetworkCoupledThermal` 的 march 出口若返回非正绝对温度（受控 HX 冷量超过流体焓）响亮 `cfFatal`，不再静默退回入口温度。
 - **checker 实测**（`tests/check_thermal_monolithic.py`）：原 19 条拒绝/账本判据仍全绿；壁面管 C 算例（`wallHeatTransfer 5; wallTemperature 280; heatCapacity 2200`）接受，auditDiff 3.76e-10，单体与默认 Picard 节点温度一致（<1e-7）；可控 HX 管 D（`capacity -2.0e4`）接受，auditDiff 6.83e-8，节点温度一致；过冷 `capacity -2.0e5` 仍被 replay guard 拒收（非正绝对温度）；总计 25 条接受 + 8 条拒收全绿；`check_g2_g3_evidence.py` G3 壁面拒收断言同步改为接受并收敛；`gui/frontend/dist/dictCoverage.js` 按 `network.cpp` 新行号重生成，`gui.frontend`/`gui.dictCoverage` 恢复通过。相关窄回归 `verify.steadyThermalCoupled / thermalImplicit / thermalJacobianAnalytic / thermalMonolithic / twoFluidThermalExchanger` 5/5 通过。在册 ctest 仍 626。
 - **边界（如实）**：壁面/电壁源/controlled HX 行已认证；setpoint 卡跨夹持拐点仍由三点仿射探针拒收；EOS 导出 JT、黑油、live-flash、纯 JT 行仍按原拒收；`fluidZones × compositionTracking` 未组合；Pipesim 统一三相机理、OLGA 10 类全耦合、Fluent MPI 12 类物理与 1D↔3D α 回灌等其余 P0/P1/P2 项仍未在本包完成。
+
+## §5.686（P1 3D 物理补口）DPM lognormal 喷雾 PSD + 非平衡壁面函数族（`verify.dpmSpray` / `verify.p1DiagnosticsAcoustics`）
+
+- **DPM lognormal 粒径分布**（`src/3d/include/cf/fvm/Dpm.h`、`src/3d/src/dpm/dpm.cpp`）：`sizeDistribution{ model lognormal; meanDiameter; spread; minDiameter; maxDiameter; }` 新增可选模型。`meanDiameter` 为几何中位径 d50，`spread` 为几何标准差 σ_g（必须 ≥ 1）。用确定性分层逆 CDF：`u_k=(k+0.5)/count`，`z_k=Φ^{-1}(u_k)`（独立 Python `statistics.NormalDist().inv_cdf` 重建），`d_k=d50*exp(ln σ_g · z_k)`，仍夹到 `[minDiameter,maxDiameter]`；缺省 `model rosinRammler` 与原单粒径路径逐位不变。
+- **非平衡壁面函数**（`src/3d/include/cf/turbulence/WallFunction.h`、`src/3d/src/turbulence/wallFunction.cpp`、`turbulenceModel.cpp`）：`wallFunctionFamily nonEquilibrium`（别名 `nonEquilibriumWallFunction`）实现 Launder–Spalding 壁面函数：以壁面第一层 TKE 定 `u*=Cmu^{1/4}sqrt(k)`，`y*=u* y/nu`；`y*<=11.225` 回落 Spalding 粘性底层的标准壁面状态，否则按 `u_tau^2 = κ u* U / ln(E y*)` 计算壁面摩擦速度、y+ 与壁面粘度，并由湍流模型的壁面耗散/壁面层使用。无 `k` 参数直调 `wallStateWith` 时退回 Spalding 粘性状态（声明边界）。
+- **验证实测**：
+  - `check_dpm_spray.py`：原 Rosin–Rammler/锥角/多流/默认流逐位与拒收全绿；新增 `model lognormal` 臂逐粒子误差 3.183e-12，`stream1` 无 PSD 保持单粒径，新拒收 `lognormal spread < 1`；8 条响亮拒收全绿。
+  - `verify.p1DiagnosticsAcoustics`：`standard / enhanced / scalable / nonEquilibrium` 四族均在 SIMPLE kEpsilon 场壁面层驱动出有限正 u_tau、y+ 且输出 `wallFunctionFamily=<fam>`，未知族仍拒收；1/1 通过。
+- **边界（如实）**：本轮新增 lognormal/非平衡壁面两子项；P0 的 OLGA 10 类 fullyCoupled、显式 CFL 自适应、声学泄压质量流回写平均质量守恒、Fluent MPI 12 类物理与并行粗层、1D↔3D α 回灌/伙伴块/两侧单进程、外部实验真值，以及 P1 其余项（Pipesim 统一三相机理、fluidZones×compositionTracking、段塞/流型/Tsat、可压 VOF-EE、soot、CAD 曲面 B-rep、工业规模算例）与 P2 其他项仍未在本包完成。

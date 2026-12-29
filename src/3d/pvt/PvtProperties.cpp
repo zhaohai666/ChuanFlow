@@ -1,4 +1,6 @@
-#include "FluidProperties.h"
+// 5.675 (K1): the cf_pvt-backed property provider, compiled into the cf3d-side
+// library `cf3d_pvt` (cf3d + cf_pvt) instead of per-app.
+#include "cf/fvm/PvtProperties.h"
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"

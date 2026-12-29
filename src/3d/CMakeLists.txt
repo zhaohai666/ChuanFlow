@@ -103,4 +103,12 @@ if(HDF5_FOUND)
     target_link_libraries(cf3d PUBLIC ${HDF5_C_LIBRARIES})
 endif()
 
+# 5.675 (K1): the cf_pvt-backed provider now lives on the cf3d side of the
+# tree as the kernel's IProperties / IEnergyFluid / IDensityFromPressure
+# implementation. cf3d itself still links no fluid library; cf3d_pvt is the
+# one adapter that carries both (and the app layer no longer compiles its own
+# copy per executable).
+add_library(cf3d_pvt STATIC pvt/PvtProperties.cpp)
+target_link_libraries(cf3d_pvt PUBLIC cf3d cf_pvt)
+
 add_subdirectory(apps)

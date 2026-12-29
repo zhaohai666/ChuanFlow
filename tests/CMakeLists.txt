@@ -7821,3 +7821,16 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/check_sparse_newton.py
         $<TARGET_FILE:chflow-1d-steady>)
 set_tests_properties(verify.steadySparseNewton PROPERTIES TIMEOUT 600)
+
+# 5.675 (K1): the cf_pvt-backed property provider lives in cf3d_pvt; the app
+# copies and the coupled block's duplicate adapter are gone, and both sides
+# still report the same chflow-pvt state digit for digit.
+add_test(
+    NAME verify.propertySink
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_property_sink.py
+        $<TARGET_FILE:chflow-simple-foam>
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases)
+set_tests_properties(verify.propertySink PROPERTIES TIMEOUT 300)

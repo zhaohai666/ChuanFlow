@@ -165,6 +165,24 @@ public:
     const Field<scalar>& turbDissipation() const { return eps_; }
     const volScalarField& kField() const { return k_; }
     const volScalarField& dissipationField() const { return diss_; }
+    /// 5.676 (K6): install the two transported fields from a checkpoint file.
+    /// The derived nut/eps are refreshed by the next correctTurbulence(), which
+    /// every PISO time step runs before the momentum equation.
+    void restoreTransportedFields(const Field<scalar>& kIn,
+                                  const Field<scalar>& dissIn,
+                                  const Field<scalar>& nutIn)
+    {
+        if (kIn.size() != k_.internalField().size()
+            || dissIn.size() != diss_.internalField().size()
+            || nutIn.size() != nut_.size())
+            cfFatal("turbulence: checkpoint field size does not match the mesh");
+        k_.internalField() = kIn;
+        diss_.internalField() = dissIn;
+        // solveK prices its diffusion and production with the PREVIOUS step's
+        // nut_, so it is state that must travel with the checkpoint.
+        nut_ = nutIn;
+    }
+    const Field<scalar>& nutField() const { return nut_; }
     /// |S| = sqrt(2 S:S) per cell, from the current velocity gradient
     const Field<scalar>& strainRate() const { return strain_; }
     /// P_k = nut |S|^2 per cell, before any model limiter

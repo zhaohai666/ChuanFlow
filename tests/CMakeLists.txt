@@ -7834,3 +7834,15 @@ add_test(
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/cases)
 set_tests_properties(verify.propertySink PROPERTIES TIMEOUT 300)
+
+# 5.676 (K6): PISO checkpoint/restart. Plain, RANS-turbulence and energy
+# cases: split run (checkpoint at step 100 + restart) must match the
+# continuous run on every physical output line; malformed/mismatched
+# declarations are refused loudly.
+add_test(
+    NAME verify.pisoCheckpoint
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_piso_checkpoint.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases)
+set_tests_properties(verify.pisoCheckpoint PROPERTIES TIMEOUT 600)

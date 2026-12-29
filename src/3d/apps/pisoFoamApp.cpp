@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 
+#include "cf/common/Checkpoint.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/Fields.h"
@@ -512,6 +513,50 @@ int main(int argc, char** argv)
         // pressure alone, exactly as before.
         if (ctl.props && energy.model) ctl.temperature = energy.model->temperatureField();
 
+        // 5.676 (K6): optional checkpoint/restart block, same grammar as the
+        // eulerEuler app:
+        //   checkpoint { prefix "cp"; every 10; restartFrom "cp_000005.chk"; }
+        // prefix writes <prefix>_<step:06>.chk at every `every`-th committed
+        // step and at the final step; restartFrom restores U, p, the face flux
+        // phi, T (energy cases), k/dissipation (RANS cases), the backward-scheme
+        // history, adaptiveDt, t and the step counter.
+        std::string cpPrefix, cpRestart;
+        long long cpEvery = 1;
+        long long cpBase = 0;
+        if (caseDict.has("checkpoint"))
+        {
+            const Dictionary& cpd = caseDict.getDict("checkpoint");
+            for (const std::string& k : cpd.keys())
+            {
+                if (k != "prefix" && k != "every" && k != "restartFrom")
+                    cfFatal("piso checkpoint: unknown key '" + k + "'");
+            }
+            cpPrefix = cpd.getWordOr("prefix", "");
+            cpRestart = cpd.getWordOr("restartFrom", "");
+            if (cpd.has("every"))
+            {
+                const scalar ev = cpd.getScalar("every");
+                if (!(ev >= 1.0) || ev != std::floor(ev))
+                    cfFatal("piso checkpoint: every must be a positive integer");
+                cpEvery = static_cast<long long>(ev);
+            }
+            if (cpd.has("every") && cpPrefix.empty())
+                cfFatal("piso checkpoint: every requires prefix");
+            if (cpPrefix.empty() && cpRestart.empty())
+                cfFatal("piso checkpoint: needs prefix or restartFrom");
+        }
+        const std::string cpTurbName =
+            turb ? (turb->transportsK() ? turb->dissipationName() : "noK") : "off";
+        if (turb && (turb->auxField() != nullptr || !turb->extraAuxFields().empty()))
+        {
+            if (!cpPrefix.empty() || !cpRestart.empty())
+                cfFatal("piso checkpoint: turbulence model '" + turb->name()
+                        + "' carries transported aux fields that the checkpoint"
+                          " does not save; drop checkpoint or use a two-equation"
+                          " k/dissipation model");
+        }
+        const bool cpEnergy = energy.model != nullptr;
+
         const AcousticConfig acousticCfg = acousticsFromCase(caseDict);
         AcousticSampler acoustics(acousticCfg, mesh);
         scalar t = 0;
@@ -531,6 +576,118 @@ int main(int argc, char** argv)
         Field<Vector> levelBeforeOld;
         scalar dtPrev = 0.0;
         scalar adaptiveDt = ctl.dt;
+        if (!cpRestart.empty())
+        {
+            const Checkpoint cp = Checkpoint::read(cpRestart);
+            if (cp.metaString("dimension") != "3")
+                cfFatal("piso checkpoint: expected a 3D checkpoint, got '"
+                        + cp.metaString("dimension") + "'");
+            if (cp.integer("nCells") != mesh.nCells()
+                || cp.integer("nFaces") != mesh.nFaces())
+                cfFatal("piso checkpoint: mesh mismatch (file "
+                        + std::to_string(cp.integer("nCells")) + " cells / "
+                        + std::to_string(cp.integer("nFaces")) + " faces, case "
+                        + std::to_string(mesh.nCells()) + " / "
+                        + std::to_string(mesh.nFaces()) + ")");
+            if (cp.metaString("ddt") != schemes.ddt)
+                cfFatal("piso checkpoint: ddt scheme mismatch (file '"
+                        + cp.metaString("ddt") + "', case '" + schemes.ddt + "')");
+            if ((cp.metaStringOr("energy", "off") == "on") != cpEnergy)
+                cfFatal("piso checkpoint: energy model mismatch (file '"
+                        + cp.metaStringOr("energy", "off") + "', case '"
+                        + (cpEnergy ? "on" : "off") + "')");
+            if (cp.metaStringOr("turbulence", "off") != cpTurbName)
+                cfFatal("piso checkpoint: turbulence mismatch (file '"
+                        + cp.metaStringOr("turbulence", "off") + "', case '"
+                        + cpTurbName + "')");
+            const std::size_t nC = static_cast<std::size_t>(mesh.nCells());
+            const auto scalarFromCp = [&](const char* name) {
+                std::vector<double> v = cp.scalarArray(name);
+                if (v.size() != nC)
+                    cfFatal(std::string("piso checkpoint: array '") + name
+                            + "' has " + std::to_string(v.size())
+                            + " entries, expected " + std::to_string(nC));
+                return Field<scalar>(v.begin(), v.end());
+            };
+            std::vector<Vector> uv = cp.vectorArray("U");
+            if (uv.size() != nC)
+                cfFatal("piso checkpoint: array 'U' has "
+                        + std::to_string(uv.size()) + " entries, expected "
+                        + std::to_string(nC));
+            U.internalField() = Field<Vector>(uv.begin(), uv.end());
+            p.internalField() = scalarFromCp("p");
+            std::vector<double> ph = cp.scalarArray("phi");
+            if (ph.size() != static_cast<std::size_t>(mesh.nFaces()))
+                cfFatal("piso checkpoint: array 'phi' has "
+                        + std::to_string(ph.size()) + " entries, expected "
+                        + std::to_string(mesh.nFaces()));
+            phi.values() = Field<scalar>(ph.begin(), ph.end());
+            if (cpEnergy)
+                energy.model->temperature().internalField() = scalarFromCp("T");
+            if (turb)
+                turb->restoreTransportedFields(scalarFromCp("k"),
+                                               scalarFromCp("dissipation"),
+                                               scalarFromCp("nut"));
+            t = cp.number("time");
+            cpBase = cp.integer("step");
+            if (cpBase < 0 || !(t >= 0.0))
+                cfFatal("piso checkpoint: invalid time/step in restart file");
+            step = static_cast<int>(cpBase);
+            adaptiveDt = cp.numberOr("adaptiveDt", adaptiveDt);
+            if (schemes.ddt == "backward")
+            {
+                if (cp.hasArray("UPrevOld"))
+                {
+                    std::vector<Vector> pv = cp.vectorArray("UPrevOld");
+                    if (pv.size() != nC)
+                        cfFatal("piso checkpoint: array 'UPrevOld' size mismatch");
+                    levelBeforeOld = Field<Vector>(pv.begin(), pv.end());
+                    dtPrev = cp.numberOr("dtPrev", ctl.dt);
+                }
+                else if (cpBase > 1)
+                {
+                    cfFatal("piso checkpoint: backward scheme needs the"
+                            " UPrevOld history, which the file does not carry");
+                }
+            }
+            log::info("piso: restarted from ", cpRestart, " at step ", cpBase,
+                      " t ", num(t));
+        }
+        const auto writeCheckpoint = [&](long long stepNo)
+        {
+            if (cpPrefix.empty()) return;
+            Checkpoint cp;
+            cp.setMeta("dimension", "3");
+            cp.setInteger("nCells", mesh.nCells());
+            cp.setInteger("nFaces", mesh.nFaces());
+            cp.setInteger("step", stepNo);
+            cp.setNumber("time", t);
+            cp.setMeta("ddt", schemes.ddt);
+            cp.setMeta("energy", cpEnergy ? "on" : "off");
+            cp.setMeta("turbulence", cpTurbName);
+            cp.addVector("U", U.internalField());
+            cp.addScalar("p", p.internalField());
+            cp.addScalar("phi", phi.values());
+            if (cpEnergy) cp.addScalar("T", energy.model->temperature().internalField());
+            if (turb)
+            {
+                cp.addScalar("k", turb->kField().internalField());
+                cp.addScalar("dissipation", turb->dissipationField().internalField());
+                cp.addScalar("nut", turb->nutField());
+            }
+            if (schemes.ddt == "backward" && !levelBeforeOld.empty())
+            {
+                cp.addVector("UPrevOld", levelBeforeOld);
+                cp.setNumber("dtPrev", dtPrev);
+            }
+            cp.setNumber("adaptiveDt", adaptiveDt);
+            std::ostringstream name;
+            name << cpPrefix << '_' << std::setw(6) << std::setfill('0') << stepNo
+                 << ".chk";
+            cp.write(name.str());
+            log::info("piso: checkpoint wrote ", name.str(), " step ", stepNo,
+                      " t ", num(t));
+        };
         scalar nextOutput = diag.outputTime ? diag.outputInterval : 0.0;
         label outputIndex = 0;
         const label nCellOut = mesh.nCells();
@@ -616,6 +773,9 @@ int main(int argc, char** argv)
                 nextOutput += diag.outputInterval;
             }
             ++step;
+            if (!cpPrefix.empty()
+                && (step % cpEvery == 0 || t >= endTime - 1e-12 * std::max(1.0, endTime)))
+                writeCheckpoint(step);
             if (!timeProfiles.empty())
             {
                 for (const app::TimeProfilePatch& tp : timeProfiles)

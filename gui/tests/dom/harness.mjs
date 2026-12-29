@@ -356,6 +356,20 @@ export async function defaultMockInvoke(distDir) {
       { key: 'mpiPiso', label: 'MPI PISO 瞬态单相', exe: '/mock/bin/chflow-3d-mpi-piso', exists: true },
       { key: 'mpiFlow', label: 'MPI flow 族并行求解', exe: '/mock/bin/chflow-3d-mpi-flow', exists: false },
     ];
+    var ALL_ENGINES = (function () {
+      var counts = [['1d', 6], ['3d', 93], ['other', 1], ['coupling', 4], ['pvt', 2]];
+      var rows = [];
+      counts.forEach(function (pair) {
+        for (var i = 0; i < pair[1]; i++) {
+          var name = pair[0] === '3d' && i === 0 ? 'chflow-3d-soot'
+            : 'chflow-' + pair[0] + '-mock-' + i;
+          rows.push({ bin: name, path: '/mock/bin/' + name,
+            category: pair[0], exists: true });
+        }
+      });
+      rows.sort(function (a, b) { return a.bin.localeCompare(b.bin); });
+      return rows;
+    })();
     var JOB_LABELS = (globalThis.__CHFLOW_JOB_LABELS__ =
       globalThis.__CHFLOW_JOB_LABELS__ || {});
     switch (cmd) {
@@ -366,6 +380,13 @@ export async function defaultMockInvoke(distDir) {
           '/mock/bin/chflow-pvt', '/mock/bin/chflow-piso-foam'];
       case 'three_d_engines': return [];
       case 'coupled_engines': return [];
+      case 'all_engines': return ALL_ENGINES;
+      case 'run_engine_text': {
+        var calls = (globalThis.__CHFLOW_ENGINE_CALLS__ = globalThis.__CHFLOW_ENGINE_CALLS__ || []);
+        calls.push({ exePath: args.exePath, caseText: args.caseText });
+        return { ok: true, exit_code: 0, elapsed_ms: 7,
+          stdout: '[chflow] mock engine ran ' + args.exePath, stderr: '' };
+      }
       case 'resolve_engines_checked': return [];
       case 'case_templates': return TEMPLATES;
       case 'beggs_brill_boundaries': {

@@ -1884,6 +1884,154 @@ pub fn coupled_engines() -> Vec<ThreeDEngineEntry> {
     resolve_coupled_family()
 }
 
+/// 5.702 (GUI engine coverage): one row per built engine binary for the
+/// generic "all engines" panel. Every `chflow-*` executable in the developer
+/// build tree or the packaged Resources/bin gets a row; no binary is left
+/// without a panel entry.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct EngineBinaryEntry {
+    pub bin: String,
+    pub path: String,
+    pub category: String,
+    pub exists: bool,
+}
+
+fn engine_category(path: &Path) -> String {
+    let txt = path.to_string_lossy().replace('\\', "/");
+    for (needle, label) in [
+        ("/3d/apps/", "3d"),
+        ("/1d/apps/", "1d"),
+        ("/coupling/apps/", "coupling"),
+        ("/pvt/apps/", "pvt"),
+        ("/Resources/bin/", "packaged"),
+    ] {
+        if txt.contains(needle) {
+            return label.to_string();
+        }
+    }
+    "other".to_string()
+}
+
+fn walk_engine_binaries(dir: &Path, out: &mut Vec<EngineBinaryEntry>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return; };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name == "CMakeFiles" || name.starts_with('.') {
+                continue;
+            }
+            walk_engine_binaries(&path, out);
+            continue;
+        }
+        if !name.starts_with("chflow-") {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".so")
+            || lower.ends_with(".dylib")
+            || lower.ends_with(".a")
+            || lower.ends_with(".o")
+            || lower.ends_with(".d")
+            || lower.ends_with(".pdb")
+            || lower.ends_with(".ilk")
+            || lower.ends_with(".exp")
+            || lower.ends_with(".lib")
+        {
+            continue;
+        }
+        let bin = if lower.ends_with(".exe") {
+            &name[..name.len() - 4]
+        } else {
+            name.as_str()
+        };
+        out.push(EngineBinaryEntry {
+            bin: bin.to_string(),
+            path: path.to_string_lossy().into_owned(),
+            category: engine_category(&path),
+            exists: path.exists(),
+        });
+    }
+}
+
+/// Collect engine binaries from one tree (roots are tried in the caller).
+/// `pub(crate)` so the Rust unit test can feed a temporary tree without
+/// depending on the developer build.
+pub(crate) fn collect_engine_binaries(root: &Path) -> Vec<EngineBinaryEntry> {
+    let mut out = Vec::new();
+    walk_engine_binaries(root, &mut out);
+    out.sort_by(|a, b| a.bin.cmp(&b.bin).then_with(|| a.path.cmp(&b.path)));
+    out.dedup_by(|a, b| a.bin == b.bin);
+    out
+}
+
+/// Frontend hook: every built engine binary with its category. Packaged
+/// Resources/bin wins over the developer tree for the same binary name.
+#[tauri::command]
+pub fn all_engines() -> Vec<EngineBinaryEntry> {
+    let mut rows: Vec<EngineBinaryEntry> = Vec::new();
+    let packaged = std::env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .find(|a| a.file_name().map(|n| n == "Contents").unwrap_or(false))
+            .map(|c| c.join("Resources/bin"))
+            .filter(|p| p.is_dir())
+    });
+    if let Some(p) = packaged {
+        rows.extend(collect_engine_binaries(&p));
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("build/src");
+    for e in collect_engine_binaries(&dev) {
+        if !rows.iter().any(|r| r.bin == e.bin) {
+            rows.push(e);
+        }
+    }
+    rows.sort_by(|a, b| a.bin.cmp(&b.bin));
+    rows
+}
+
+/// Generic engine runner for the all-engines panel: writes the supplied case
+/// text to a unique temporary dict, runs ANY `chflow-*` binary, and returns
+/// raw stdout/stderr without imposing the 1D-network parser (the 106 engines
+/// read many different dictionary dialects). The binary must exist.
+#[derive(Debug, Clone, Serialize)]
+pub struct RawRunResult {
+    pub ok: bool,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub elapsed_ms: u64,
+}
+
+#[tauri::command]
+pub fn run_engine_text(case_text: String, exe_path: String) -> Result<RawRunResult, String> {
+    if !Path::new(&exe_path).exists() {
+        return Err(format!("engine binary does not exist: {exe_path}"));
+    }
+    let path = std::env::temp_dir().join(format!(
+        "chflow_gui_engine_{}_{}.dict",
+        std::process::id(),
+        unique_tmp_id()));
+    std::fs::write(&path, &case_text)
+        .map_err(|e| format!("failed to write temporary case file: {e}"))?;
+    let started = std::time::Instant::now();
+    let output = std::process::Command::new(&exe_path)
+        .arg(&path)
+        .output();
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let _ = std::fs::remove_file(&path);
+    let output = output.map_err(|e| format!("failed to spawn '{exe_path}': {e}"))?;
+    Ok(RawRunResult {
+        ok: output.status.success(),
+        exit_code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        elapsed_ms,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // §5.299 engine-path persistence guard (GUI 引擎路径持久化陷阱的收口)
 //
@@ -3820,4 +3968,27 @@ PLAIN { from A; to B; length 100; diameter 0.05; }\n}\n";
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| !r.ok && r.error.is_some()));
     }
+    #[test]
+    fn all_engine_scan_filters_and_categorizes() {
+        let root = std::env::temp_dir().join(format!(
+            "chflow_engine_scan_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("3d/apps")).unwrap();
+        std::fs::create_dir_all(root.join("1d/apps")).unwrap();
+        std::fs::create_dir_all(root.join("3d/apps/CMakeFiles")).unwrap();
+        std::fs::write(root.join("3d/apps/chflow-3d-demo"), b"x").unwrap();
+        std::fs::write(root.join("1d/apps/chflow-1d-demo"), b"x").unwrap();
+        std::fs::write(root.join("3d/apps/chflow-3d-win.exe"), b"x").unwrap();
+        std::fs::write(root.join("3d/apps/chflow-3d-demo.so"), b"x").unwrap();
+        std::fs::write(root.join("3d/apps/README.txt"), b"x").unwrap();
+        std::fs::write(root.join("3d/apps/CMakeFiles/chflow-hidden"), b"x").unwrap();
+        let rows = collect_engine_binaries(&root);
+        let bins: Vec<&str> = rows.iter().map(|r| r.bin.as_str()).collect();
+        assert_eq!(bins, vec!["chflow-1d-demo", "chflow-3d-demo", "chflow-3d-win"]);
+        assert_eq!(rows[0].category, "1d");
+        assert_eq!(rows[1].category, "3d");
+        assert!(rows.iter().all(|r| r.exists));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }

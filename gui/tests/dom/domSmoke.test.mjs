@@ -142,10 +142,10 @@ test('1 启动：项目树两组 + 状态区就绪（T0）', async (t) => {
   assert.equal(await edgeCount(), 2);
 });
 
-test('2 12 个主标签逐个点，每次仅一个 .tab-page.active（T0-01）', async (t) => {
+test('2 13 个主标签逐个点，每次仅一个 .tab-page.active（T0-01）', async (t) => {
   if (!await begin(t)) return;
   const tabs = await ev(`[...document.querySelectorAll('#mainTabs .tab')].map(b => b.dataset.tab)`);
-  assert.equal(tabs.length, 12);
+  assert.equal(tabs.length, 13);
   for (const tab of tabs) {
     await ev(`document.querySelector('#mainTabs [data-tab=${js(tab)}]').click()`);
     const r = await ev(`({
@@ -830,29 +830,26 @@ test('32 瞬态输出面 5.475：监测树出现「喷射泵」「全局」组�
 // 5.673 GUI 增量：缺词面板 / MPI 并行入口 / 批算·敏感性面板
 // ---------------------------------------------------------------------------
 
-test('33 缺词面板：覆盖率汇总 + 过滤 + 插入骨架 + 已有块不重复插入', async (t) => {
+test('33 缺词面板：81/81 全覆盖 + 扩展块目录过滤 + 插入模板 + 不重复插入', async (t) => {
   if (!await begin(t)) return;
   await ev(`document.querySelector('#mainTabs [data-tab="dict"]').click()`);
-  await waitFor(`document.querySelectorAll('#dictCoverageList .dict-cov-miss').length > 0`);
+  await waitFor(`/内核 1D 顶层块词表[^0-9]*81/.test(document.getElementById('dictCoverageSummary').textContent)`);
   const sum = await text('#dictCoverageSummary');
   assert.match(sum, /内核 1D 顶层块词表[^0-9]*81/);
-  assert.match(sum, /GUI 已覆盖[^0-9]*45/);
-  assert.match(sum, /缺词[^0-9]*36/);
-  assert.match(sum, /44\.4%/);
-  assert.equal(await ev(`document.querySelectorAll('#dictCoverageList .dict-cov-miss').length`), 36,
-    '缺词列表应逐条列出 36 个缺词');
-  // 过滤
-  await setInput('#dictCoverageFilter', 'hydrate', 'input');
-  const filtered = await ev(`[...document.querySelectorAll('#dictCoverageList .dict-cov-miss')].map(x => x.dataset.word)`);
-  assert.ok(filtered.includes('hydrateDeposit') && filtered.length < 36,
-    `过滤 hydrate 结果异常：${JSON.stringify(filtered)}`);
-  // 插入骨架（hydrate 本身已被 flowAssurance 面板覆盖，不在缺词里；hydrateDeposit 是缺词）
-  await clickSel('#dictCoverageList .dict-cov-insert[data-word="hydrateDeposit"]');
-  await waitFor(`/hydrateDeposit\\s*\\{\\s*\\}/.test(document.getElementById('caseText').value)`);
-  assert.match(await text('#status'), /缺词 hydrateDeposit 的骨架块/);
-  // 已存在时不重复插入
+  assert.match(sum, /GUI 已覆盖[^0-9]*81/);
+  assert.match(sum, /缺词[^0-9]*0/);
+  assert.equal(await ev(`document.querySelectorAll('#dictCoverageList .dict-cov-miss').length`), 0,
+    '缺词列表应为 0 条（§5.698 已补全 36 词）');
+  // 过滤扩展块模板目录（hydrateDeposit 在 36 个补全块中）
+  await setInput('#dictCoverageFilter', 'hydrateDeposit', 'input');
+  const extras = await ev(`[...document.querySelectorAll('#dictCoverageList .dict-extra-insert')].map(x => x.dataset.word)`);
+  assert.ok(extras.includes('hydrateDeposit') && extras.length === 1,
+    `过滤 hydrateDeposit 结果异常：${JSON.stringify(extras)}`);
+  await clickSel('#dictCoverageList .dict-extra-insert[data-word="hydrateDeposit"]');
+  await waitFor(`document.getElementById('caseText').value.includes('hydrateDeposit {')`);
+  assert.match(await text('#status'), /hydrateDeposit/);
   const before = await ev(`document.getElementById('caseText').value`);
-  await clickSel('#dictCoverageList .dict-cov-insert[data-word="hydrateDeposit"]');
+  await clickSel('#dictCoverageList .dict-extra-insert[data-word="hydrateDeposit"]');
   await waitFor(`/已有 hydrateDeposit/.test(document.getElementById('status').textContent)`);
   const after = await ev(`document.getElementById('caseText').value`);
   assert.equal(after, before, '已有块时不应再次追加');
@@ -952,4 +949,28 @@ test('35 批算·敏感性面板：两参数 × 三取值一次批算 → 结果
   await setInput('#batchTable tr[data-row="0"] .batch-values', '-1, 0.02', 'change');
   await clickId('batchRunBtn');
   await waitFor(`/取值必须是正数/.test(document.getElementById('batchStatus').textContent)`);
+});
+
+// ---------------------------------------------------------------------------
+// 5.702 GUI 全部引擎面板
+// ---------------------------------------------------------------------------
+test('35 全部引擎面板：106 个 chflow-* 列表 + 过滤 soot + 运行原始输出', async (t) => {
+  if (!await begin(t)) return;
+  await ev(`document.querySelector('#mainTabs [data-tab="engines"]').click()`);
+  await waitFor(`document.getElementById('engineCoverage').textContent.includes('共 106 个 chflow-* 二进制')`);
+  assert.equal(await ev(`document.querySelectorAll('#engineList .engine-row').length`), 106,
+    '全部引擎列表应逐条显示 106 个二进制');
+  await setInput('#engineFilter', 'soot', 'input');
+  await waitFor(`document.querySelectorAll('#engineList .engine-row').length === 1`);
+  assert.equal(await ev(`document.querySelector('#engineList .engine-row').dataset.bin`), 'chflow-3d-soot');
+  await clickSel('#engineList .engine-row');
+  assert.match(await text('#enginePath'), /chflow-3d-soot/);
+  await clickId('engineRunBtn');
+  await waitFor(`/mock engine ran/.test(document.getElementById('engineRunOut').textContent)`);
+  const out = await text('#engineRunOut');
+  assert.match(out, /成功 · exit 0 · 7 ms/);
+  const calls = await ev(`globalThis.__CHFLOW_ENGINE_CALLS__ || []`);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].exePath, /chflow-3d-soot$/);
+  assert.ok(calls[0].caseText.length > 0, '运行应把当前 case 字典传给引擎');
 });

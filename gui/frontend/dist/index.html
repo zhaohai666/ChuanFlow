@@ -104,6 +104,7 @@
           <button data-tab="sweep" class="tab">参数扫描</button>
           <button data-tab="batch" class="tab">批算·敏感性</button>
           <button data-tab="dict" class="tab">case 字典</button>
+          <button data-tab="engines" class="tab" title="全部 chflow-* 引擎二进制面板（含 72 个此前无面板的点元/专项求解器）">全部引擎</button>
         </div>
 
         <div class="viewport">
@@ -761,6 +762,24 @@
                 </div>
               </div>
             </details>
+          </section>
+          <section id="tab-engines" class="tab-page">
+            <div class="panel-head"><strong>全部引擎二进制（chflow-*）</strong>
+              <span id="engineCoverage" class="status">进入本页后扫描 build/src 或随包 Resources/bin。</span>
+            </div>
+            <div class="form-row">
+              <label class="field"><span>过滤（名称/分类/路径）</span>
+                <input id="engineFilter" type="text" spellcheck="false" placeholder="如 soot、coupled、1d" /></label>
+              <label class="field"><span>选择引擎</span>
+                <select id="engineSelect"></select></label>
+              <button id="engineRunBtn" class="primary">用当前 case 字典运行</button>
+              <button id="engineRefreshBtn">重新扫描</button>
+            </div>
+            <div id="enginePath" class="status"></div>
+            <div class="dict-grid">
+              <div class="dict-col"><div id="engineList" class="status">尚未扫描。</div></div>
+              <div class="dict-col"><pre id="engineRunOut" class="status" style="white-space:pre-wrap;max-height:360px;overflow:auto;">选择引擎并运行后显示原始 stdout / stderr。</pre></div>
+            </div>
           </section>
         </div>
       </div>

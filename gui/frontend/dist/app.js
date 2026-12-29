@@ -97,6 +97,9 @@ import {
 } from './olgaKeywords.js';
 import { DICT_COVERAGE } from './dictCoverage.js';
 import { DICT_EXTRA_BLOCKS } from './dictBlocksExtra.js';
+import {
+  normalizeEngineEntries, filterEngineEntries, engineCoverage, formatEngineRun,
+} from './enginePanel.js';
 
 // ---------------------------------------------------------------------------
 // state
@@ -499,6 +502,7 @@ function switchTab(tabId) {
   if (tabId === 'slug') renderFlowAssuranceTimeline();
   if (tabId === 'regime') renderRegimeMap();
   if (tabId === 'paramsets') renderParamSets();
+  if (tabId === 'engines') initEnginePanel();
 }
 
 $('mainTabs').addEventListener('click', (e) => {
@@ -6904,6 +6908,77 @@ function renderBatchResults() {
 $('batchRunBtn').addEventListener('click', runBatchSensitivity);
 $('batchMetric').addEventListener('change', () => { if (state.batch.results) { /* metric changes on next run */ } });
 renderBatchRows();
+// 5.702 (GUI engine coverage): generic panel over EVERY built chflow-* engine.
+let enginePanelRows = [];
+let enginePanelLoaded = false;
+
+async function initEnginePanel(force = false) {
+  if (enginePanelLoaded && !force) { renderEnginePanel(); return; }
+  $('engineCoverage').textContent = '扫描引擎二进制…';
+  try {
+    const rows = await invoke('all_engines') || [];
+    enginePanelRows = normalizeEngineEntries(rows);
+    enginePanelLoaded = true;
+    renderEnginePanel();
+  } catch (e) {
+    $('engineCoverage').textContent = `引擎扫描失败：${e}`;
+    $('engineList').textContent = '无法从后端取得引擎列表（旧后端或 mock 环境）。';
+  }
+}
+
+function renderEnginePanel() {
+  const q = ($('engineFilter') && $('engineFilter').value) || '';
+  const rows = filterEngineEntries(enginePanelRows, q);
+  const cov = engineCoverage(enginePanelRows);
+  const cats = Object.entries(cov.byCategory).map(([k, v]) => `${k}:${v}`).join(' / ');
+  $('engineCoverage').textContent = `共 ${cov.total} 个 chflow-* 二进制（${cats}）；当前过滤命中 ${rows.length} 个。`;
+  const sel = $('engineSelect');
+  const prev = sel.value;
+  sel.innerHTML = rows.map((e) => `<option value="${olgaEsc(e.bin)}">[${olgaEsc(e.category)}] ${olgaEsc(e.bin)}</option>`).join('');
+  if (rows.some((e) => e.bin === prev)) sel.value = prev;
+  $('engineList').innerHTML = rows.length
+    ? rows.map((e) => `<button class="mini engine-row" data-bin="${olgaEsc(e.bin)}" title="${olgaEsc(e.path)}">` +
+      `[${olgaEsc(e.category)}] ${olgaEsc(e.bin)}</button>`).join('<br>')
+    : '<span class="empty">没有匹配的引擎。</span>';
+  reflectSelectedEngine();
+}
+
+function reflectSelectedEngine() {
+  const bin = $('engineSelect') && $('engineSelect').value;
+  const entry = enginePanelRows.find((e) => e.bin === bin);
+  $('enginePath').textContent = entry ? `路径：${entry.path}` : '未选择引擎。';
+}
+
+async function runSelectedEngine() {
+  const bin = $('engineSelect') && $('engineSelect').value;
+  const entry = enginePanelRows.find((e) => e.bin === bin);
+  if (!entry) { $('engineRunOut').textContent = '请先选择引擎。'; return; }
+  $('engineRunBtn').disabled = true;
+  $('engineRunOut').textContent = `运行 ${entry.bin}…`;
+  try {
+    const res = await invoke('run_engine_text', {
+      caseText: $('caseText').value,
+      exePath: entry.path,
+    });
+    $('engineRunOut').textContent = formatEngineRun(res);
+  } catch (e) {
+    $('engineRunOut').textContent = `运行失败：${e}`;
+  } finally {
+    $('engineRunBtn').disabled = false;
+  }
+}
+
+if ($('engineFilter')) $('engineFilter').addEventListener('input', renderEnginePanel);
+if ($('engineSelect')) $('engineSelect').addEventListener('change', reflectSelectedEngine);
+if ($('engineList')) $('engineList').addEventListener('click', (e) => {
+  const b = e.target.closest('.engine-row');
+  if (!b) return;
+  $('engineSelect').value = b.dataset.bin;
+  reflectSelectedEngine();
+});
+if ($('engineRunBtn')) $('engineRunBtn').addEventListener('click', runSelectedEngine);
+if ($('engineRefreshBtn')) $('engineRefreshBtn').addEventListener('click', () => initEnginePanel(true));
+
 initDictCoveragePanel();
 
 freshModel(DEFAULT_CASE);

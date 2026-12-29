@@ -3542,3 +3542,17 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - 新增 F 圆柱臂 `r=1, h=2, tol=0.05`：`N=10`，报告 1 实体/3 面（2 平面+1 柱面）/4 边/2 顶点/36 三角形/20 焊点；多边形棱柱闭式体积 `5.87785252292`、面积 `18.2385322979` 与独立公式一致到 `1e-9`；`stl-repair` 复核 `closed=1 watertight=1`（36 三角形，体积/面积相对误差 ≤1e-5，受 STL 6 位输出精度限制）；`curved planarFaces 2 cylindricalFaces 1 circleEdges 4` 行出现；bbox z=0..2、x=-1..1 核对。
   - 拒收臂改为 E1 锥面、E2 椭圆边，并新增 E2b 部分圆弧（把顶部圆边改成两个不同顶点），全部响亮拒绝；原 A/B/C/D 平面算例与 E3–E12 拒收全绿。
 - **边界（如实）**：支持**完整圆弧/整圆柱面**子集，尚无部分圆弧（可拼合分段圆柱）、锥面/球面/环面/NURBS、内环孔（带孔盖面）、装配体、曲面参数域裁剪，也未接入最终体网格生成；F 圆柱只验证三角化闭合/体积/面积，不是曲面网格化精度认证。
+
+## §5.702（P2 GUI 全引擎面板）106 个 `chflow-*` 二进制逐一有面板入口
+
+- **问题**（对标缺口评审 P2）：GUI 只覆盖 36/106 个内核二进制，其余 72 个点元/专项求解器没有面板入口。
+- **改法**：
+  - Rust 后端 `gui/src/commands.rs` 新增 `all_engines()`：扫描随包 `Contents/Resources/bin` 与开发树 `build/src` 下所有 `chflow-*` 可执行文件（跳过 `CMakeFiles`、`.so/.dylib/.a/.o/.p/.pdb/.ilk/.exp/.lib`，`.exe` 去后缀），返回 `bin/path/category/exists`，同一二进制随包优先；开发树当前实测 106 个（`1d/apps` 6、`3d/apps` 93、`common/apps` 1、`coupling/apps` 4、`pvt/apps` 2）。
+  - 新增 `run_engine_text(case_text, exe_path)`：不经 1D 管网 parser，把当前字典写入唯一临时文件并运行任意 `chflow-*`，返回 `ok/exitCode/stdout/stderr/elapsedMs`；二进制不存在直接报错。
+  - 前端新增 `enginePanel.js`（分类、归一化、过滤、覆盖统计、输出格式化）与“全部引擎”主标签页（`index.html` + `app.js`）：进入即扫描、按名称/分类过滤、列表逐条列出全部二进制、选择后显示真实路径、“用当前 case 字典运行”并显示原始 stdout/stderr；旧后端/mock 不支持时给出可见提示。
+  - Rust 单测 `all_engine_scan_filters_and_categorizes` 在临时树验证过滤/分类/去重/去 `.exe`；前端新增 `enginePanel.test.mjs` 5 条；DOM mock `all_engines` 返回 106 条、`run_engine_text` 返回原始输出，并新增第 35 条 DOM 用例验证 106 行列表 → 过滤 `soot` → 运行 → 输出/调用参数。
+- **验证**：
+  - `cargo test --manifest-path gui/Cargo.toml --target-dir build/gui`：**52 passed**（含新增扫描单测）。
+  - `node --test gui/tests/enginePanel.test.mjs gui/tests/frontend.test.mjs`：**253 passed**（5 + 248）。
+  - `node --test gui/tests/dom/domSmoke.test.mjs`：**37 passed**；顺带把旧 DOM 用例 2 的主标签数更新为 13、用例 33 对齐 §5.698 的 81/81 全覆盖与扩展块模板插入。
+- **边界（如实）**：面板是通用“选择二进制 + 当前 case 字典运行”入口，不是给 72 个二进制逐个定制参数表单/模板；每个引擎的具体 case 语法仍由该引擎自己的字典解析器决定；`all_engines` 只扫描已构建/已随包二进制，未构建的 engine 不会出现。

@@ -5069,7 +5069,8 @@ if(CHFLOW_GUI_CARGO AND CHFLOW_GUI_NODE)
             ${PROJECT_SOURCE_DIR}/gui/tests/olgaSearch.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/pipeSubBlocks.test.mjs
             ${PROJECT_SOURCE_DIR}/gui/tests/resultsExport.test.mjs
-            ${PROJECT_SOURCE_DIR}/gui/tests/dictCoverage.test.mjs)
+            ${PROJECT_SOURCE_DIR}/gui/tests/dictCoverage.test.mjs
+            ${PROJECT_SOURCE_DIR}/gui/tests/enginePanel.test.mjs)
     # first offline resolution walks the full cached dependency tree
     set_tests_properties(gui.unit gui.build PROPERTIES TIMEOUT 900)
 

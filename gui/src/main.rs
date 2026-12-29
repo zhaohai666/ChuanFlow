@@ -8,6 +8,8 @@ pub fn run() {
             commands::resolve_engines_checked,
             commands::three_d_engines,
             commands::coupled_engines,
+            commands::all_engines,
+            commands::run_engine_text,
             commands::case_templates,
             commands::run_case,
             commands::run_case_text,

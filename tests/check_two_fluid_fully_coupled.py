@@ -47,12 +47,16 @@ Part C: temporal convergence of the fully-coupled solution under dt halving
 Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         deleted key on both fully-coupled decks, and on an explicit
         sixEquation deck with no implicitPV; the full arm differs from the
-        split arm.
+        split arm.  Accepted opt-in arms: htc{}, compositional fluidZones
+        without zone coupledFlash, non-implicit massTransfer, saddlePoint,
+        and blackOil (live inverted pressure p(alpha,mG,T), solution-gas
+        point source with tauEff=relax+dt, independently replayed and checked
+        against the black-oil correlation set).
 Part E: loud refusals: enable false, no implicitPV, no
-        thermal{}, thermal phaseThermal, thermal htc, formation, hydrate,
-        wax, freezeout, blackOil, composition coupledFlash, massTransfer
-        non-implicit, unknown sixEquation key (real-gas eos is accepted and
-        covered by check_two_fluid_fully_coupled_realgas.py).
+        thermal{}, thermal phaseThermal, formation, hydrate,
+        wax, freezeout, composition coupledFlash, unknown sixEquation key
+        (real-gas eos is accepted and covered by
+        check_two_fluid_fully_coupled_realgas.py).
 Part F: regression/performance guard: the 5-step full solve stays far under
         a generous wall-clock bound and the default split arm completes.
 """
@@ -208,6 +212,18 @@ def params(text):
         "newtonTol": 1e-8,
     }
     P["area"] = math.pi * P["D"] * P["D"] / 4.0
+    bom = re.search(r"\bblackOil\s*\{(.*?)\}", s, re.S)
+    P["boOn"] = bool(bom)
+    P["boTau"] = 0.0
+    if bom:
+        b = bom.group(1)
+        P["bo"] = {
+            "gg": scal(b, "gasGravity"), "oil": scal(b, "oilDensityStd"),
+            "gor": scal(b, "gorStd"), "wc": scal(b, "waterCut", 0.0),
+            "rhoW": scal(b, "waterDensity"), "muW": scal(b, "waterViscosity"),
+        }
+        P["boTau"] = scal(b, "relaxation", 0.0)
+        P["mtOn"] = False
     sixm = re.search(r"\bsixEquation\s*\{(.*?)\}", s, re.S)
     if sixm:
         nt = scal(sixm.group(1), "newtonTol")
@@ -222,6 +238,146 @@ def churchill(re_, rr):
     a = (2.457 * math.log(1.0 / a1)) ** 16
     b = (37530.0 / re_) ** 16
     return 8.0 * ((8.0 / re_) ** 12 + (1.0 / (a + b)) ** 1.5) ** (1.0 / 12.0)
+
+
+# ---- independent black-oil correlations (transcribed from blackOil.cpp) ----
+K_PSI = 6894.757293168361
+K_SCFSM3 = 5.614583333333333
+K_MW_AIR = 28.9647
+K_R = 8.314462618
+P_STD = 101325.0
+T_STD = 288.15
+WATER_STD = 999.014
+LBFT3 = 16.0184634
+
+
+def bo_standing_pb(gg, api, tf, rs_scf):
+    a = 0.00091 * tf - 0.0125 * api
+    return max(18.2 * ((rs_scf / gg) ** 0.83 * 10.0 ** a - 1.4), 0.0)
+
+
+def bo_vb_rs(p_psia, gg, api, tf):
+    if api <= 30.0:
+        c1, c2, c3 = 0.0362, 1.0937, 25.724
+    else:
+        c1, c2, c3 = 0.0178, 1.187, 23.931
+    return c1 * gg * max(p_psia, 0.0) ** c2 * math.exp(
+        c3 * api / (tf + 459.67))
+
+
+def bo_vb_bo(p_psia, rs_scf, pb_psia, gg, api, tf):
+    heavy = api > 30.0
+    c1 = 4.670e-4 if heavy else 4.677e-4
+    c2 = 1.100e-5 if heavy else 1.751e-5
+    c3 = 1.337e-9 if heavy else -1.811e-8
+    t_term = (tf - 60.0) * api / gg
+    bob = 1.0 + c1 * rs_scf + c2 * t_term + c3 * rs_scf * t_term
+    if p_psia <= pb_psia:
+        return bob
+    co = (-1433.0 + 5.0 * rs_scf + 17.2 * tf - 1180.0 * gg
+          + 12.61 * api) / (1.0e5 * p_psia)
+    return bob * math.exp(co * (pb_psia - p_psia))
+
+
+def bo_dak_z(p_psia, tr, ppc, tpc):
+    a = [0.3265, -1.0700, -0.5339, 0.01569, -0.05165, 0.5475,
+         -0.7361, 0.1844, 0.1056, 0.6134, 0.7210]
+    pr = max(p_psia, 1e-6) / ppc
+    rt = tr / tpc
+
+    def z_of_rho(rho):
+        r2 = rho * rho
+        return (1.0 + (a[0] + a[1] / rt + a[2] / rt ** 3 + a[3] / rt ** 4
+                       + a[4] / rt ** 5) * rho
+                + (a[5] + a[6] / rt + a[7] / rt ** 2) * r2
+                - a[8] * (a[6] / rt + a[7] / rt ** 2) * rho ** 5
+                + a[9] * (1.0 + a[10] * r2) * (r2 / rt ** 3)
+                * math.exp(-a[10] * r2))
+
+    def residual(z):
+        return z_of_rho(0.27 * pr / (z * rt)) - z
+
+    lo, hi = 0.05, 3.0
+    if residual(lo) <= 0.0:
+        return lo
+    if residual(hi) >= 0.0:
+        return hi
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if residual(mid) > 0.0:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-13 * hi:
+            break
+    return 0.5 * (lo + hi)
+
+
+def bo_state(fluid, p_pa, T):
+    gg = fluid["gg"]
+    gamma_o = fluid["oil"] / WATER_STD
+    api = 141.5 / gamma_o - 131.5
+    tf = T * 1.8 - 459.67
+    tr = T * 1.8
+    p_psia = max(p_pa, 1.0) / K_PSI
+    gor_scf = fluid["gor"] * K_SCFSM3
+    pb_psia = bo_standing_pb(gg, api, tf, gor_scf)
+    pb = pb_psia * K_PSI
+    if p_pa <= pb:
+        rs = min(bo_vb_rs(p_psia, gg, api, tf) / K_SCFSM3, fluid["gor"])
+        bo = bo_vb_bo(p_psia, rs * K_SCFSM3, pb_psia, gg, api, tf)
+        free = fluid["gor"] - rs
+    else:
+        rs = fluid["gor"]
+        bo = bo_vb_bo(p_psia, gor_scf, pb_psia, gg, api, tf)
+        free = 0.0
+    if gg < 0.75:
+        tpc = 168.0 + 325.0 * gg - 12.5 * gg * gg
+        ppc = 677.0 + 15.0 * gg - 37.5 * gg * gg
+    else:
+        tpc = 187.0 + 330.0 * gg - 71.5 * gg * gg
+        ppc = 706.0 + 51.0 * gg - 11.1 * gg * gg
+    z = bo_dak_z(p_psia, tr, ppc, tpc)
+    mw = gg * K_MW_AIR * 1e-3
+    rho_gas = p_pa * mw / (z * K_R * T)
+    rho_oil = ((350.0 * gamma_o + 0.0764 * gg * rs * K_SCFSM3)
+               / (K_SCFSM3 * bo)) * LBFT3
+    return dict(pb=pb, rs=rs, bo=bo, free=free, z=z, rhoGas=rho_gas,
+                rhoOil=rho_oil)
+
+
+def bo_liquid(fluid, st):
+    v_o = st["bo"]
+    wc = fluid["wc"]
+    v_w = (wc / (1.0 - wc)) if wc > 0.0 else 0.0
+    v_t = v_o + v_w
+    return (st["rhoOil"] * v_o + fluid["rhoW"] * v_w) / v_t
+
+
+def bo_mass_per_oil(fluid):
+    rho_gas_std = (P_STD * fluid["gg"] * K_MW_AIR * 1e-3
+                   / (K_R * T_STD))
+    wc = fluid["wc"]
+    wor = wc / (1.0 - wc) if wc > 0.0 else 0.0
+    return fluid["oil"] + fluid["gor"] * rho_gas_std + wor * fluid["rhoW"]
+
+
+def bo_rho_gas_std(fluid):
+    return P_STD * fluid["gg"] * K_MW_AIR * 1e-3 / (K_R * T_STD)
+
+
+def bo_press_from_rho(fluid, T, rho):
+    mw = fluid["gg"] * K_MW_AIR * 1e-3
+    rt = K_R * T
+    p = rho * rt / mw
+    for _ in range(200):
+        st = bo_state(fluid, p, T)
+        pn = rho * rt * st["z"] / mw
+        if abs(pn - p) <= 1e-13 * max(pn, 1.0):
+            p = pn
+            break
+        p = pn
+    return p
 
 
 def state_of(fr):
@@ -281,6 +437,25 @@ def replay5(X, Xold, P, mode="full"):
     noGas = [1.0 - v <= kDeg for v in a0]
     agX = [max(1.0 - a[i], kAg) for i in range(n)]
     rhoX = [m[i] / (agX[i] * dx) for i in range(n)]
+    # 5.694: black-oil frozen liquid density and equilibrium gas fraction at
+    # Xc = Xold (the stored state the block prices rhoL from), or the declared
+    # constant fluid on every other arm.
+    if P.get("boOn"):
+        bo = P["bo"]
+        rhoLc, wVc = [], []
+        for i in range(n):
+            ag0 = 1.0 - a0[i]
+            if ag0 > kDeg and m0[i] > 0.0:
+                p0 = bo_press_from_rho(bo, T0[i], m0[i] / (ag0 * dx))
+            else:
+                p0 = 0.0
+            st0 = bo_state(bo, p0, T0[i])
+            rhoLc.append(bo_liquid(bo, st0))
+            wVc.append(st0["free"] * bo_rho_gas_std(bo)
+                       / bo_mass_per_oil(bo))
+    else:
+        rhoLc = [rhoL] * n
+        wVc = [P["wV"]] * n
 
     # frozen coefficients at Xc = Xold
     slipC = [uG0[i] - uL0[i] for i in range(n)]
@@ -288,15 +463,15 @@ def replay5(X, Xold, P, mode="full"):
     for i in range(n):
         ag = 1.0 - a0[i]
         rg = m0[i] / (ag * dx) if ag > kDeg else rhoG
-        mom += (ag * rg * uG0[i] + a0[i] * rhoL * uL0[i]) * dx
-        mass += (ag * rg + a0[i] * rhoL) * dx
+        mom += (ag * rg * uG0[i] + a0[i] * rhoLc[i] * uL0[i]) * dx
+        mass += (ag * rg + a0[i] * rhoLc[i]) * dx
     vMc = mom / mass if mass > 0 else 0.0
     momX = massX = 0.0
     for i in range(n):
         ag = 1.0 - a[i]
         rg = m[i] / (ag * dx) if ag > kDeg else rhoG
-        momX += (ag * rg * uG[i] + a[i] * rhoL * uL[i]) * dx
-        massX += (ag * rg + a[i] * rhoL) * dx
+        momX += (ag * rg * uG[i] + a[i] * rhoLc[i] * uL[i]) * dx
+        massX += (ag * rg + a[i] * rhoLc[i]) * dx
     vMt = momX / massX if massX > 0 else 0.0
 
     Kc, cG, cL = [], [], []
@@ -308,7 +483,8 @@ def replay5(X, Xold, P, mode="full"):
         cG.append(0.0 if vg == 0 else
                   churchill(rg * vg * D / muG, rr) * 0.5 * rg * vg / D)
         cL.append(0.0 if vl == 0 else
-                  churchill(rhoL * vl * D / muL, rr) * 0.5 * rhoL * vl / D)
+                  churchill(rhoLc[i] * vl * D / muL, rr) * 0.5
+                  * rhoLc[i] * vl / D)
 
     def face_slip(j):
         if j == 0:
@@ -340,8 +516,12 @@ def replay5(X, Xold, P, mode="full"):
         return lf_flux(qaF[j], qbF[j], aLc, aRc)
 
     gvol = [vMt - Ff[j] for j in range(n + 1)]
-    rhoIn = P["pIn"] / (gasR * P["TIn"])
-    rhoOut = P["pOut"] / (gasR * P["TOut"])
+    if P.get("boOn"):
+        rhoIn = bo_state(P["bo"], P["pIn"], P["TIn"])["rhoGas"]
+        rhoOut = bo_state(P["bo"], P["pOut"], P["TOut"])["rhoGas"]
+    else:
+        rhoIn = P["pIn"] / (gasR * P["TIn"])
+        rhoOut = P["pOut"] / (gasR * P["TOut"])
     sideF, rhoUpF = [], []
     for j in range(n + 1):
         gvC = vMc - fFaceC(j)
@@ -380,7 +560,11 @@ def replay5(X, Xold, P, mode="full"):
         upGf.append(j - 1 if sideGleft[j] else j)
 
     # live (or controlled) pressure field
-    if mode == "lag_pressure":
+    if P.get("boOn") and mode != "lag_pressure":
+        bo = P["bo"]
+        pT = T0 if mode == "lag_T_pressure" else T
+        pS = [bo_press_from_rho(bo, pT[i], rhoX[i]) for i in range(n)]
+    elif mode == "lag_pressure":
         pS = [m0[i] * gasR * T0[i] / (max(1.0 - a0[i], kAg) * dx)
               for i in range(n)]
     else:
@@ -431,9 +615,9 @@ def replay5(X, Xold, P, mode="full"):
         if noLiq[i]:
             t2 = [uL[i] - uG[i]]
         else:
-            t2 = [ai * rhoL * (uL[i] - uL0[i]),
+            t2 = [ai * rhoLc[i] * (uL[i] - uL0[i]),
                   dt * ai * dpdx[i],
-                  dt * ai * rhoL * grav,
+                  dt * ai * rhoLc[i] * grav,
                   dt * ai * cL[i] * uL[i],
                   dt * Kc[i] * (uL[i] - uG[i])]
         t3 = [ai - a0[i],
@@ -442,18 +626,26 @@ def replay5(X, Xold, P, mode="full"):
             [mi - m0[i], dt * (gmFace[i + 1] - gmFace[i])]
         agRaw = 1.0 - ai
         rhoGcap = mi / (agRaw * dx) if agRaw > kDeg else rhoG
-        cap = area * dx * (ai * rhoL * P["cL"] + agRaw * rhoGcap * P["cG"])
+        cap = area * dx * (ai * rhoLc[i] * P["cL"]
+                           + agRaw * rhoGcap * P["cG"])
         t5 = [cap / dt * (T[i] - T0[i]),
               useWall * dx * (T[i] - P["tw"]),
               adv[i]]
         mtOn = useMt and (not noGas[i]) and (not noLiq[i])
+        boOn = (P.get("boOn") and P["boTau"] > 0.0 and mode != "no_bo"
+                and (not noGas[i]) and (not noLiq[i]))
         gam = 0.0
         if mtOn:
-            gam = (P["wV"] * (mi + rhoL * ai * dx) - mi) / P["tau"]
-            t3.append(dt * gam / (rhoL * dx))
+            gam = (wVc[i] * (mi + rhoLc[i] * ai * dx) - mi) / P["tau"]
+            t3.append(dt * gam / (rhoLc[i] * dx))
             t4.append(-dt * gam)
             if useLat > 0.0:
                 t5.append(useLat * gam * area)
+        if boOn:
+            gam = ((wVc[i] * (mi + rhoLc[i] * ai * dx) - mi)
+                   / (P["boTau"] + dt))
+            t3.append(dt * gam / (rhoLc[i] * dx))
+            t4.append(-dt * gam)
         for r, ts in enumerate((t1, t2, t3, t4, t5)):
             R[5 * i + r] = sum(ts)
             terms[i][r] = ts
@@ -473,8 +665,16 @@ def replay5(X, Xold, P, mode="full"):
     }
     for i in range(n):
         mtOn = useMt and (not noGas[i]) and (not noLiq[i])
-        gam = ((P["wV"] * (m[i] + rhoL * a[i] * dx) - m[i]) / P["tau"]
-               if mtOn else 0.0)
+        boOn = (P.get("boOn") and P["boTau"] > 0.0 and mode != "no_bo"
+                and (not noGas[i]) and (not noLiq[i]))
+        if mtOn:
+            gam = ((wVc[i] * (m[i] + rhoLc[i] * a[i] * dx) - m[i])
+                   / P["tau"])
+        elif boOn:
+            gam = ((wVc[i] * (m[i] + rhoLc[i] * a[i] * dx) - m[i])
+                   / (P["boTau"] + dt))
+        else:
+            gam = 0.0
         extras["Gamma"].append(gam)
     return R, scale, absR, extras
 
@@ -911,14 +1111,56 @@ def main():
        rcE1 == 0 and rcE2 == 0 and outE1 == outE2,
        "rc=%d/%d len=%d/%d" % (rcE1, rcE2, len(outE1), len(outE2)))
 
-    # ---- E. loud refusals ---------------------------------------------------
-    print("Part E: loud refusals")
-
     def strip_block(txt, name):
         return re.sub(r"\n" + name + r"\s*\n?\{[^{}]*\}\n", "\n", txt)
 
     def strip_comp(txt):
         return re.sub(r"\ncomposition\s*\{[^{}]*\}\n", "\n", txt)
+
+    # 5.694: blackOil on fullyCoupled prices the inverted black-oil pressure
+    # p(alpha,mG,T) in the five-row block and drives the solution-gas point
+    # exchange with tauEff = relax + dt; replay it independently.
+    boDeck = strip_block(strip_comp(baseA), "massTransfer") + \
+        "\nblackOil\n{\n    gasGravity 0.65;\n    oilDensityStd 850;\n" \
+        "    gorStd 120;\n    waterCut 0.2;\n    waterDensity 1000;\n" \
+        "    waterViscosity 1e-3;\n    surfaceTension 0.03;\n" \
+        "    relaxation 4.0;\n}\n"
+    rcBO, outBO = run_text(boDeck, "D_blackOil")
+    frBO = parse_frames(outBO)
+    ok("D: blackOil fullyCoupled exits 0", rcBO == 0,
+       outBO.splitlines()[-1] if outBO else "")
+    ok("D: blackOil fullyCoupled reports all five fcp frames",
+       len(frBO) == 6 and all(len(f["fcp"]) == 10 for f in frBO[1:]))
+    if rcBO == 0 and len(frBO) == 6:
+        PB_BO = params(boDeck)
+        wBO, _, _ = norm_res(outBO, PB_BO)
+        ok("D: blackOil five-row residual closes (max %.3e)" % max(wBO),
+           max(wBO) < 1e-8, " ".join("%.3e" % v for v in wBO))
+        wBOn, _, _ = norm_res(outBO, PB_BO, "no_bo")
+        ok("D: blackOil negative control no_bo fails R3/R4 "
+           "(%.3e / %.3e)" % (wBOn[2], wBOn[3]),
+           wBOn[2] > 1e-5 and wBOn[3] > 1e-3,
+           " ".join("%.3e" % v for v in wBOn))
+        rel_bo = rel_rs = rel_rl = 0.0
+        for i in sorted(frBO[-1]["cells"]):
+            c = frBO[-1]["cells"][i]
+            st = bo_state(PB_BO["bo"], c["p"], c["T"])
+            rel_bo = max(rel_bo, abs(c["bo"] - st["bo"]) / st["bo"])
+            rel_rs = max(rel_rs, abs(c["rs"] - st["rs"]) / max(st["rs"], 1e-30))
+            rl = bo_liquid(PB_BO["bo"], st)
+            rel_rl = max(rel_rl, abs(c["rL"] - rl) / rl)
+        ok("D: blackOil reported bo/rs/rL match the independent correlations "
+           "(%.2e / %.2e / %.2e)" % (rel_bo, rel_rs, rel_rl),
+           rel_bo < 1e-10 and rel_rs < 1e-10 and rel_rl < 1e-10)
+    boZero = boDeck.replace("relaxation 4.0;", "relaxation 0.0;")
+    rcB0, outB0 = run_text(boZero, "D_blackOil_zero")
+    ok("D: blackOil relaxation 0 exits 0 and disables the point exchange",
+       rcB0 == 0 and "twoFluid solved: steps=5" in outB0)
+    ok("D: blackOil relaxation moves the trajectory vs relaxation 0",
+       rcB0 == 0 and outB0 != outBO)
+
+    # ---- E. loud refusals ---------------------------------------------------
+    print("Part E: loud refusals")
 
     rej = {}
     rej["enable false"] = baseA.replace(
@@ -970,12 +1212,6 @@ def main():
         "composition { nPentane 0.5; nHexane 0.5; }",
         "composition { nPentane 0.5; nHexane 0.5; "
         "eos pengRobinson; coupledFlash true; }")
-    bo = strip_block(strip_comp(baseA), "massTransfer") + \
-        "\nblackOil\n{\n    gasGravity 0.65;\n    oilDensityStd 850;\n" \
-        "    gorStd 120;\n    waterCut 0.2;\n    waterDensity 1000;\n" \
-        "    waterViscosity 1e-3;\n    surfaceTension 0.03;\n" \
-        "    relaxation 1.0;\n}\n"
-    rej["blackOil"] = bo
     rej["unknown key"] = baseA.replace(
         "fullyCoupled true;", "bogusKey true;")
     needles = {
@@ -988,7 +1224,6 @@ def main():
         "wax": "conflicts with hydrate/wax/freezeout",
         "freezeout": "conflicts with hydrate/wax/freezeout",
         "coupledFlash": "conflicts with composition coupledFlash",
-        "blackOil": "black-oil pressure closure",
         "unknown key": "declares unknown key 'bogusKey'",
     }
     for tag, txt in rej.items():

@@ -9,8 +9,9 @@ The arm replaces the ideal-gas live pressure with the same PR state
 p_PR(y, T, rhoG) the transient realGasState closure uses, evaluated at the
 block's own iterate X = [uG, uL, alpha, mG, T]: dp/dm = dpdrho/(ag dx) and
 dp/dalpha = dpdrho rho/ag from the exact isothermal PR derivative, dp/dT from
-the central difference of the same PR state in T. blackOil, coupledFlash and
-fluidZones stay loud refusals.
+the central difference of the same PR state in T. blackOil and compositional
+fluidZones without a per-zone coupledFlash true are accepted; coupledFlash
+stays a loud refusal.
 
 Part A: the committed frame pressures match an independent Python PR
         evaluation at the reported (alpha, m, T, y) to round-off; the wall
@@ -21,7 +22,9 @@ Part B: `fullyCoupled false` is byte-identical to the deleted key on the PR
         deck; removing `eos pengRobinson` (ideal twin) changes the trajectory;
         the split PR arm differs from the full arm and still reports PR
         pressure.
-Part C: loud refusals: blackOil, composition coupledFlash, fluidZones.
+Part C: accepted blackOil (inverted black-oil EOS priced in the block) and
+        compositional fluidZones without zone coupledFlash; loud refusal:
+        composition coupledFlash.
 """
 import math
 import re
@@ -220,7 +223,6 @@ zone.write_text("""fluid
 fz = base + ('\nfluidZones\n{\n    Light { from 0; to 5; '
              'file "%s"; }\n}\n' % str(zone))
 rej = {
-    "blackOil": (bo, "black-oil pressure closure"),
     "coupledFlash": (cf, "conflicts with composition coupledFlash"),
 }
 for tag, (txt, needle) in rej.items():
@@ -229,6 +231,19 @@ for tag, (txt, needle) in rej.items():
     msg = last[-1] if last else ""
     ok("C: %s refused loudly (%r)" % (tag, needle),
        rc != 0 and needle in out and "fullyCoupled" in out, msg[:180])
+
+rcBO, outBO = run_text(bo, "C_blackOil")
+frBO = parse_frames(outBO)
+ok("C: blackOil is accepted on fullyCoupled and solves all 5 steps",
+   rcBO == 0 and "twoFluid solved: steps=5" in outBO,
+   ("rc=%d " % rcBO) + outBO[-200:])
+ok("C: blackOil arm reports 6 frames with fcp lines and black-oil columns",
+   len(frBO) == 6 and all(len(f["cells"]) == 10 and len(f["fcp"]) == 10
+                          for f in frBO)
+   and all("bo" in f["cells"][i] and "rL" in f["cells"][i]
+           for f in frBO for i in range(10)))
+ok("C: blackOil arm moves the trajectory vs the PR composition arm",
+   rcBO == 0 and outBO != outA)
 
 rcZ, outZ = run_text(fz, "C_fluidZones")
 frZ = parse_frames(outZ)

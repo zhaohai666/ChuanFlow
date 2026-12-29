@@ -1949,11 +1949,23 @@ pvt::BlackOilFluid TwoFluidPipe::blackOilAtCellT(int i) const
 double TwoFluidPipe::blackOilPressureFromRho(int i, double rho,
                                              double& dpdrho) const
 {
+    return blackOilPressureFromRhoAtT(i, rho, sectionTemperature(i), dpdrho);
+}
+
+// 5.694: the same inversion at an explicit temperature, so the fullyCoupled
+// block can price p(alpha, mG, T) and its dT column at its Newton iterate.
+double TwoFluidPipe::blackOilPressureFromRhoAtT(int i, double rho, double T,
+                                                double& dpdrho) const
+{
     dpdrho = 0.0;
+    if (!(T > 0.0) || !std::isfinite(T))
+        cfFatal("twoFluid: blackOil: non-positive temperature in cell "
+                + std::to_string(i));
     if (!(rho > 0.0) || !std::isfinite(rho))
         cfFatal("twoFluid: blackOil: gas density must be positive and finite"
                 " in cell " + std::to_string(i));
-    const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+    const pvt::BlackOilFluid fl = pvt::blackOilAtTemperature(
+        cfg_.blackOilFluid, T);
     // M_air = 28.9647 g/mol, the constant the black-oil layer uses
     const double mGas = fl.gasGravity * 0.0289647;
     const double RT = pvt::kGasConstant * fl.temperature;
@@ -2002,19 +2014,31 @@ double TwoFluidPipe::blackOilPressureFromRho(int i, double rho,
 double TwoFluidPipe::blackOilPressureAg(int i, double mass, double ag,
                                         double& dpdm, double& dpda) const
 {
+    return blackOilPressureAgAtT(i, mass, ag, sectionTemperature(i),
+                                 dpdm, dpda);
+}
+
+double TwoFluidPipe::blackOilPressureAgAtT(int i, double mass, double ag,
+                                           double T, double& dpdm,
+                                           double& dpda) const
+{
     dpdm = 0.0;
     dpda = 0.0;
+    if (!(T > 0.0) || !std::isfinite(T))
+        cfFatal("twoFluid: blackOil: non-positive temperature in cell "
+                + std::to_string(i));
     if (!(ag > 1e-12)) return 0.0;
     if (!(mass > 0.0))
     {
-        const pvt::BlackOilFluid fl = blackOilAtCellT(i);
+        const pvt::BlackOilFluid fl = pvt::blackOilAtTemperature(
+            cfg_.blackOilFluid, T);
         const double mGas = fl.gasGravity * 0.0289647;
         dpdm = (pvt::kGasConstant * fl.temperature / mGas) / (ag * dxs_[i]);
         return 0.0;
     }
     const double rho = mass / (ag * dxs_[i]);
     double dpdrho = 0.0;
-    const double p = blackOilPressureFromRho(i, rho, dpdrho);
+    const double p = blackOilPressureFromRhoAtT(i, rho, T, dpdrho);
     dpdm = dpdrho / (ag * dxs_[i]);
     dpda = dpdrho * rho / ag;
     return p;
@@ -2155,6 +2179,9 @@ TwoFluidPipe::CellBlackOilState TwoFluidPipe::cellBlackOilState(int i) const
 void TwoFluidPipe::blackOilStep(double dt)
 {
     if (!cfg_.blackOilOn || !(cfg_.blackOilRelaxation > 0.0)) return;
+    // 5.694: the fullyCoupled block already priced and committed the
+    // solution-gas exchange; the split point step must not double-count it.
+    if (cfg_.sixEquationOn && cfg_.sixEquation.fullyCoupled) return;
     const double r = dt / cfg_.blackOilRelaxation;
     const double w = r / (1.0 + r);
     const std::vector<double> p = cellPressure();
@@ -5052,7 +5079,29 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     // refused before any solve, so no zone-table pressure is silently priced
     // by the ideal-gas formula.
     std::vector<double> pS(n), dpda(n, 0.0), dpdm(n, 0.0), dpdT(n, 0.0);
-    if (cfg_.compositionRealGas)
+    if (cfg_.blackOilOn)
+    {
+        // 5.694: black-oil gas EOS inversion at the block's own
+        // (mG, alpha, T): p = rhoGas^{-1}(rhoG, T), dp/dm and dp/dalpha from
+        // the inverted dp/drho, dp/dT by a central difference of the same
+        // inversion at the block's TX.
+        for (int i = 0; i < n; ++i)
+        {
+            double dmd = 0.0, dda = 0.0;
+            pS[i] = blackOilPressureAgAtT(i, mX[i], agX[i], TX[i],
+                                          dmd, dda);
+            dpdm[i] = dmd;
+            if (1.0 - aX[i] > kAgFloor) dpda[i] = dda;
+            const double h = 1e-5 * TX[i];
+            double t1 = 0.0, t2 = 0.0, dTmp = 0.0;
+            const double pP = blackOilPressureAgAtT(i, mX[i], agX[i],
+                                                    TX[i] + h, t1, dTmp);
+            const double pM = blackOilPressureAgAtT(i, mX[i], agX[i],
+                                                    TX[i] - h, t2, dTmp);
+            dpdT[i] = (pP - pM) / (2.0 * h);
+        }
+    }
+    else if (cfg_.compositionRealGas)
     {
         for (int i = 0; i < n; ++i)
         {
@@ -5135,6 +5184,46 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     // ---- frozen coefficients at Xc ----
     std::vector<double> aC(n), mC(n), uGC(n), uLC(n), TC(n), slipC(n);
     std::vector<bool> noLiq(n), noGas(n);
+    // 5.694: blackOil prices its frozen liquid density and equilibrium gas
+    // fraction at Xc itself. The split closures read the stored member state
+    // (which the pre-step explicit predictor has already moved); inside this
+    // block the frozen Xc state is the only coherent lag.
+    std::vector<double> boRhoL(n, 0.0), boWv(n, 0.0);
+    if (cfg_.blackOilOn)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double agC = 1.0 - Xc[5 * i + 2];
+            const double mC0 = Xc[5 * i + 3];
+            const double TC0 = Xc[5 * i + 4];
+            double pOld = 0.0;
+            if (agC > 1e-12 && mC0 > 0.0)
+            {
+                double dmd = 0.0, dda = 0.0;
+                pOld = blackOilPressureAgAtT(i, mC0, agC, TC0, dmd, dda);
+            }
+            const pvt::BlackOilFluid fl = pvt::blackOilAtTemperature(
+                cfg_.blackOilFluid, TC0);
+            const pvt::BlackOilState st = pvt::evaluateBlackOil(fl, pOld);
+            double rhoL = cfg_.fluid.rhoL, muL = cfg_.fluid.muL;
+            pvt::blackOilLiquid(fl, st, rhoL, muL);
+            if (!(rhoL > 0.0))
+                cfFatal("twoFluid: blackOil: non-positive liquid density in"
+                        " cell " + std::to_string(i));
+            boRhoL[i] = rhoL;
+            if (cfg_.blackOilRelaxation > 0.0)
+            {
+                const double mGas = fl.gasGravity * 0.0289647;
+                const double rhoGasStd
+                    = 101325.0 * mGas / (pvt::kGasConstant * 288.15);
+                const double massPerOil = pvt::blackOilMassPerOilSm3(fl);
+                if (!(massPerOil > 0.0))
+                    cfFatal("twoFluid: blackOil: non-positive stream mass per"
+                            " oil sm3 in cell " + std::to_string(i));
+                boWv[i] = st.freeGas * rhoGasStd / massPerOil;
+            }
+        }
+    }
     double mom = 0.0, mass = 0.0;
     for (int i = 0; i < n; ++i)
     {
@@ -5148,7 +5237,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         noGas[i] = 1.0 - aC[i] <= kDegFloor;
         const double ag = 1.0 - aC[i];
         const double rg = ag > kDegFloor ? mC[i] / (ag * dxs_[i]) : f.rhoG;
-        const double rlC = compositionLiquidDensity(i);
+        const double rlC = cfg_.blackOilOn ? boRhoL[i]
+                                            : compositionLiquidDensity(i);
         mom += (ag * rg * uGC[i] + aC[i] * rlC * uLC[i]) * dxs_[i];
         mass += (ag * rg + aC[i] * rlC) * dxs_[i];
     }
@@ -5159,7 +5249,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     {
         const double ag = 1.0 - aX[i];
         const double rg = ag > kDegFloor ? mX[i] / (ag * dxs_[i]) : f.rhoG;
-        const double rlX = compositionLiquidDensity(i);
+        const double rlX = cfg_.blackOilOn ? boRhoL[i]
+                                            : compositionLiquidDensity(i);
         momX += (ag * rg * X[5 * i + 0] + aX[i] * rlX * X[5 * i + 1])
               * dxs_[i];
         massX += (ag * rg + aX[i] * rlX) * dxs_[i];
@@ -5183,7 +5274,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
               : churchillFriction(rg * vg * d / gasViscosityAt(i), rr)
                   * 0.5 * rg * vg / d;
         const double vl = std::abs(uLC[i]);
-        const double rlC = compositionLiquidDensity(i);
+        const double rlC = cfg_.blackOilOn ? boRhoL[i]
+                                            : compositionLiquidDensity(i);
         cL[i] = vl == 0 ? 0.0
               : churchillFriction(rlC * vl * d / liquidViscosityAt(i), rr)
                   * 0.5 * rlC * vl / d;
@@ -5402,7 +5494,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         const double uG = X[5 * i + 0], uL = X[5 * i + 1];
         const double a = aX[i], m = mX[i], T = TX[i];
         const double ag = agX[i], dx = dxs_[i];
-        const double rhoL = compositionLiquidDensity(i);
+        const double rhoL = cfg_.blackOilOn ? boRhoL[i]
+                                            : compositionLiquidDensity(i);
         const double uG0 = Xold[5 * i + 0], uL0 = Xold[5 * i + 1];
         const double a0 = Xold[5 * i + 2], m0 = Xold[5 * i + 3];
         const double T0 = Xold[5 * i + 4];
@@ -5432,6 +5525,20 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             mtGamma = (wV * (m + rhoL * a * dx) - m) / tau;
             mtDgda = wV * rhoL * dx / tau;
             mtDgdm = (wV - 1.0) / tau;
+        }
+
+        // 5.694: black-oil solution-gas point exchange at tauEff=relax+dt
+        const bool boOn = cfg_.blackOilOn
+                       && cfg_.blackOilRelaxation > 0.0
+                       && !noGas[i] && !noLiq[i];
+        double boGamma = 0.0, boDgda = 0.0, boDgdm = 0.0;
+        if (boOn)
+        {
+            const double tau = cfg_.blackOilRelaxation + dt;
+            const double wV = boWv[i];
+            boGamma = (wV * (m + rhoL * a * dx) - m) / tau;
+            boDgda = wV * rhoL * dx / tau;
+            boDgdm = (wV - 1.0) / tau;
         }
 
         double fgLive = 0.0, dfgdu = 0.0, dfgdrho = 0.0;
@@ -5677,6 +5784,15 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 3, 2) -= dt * mtDgda;
             J.D(i, 3, 3) -= dt * mtDgdm;
         }
+        if (boOn)
+        {
+            R[5 * i + 2] += dt * boGamma / (rhoL * dx);
+            R[5 * i + 3] -= dt * boGamma;
+            J.D(i, 2, 2) += dt * boDgda / (rhoL * dx);
+            J.D(i, 2, 3) += dt * boDgdm / (rhoL * dx);
+            J.D(i, 3, 2) -= dt * boDgda;
+            J.D(i, 3, 3) -= dt * boDgdm;
+        }
 
         // R5 energy row: capacity storage + wall exchange + latent heat
         const double agRaw = 1.0 - a;
@@ -5778,7 +5894,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         if (massX > 0.0)
         {
             const double d = dxs_[i];
-            const double rlD = compositionLiquidDensity(i);
+            const double rlD = cfg_.blackOilOn ? boRhoL[i]
+                                                : compositionLiquidDensity(i);
             dvX[5 * i + 0] = mX[i] / massX;
             dvX[5 * i + 1] = aX[i] * rlD * d / massX;
             dvX[5 * i + 2] = rlD * d * (X[5 * i + 1] - vMtrue) / massX;
@@ -15556,10 +15673,11 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " hydrate/wax/freezeout: their latent-heat sources ride"
                     " thermalStep's right-hand side outside the block");
-        if (c.sixEquation.fullyCoupled && c.blackOilOn)
-            cfFatal("twoFluid: sixEquation fullyCoupled prices the"
-                    " live pressure from the ideal/PR composition closure:"
-                    " black-oil pressure closure is not in this block yet");
+        // 5.694: blackOil{} is accepted on fullyCoupled: the block prices the
+        // live black-oil inverted pressure p(alpha,mG,T) with exact dp/dm,
+        // dp/dalpha and central-difference dp/dT columns; a positive
+        // relaxation drives the solution-gas point exchange in the same block
+        // with the frozen equilibrium gas fraction and tauEff=relax+dt.
         if (c.sixEquation.fullyCoupled && c.compositionCoupledFlash)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " composition coupledFlash: the fixed-point flash pressure"

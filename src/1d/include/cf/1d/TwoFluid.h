@@ -1373,9 +1373,9 @@ struct TwoFluidSixEquation
     /// split step is skipped for the deck when fullyCoupled is on).
     /// Needs implicitPV true and thermal{} enabled (single-temperature
     /// thermal block; phaseThermal{}, formation{}, hydrate/wax/freezeout
-    /// latent-heat blocks, blackOil pressure closures and coupledFlash
-    /// remain refused loudly; compositional fluidZones without coupledFlash
-    /// true are accepted since 5.693). htc{} is accepted since 5.692
+    /// latent-heat blocks and coupledFlash remain refused loudly; blackOil
+    /// pressure closure is accepted since 5.694 and compositional fluidZones
+    /// without coupledFlash true since 5.693). htc{} is accepted since 5.692
     /// (film coefficient refreshed from the post-transport state and held as
     /// the wall secant), saddlePoint is a redundant no-op (5.690) and
     /// massTransfer implicit false is priced with tauEff=tau+dt (5.691).
@@ -3929,11 +3929,15 @@ private:
     /// 5.518: invert the black-oil gas EOS rhoGas(p) = p M_g/(z(p) R T) for
     /// the pressure at density rho and return dp/drho = 1/(drhoGas/dp).
     double blackOilPressureFromRho(int i, double rho, double& dpdrho) const;
+    double blackOilPressureFromRhoAtT(int i, double rho, double T,
+                                      double& dpdrho) const;
     /// 5.518: cell black-oil pressure from the per-area gas mass and gas
     /// share plus its derivatives wrt mass and ag (dpdm = dpdrho/(ag dx),
     /// dpda = dpdrho rho/ag).
     double blackOilPressureAg(int i, double mass, double ag,
                               double& dpdm, double& dpda) const;
+    double blackOilPressureAgAtT(int i, double mass, double ag, double T,
+                                 double& dpdm, double& dpda) const;
     /// 5.518: the volume-weighted live-oil/water liquid density at the cell's
     /// black-oil state (declared fluid.rhoL when the block is off).
     double blackOilLiquidDensity(int i) const;
@@ -4215,7 +4219,12 @@ private:
     }
     double sectionTemperature(int i) const
     {
-        return cfg_.thermalOn ? T_[i] : cfg_.temperature0;
+        // 5.694: construction-order seeds (the six-equation initial mixture
+        // velocity) price liquid densities before the thermal block sizes
+        // T_; the declared initial temperature is the only state then, the
+        // same fallback compositionLiquidDensity uses for its flash arrays.
+        if (cfg_.thermalOn && static_cast<int>(T_.size()) == n_) return T_[i];
+        return cfg_.temperature0;
     }
     double cellFriction(int i, double vM) const; // sgn-agnostic |dp/dx| fric
     std::vector<double> cellPressureLosses(double vM) const; // fr + grav, Pa

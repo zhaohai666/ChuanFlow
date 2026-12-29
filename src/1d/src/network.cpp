@@ -10723,10 +10723,16 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
             cfFatal("steadyNetwork: fluidZones needs a fluid pvt network fluid"
                     " (fluid pvt ...): a constant or black-oil fluid cannot host"
                     " per-pipe PVT zones");
-        if (caseDict.has("compositionTracking"))
+        // 5.699 (PVTZONECOMP): fluidZones and compositionTracking compose when
+        // every zoned file is compositional in the same component set and
+        // pricing spec as the base fluid; node mixing then uses each stream's
+        // own zone base composition and each row is repriced with its zone
+        // engine. A non-compositional zone cannot carry a mole-fraction vector.
+        const bool zonedTrack = caseDict.has("compositionTracking");
+        if (zonedTrack && (!net.pvtFluid.composition
+                           || !net.compositionZoneEngine.valid))
             cfFatal("steadyNetwork: fluidZones composes with compositionTracking"
-                    " only by running two composition fixed points over the same"
-                    " rows; that nesting is not in this package");
+                    " only with a compositional base fluid (fluid pvt compositional)");
         if (net.streamTracking.on)
             cfFatal("steadyNetwork: fluidZones composes with streamTracking only"
                     " by running one inside the other, and that nesting is not in"
@@ -10792,6 +10798,41 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                         + "' file '" + path + "' must declare fluid pvt"
                         " (tabulated or compositional), not black-oil or a"
                         " constant rho/mu");
+            if (zonedTrack)
+            {
+                if (!znet.pvtFluid.composition || !znet.compositionZoneEngine.valid)
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' file '" + path + "' is not compositional:"
+                            " compositionTracking needs a mole-fraction base in"
+                            " every zone");
+                const auto& bc = net.pvtFluid.composition->mix.components();
+                const auto& zc = znet.pvtFluid.composition->mix.components();
+                if (bc.size() != zc.size())
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' has " + std::to_string(zc.size())
+                            + " components but the base fluid has "
+                            + std::to_string(bc.size())
+                            + "; compositionTracking needs one component set");
+                for (std::size_t ci = 0; ci < bc.size(); ++ci)
+                    if (bc[ci].name != zc[ci].name)
+                        cfFatal("steadyNetwork: fluidZones zone '" + zname
+                                + "' component order differs from the base"
+                                " fluid at slot " + std::to_string(ci));
+                if (!(znet.compositionZoneEngine.temperature
+                      == net.compositionZoneEngine.temperature))
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' temperature differs from the base fluid;"
+                            " compositionTracking mixes streams at one"
+                            " temperature");
+                if (znet.compositionZoneEngine.liveFlash
+                    != net.compositionZoneEngine.liveFlash)
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' liveFlash route differs from the base fluid;"
+                            " compositionTracking needs one pricing route");
+                if (znet.compositionZoneEngine.phase != net.compositionZoneEngine.phase)
+                    cfFatal("steadyNetwork: fluidZones zone '" + zname
+                            + "' phase rule differs from the base fluid");
+            }
             // 5.557 (PVTZONELF): a liveFlash zone file is kept as its own
             // live-flash state; every pipe it zones flashes at each station.
             auto zoneFluid = std::make_shared<PvtFluid>(znet.pvtFluid);
@@ -10811,6 +10852,8 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                 net.pipes[k].pvtZone = zoneFluid;
             }
             net.fluidZoneNames.push_back(zname);
+            net.fluidZoneFluids.push_back(znet.pvtFluid);
+            net.fluidZoneEngines.push_back(znet.compositionZoneEngine);
         }
         net.fluidZonesOn = true;
     }
@@ -10844,10 +10887,6 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
         if (!(net.compositionTracking.underRelaxation > 0.0)
             || net.compositionTracking.underRelaxation > 1.0)
             cfFatal("steadyNetwork: compositionTracking underRelaxation outside (0, 1]");
-        if (net.fluidZonesOn)
-            cfFatal("steadyNetwork: compositionTracking composes with fluidZones"
-                    " only by running two composition fixed points over the same"
-                    " rows; that nesting is not in this package");
         if (net.hasBlackOil || !net.hasPvtFluid || !net.pvtFluid.composition
             || !net.compositionZoneEngine.valid)
             cfFatal("steadyNetwork: compositionTracking needs a compositional fluid"
@@ -11317,6 +11356,7 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
     rep.pipeEntryDensity.assign(nP, 0.0);
     rep.pipeMolarMass.assign(nP, 0.0);
     rep.pipeZoned.assign(nP, 0);
+    rep.pipeZoneP.assign(nP, {});
     rep.pipeZoneRho.assign(nP, {});
     rep.pipeZoneMu.assign(nP, {});
     rep.iterations = 1;
@@ -11343,7 +11383,39 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
         rep.nodeIsFeed[i][0] = net.nodeCompositionFixed[i].empty() ? 0 : 1;
 
     OneDNetwork work = net;
-    std::vector<std::vector<double>> curX(nP, baseZ);   // what each row is priced with
+    // 5.699 (PVTZONECOMP): every row carries its own base fluid/engine/composition:
+    // an unzoned row uses the network fluid, a zoned row uses that zone's file.
+    std::vector<const PvtFluid*> rowFluid(nP, &net.pvtFluid);
+    std::vector<const CompositionZoneEngine*> rowEngine(nP,
+        &net.compositionZoneEngine);
+    std::vector<std::vector<double>> rowBaseZ(nP, baseZ);
+    std::vector<std::shared_ptr<PvtFluid>> origZone(nP);
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        origZone[k] = work.pipes[k].pvtZone;
+        if (net.pipeFluidZone.empty() || net.pipeFluidZone[k].empty()) continue;
+        std::size_t zi = net.fluidZoneNames.size();
+        for (std::size_t j = 0; j < net.fluidZoneNames.size(); ++j)
+            if (net.fluidZoneNames[j] == net.pipeFluidZone[k]) { zi = j; break; }
+        if (zi == net.fluidZoneNames.size()
+            || zi >= net.fluidZoneFluids.size()
+            || zi >= net.fluidZoneEngines.size())
+            cfFatal("steadyNetwork: compositionTracking cannot resolve fluid zone '"
+                    + net.pipeFluidZone[k] + "' for pipe '" + net.pipes[k].name + "'");
+        const PvtFluid& zf = net.fluidZoneFluids[zi];
+        if (!zf.composition)
+            cfFatal("steadyNetwork: compositionTracking needs a compositional"
+                    " base in fluid zone '" + net.pipeFluidZone[k] + "'");
+        std::vector<double> zb = zf.composition->mix.fractions();
+        if (zb.size() != nc)
+            cfFatal("steadyNetwork: fluid zone '" + net.pipeFluidZone[k]
+                    + "' has a different component count from the network base");
+        rowFluid[k] = &zf;
+        rowEngine[k] = &net.fluidZoneEngines[zi];
+        rowBaseZ[k] = zb;
+    }
+    std::vector<std::vector<double>> curX = rowBaseZ;   // what each row is priced with
+    rep.pipeMole = rowBaseZ;
     std::vector<double> pipeNDot(nP, 0.0);
     std::vector<double> pipeRhoIn(nP, 0.0);
     std::vector<double> pipeM(nP, 0.0);
@@ -11385,7 +11457,7 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
             if (!(nDot > 0.0)) continue;
             if (nStreams[sink] == 0) firstX[sink] = rowX[k];
             ++nStreams[sink];
-            if (!(rowX[k] == baseZ)) allBase[sink] = 0;
+            if (!(rowX[k] == baseZ) || !(rowBaseZ[k] == baseZ)) allBase[sink] = 0;
             for (std::size_t c = 0; c < nc; ++c)
                 num[sink][c] += nDot * rowX[k][c];
             den[sink] += nDot;
@@ -11477,17 +11549,17 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
             for (std::size_t c = 0; c < nc; ++c)
                 maxMove = std::max(maxMove, std::abs(newX[c] - curX[k][c]));
             curX[k] = newX;
-            if (newX == baseZ)
+            if (newX == rowBaseZ[k])
             {
-                // the base composition is the network's own fluid, bit for bit
-                work.pipes[k].pvtZone.reset();
-                rep.pipeZoned[k] = 0;
+                // its own base composition is the row's original fluid, bit for bit
+                work.pipes[k].pvtZone = origZone[k];
+                rep.pipeZoned[k] = (net.pipeFluidZone.empty()
+                                    || net.pipeFluidZone[k].empty()) ? 0 : 1;
             }
             else
             {
                 work.pipes[k].pvtZone = std::make_shared<PvtFluid>(
-                    buildCompositionZoneFluid(net.pvtFluid, net.compositionZoneEngine,
-                                              newX));
+                    buildCompositionZoneFluid(*rowFluid[k], *rowEngine[k], newX));
                 rep.pipeZoned[k] = 1;
             }
             rep.pipeMole[k] = newX;
@@ -11516,6 +11588,7 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
             rep.pipeMolarMass[k] = pipeM[k];
             if (work.pipes[k].pvtZone)
             {
+                rep.pipeZoneP[k] = work.pipes[k].pvtZone->pressure;
                 rep.pipeZoneRho[k] = work.pipes[k].pvtZone->rho;
                 rep.pipeZoneMu[k] = work.pipes[k].pvtZone->mu;
             }

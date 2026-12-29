@@ -1533,6 +1533,11 @@ public:
     // is empty and every existing case is bit for bit unchanged.
     bool fluidZonesOn = false;
     std::vector<std::string> fluidZoneNames;   // declaration order
+    // 5.699 (PVTZONECOMP): each zone keeps its own compositional base fluid and
+    // generator spec so compositionTracking can mix across zones in one component
+    // set and regenerate a row with ITS zone's engine instead of the base one.
+    std::vector<PvtFluid> fluidZoneFluids;
+    std::vector<CompositionZoneEngine> fluidZoneEngines;
     std::vector<std::string> pipeFluidZone;    // per pipe: zone name or ""
     /// 5.507 (NETCOMP): the compositional fluid THIS row is priced with. Identical to
     /// `pvtFluid` when the row carries no zone (the default on every case that has
@@ -2124,6 +2129,7 @@ struct SteadyCompositionReport
     std::vector<double> pipeEntryDensity;           // [pipe] rho(p_up), kg/m3
     std::vector<double> pipeMolarMass;              // [pipe] M, kg/mol
     std::vector<char> pipeZoned;                    // [pipe] 1 = own fluid table
+    std::vector<std::vector<double>> pipeZoneP;     // [pipe] zone table grid, Pa
     std::vector<std::vector<double>> pipeZoneRho;   // [pipe] zone table rho, kg/m3
     std::vector<std::vector<double>> pipeZoneMu;    // [pipe] zone table mu, Pa s
 };

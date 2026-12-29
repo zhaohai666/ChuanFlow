@@ -1545,13 +1545,13 @@ int main(int argc, char** argv)
                 for (std::size_t k = 0; k < net.pipes.size(); ++k)
                 {
                     if (!compRep.pipeZoned[k]) continue;
-                    const std::size_t ng = net.pvtFluid.pressure.size();
-                    if (compRep.pipeZoneRho[k].size() != ng
-                        || compRep.pipeZoneMu[k].size() != ng)
+                    const std::size_t ng = compRep.pipeZoneRho[k].size();
+                    if (compRep.pipeZoneMu[k].size() != ng
+                        || compRep.pipeZoneP[k].size() != ng)
                         continue;
                     for (std::size_t j = 0; j < ng; ++j)
                         log::info("compositionTable ", net.pipes[k].name, " p ",
-                                  num17(net.pvtFluid.pressure[j]), " rho ",
+                                  num17(compRep.pipeZoneP[k][j]), " rho ",
                                   num17(compRep.pipeZoneRho[k][j]), " mu ",
                                   num17(compRep.pipeZoneMu[k][j]));
                 }

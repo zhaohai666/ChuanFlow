@@ -33,9 +33,14 @@ This checker does not trust any kernel property function. It:
   refuse   malformed declarations fail loudly: empty block, unknown zone key,
            missing file/pipes, empty pipe list, unknown pipe, duplicate pipe,
            unreadable/missing file, fluid-less file, constant-fluid file,
-           black-oil file, nesting with compositionTracking. A zone file that
-           declares `liveFlash true` is accepted since 5.557 (PVTZONELF) and
-           is verified by check_network_fluid_zone_live_flash.py.
+           black-oil file, non-compositional zone file under compositionTracking.
+           A zone file that declares `liveFlash true` is accepted since 5.557
+           (PVTZONELF) and is verified by check_network_fluid_zone_live_flash.py.
+  combo    (5.699 PVTZONECOMP) fluidZones and compositionTracking compose: two
+           feeds mix at J by molar flow, R1/R2 carry their Dirichlet feeds,
+           R3/R4 carry the mixed J composition and are repriced on Light/Dense
+           zone pressure grids (4 vs 5 rows), with every compositionTable row
+           rebuilt independently from PR76 + LBC at the printed row mole.
 """
 import math
 import os
@@ -407,6 +412,184 @@ check("identical-fluid zone still announces its summary and table",
           text_lines(outs)) and "fluidZoneTable Base p" in outs)
 
 # ---------------------------------------------------------------------------
+# 5.5b. 5.699 (PVTZONECOMP): fluidZones x compositionTracking
+# ---------------------------------------------------------------------------
+combo_zoneA = os.path.join(TMP, "combo_zoneA.dict")
+combo_zoneB = os.path.join(TMP, "combo_zoneB.dict")
+open(combo_zoneA, "w").write(
+    "fluid\n{\n    pvt\n    {\n"
+    "        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );\n"
+    "        compositional\n        {\n"
+    "            composition { methane 0.90; ethane 0.07; propane 0.03; }\n"
+    "            temperature 300.0;\n            phase stable;\n"
+    "        }\n    }\n}\n")
+open(combo_zoneB, "w").write(
+    "fluid\n{\n    pvt\n    {\n"
+    "        pressure ( 1.0e6 2.5e6 5.0e6 8.0e6 10.0e6 );\n"
+    "        compositional\n        {\n"
+    "            composition { methane 0.50; ethane 0.30; propane 0.20; }\n"
+    "            temperature 300.0;\n            phase stable;\n"
+    "        }\n    }\n}\n")
+combo_deck = r"""fluid
+{
+    pvt
+    {
+        pressure ( 1.0e6 3.0e6 5.0e6 8.0e6 );
+        compositional
+        {
+            composition { methane 0.70; ethane 0.20; propane 0.10; }
+            temperature 300.0;
+            phase stable;
+        }
+    }
+}
+nodes
+{
+    G1 { pressure 5.0e6; composition { methane 0.90; ethane 0.07; propane 0.03; } }
+    G2 { pressure 5.0e6; composition { methane 0.20; ethane 0.50; propane 0.30; } }
+    J  { }
+    E  { pressure 3.0e6; }
+}
+pipes
+{
+    R1 { from G1; to J; length 1000; diameter 0.100; roughness 4.6e-5; }
+    R2 { from G2; to J; length 1000; diameter 0.100; roughness 4.6e-5; }
+    R3 { from J; to E; length 800; diameter 0.100; roughness 4.6e-5; }
+    R4 { from J; to E; length 1200; diameter 0.120; roughness 4.6e-5; }
+}
+sources
+{
+    S1 { node G1; rate 0.020; }
+    S2 { node G2; rate 0.010; }
+}
+fluidZones
+{
+    Light { file "combo_zoneA.dict"; pipes ( R3 ); }
+    Dense { file "combo_zoneB.dict"; pipes ( R4 ); }
+}
+compositionTracking { maxPasses 40; tolerance 1e-10; underRelaxation 0.8; }
+solve { maxIter 300; tol 1e-11; }
+"""
+combo_path = os.path.join(TMP, "combo.dict")
+open(combo_path, "w").write(combo_deck)
+rcc, outc = run(combo_path, cwd=TMP)
+Lc = text_lines(outc)
+check("combo: fluidZones + compositionTracking returns 0 and converges",
+      rcc == 0 and any(l.startswith("compositionTracking passes")
+                       and "converged yes" in l and "repriced yes" in l
+                       for l in Lc), outc[-300:])
+comp_rows = {}
+comp_nodes = {}
+comp_tabs = {}
+for l in Lc:
+    m = re.match(r"compositionRow (\S+) up (\S+) q (\S+) rhoIn (\S+) M (\S+) "
+                 r"nDot (\S+) pvt (\S+) mole (.*)$", l)
+    if m:
+        comp_rows[m.group(1)] = {
+            "up": m.group(2), "q": float(m.group(3)),
+            "rhoIn": float(m.group(4)), "M": float(m.group(5)),
+            "nDot": float(m.group(6)), "route": m.group(7),
+            "mole": [float(x) for x in m.group(8).split()]}
+        continue
+    m = re.match(r"compositionNode (\S+) feed (\S+) mole (.*)$", l)
+    if m:
+        comp_nodes[m.group(1)] = {
+            "feed": m.group(2), "mole": [float(x) for x in m.group(3).split()]}
+        continue
+    m = re.match(r"compositionTable (\S+) p (\S+) rho (\S+) mu (\S+)$", l)
+    if m:
+        comp_tabs.setdefault(m.group(1), []).append(
+            (float(m.group(2)), float(m.group(3)), float(m.group(4))))
+check("combo: four compositionRow and four compositionNode lines",
+      set(comp_rows) == {"R1", "R2", "R3", "R4"} and set(comp_nodes) ==
+      {"G1", "G2", "J", "E"}, str(sorted(comp_rows)) + str(sorted(comp_nodes)))
+check("combo: R1/R2 read their Dirichlet feeds, R3/R4 read J",
+      comp_rows.get("R1", {}).get("up") == "G1"
+      and comp_rows.get("R2", {}).get("up") == "G2"
+      and comp_rows.get("R3", {}).get("up") == "J"
+      and comp_rows.get("R4", {}).get("up") == "J",
+      str({k: v.get("up") for k, v in comp_rows.items()}))
+if len(comp_rows) == 4:
+    close_vec("combo: R1 carries G1 feed",
+              comp_rows["R1"]["mole"], [0.90, 0.07, 0.03], 1e-9)
+    close_vec("combo: R2 carries G2 feed",
+              comp_rows["R2"]["mole"], [0.20, 0.50, 0.30], 1e-9)
+    n1, n2 = comp_rows["R1"]["nDot"], comp_rows["R2"]["nDot"]
+    mixJ = [(n1 * comp_rows["R1"]["mole"][i] + n2 * comp_rows["R2"]["mole"][i])
+            / (n1 + n2) for i in range(3)]
+    close_vec("combo: J is the molar-flow mean of R1 and R2",
+              comp_nodes["J"]["mole"], mixJ, 1e-8)
+    close_vec("combo: R3/R4 carry the mixed J composition",
+              comp_rows["R3"]["mole"], mixJ, 1e-8)
+    close_vec("combo: R3/R4 carry the mixed J composition (R4)",
+              comp_rows["R4"]["mole"], mixJ, 1e-8)
+    check("combo: mixed J differs from both feeds and the base fluid",
+          abs(mixJ[0] - 0.70) > 0.02 and abs(mixJ[0] - 0.90) > 0.05
+          and abs(mixJ[0] - 0.20) > 0.05, str(mixJ))
+    check("combo: all four rows are repriced with own tables (zone route)",
+          all(comp_rows[k]["route"] == "zone" for k in
+              ("R1", "R2", "R3", "R4")),
+          str({k: v["route"] for k, v in comp_rows.items()}))
+    g3 = [p for p, _, _ in comp_tabs.get("R3", [])]
+    g4 = [p for p, _, _ in comp_tabs.get("R4", [])]
+    gr = [p for p, _, _ in comp_tabs.get("R1", [])]
+    check("combo: Light zone reprices R3 on its 4-point grid",
+          len(g3) == 4 and all(abs(a - b) < 1e-6 for a, b in
+                               zip(g3, [1e6, 3e6, 5e6, 8e6])), str(g3))
+    check("combo: Dense zone reprices R4 on its 5-point grid",
+          len(g4) == 5 and all(abs(a - b) < 1e-6 for a, b in
+                               zip(g4, [1e6, 2.5e6, 5e6, 8e6, 10e6])), str(g4))
+    check("combo: unzoned R1 keeps the base 4-point grid",
+          len(gr) == 4, str(gr))
+
+    def table_grid(z, grid):
+        out = []
+        for p in grid:
+            _, Vm, M = pr_state(z, T_CASE, p)
+            out.append((M / Vm, lbc(T_CASE, Vm, z)))
+        return out
+
+    # R3/R4 are priced at the mixed J composition on their own zone grids.
+    for row_name, grid in (("R3", [1e6, 3e6, 5e6, 8e6]),
+                           ("R4", [1e6, 2.5e6, 5e6, 8e6, 10e6])):
+        want = table_grid(comp_rows[row_name]["mole"], grid)
+        got = comp_tabs.get(row_name, [])
+        check(f"combo: {row_name} compositionTable has {len(grid)} rows",
+              len(got) == len(grid), f"{len(got)}")
+        for i, (p, rho, mu) in enumerate(got):
+            if i >= len(want):
+                break
+            close(f"combo: {row_name} rho[{i}] independent PR at mixed J",
+                  rho, want[i][0], 1e-8)
+            close(f"combo: {row_name} mu[{i}] independent LBC at mixed J",
+                  mu, want[i][1], 1e-8)
+
+# twin without compositionTracking: pure fluidZones still runs, no composition
+# rows/tables, and the tracked run moves its hydraulics.
+ct_block = re.search(r"compositionTracking\s*\{.*?\}\n", combo_deck, re.S).group(0)
+twin_combo_path = os.path.join(TMP, "combo_twin.dict")
+# without compositionTracking the node composition datums must be removed too
+# (the loader refuses a composition datum read by nothing).
+twin_combo_deck = re.sub(r";\s*composition\s*\{.*?\}",
+                         ";", combo_deck.replace(ct_block, ""))
+open(twin_combo_path, "w").write(twin_combo_deck)
+rctc, outtc = run(twin_combo_path, cwd=TMP)
+check("combo: twin without compositionTracking returns 0 and prints no "
+      "compositionRow/compositionTable",
+      rctc == 0 and "compositionRow" not in outtc
+      and "compositionTable" not in outtc, outtc[-200:])
+dtc = parse(text_lines(outtc))
+dc = parse(Lc)
+check("combo: twin has parsed J pressure",
+      "J" in dtc["nodes"] and "J" in dc["nodes"], outtc[-400:])
+if "J" in dtc["nodes"] and "J" in dc["nodes"]:
+    check("combo: compositionTracking moves the hydraulic state vs pure "
+          "fluidZones twin",
+          abs(dc["nodes"]["J"] - dtc["nodes"]["J"]) > 1.0
+          or abs(dc["pipes"]["R3"]["Q"] / dtc["pipes"]["R3"]["Q"] - 1.0) > 1e-3,
+          f"{dtc['nodes']['J']} -> {dc['nodes']['J']}")
+
+# ---------------------------------------------------------------------------
 # 6. loud refusals
 # ---------------------------------------------------------------------------
 abs_src = src.replace('"zoneA.dict"', '"%s"' % os.path.join(case_dir, "zoneA.dict"))
@@ -471,9 +654,9 @@ open(blackzone, "w").write(
 refuses("blackoil_zone_file",
         abs_src.replace(os.path.join(case_dir, "zoneA.dict"), blackzone),
         "must declare fluid pvt")
-refuses("nested_compositionTracking",
+refuses("non_compositional_zone_with_tracking",
         abs_src + "\ncompositionTracking\n{\n    maxPasses 10;\n    tolerance 1e-12;\n}\n",
-        "fluidZones composes with compositionTracking")
+        "is not compositional")
 refuses("non_pvt_base",
         re.sub(r"fluid\s*\{.*?\n\}\n", "fluid\n{\n    rho 800;\n    mu 1e-3;\n}\n",
                abs_src, count=1, flags=re.S),

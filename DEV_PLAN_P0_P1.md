@@ -441,3 +441,5 @@ ctest --test-dir build --output-on-failure
 
 **进展（§5.698，P2 GUI 缺词清零）**：36 个 1D 顶层字典块补结构化 GUI 目录 `dictBlocksExtra.js`（标签/内核位置/最小 opt-in 模板）并接入缺词面板过滤与「插入模板」；缺词面板保留插入骨架、拒重复路径。`check_gui_dict_coverage.py` 实测 total 81 / covered 81 / missing 0（0.0%，原 45/81 缺 36）；`gui.unit`、`gui.build`、`gui.frontend`、`gui.dictCoverage` 全绿。边界：模板为最小骨架，字段仍由内核解析器拒收；72 二进制无面板与仅 macOS ad-hoc 打包未动。
 
+**进展（§5.699，P1 fluidZones×compositionTracking）**：`steadyNetwork` 将 `fluidZones{}` 与 `compositionTracking{}` 组合：分区保留各自组分基准流体与生成器（`fluidZoneFluids`/`fluidZoneEngines`），每行带自己的基准组成与引擎（未分区用网络基准，分区行用分区文件），节点按摩尔流量加权混合，行按其上游节点组成用本分区引擎重定价；解析期对非组分分区、组分数量/顺序不一致、温度/相规则/liveFlash 路线不同响亮拒收；`compositionTable` 改为打印各分区自己的压力网格（`pipeZoneP`）。checker 新增双进料双分区臂：R1/R2 带 Dirichlet 进料，J 按摩尔流量混合，R3/R4 携带混合组成并在 Light 4 点/Dense 5 点网格上对独立 PR76+LBC 复算闭合（130 条 PVTZONE 判据通过）；纯 fluidZones 孪生无 composition 行/表，组成追踪使水力移动；`verify.networkCompositionTracking`、`networkCompositionLiveFlash`、`networkFluidZones`、`networkFluidZoneLiveFlash` 全绿。边界：分区须同组分集/温度/相规则/liveFlash 路线，非组分分区在 compositionTracking 下仍拒收。
+

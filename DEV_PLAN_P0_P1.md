@@ -458,3 +458,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.706，P1 CAD B-rep 续）**：注册多实体验收 J：同 STEP 两个分离单位立方体 → `solids 2/12 面/24 边/16 顶点/24 三角/16 点`，体积 2、面积 12、stl-repair closed；未解析 STEP 产品结构装配变换（仅多 BREP 原坐标导入）。
 
 **进展（§5.707，P1 CAD 曲面 B-rep 续）**：支持无边界闭合 `SPHERICAL_SURFACE` / `TOROIDAL_SURFACE`（新增 `sphericalFaces/toroidalFaces` 计数与 `closedSurface` 报告行）；球面 UV 细分、环面双参数细分，拒收带边界球/环面与 `minor>=major`。`verify.brepImport` 新增 K 整球 R=1（5×10，80 三角/42 点，area 11.5587833923、vol 3.54437836813，stl-repair closed）与 L 环面 R=1,r=.25（12×5，120 三角/60 点，area 8.97303133022、vol 0.891615484027，stl-repair closed），E1–E14 拒收全绿。边界：仅无边界整球/环面，未做裁剪曲面/NURBS/装配变换/体网格。
+
+**进展（§5.708，P1 CAD 曲面 B-rep 续）**：支持单圆边界 `SPHERICAL_SURFACE` 球冠/半球（球轴/圆面/半径校验，绕向决定南北冠，经向弦高分段、纬向与平面圆盘同分段）；带边界环面仍拒收。`verify.brepImport` 新增 M 北半球 R=1（2 面/1 边/1 顶点/58 三角/31 点，面积 8.80985222187、体积 1.82803702125，stl-repair closed）。边界：球带/双圆边界、部分环面、NURBS/旋转拉伸/偏移曲面、曲面内环、装配变换、体网格未做。

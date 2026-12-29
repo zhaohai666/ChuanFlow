@@ -787,13 +787,14 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no orientation flag");
             const bool faceSense = senseV.isTrue();
-            if (surf.type == "SPHERICAL_SURFACE" || surf.type == "TOROIDAL_SURFACE")
+            if (surf.type == "TOROIDAL_SURFACE"
+                && (!bounds.isList() || !bounds.list.empty()))
+                cfFatal("STEP: TOROIDAL_SURFACE face #" + std::to_string(faceId)
+                        + " carries bounds; only bound-free closed toroidal faces are supported");
+            if ((surf.type == "SPHERICAL_SURFACE" || surf.type == "TOROIDAL_SURFACE")
+                && bounds.isList() && bounds.list.empty())
             {
                 const bool isSphere = surf.type == "SPHERICAL_SURFACE";
-                if (!bounds.isList() || !bounds.list.empty())
-                    cfFatal("STEP: " + surf.type + " face #" + std::to_string(faceId)
-                            + " carries bounds; only bound-free closed "
-                              "spherical/toroidal faces are supported");
                 const Placement pl = placement(f, f.refArg(surf, 1));
                 const Val& rv = f.arg(surf, 2);
                 if (!rv.isNum()) cfFatal("STEP: " + surf.type + " #"
@@ -1436,6 +1437,125 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 }
                 (void)twoPi;
                 ++res.cylindricalFaces;
+            }
+            else if (surf.type == "SPHERICAL_SURFACE")
+            {
+                if (bounds.list.size() != 1 || !oeList.isList() || oeList.list.size() != 1)
+                    cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                            + " needs exactly one circular bound edge");
+                const Placement pl = placement(f, f.refArg(surf, 1));
+                const Val& rv = f.arg(surf, 2);
+                if (!rv.isNum()) cfFatal("STEP: SPHERICAL_SURFACE #"
+                                         + std::to_string(surfV.ref)
+                                         + " radius is not a number");
+                const scalar R = rv.num;
+                if (!(R > 0) || !std::isfinite(R))
+                    cfFatal("STEP: SPHERICAL_SURFACE #" + std::to_string(surfV.ref)
+                            + " radius must be positive and finite");
+                const Val& ov = oeList.list[0];
+                if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
+                const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
+                const int ecId = f.refArg(oe, 3);
+                const Val& oeOrient = f.arg(oe, 4);
+                if (oeOrient.kind != Val::Enum)
+                    cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                            + " has no orientation flag");
+                const bool forward = oeOrient.isTrue();
+                const Entity& ec = f.get(ecId, "EDGE_CURVE");
+                if (f.refArg(ec, 1) != f.refArg(ec, 2))
+                    cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                            + " boundary must be a full circle");
+                const int curveId = f.refArg(ec, 3);
+                const Entity& curve = f.entity(curveId);
+                if (curve.type != "CIRCLE")
+                    cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                            + " boundary edge must be CIRCLE");
+                const Val& sameV = f.arg(ec, 4);
+                if (sameV.kind != Val::Enum)
+                    cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                            + " has no same_sense flag");
+                const bool same = sameV.isTrue();
+                const CircleGeometry g = readCircle(f, curveId);
+                const int vtx = f.refArg(ec, 1);
+                seenEdges.insert(ecId);
+                seenVertices.insert(vtx);
+                const Vector va = vertexPoint(f, vtx);
+                const Vector relc = g.pl.o - pl.o;
+                const scalar s0 = dot(relc, pl.z);
+                const Vector offAxis = relc - pl.z * s0;
+                if (mag(offAxis) > std::max(tolerance, 1e-7 * (R + std::abs(s0)))
+                    || mag(cross(g.pl.z, pl.z)) > 1e-6)
+                    cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                            + " is not coaxial with its SPHERICAL_SURFACE");
+                if (std::abs(dot(va - g.pl.o, g.pl.z)) > tolerance
+                    || std::abs(mag(va - g.pl.o) - g.radius) > std::max(tolerance, 1e-7 * R)
+                    || std::abs(mag(va - pl.o) - R) > std::max(tolerance, 1e-7 * R))
+                    cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                            + " boundary circle does not lie on the sphere");
+                const scalar rc = std::sqrt(std::max(0.0, R * R - s0 * s0));
+                if (std::abs(g.radius - rc) > std::max(tolerance, 1e-7 * R))
+                    cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                            + " boundary circle radius does not match its axial station");
+                const scalar axisSign = dot(g.pl.z, pl.z) >= 0 ? 1.0 : -1.0;
+                const scalar dirSign = axisSign * (same ? 1.0 : -1.0)
+                                       * (forward ? 1.0 : -1.0);
+                const bool north = dirSign > 0;
+                const scalar twoPi = 2.0 * 3.14159265358979323846;
+                const scalar theta0 = std::acos(std::max(-1.0, std::min(1.0, s0 / R)));
+                const scalar thetaEnd = north ? 0.0 : 3.14159265358979323846;
+                const scalar thetaMax = (tolerance / R < 2.0)
+                    ? 2.0 * std::acos(std::max(-1.0, 1.0 - tolerance / R)) : 2.0;
+                const scalar dth = thetaMax > 0 ? thetaMax : 0.1;
+                const int m = std::max(1, static_cast<int>(std::ceil(
+                    std::abs(thetaEnd - theta0) / dth)));
+                const int nLon = std::max(3, std::min(4096,
+                    arcSegments(rc > 1e-12 ? rc : R, tolerance, twoPi)));
+                std::vector<std::vector<Vector>> rings(m);
+                for (int k = 0; k < m; ++k)
+                {
+                    const scalar th = theta0 + (thetaEnd - theta0)
+                                      * static_cast<scalar>(k) / static_cast<scalar>(m);
+                    rings[k].reserve(nLon);
+                    for (int j = 0; j < nLon; ++j)
+                    {
+                        const scalar ph = twoPi * static_cast<scalar>(j)
+                                          / static_cast<scalar>(nLon);
+                        const Vector er = g.pl.x * std::cos(ph) + g.pl.y * std::sin(ph);
+                        rings[k].push_back(pl.o + pl.z * (R * std::cos(th))
+                                           + er * (R * std::sin(th)));
+                    }
+                }
+                auto emitS = [&](Vector a, Vector b, Vector c)
+                {
+                    const Vector cen = (a + b + c) / 3.0;
+                    Vector nrm = cross(b - a, c - a);
+                    if (!(mag(nrm) > 0))
+                        cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                                + " produced a zero-area triangle");
+                    if (dot(nrm, cen - pl.o) < 0) std::swap(b, c);
+                    if (!faceSense) std::swap(b, c);
+                    const scalar aa = 0.5 * mag(cross(b - a, c - a));
+                    if (!(aa > 0))
+                        cfFatal("STEP: SPHERICAL_SURFACE face #" + std::to_string(faceId)
+                                + " produced a zero-area triangle");
+                    res.tris.push_back(StlTriangle{a, b, c});
+                    res.area += aa;
+                    addPoint(a); addPoint(b); addPoint(c);
+                };
+                for (int k = 0; k + 1 < m; ++k)
+                {
+                    for (int j = 0; j < nLon; ++j)
+                    {
+                        const int jn = (j + 1) % nLon;
+                        emitS(rings[k][j], rings[k + 1][j], rings[k + 1][jn]);
+                        emitS(rings[k][j], rings[k + 1][jn], rings[k][jn]);
+                    }
+                }
+                const Vector pole = north ? (pl.o + pl.z * R) : (pl.o - pl.z * R);
+                for (int j = 0; j < nLon; ++j)
+                    emitS(rings[m - 1][j], pole, rings[m - 1][(j + 1) % nLon]);
+                ++res.circleEdges;
+                ++res.sphericalFaces;
             }
             else
             {

@@ -24,6 +24,7 @@ Fixtures (all generated here, independent of the solver):
   G  half-disc D-prism (semicircle arc + chord caps + partial cylinder [0,pi]).
   H  cone frustum r=1..1.01 h=1 (two circular caps + CONICAL_SURFACE).
   K  bound-free closed SPHERICAL_SURFACE r=1 (UV sphere, watertight)
+  M  hemisphere solid: SPHERICAL_SURFACE cap r=1 + planar disk (circle bound)
   L  bound-free closed TOROIDAL_SURFACE R=1 r=0.25 (ring torus, watertight)
   J  two disjoint unit cubes in one STEP file (2 MANIFOLD_SOLID_BREP)
   I  square plate 2x2x1 with a circular through-hole r=0.5 (planar top/bottom
@@ -457,6 +458,33 @@ def add_closed_surface(sb, kind, R=1.0, r=0.25, with_bound=False):
     return sb.solid([face])
 
 
+
+def add_hemisphere(sb, R=1.0):
+    """North hemisphere solid: SPHERICAL_SURFACE cap bounded by the equator
+    circle (CCW about +z => north cap) + planar bottom disk sharing the edge."""
+    s = sb.s
+    def axis(o, z, x):
+        return s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (
+            s.add("CARTESIAN_POINT('',%s)" % fvec(o)),
+            s.add("DIRECTION('',%s)" % fvec(unit(z))),
+            s.add("DIRECTION('',%s)" % fvec(unit(x)))))
+    axs = axis((0,0,0), (0,0,1), (1,0,0))
+    sphere = s.add("SPHERICAL_SURFACE('',#%d,%s)" % (axs, fnum(R)))
+    pt = s.add("CARTESIAN_POINT('',%s)" % fvec((R,0,0)))
+    vp = s.add("VERTEX_POINT('',#%d)" % pt)
+    circ = s.add("CIRCLE('',#%d,%s)" % (axs, fnum(R)))
+    ec = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vp, vp, circ))
+    oe = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec)
+    loop = s.add("EDGE_LOOP('',(#%d))" % oe)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, sphere))
+    axp = axis((0,0,0), (0,0,-1), (1,0,0))
+    plane = s.add("PLANE('',#%d)" % axp)
+    b2 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    f2 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b2, plane))
+    return sb.solid([f1, f2])
+
+
 def write(tmp, name, text):
     p = os.path.join(tmp, name)
     with open(p, "w") as f:
@@ -854,6 +882,64 @@ def main():
               "closedSurface sphericalFaces 0 toroidalFaces 1" in r.stdout)
     check_repair(os.path.join(d, "out.stl"), "L", exp_vol, exp_area, tris_n, rel=1e-5)
 
+    # ---------------------------------------------------------- M spherical cap hemisphere
+    st = Step()
+    sb = SolidBuilder(st)
+    add_hemisphere(sb, R=1.0)
+    ph = write(work, "hemisphere.step", st.text())
+    r, d = run_brep(ph, "M", tol="0.05")
+    check("M: hemisphere exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("M: hemisphere report parsed", o is not None)
+    if o:
+        def circ_n(rad):
+            tmax = 2*math.acos(1 - 0.05/rad) if 0.05/rad < 2 else 2.0
+            return max(3, min(4096, math.ceil(2*math.pi/tmax)))
+        nLon = circ_n(1.0)
+        thmax = 2*math.acos(1 - 0.05/1.0)
+        theta0 = math.pi/2
+        m = max(1, math.ceil(abs(0.0 - theta0)/thmax))
+        def ring_pt(th, j):
+            ph = 2*math.pi*j/nLon
+            return [math.sin(th)*math.cos(ph), math.sin(th)*math.sin(ph), math.cos(th)]
+        rings = [[ring_pt(theta0 + (0.0-theta0)*k/m, j) for j in range(nLon)]
+                 for k in range(m)]
+        def tri_stats(tris):
+            area = 0.0; vol = 0.0
+            for a,b,c in tris:
+                cr = cross(sub(b,a), sub(c,a))
+                area += 0.5*math.sqrt(dot(cr,cr))
+                vol += dot(a, cross(b,c))/6.0
+            return area, vol
+        cap_tris = []
+        for k in range(m-1):
+            for j in range(nLon):
+                jn = (j+1)%nLon
+                cap_tris.append((rings[k][j], rings[k+1][j], rings[k+1][jn]))
+                cap_tris.append((rings[k][j], rings[k+1][jn], rings[k][jn]))
+        pole = [0.0,0.0,1.0]
+        for j in range(nLon):
+            cap_tris.append((rings[m-1][j], pole, rings[m-1][(j+1)%nLon]))
+        otris = []
+        for a,b,c in cap_tris:
+            cen = [(a[k]+b[k]+c[k])/3 for k in range(3)]
+            if dot(cross(sub(b,a), sub(c,a)), cen) < 0: b, c = c, b
+            otris.append((a,b,c))
+        cap_area, cap_vol = tri_stats(otris)
+        disk_area = 0.5*nLon*math.sin(2*math.pi/nLon)
+        exp_area = cap_area + disk_area; exp_vol = cap_vol
+        tris_n = len(otris) + (nLon - 2)
+        pts_n = m*nLon + 1
+        check("M: hemisphere counts 1/2/1/1/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 2, 1, 1, tris_n, pts_n), str(o))
+        check("M: cap hemisphere area/volume vs independent triangulation",
+              abs(o["area"]-exp_area) < 1e-8 and abs(o["volume"]-exp_vol) < 1e-8,
+              "%r %r vs %r %r" % (o["area"], o["volume"], exp_area, exp_vol))
+        check("M: cap spherical face reported",
+              "closedSurface sphericalFaces 1 toroidalFaces 0" in r.stdout)
+    check_repair(os.path.join(d, "out.stl"), "M", exp_vol, exp_area, tris_n, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -892,11 +978,11 @@ def main():
     add_plate_hole(sb, L=2.0, h=1.0, r=0.5, cx=5.0)
     expect_fail("E3_inner_outside", st.text(), "lies outside its outer loop")
 
-    # E13 bound-free closed rule: spherical face carrying a bound
+    # E13 toroidal face carrying a bound (only bound-free tori supported)
     st = Step()
     sb = SolidBuilder(st)
-    add_closed_surface(sb, "sphere", R=1.0, with_bound=True)
-    expect_fail("E13_sphere_bound", st.text(), "carries bounds")
+    add_closed_surface(sb, "torus", R=1.0, r=0.25, with_bound=True)
+    expect_fail("E13_torus_bound", st.text(), "carries bounds")
 
     # E14 torus minor radius >= major radius (self-intersecting horn/spindle)
     st = Step()

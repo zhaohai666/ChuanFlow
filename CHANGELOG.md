@@ -3615,3 +3615,15 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - L 圆环 R=1 r=0.25 tol=0.05：`nMajor=12,nMinor=5`，1/1 面/0 边/0 顶点/120 三角/60 点；面积 `8.97303133022`、体积 `0.891615484027` 与独立三角化一致（<1e-8）；stl-repair `closed=1 watertight=1`；`closedSurface sphericalFaces 0 toroidalFaces 1`。
   - E1 改为 `SURFACE_OF_REVOLUTION`；E13 带边界球面拒收；E14 环面 `minor==major` 拒收；A–J 与其余 E 全绿。
 - **边界（如实）**：仅**无边界整球/整环面**；带裁剪边界的球冠/球带/部分环面、NURBS/旋转/拉伸/偏移曲面、曲面内环、STEP 产品结构装配变换与体网格接线仍未做；球/环面网格为内接多面体近似（面积/体积略小于解析值，偏差随容差 O(tol²)），无自适应曲率加密。
+
+## §5.708（P1 CAD 曲面 B-rep 续）单圆边界球冠/半球
+
+- **问题**：§5.707 仅支持无边界整球，带单个圆形裁剪边界的球冠/半球仍被早退分支拒收。
+- **改法**（`src/3d/src/mesh/brepImport.cpp`、`BrepImport.h`）：
+  - 早退条件区分：无边界球/环面继续走闭合面；带边界环面仍 `carries bounds` 拒收；带边界球面进入专用 `SPHERICAL_SURFACE` 分支。
+  - 单边界必须恰为一条完整 `CIRCLE` 边（`v1==v2`）；校验圆心在球轴、圆面与球轴平行、边界点在球面上、`rc=sqrt(R²−s0²)` 与圆半径匹配；由 `axisSign × EDGE_CURVE same_sense × ORIENTED_EDGE orientation` 判定沿 +z 逆时针（北冠 `s0→+R`）或顺时针（南冠 `s0→−R`）。
+  - 经向 `m=ceil(|thetaEnd−theta0|/thetaMax)`（`thetaMax=2acos(1−tol/R)`），纬向 `nLon=arcSegments(rc,tol,2π)`（与平面圆盘盖面同分段，保证焊点共享）；逐三角按径向校外人向并按 `faceSense` 翻向，累计 `circleEdges/sphericalFaces`。
+- **checker 实测**（`tests/check_brep_import.py` 新增 M，E13 改判）：
+  - M 北半球 R=1 tol=0.05：球冠（赤道圆 CCW 边界）`m=3,nLon=10` + 平面底圆盘共享同一 `EDGE_CURVE`；`1` 实体/`2` 面/`1` 边/`1` 顶点/`58` 三角（球冠 50 + 圆盘 8）/`31` 点；面积 `8.80985222187`、体积 `1.82803702125` 与独立 Python 三角化一致（`<1e-8`）；stl-repair `closed=1 watertight=1`；`closedSurface sphericalFaces 1 toroidalFaces 0`。
+  - E13 改为带边界环面拒收 `carries bounds`；A–L、E1–E12/E14 全绿。
+- **边界（如实）**：仅单圆边界球冠/半球；球带/双圆边界、赤道以下球冠（由边界绕向决定，未加入独立半球合并验证）、部分环面/环形弯头、NURBS/旋转/拉伸/偏移曲面、曲面内环、装配变换、体网格仍未做；球冠网格为分段线性内接近似，非解析曲面。

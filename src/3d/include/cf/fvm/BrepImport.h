@@ -18,7 +18,8 @@ namespace cf
 ///   FACE_OUTER_BOUND plus optional FACE_INNER_BOUND holes on PLANE faces ->
 ///   EDGE_LOOP -> ORIENTED_EDGE -> EDGE_CURVE on a LINE or a full/partial
 ///   CIRCLE) with surface PLANE, CYLINDRICAL_SURFACE, CONICAL_SURFACE,
-///   or a bound-free closed SPHERICAL_SURFACE / TOROIDAL_SURFACE face
+///   a bound-free closed SPHERICAL_SURFACE/TOROIDAL_SURFACE face, or a
+///   SPHERICAL_SURFACE cap/hemisphere bounded by one full CIRCLE
 ///   (AXIS2_PLACEMENT_3D), vertices VERTEX_POINT -> CARTESIAN_POINT,
 ///   directions DIRECTION / VECTOR. Circular loop boundaries (cap faces) are
 ///   discretised with chord sagitta <= tolerance; a cylindrical/conical lateral face
@@ -37,8 +38,9 @@ namespace cf
 ///
 /// What is refused loudly (not silently approximated):
 ///   - other curved surfaces (B-spline/NURBS/revolved/extruded/offset surfaces),
-///   - spherical/toroidal faces carrying bounds (only whole closed spheres
-///     and ring tori are tessellated), torus minor radius >= major radius,
+///   - spherical faces with more than one circle bound or partial arcs (only
+///     one full-circle cap is supported), bound-carrying toroidal faces (only
+///     whole closed ring tori are tessellated), torus minor radius >= major radius,
 ///   - other non-linear edges (ELLIPSE, B_SPLINE_CURVE_WITH_KNOTS, ...),
 ///   - inner bounds on curved faces, holes outside the outer loop or overlapping,
 ///   - circular bounds with mismatched angular intervals, mismatched radii/stations,

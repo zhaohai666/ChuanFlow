@@ -96,6 +96,7 @@ import {
   OLGA_BLOCKS, lookup, search, sectionsMatching, alignReport,
 } from './olgaKeywords.js';
 import { DICT_COVERAGE } from './dictCoverage.js';
+import { DICT_EXTRA_BLOCKS } from './dictBlocksExtra.js';
 
 // ---------------------------------------------------------------------------
 // state
@@ -6456,6 +6457,14 @@ function dictCoverageRowHtml(m) {
     `title="把 ${olgaEsc(m.word)} { } 骨架追加到 case 字典末尾">插入骨架</button></div>`;
 }
 
+function dictExtraRowHtml(entry) {
+  return `<div class="kv dict-cov-extra" data-word="${olgaEsc(entry.name)}">` +
+    `<span><b>${olgaEsc(entry.name)}</b> <small>${olgaEsc(entry.label)} · ` +
+    `${olgaEsc(entry.where)}</small></span>` +
+    `<button class="mini dict-extra-insert" data-word="${olgaEsc(entry.name)}" ` +
+    `title="把 ${olgaEsc(entry.name)} 模板追加到 case 字典末尾">插入模板</button></div>`;
+}
+
 function renderDictCoverage() {
   const sum = $('dictCoverageSummary');
   const list = $('dictCoverageList');
@@ -6469,9 +6478,15 @@ function renderDictCoverage() {
   const q = ($('dictCoverageFilter').value || '').trim().toLowerCase();
   const rows = (c.missing || []).filter((m) =>
     !q || m.word.toLowerCase().includes(q) || String(m.where).toLowerCase().includes(q));
-  list.innerHTML = rows.length
-    ? rows.map(dictCoverageRowHtml).join('')
-    : '<p class="empty">没有匹配的缺词。</p>';
+  const extras = Object.entries(DICT_EXTRA_BLOCKS).map(([name, e]) =>
+    ({ name, ...e })).filter((e) =>
+    !q || e.name.toLowerCase().includes(q) || e.label.toLowerCase().includes(q)
+      || String(e.where).toLowerCase().includes(q));
+  list.innerHTML = (rows.length || extras.length)
+    ? rows.map(dictCoverageRowHtml).join('') +
+      (extras.length ? `<div class="kv"><span>扩展块目录（模板骨架）</span><span><b>${extras.length}</b></span></div>` +
+        extras.map(dictExtraRowHtml).join('') : '')
+    : '<p class="empty">没有匹配的词典块。</p>';
 }
 
 function initDictCoveragePanel() {
@@ -6479,8 +6494,10 @@ function initDictCoveragePanel() {
   renderDictCoverage();
   $('dictCoverageFilter').addEventListener('input', renderDictCoverage);
   $('dictCoverageList').addEventListener('click', (e) => {
-    const btn = e.target.closest('.dict-cov-insert');
-    if (!btn) return;
+    const missBtn = e.target.closest('.dict-cov-insert');
+    const extraBtn = e.target.closest('.dict-extra-insert');
+    if (!missBtn && !extraBtn) return;
+    const btn = missBtn || extraBtn;
     const w = btn.dataset.word;
     const ta = $('caseText');
     const text = ta.value || '';
@@ -6489,9 +6506,11 @@ function initDictCoveragePanel() {
       setStatus(`case 字典里已有 ${w} { } 块，未重复插入。`, 'error');
       return;
     }
+    const extra = DICT_EXTRA_BLOCKS[w];
+    const body = extra ? extra.template : `${w} { }`;
     ta.value = text + (text.endsWith('\n') ? '' : '\n') +
-      `\n// dict-coverage: ${w} 未在 GUI 面板建模，骨架由缺词面板插入（字段见 ${btn.parentElement.querySelector('small')?.textContent || '内核'}）\n${w} { }\n`;
-    setStatus(`已把缺词 ${w} 的骨架块 ${w} { } 追加到 case 字典末尾（字段需按内核文档补全）。`, 'ok');
+      `\n// dict-coverage: ${w} 由词典覆盖面板插入（字段见 ${btn.parentElement.querySelector('small')?.textContent || '内核'}）\n${body}\n`;
+    setStatus(`已把 ${w} 的模板块追加到 case 字典末尾。`, 'ok');
   });
 }
 

@@ -115,7 +115,8 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   小变形 **FSI** + 结构动力学、动网格 + VOF、保形多面体 AMR + 负载迁移、旋转机械 MRF。
 - **声学**：PISO 内探针/观察点时程采样、FW-H 面元、紧致四极子、宽带频谱。
 - **并行**：自研递归坐标二分（RCB）域分解 + 显式逐域份数、分布式线性求解与归约、
-  MPI 输运 halo（α/T/k/ε）、MPI 滑移网格、MPI 非共形界面（2 rank）、MPI 单相 SIMPLE/PISO；
+  MPI 输运 halo（α/T/k/ε）、MPI 滑移网格、MPI 非共形界面（2 rank）、MPI 单相 SIMPLE/PISO、
+  分布式 AMR 标记 + 按工作量加权负载迁移 + 分区聚合（`chflow-3d-mpi-amr`，细化算子本身仍在 rank 0 执行）；
   **未使用** scotch / metis 等第三方图分区器。
 - **I/O**：VTU/VTK（ascii/binary、PVD 序列）、EnSight、CGNS、Plot3D、Gmsh `.msh`（ASCII）与
   OpenFOAM ASCII `polyMesh` **导入**、Fluent legacy ASCII 网格**导出**、CSV/JSON/MessagePack、

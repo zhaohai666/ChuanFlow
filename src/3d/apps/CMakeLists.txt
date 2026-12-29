@@ -136,6 +136,14 @@ if(MPI_CXX_FOUND)
         ${MPI_CXX_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(chflow-3d-mpi-piso PRIVATE cf3d cf_common MPI::MPI_CXX)
 
+    # 5.672 (P2/P1-16): distributed AMR decision, work-weighted migration and
+    # rebalance, partitioned aggregation of the refined mesh.
+    add_executable(chflow-3d-mpi-amr mpiAmrApp.cpp)
+    target_compile_definitions(chflow-3d-mpi-amr PRIVATE CF_HAVE_MPI)
+    target_include_directories(chflow-3d-mpi-amr PRIVATE
+        ${MPI_CXX_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(chflow-3d-mpi-amr PRIVATE cf3d cf_common MPI::MPI_CXX)
+
     # A11 cross-check: the SAME graph-Laplacian system solved by PETSc's own
     # MPI machinery (MatCreateAIJ + KSPCG) under a deliberately different
     # partition, dumped in the same six-column format so one checker compares

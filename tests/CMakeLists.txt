@@ -4412,6 +4412,23 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
     set_tests_properties(verify.mpiPisoSolver PROPERTIES TIMEOUT 900)
 endif()
 
+# 5.672 (P2 / P1-16): distributed AMR decision, work-weighted migration and
+# rebalance, and partitioned aggregation of the refined mesh. The checker
+# runs chflow-3d-mpi-amr at np = 1/2/4 on an 8x8x8 block with the refine box on
+# the x <= 0.5 half, compares the refined block with the serial
+# chflow-3d-poly-amr reference, grades the load imbalance drop (24 -> <= 1.05)
+# and the weight/mark conservation, and checks the loud refusals.
+if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-amr AND TARGET chflow-3d-poly-amr)
+    add_test(
+        NAME verify.mpiAmr
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_amr.py
+            $<TARGET_FILE:chflow-3d-mpi-amr>
+            ${MPIEXEC_EXECUTABLE}
+            $<TARGET_FILE:chflow-3d-poly-amr>)
+    set_tests_properties(verify.mpiAmr PROPERTIES TIMEOUT 900)
+endif()
+
 # 5.660: real multi-rank wall-clock smoke for the scale ledger. Runs the
 # scaling3d.py driver in --quick --mpi-quick mode: serial 1e4 rung + the REAL
 # mpiexec ladder (1.6e4 cells, ranks 1/2/4, chflow-3d-mpi-piso). The driver

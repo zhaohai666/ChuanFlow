@@ -165,7 +165,9 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
 - **Parallel** — in-house recursive-coordinate-bisection decomposition plus explicit
   per-domain counts, distributed linear solvers and reductions, MPI halo transport for
   α / T / k / ε, MPI sliding mesh, MPI non-conforming interface (2 ranks), MPI single-phase
-  SIMPLE / PISO. No third-party graph partitioner (scotch / metis) is used.
+  SIMPLE / PISO, distributed AMR marking with work-weighted load migration and partitioned
+  refinement aggregation (`chflow-3d-mpi-amr`; the refine kernel itself runs on rank 0).
+  No third-party graph partitioner (scotch / metis) is used.
 - **I/O** — VTU / VTK (ascii / binary, PVD series), EnSight, CGNS, Plot3D, Gmsh `.msh` (ASCII)
   and OpenFOAM ASCII `polyMesh` **import**, Fluent legacy ASCII mesh export, CSV / JSON /
   MessagePack / optional HDF5.

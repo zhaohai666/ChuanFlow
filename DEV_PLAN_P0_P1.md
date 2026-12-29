@@ -427,3 +427,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.686，P1 3D）**：DPM `sizeDistribution model lognormal`（d50/σ_g 分层逆正态 CDF，独立 Python 复算 3.183e-12，σ_g<1 响亮拒收）；`wallFunctionFamily nonEquilibrium` Launder–Spalding 壁面函数接入 kEpsilon 场壁面层（四族均通过 `verify.p1DiagnosticsAcoustics`）。在册 ctest 仍 626（现有 checker 扩展覆盖，未新增测试名）。其余 P0/P1/P2 项未完成。
 
 **进展（§5.687，P2 辐射）**：非灰/光谱辐射：`radiation{ bands{...} }` 多带 P1，逐带发射/黑壁按黑体分数 f_b 缩放并求和，独立解析 checker `verify.radiationP1Spectral` 通过（误差 329.9 O(dx²)，平衡 -1.32e-10，3 拒收；在册 ctest 627）。
+**进展（§5.688，P0 声学泄压）**：`acoustics{ reliefWriteBack true; }` 仅在 `sixEquation{ writeBack true; }` + 开放压力释放端下允许：开放端外流声学速度 `uOut=max(sign*uVent,0)` 经 `dmG=dt*rhoG*(1-alpha)*uOut` 从 `gasMass_` 扣除，`alpha_` 按 `1-min(uOut*dt/dx,1)` 夹界回写；默认 false 逐位不变；缺 acoustics/缺 writeBack/`openEnd none` 三条响亮拒收。`verify.twoFluidSixEquation` 45 checks 全绿（末端压力 4.414085e6 → 3.747230e6 Pa、α 0.252257 → 0.260318）；在册 ctest 627。边界：只做气相泄压质量与持液率回写，未耦合能量/熵与液膜携带。
+

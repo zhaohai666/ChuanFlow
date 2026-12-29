@@ -329,6 +329,28 @@ def main():
        "(peak %.6g -> %.6g, min %.6g)" % (pa[0], pa[-1], min(pa)),
        pa[-1] < pa[0] and min(pa) < 0.5 * pa[0])
 
+    # ---- 3b. 5.688 relief mass-flow write-back at the open end ----------------
+    acb = ac.read_text()
+    relief = acb.replace("    openEnd outlet;\n",
+                         "    openEnd outlet;\n    reliefWriteBack true;\n")
+    rp = TMP / "case_acoustic_relief.dict"
+    TMP.mkdir(parents=True, exist_ok=True)
+    rp.write_text(relief)
+    rc, outr = run(rp)
+    ok("relief-writeback arm exits 0", rc == 0, f"rc={rc}")
+    fr = parse(outr)
+    ok("relief-writeback arm keeps every frame and cell",
+       len(fr) == len(fw) and all(len(f["cells"]) == len(fw[0]["cells"]) for f in fr))
+    if len(fr) == len(fw) and len(fr) > 1:
+        p0 = fr[-1]["cells"][max(fr[-1]["cells"])]["p"]
+        p0b = fw[-1]["cells"][max(fw[-1]["cells"])]["p"]
+        a0 = fr[-1]["cells"][max(fr[-1]["cells"])]["alpha"]
+        a0b = fw[-1]["cells"][max(fw[-1]["cells"])]["alpha"]
+        ok("relief-writeback lowers the vent-cell pressure vs momentum-only "
+           "writeback (%.6g vs %.6g)" % (p0, p0b), p0 < p0b - 1e3)
+        ok("relief-writeback changes the vent-cell holdup vs momentum-only "
+           "writeback (%.6g vs %.6g)" % (a0, a0b), abs(a0 - a0b) > 1e-6)
+
     # ---- 4. the passive twins --------------------------------------------------
     rc, outp = run(CASE_DIR / "casePassive.dict")
     ok("passive twin exits 0", rc == 0, f"rc={rc}")
@@ -370,6 +392,14 @@ def main():
             "sixEquation\n{\n")
     variant("writeBackNoAcoustics", "sixEquation\n{\n    writeBack true;\n",
             "sixEquation\n{\n")
+    rw = TMP / "case_reject_reliefNoWriteBack.dict"
+    rw.write_text(acb.replace("    openEnd outlet;\n",
+                              "    openEnd outlet;\n    reliefWriteBack true;\n")
+                  .replace("    writeBack true;\n", "    writeBack false;\n"))
+    rc, out = run(rw)
+    ok("refuses reliefWriteBack without sixEquation writeBack",
+       rc != 0 and "reliefWriteBack needs" in out,
+       out.splitlines()[-1] if out else "no output")
     variant("noGasEOS", "gasR 0;", "gasR 470;")
     variant("closureNotDynamic", "closure { model wallis; slipVelocity 0.5; }",
             "closure { model dynamic; interfacialDrag 2.0; }")

@@ -1209,6 +1209,17 @@ struct TwoFluidAcoustics
     //   anchor wants: the hump runs one way, so each amplitude level can be
     //   timed against its OWN characteristic speed c(p) + u(p).
     std::string pulseMode = "standing";
+    // 5.688 (P0): write the acoustic pressure-relief mass flow at the open
+    // (pressure-release) end back into the mean phase inventories. Requires
+    // sixEquation{ writeBack true; }. On each step the outward acoustic
+    // velocity u_out = max(sign * uA_vent, 0) exports gas mass
+    //   dmG = dt * rhoG * (1-alpha) * u_out
+    // from the vent-adjacent cell's gasMass_ and liquid holdup
+    //   dalpha = dt * alpha * u_out / dx,
+    // both clamped at their bounds; alpha==0 leaves only gas relief and the
+    // gas density drops as the mass leaves a fixed cell volume. False
+    // (default) leaves the report-only / momentum-writeback arms bit for bit.
+    bool reliefWriteBack = false;
 };
 
 /// 5.454 (J6): the per-cell anchor of the barotropic acoustic law the

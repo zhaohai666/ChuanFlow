@@ -10769,6 +10769,25 @@ void TwoFluidPipe::acousticsStep(double dt)
             slip_[i] = uG_[i] - uL_[i];
         }
         vM_ = mixtureVelocityFromPhases();
+        // 5.688 (P0): pressure-relief mass flow at the open end written back
+        // into the mean phase inventories (gas mass and liquid holdup).
+        if (cfg_.acoustics.reliefWriteBack)
+        {
+            const bool inletVent = cfg_.acoustics.openAtInlet;
+            const int ventFace = inletVent ? 0 : n_;
+            const double uOut = inletVent ? -uA_[ventFace] : uA_[ventFace];
+            if (uOut > 0.0 && n_ > 0)
+            {
+                const int c = inletVent ? 0 : n_ - 1;
+                const double alpha = std::max(std::min(alpha_[c], 1.0), 0.0);
+                const double rhoG = cellGasDensity(c);
+                const double dFrac = std::min(uOut * dt / dxs_[c], 1.0);
+                const double dmG = dt * rhoG * (1.0 - alpha) * uOut;
+                gasMass_[c] = std::max(gasMass_[c] - dmG, 0.0);
+                alpha_[c] = std::max(alpha * (1.0 - dFrac), 0.0);
+                if (alpha_[c] > 1.0) alpha_[c] = 1.0;
+            }
+        }
     }
 }
 
@@ -14247,7 +14266,8 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
                                         "aModel",  "liquidSoundSpeed", "cfl",
                                         "openEnd", "implicit",
                                         "nonlinear", "pulseWidth",
-                                        "pulseCentre", "pulseMode"};
+                                        "pulseCentre", "pulseMode",
+                                        "reliefWriteBack"};
         for (const std::string& k : ad.keys())
         {
             bool known = false;
@@ -14385,6 +14405,13 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
             else if (w == "traveling") c.acoustics.pulseMode = "traveling";
             else cfFatal("twoFluid: unknown acoustics pulseMode '" + w
                          + "' (standing or traveling)");
+        }
+        if (ad.has("reliefWriteBack"))
+        {
+            const std::string w = ad.getWord("reliefWriteBack");
+            if (w == "true") c.acoustics.reliefWriteBack = true;
+            else if (w == "false") c.acoustics.reliefWriteBack = false;
+            else cfFatal("twoFluid: acoustics reliefWriteBack must be true or false");
         }
         if (enable)
         {
@@ -15302,6 +15329,19 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation writeBack needs an enabled"
                     " acoustics{} block: the write-back superposes the"
                     " acoustic face velocity");
+        if (c.acoustics.reliefWriteBack)
+        {
+            if (!c.acousticsOn)
+                cfFatal("twoFluid: acoustics reliefWriteBack needs an enabled"
+                        " acoustics{} block");
+            if (!enable || !c.sixEquation.writeBack)
+                cfFatal("twoFluid: acoustics reliefWriteBack needs"
+                        " sixEquation writeBack true (the relief mass flow is"
+                        " written back with the acoustic two-way coupling)");
+            if (c.acoustics.sealedCavity)
+                cfFatal("twoFluid: acoustics reliefWriteBack needs an open"
+                        " pressure-release end, not openEnd none");
+        }
         // 5.522 (SIXEQCONV): phase self-advection in the explicit rows.
         // Same word parsing as writeBack; it is refused when the six rows
         // are off and when implicitPV owns the step (its block-Newton row

@@ -48,8 +48,10 @@
 #include "cf/common/Error.h"
 #include "cf/common/Field.h"
 #include "cf/common/Log.h"
+#include "cf/fvm/AmgPreconditioner.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/PolyMesh.h"
+#include "cf/common/Matrix.h"
 #include "cf/parallel/DomainDecomposition.h"
 
 #include "mpiDistCG.h"
@@ -328,6 +330,100 @@ void buildHbyA(const DomainMesh& dm, const Field<Vector>& U, const MomentumLocal
     }
 }
 
+
+/// 5.684 (K5 AMG): distributed CG with a domain-local AMG block-Jacobi
+/// preconditioner. Each rank builds the aggregation AMG hierarchy on its
+/// owned principal submatrix (owned rows/cols of LocalCSR; halo couplings
+/// stay in the diagonal and are dropped from the off-diagonal block, which
+/// is an SPD M-matrix block for every decomposition) and applies one local
+/// V-cycle to the owned residual. Dot products and norms are the same
+/// MPI_Allreduce collectives as solveDistCG; the outer system is unchanged.
+parallel::mpi::DistReport solveDistAMGCG(
+    const parallel::Decomposition& dec, label rank, const LocalCSR& L,
+    const std::vector<double>& bOwned, double tol, int maxIter, MPI_Comm comm,
+    const AmgPreconditioner& prec)
+{
+    using parallel::mpi::Vec;
+    using parallel::mpi::localMatvec;
+    using parallel::mpi::globalDot;
+    using parallel::mpi::globalInfNorm;
+    const label nOwn = dec.nCells(rank);
+    const label nLocal = dec.nLocal(rank);
+    const std::size_t no = static_cast<std::size_t>(nOwn);
+
+    parallel::mpi::DistReport rep;
+    Vec x(static_cast<std::size_t>(nLocal), 0.0);
+    Vec r(no, 0.0), z(no, 0.0), p(no, 0.0), Ap(no, 0.0);
+
+    const Vec Ax = localMatvec(dec, rank, L, x, comm);
+    for (label i = 0; i < nOwn; ++i)
+        r[static_cast<std::size_t>(i)] =
+            bOwned[static_cast<std::size_t>(i)] - Ax[static_cast<std::size_t>(i)];
+
+    double bInf = 0;
+    for (label i = 0; i < nOwn; ++i)
+        bInf = std::max(bInf, std::abs(bOwned[static_cast<std::size_t>(i)]));
+    rep.bnorm = std::max(parallel::mpi::reduceMax(bInf, comm), 1e-300);
+    rep.finalResidual = globalInfNorm(dec, rank, r, comm);
+    if (rep.finalResidual / rep.bnorm < tol)
+    {
+        rep.converged = true;
+        rep.x = x;
+        return rep;
+    }
+
+    auto applyPrec = [&](const Vec& rin, Vec& zout)
+    {
+        std::vector<double> rv(no), zv(no, 0.0);
+        for (label i = 0; i < nOwn; ++i)
+            rv[static_cast<std::size_t>(i)] = rin[static_cast<std::size_t>(i)];
+        prec.apply(rv, zv);
+        for (label i = 0; i < nOwn; ++i)
+            zout[static_cast<std::size_t>(i)] = zv[static_cast<std::size_t>(i)];
+    };
+    applyPrec(r, z);
+
+    Vec pLocal(static_cast<std::size_t>(nLocal), 0.0);
+    for (label i = 0; i < nOwn; ++i)
+        pLocal[static_cast<std::size_t>(i)] = z[static_cast<std::size_t>(i)];
+    double rz = globalDot(dec, rank, r, z, comm);
+
+    for (int it = 1; it <= maxIter; ++it)
+    {
+        Ap = localMatvec(dec, rank, L, pLocal, comm);
+        const double pAp = globalDot(dec, rank, pLocal, Ap, comm);
+        if (pAp <= 0 || std::abs(rz) < 1e-300) break;
+
+        const double alpha = rz / pAp;
+        for (label i = 0; i < nOwn; ++i)
+        {
+            const std::size_t u = static_cast<std::size_t>(i);
+            x[u] += alpha * pLocal[u];
+            r[u] -= alpha * Ap[u];
+        }
+        rep.iterations = it;
+        rep.finalResidual = globalInfNorm(dec, rank, r, comm);
+        if (rep.finalResidual / rep.bnorm < tol)
+        {
+            rep.converged = true;
+            break;
+        }
+
+        applyPrec(r, z);
+        const double rzNew = globalDot(dec, rank, r, z, comm);
+        const double beta = rzNew / rz;
+        rz = rzNew;
+        for (label i = 0; i < nOwn; ++i)
+        {
+            const std::size_t u = static_cast<std::size_t>(i);
+            pLocal[u] = z[u] + beta * pLocal[u];
+        }
+    }
+
+    rep.x = x;
+    return rep;
+}
+
 /// The full-p Poisson as a rank-local CSR: laplacian(rAUf, p) = div(phi) with
 /// the case's own pressure BCs. Diagonal from every incident face coefficient,
 /// off-diagonal -coef on the neighbour slot (owned or halo), Dirichlet faces
@@ -504,6 +600,7 @@ int main(int argc, char** argv)
         scalar momentumTol = 1e-10;
         int linearMaxIter = 2000, gsSweeps = 60, reportEvery = 10;
         int momentumIters = 200;
+        std::string pressurePreconditioner = "diag";
         Vector bodyForce = Vector::zero();
         if (!dict.has("piso"))
             cfFatal("mpiPiso: the case needs a piso { dt; endTime; ... } block");
@@ -519,6 +616,15 @@ int main(int argc, char** argv)
             reportEvery = static_cast<int>(sd.getScalarOr("reportEvery", reportEvery));
             momentumTol = sd.getScalarOr("momentumTol", momentumTol);
             momentumIters = static_cast<int>(sd.getScalarOr("momentumIters", momentumIters));
+            if (sd.has("pressurePreconditioner"))
+            {
+                pressurePreconditioner = sd.getWord("pressurePreconditioner");
+                if (pressurePreconditioner != "diag"
+                    && pressurePreconditioner != "amg")
+                    cfFatal("mpiPiso: piso pressurePreconditioner '"
+                            + pressurePreconditioner
+                            + "' is not recognised (diag or amg)");
+            }
             if (sd.has("force"))
             {
                 const auto fv = sd.getScalarList("force");
@@ -580,7 +686,10 @@ int main(int argc, char** argv)
             log::info("mpiPisoSolver start ranks ", size, " cells ", nC,
                       " domains ", dec.nDomains(), " coupledFaces ", dec.nCoupledFaces(),
                       " nu ", num(nu), " dt ", num(dt), " endTime ", num(endTime),
-                      " correctors ", correctors, " gsSweeps ", gsSweeps);
+                      " correctors ", correctors, " gsSweeps ", gsSweeps,
+                      " pressurePreconditioner ", pressurePreconditioner);
+        AmgSetupCache localAmg;
+        int localRefreshes = 0;
 
         label haloMoved = 0;
         int step = 0;
@@ -629,8 +738,47 @@ int main(int argc, char** argv)
                 LocalCSR L;
                 std::vector<double> b;
                 assemblePoisson(dm, rAUhalo, divPhi, bc, fg, L, b);
-                const auto rep = solveDistCG(dec, rank, L, b, linearTol,
-                                             linearMaxIter, comm);
+                parallel::mpi::DistReport rep;
+                if (pressurePreconditioner == "amg")
+                {
+                    // owned principal submatrix for the local block AMG
+                    SparseMatrix::Builder sb(dm.nOwned());
+                    for (label i = 0; i < dm.nOwned(); ++i)
+                        for (label k = L.rowStart[static_cast<std::size_t>(i)];
+                             k < L.rowStart[static_cast<std::size_t>(i) + 1]; ++k)
+                        {
+                            const label c = L.cols[static_cast<std::size_t>(k)];
+                            if (c < dm.nOwned())
+                                sb.add(i, c, L.vals[static_cast<std::size_t>(k)]);
+                        }
+                    const SparseMatrix Aown = sb.finish();
+                    if (!localAmg.matches(Aown))
+                    {
+                        const bool samePattern = localAmg.prec
+                            && localAmg.rowStart == Aown.rowStart()
+                            && localAmg.cols == Aown.cols();
+                        if (samePattern
+                            && localAmg.prec->refreshValues(Aown))
+                        {
+                            // 5.684: same local sparsity, new rAU values:
+                            // keep the aggregation/coarse modes and refresh
+                            // smoothers + Galerkin operators in place.
+                            localAmg.rowStart = Aown.rowStart();
+                            localAmg.cols = Aown.cols();
+                            localAmg.vals = Aown.vals();
+                            ++localAmg.reuses;
+                            ++localRefreshes;
+                        }
+                        else
+                            localAmg.store(Aown,
+                                           std::make_unique<AmgPreconditioner>(Aown));
+                    }
+                    rep = solveDistAMGCG(dec, rank, L, b, linearTol,
+                                         linearMaxIter, comm, *localAmg.prec);
+                }
+                else
+                    rep = solveDistCG(dec, rank, L, b, linearTol,
+                                      linearMaxIter, comm);
                 cgItsTotal += rep.iterations;
                 if (!rep.converged) ++cgFailures;
 
@@ -741,6 +889,12 @@ int main(int argc, char** argv)
             divMaxLocal = std::max(divMaxLocal, std::abs(divPhi[static_cast<std::size_t>(i)]));
         const scalar divMax = parallel::mpi::reduceMax(divMaxLocal, comm);
 
+        const int amgBuildsAll = parallel::mpi::reduceSumInt(localAmg.setups, comm);
+        const int amgReusesAll = parallel::mpi::reduceSumInt(localAmg.reuses, comm);
+        const int amgRefreshAll = parallel::mpi::reduceSumInt(localRefreshes, comm);
+        if (rank == 0 && pressurePreconditioner == "amg")
+            log::info("mpiPisoSolver pressure amg builds ", amgBuildsAll,
+                      " reuses ", amgReusesAll, " refreshes ", amgRefreshAll);
         if (rank == 0)
         {
             log::info("mpiPisoSolver solve ranks ", size, " steps ", step,

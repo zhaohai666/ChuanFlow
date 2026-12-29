@@ -168,6 +168,48 @@ void gsSweep(const SparseMatrix& A, const std::vector<double>& invD,
     }
 }
 
+/// Dense lower-triangular Cholesky factor of a small CSR matrix with the
+/// pivot floor (see the constructor comment). Shared by construction and the
+/// 5.684 pattern-reuse refresh.
+std::vector<double> denseCholesky(const SparseMatrix& A)
+{
+    const label n = A.size();
+    const std::size_t nn = static_cast<std::size_t>(n);
+    std::vector<double> dense(nn * nn, 0.0);
+    const auto& rs = A.rowStart();
+    const auto& cs = A.cols();
+    const auto& vs = A.vals();
+    double maxDiag = 0;
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        for (label k = rs[u]; k < rs[u + 1]; ++k)
+        {
+            const std::size_t ku = static_cast<std::size_t>(k);
+            dense[u * nn + static_cast<std::size_t>(cs[ku])] += vs[ku];
+        }
+        maxDiag = std::max(maxDiag, dense[u * nn + u]);
+    }
+    const double floor = 1e-13 * std::max(maxDiag, 1e-300);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t ui = static_cast<std::size_t>(i);
+        for (label j = 0; j <= i; ++j)
+        {
+            const std::size_t uj = static_cast<std::size_t>(j);
+            double s = dense[ui * nn + uj];
+            for (label k = 0; k < j; ++k)
+            {
+                const std::size_t uk = static_cast<std::size_t>(k);
+                s -= dense[ui * nn + uk] * dense[uj * nn + uk];
+            }
+            if (i == j) dense[ui * nn + ui] = std::sqrt(std::max(s, floor));
+            else dense[ui * nn + uj] = s / dense[uj * nn + uj];
+        }
+    }
+    return dense;
+}
+
 } // namespace
 
 AmgPreconditioner::AmgPreconditioner(const SparseMatrix& A)
@@ -195,40 +237,7 @@ AmgPreconditioner::AmgPreconditioner(const SparseMatrix& A, const Options& opt)
             // dense Cholesky with a pivot floor: an all-Neumann pressure
             // operator is singular (constant nullspace, preserved by P),
             // and the floor keeps the coarse preconditioner SPD.
-            const std::size_t nn = static_cast<std::size_t>(n);
-            std::vector<double> dense(nn * nn, 0.0);
-            const auto& rs = levels_[li].A.rowStart();
-            const auto& cs = levels_[li].A.cols();
-            const auto& vs = levels_[li].A.vals();
-            double maxDiag = 0;
-            for (label i = 0; i < n; ++i)
-            {
-                const std::size_t u = static_cast<std::size_t>(i);
-                for (label k = rs[u]; k < rs[u + 1]; ++k)
-                {
-                    const std::size_t ku = static_cast<std::size_t>(k);
-                    dense[u * nn + static_cast<std::size_t>(cs[ku])] += vs[ku];
-                }
-                maxDiag = std::max(maxDiag, dense[u * nn + u]);
-            }
-            const double floor = 1e-13 * std::max(maxDiag, 1e-300);
-            for (label i = 0; i < n; ++i)
-            {
-                const std::size_t ui = static_cast<std::size_t>(i);
-                for (label j = 0; j <= i; ++j)
-                {
-                    const std::size_t uj = static_cast<std::size_t>(j);
-                    double s = dense[ui * nn + uj];
-                    for (label k = 0; k < j; ++k)
-                    {
-                        const std::size_t uk = static_cast<std::size_t>(k);
-                        s -= dense[ui * nn + uk] * dense[uj * nn + uk];
-                    }
-                    if (i == j) dense[ui * nn + ui] = std::sqrt(std::max(s, floor));
-                    else dense[ui * nn + uj] = s / dense[uj * nn + uj];
-                }
-            }
-            levels_[li].chol = std::move(dense);
+            levels_[li].chol = denseCholesky(levels_[li].A);
             levels_[li].coarseMode = 1;
             break;
         }
@@ -251,6 +260,30 @@ AmgPreconditioner::AmgPreconditioner(const SparseMatrix& A, const Options& opt)
 
     // depth cap reached without a direct/stalled coarsest level
     if (levels_.back().coarseMode == 0) levels_.back().coarseMode = 2;
+}
+
+bool AmgPreconditioner::refreshValues(const SparseMatrix& A)
+{
+    if (levels_.empty()) return false;
+    if (A.rowStart() != levels_[0].A.rowStart()
+        || A.cols() != levels_[0].A.cols())
+        return false;
+    levels_[0].A = A;
+    levels_[0].invD = csrInvDiag(A);
+    for (std::size_t l = 0; l < levels_.size(); ++l)
+    {
+        Level& L = levels_[l];
+        if (L.coarseMode == 1)
+        {
+            L.chol = denseCholesky(L.A);
+            break;
+        }
+        if (L.coarseMode == 2) break;
+        if (l + 1 >= levels_.size()) return false;
+        levels_[l + 1].A = galerkin(L.A, L.agg, L.nCoarse);
+        levels_[l + 1].invD = csrInvDiag(levels_[l + 1].A);
+    }
+    return true;
 }
 
 label AmgPreconditioner::coarsestSize() const

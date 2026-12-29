@@ -235,8 +235,8 @@ ChuanFlow/
 
 **Scale at `dd45808`:** ≈155 k lines of C++ (`cf1d` 66 k, `cf3d` 61 k, `cf_pvt` 14 k,
 `cf_coupling` 6.3 k, bindings 4.8 k, `cf_common` 3.4 k), 3.9 k lines of Rust (CLI 0.43 k +
-GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **561** case decks, **527**
-`tests/check_*.py` checker scripts, **620** registered tests (MPI-enabled configuration).
+GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **563** case decks, **530**
+`tests/check_*.py` checker scripts, **626** registered tests (MPI-enabled configuration).
 
 ---
 
@@ -461,17 +461,17 @@ Single entry point: `ctest --test-dir build`.
 
 | Group | Count | What it asserts |
 | --- | --- | --- |
-| `verify.*` | 573 | End-to-end physics ledgers driven from a case deck |
+| `verify.*` | 576 | End-to-end physics ledgers driven from a case deck |
 | `<module>.unit` | 21 | Library-level unit tests (`kernel`, `linear`, `network`, `transient`, `twoFluid`, `nodal`, `pvt`, `piso`, `mrf`, `cyclic`, `aleSolver`, `realGas`, `gmshMesh`, `turbulence`, `gradient`, `vof`, `plic`, `coupling`, …) |
 | `cli.*` | 4 | Dispatch, output pass-through, missing-kernel errors |
 | `gui.*` | 5 | Rust unit/build, frontend logic, DOM smoke, real-kernel GUI tests |
-| **total** | **620** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
+| **total** | **626** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
 
 On a machine without MPI the four distributed suites (`verify.mpiLinearSolver`,
 `verify.mpiFlowSolver`, `verify.mpiPisoSolver`, `verify.mpiScalingSmoke`) do not register and
 the same tree runs **599/599**; `verify.p1StructurePolyAmr` keeps its serial legs in both.
 
-With Python bindings enabled the `python.*` family is registered on top of the 620 (it is not
+With Python bindings enabled the `python.*` family is registered on top of the 626 (it is not
 part of the number quoted in the badge above), so always quote the configure flags together
 with a test count.
 
@@ -587,11 +587,16 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   solved pressure; pressure-velocity coupling is still an incompressible projection (no
   low-Mach pressure equation). Real-gas / mixture physics reaches 3D only through app-layer
   adapters because of the `cf3d ↛ cf_pvt` gate.
-- MPI covers single-phase incompressible SIMPLE / PISO (PISO laminar only) and scalar halo
-  transport: no distributed pressure–velocity coupling, no parallel AMG, no parallel AMR load
-  migration, no GPU build on real hardware. The serial aggregation AMG has a measured wall-clock
-  ledger (`tests/data/amg_speedup_ledger.tsv`, `verify.amgSpeedup`): 1.05–1.13× on 61k–128k-cell
-  PISO channel runs, iteration count ~0.11–0.17× the native diagonal solve.
+- MPI covers laminar single-phase incompressible SIMPLE / PISO and scalar halo transport. The
+  distributed PISO pressure Poisson has an opt-in domain-local AMG block-Jacobi preconditioner
+  (`piso { pressurePreconditioner amg; }`, `verify.mpiPisoAmg`, np=1/2/4, 5/25/65 vs 179 diag CG
+  iterations on the 128-cell started channel): per-rank aggregation AMG on the owned principal
+  submatrix with same-pattern refresh across steps, inside the distributed outer CG; there is
+  still no global/parallel AMG coarse grid, no turbulence/energy/porous distributed physics, no
+  GPU build on real hardware. Distributed AMR decision/migration exists (`chflow-3d-mpi-amr`),
+  but its refinement kernel still runs on rank 0. The serial aggregation AMG has a measured
+  wall-clock ledger (`tests/data/amg_speedup_ledger.tsv`, `verify.amgSpeedup`): 1.05–1.13× on
+  61k–128k-cell PISO channel runs, iteration count ~0.11–0.17× the native diagonal solve.
 - Pre-processing: Gmsh ASCII and OpenFOAM ASCII import, plus a planar-facet STEP B-rep
   subset (`chflow-3d-brep-import`: PLANE + LINE `MANIFOLD_SOLID_BREP` → ear-clipped ASCII
   STL; curved surfaces, holes and non-linear edges are refused); non-conforming interfaces

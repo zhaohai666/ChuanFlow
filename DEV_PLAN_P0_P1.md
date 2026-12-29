@@ -416,3 +416,8 @@ ctest --test-dir build --output-on-failure
 
 
 **进展（§5.682，K6）**：`chflow-vof` 的 `surfaceTension{}` 动量分支新增顶层 `checkpoint { prefix; every; restartFrom; }`，保存/恢复 `alpha/U/p/phi/ddt/mass0/step/time`、backward-alpha 的 `alphaOldOld/dtAlpha/alphaBdf2/alphaSteps` 与 phaseChange 状态（`pcRate/pcGradAlpha/pcTransferred/pcExpansion/pcLimitedTotal`）；`film{}`/`velocity{}` 输运分支/`vofDpm{}` 带 checkpoint 响亮拒收；校验 `dimension/nCells/nFaces/ddt/mass0/step`。`verify.vofCheckpoint` 19 条：40×40 振荡液滴连续 20 步 vs 第 10 步切分续跑报告行逐字节一致（Euler 与 `ddtExceptions { alpha backward; }` 两路），8 条拒收。在册 623→624。边界：只覆盖 VOF 动量分支；可压 VOF/燃烧/SIMPLE/多相其余分支未接；无诊断累加器与 MPI 分域 checkpoint。
+
+
+**进展（§5.683，K4）**：1D `fullyCoupled` 五排块接入 Peng–Robinson 真实气体压力 `p_PR(y,T,rhoG)`（块内 `TX`：精确 `dpdm/dpda` + `dpdT` 中心差分 `h=1e-5T`；理想气体默认分支逐位不变）；新增 `blackOil`/`composition coupledFlash`/`fluidZones` 三条显式拒收；`verify.twoFluidFullyCoupledRealGas` 15 条（独立 Python PR 报告压力 max rel 1.63e-12，理想公式差 13.3%；壁面加热 T 300→302.24 K、p 3.000→3.0266 MPa 随 PR 变化；PR/理想/浮点孪生；3 条拒收），旧 `verify.twoFluidFullyCoupled` 72 项同步更新全绿。在册 624→625。边界：块内组分冻结（不含 ∂p/∂y）、`dpdT` 为数值差分；blackOil/coupledFlash/fluidZones/相变/htc/formation/水合物/蜡/冻堵/鞍点仍未放开，3D 单体仍不 ship。
+
+**进展（§5.684，K5）**：`chflow-3d-mpi-piso` 新增 `piso { pressurePreconditioner diag|amg; }`，`amg` 用每 rank owned 主子矩阵的聚合 AMG V-cycle 作分布式 CG 的块 Jacobi 预条件；`AmgPreconditioner::refreshValues` 支持同稀疏模式跨步刷新 Galerkin 算子与粗层分解；`verify.mpiPisoAmg` 1.4 s：np=1/2/4 下 cgIts diag 179 vs amg 5/25/65，builds=np、reuses=refreshes=4·np，amg 与 diag 场差 ≤9.6e-12，np 分解不变性 ≤1.3e-13，默认 diag 删键逐字节一致，非法词拒收。在册 625→626。边界：仅域内块 Jacobi AMG（无跨 rank 聚合/全局粗层）、仅 128 单元 started channel 迭代数佐证、串行 AMG 台账行为未改、MPI 12 类物理拒收未放开。

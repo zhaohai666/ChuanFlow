@@ -177,7 +177,7 @@ tests/          561 份 case 字典、verify.* checker、单元测试、基准�
 `dd45808` 规模：**≈15.5 万行 C++**（cf1d 6.6 万 / cf3d 6.1 万 / cf_pvt 1.4 万 / coupling 0.63 万 /
 bindings 0.48 万 / common 0.34 万）、**Rust 3.9 k 行**（CLI 426 行 + GUI 宿主 3.5 k 行）、
 前端 **3.83 万行** JS/HTML/CSS、
-**103** 个求解器/工具可执行文件、**561** 份 case 字典、**527** 个 `tests/check_*.py`、**620** 项在册回归（MPI 可用配置）。
+**103** 个求解器/工具可执行文件、**563** 份 case 字典、**530** 个 `tests/check_*.py`、**626** 项在册回归（MPI 可用配置）。
 
 ---
 
@@ -364,11 +364,11 @@ bash gui/package_app.sh          # 打包 macOS .app
 
 | 分组 | 数量 | 断言内容 |
 | --- | --- | --- |
-| `verify.*` | 573 | 由 case 字典驱动的全链路物理账本 |
+| `verify.*` | 576 | 由 case 字典驱动的全链路物理账本 |
 | `<module>.unit` | 21 | 库级单元测试（kernel / linear / network / transient / twoFluid / nodal / pvt / piso / mrf / cyclic / aleSolver / realGas / gmshMesh / turbulence / gradient / vof / plic / coupling …） |
 | `cli.*` | 4 | 分发、输出透传、缺内核报错 |
 | `gui.*` | 5 | Rust 单测与构建、前端逻辑、DOM 冒烟、真内核 GUI |
-| **合计** | **620** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
+| **合计** | **626** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
 
 无 MPI 的机器上四个分布式套件（`verify.mpiLinearSolver`、`verify.mpiFlowSolver`、
 `verify.mpiPisoSolver`、`verify.mpiScalingSmoke`）不注册，同一棵树跑 **599/599**；
@@ -460,8 +460,8 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
   （`src/3d/pvt/PvtProperties.h` + `src/3d/pvt/PvtProperties.cpp`，实现 `IProperties`/`IEnergyFluid`/
   `IDensityFromPressure`），`cf3d` 本体仍不链流体库；可压 app 的 PR 闭式（`RealGasEos.h`）与
   多相各相物性仍是分开的接线。
-- MPI 仅覆盖单相不可压 SIMPLE/PISO（PISO 且只层流）与标量 halo 输运：无分布式压力-速度耦合、
-  无并行 AMG、无并行 AMR 负载迁移、无 GPU 实机验证；串行聚合 AMG 有同机墙钟台账
+- MPI 仅覆盖层流单相不可压 SIMPLE/PISO 与标量 halo 输运；分布式 PISO 压力 Poisson 新增 opt-in
+  域内 AMG 块 Jacobi 预条件（`piso { pressurePreconditioner amg; }`，`verify.mpiPisoAmg`，np=1/2/4 下 CG 迭代 5/25/65 对 diag 179，128 单元 started channel），每 rank 在 owned 主子矩阵上建聚合 AMG、同稀疏模式跨步刷新，外层仍是分布式 CG；仍无全局/并行粗层 AMG、无 turbulence/energy/porous 分布式物理、无 GPU 实机验证。分布式 AMR 决策/迁移已有（`chflow-3d-mpi-amr`），但细化算子仍在 rank 0 执行。串行聚合 AMG 有同机墙钟台账
   （`tests/data/amg_speedup_ledger.tsv`、`verify.amgSpeedup`：61k–128k 单元 PISO 槽道 1.05–1.13×，迭代数约 0.11–0.17×）。
 - 前处理断链：Gmsh ASCII / OpenFOAM ASCII 之外新增**平面面片 STEP B-rep 子集**导入
   （`chflow-3d-brep-import`：PLANE+LINE 的 `MANIFOLD_SOLID_BREP` → 耳切三角化 ASCII STL；

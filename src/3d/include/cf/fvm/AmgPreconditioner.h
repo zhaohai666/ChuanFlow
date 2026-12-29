@@ -56,6 +56,13 @@ public:
     /// z = M^-1 r, one V-cycle from zero.
     void apply(const std::vector<double>& r, std::vector<double>& z) const override;
 
+    /// 5.684 (K5): refresh the smoothers, Galerkin coarse operators and
+    /// coarsest factor for a new matrix with the SAME sparsity pattern
+    /// (rowStart/cols identical), reusing the aggregation P and coarse modes.
+    /// Returns false (leaving the hierarchy untouched) when the pattern does
+    /// not match or the hierarchy is empty; the caller then rebuilds.
+    bool refreshValues(const SparseMatrix& A);
+
     /// Hierarchy evidence for the log: number of levels (finest included)
     /// and the size of the coarsest operator.
     label levels() const { return static_cast<label>(levels_.size()); }

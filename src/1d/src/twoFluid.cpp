@@ -5042,18 +5042,60 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     }
 
     // ---- the LIVE EOS pressure p(alpha, mG, T) and its exact columns ----
-    // (the ideal gas law is the only pressure closure this arm prices: the
-    // parser refuses realGas/blackOil before any solve runs; the temperature
-    // enters as the third live column dpdT.)
+    // Ideal gas is the default closure. With composition{ eos pengRobinson; }
+    // the cell pressure is the same PR(state y, T, rhoG) the transient
+    // realGasState/realGasPressureAg path uses, evaluated here at the block's
+    // own TX (and agX/mX): dp/drho is the exact isothermal derivative
+    // realGasState returns, dpdm = dpdrho/(ag dx), dpda = dpdrho*rho/ag, and
+    // dpdT is the central difference of the same PR state in T (h = 1e-5 T).
+    // blackOil and coupledFlash remain refused by the parser; fluidZones are
+    // refused before any solve, so no zone-table pressure is silently priced
+    // by the ideal-gas formula.
     std::vector<double> pS(n), dpda(n, 0.0), dpdm(n, 0.0), dpdT(n, 0.0);
-    for (int i = 0; i < n; ++i)
+    if (cfg_.compositionRealGas)
     {
-        pS[i] = mX[i] * f.gasR * TX[i] / (agX[i] * dxs_[i]);
-        if (1.0 - aX[i] > kAgFloor)
-            dpda[i] = mX[i] * f.gasR * TX[i]
-                    / (agX[i] * agX[i] * dxs_[i]);
-        dpdm[i] = f.gasR * TX[i] / (agX[i] * dxs_[i]);
-        dpdT[i] = mX[i] * f.gasR / (agX[i] * dxs_[i]);
+        for (int i = 0; i < n; ++i)
+        {
+            const double ag = agX[i];
+            const std::vector<double> y = realGasCellY(i);
+            if (!(mX[i] > 0.0))
+            {
+                // empty gas share: p -> 0 with dpdm = (R/M) T/(ag dx)
+                const int nc = static_cast<int>(cfg_.compositionNames.size());
+                pvt::Mixture mix;
+                for (int k = 0; k < nc; ++k)
+                    mix.add(pvt::requireComponent(cfg_.compositionNames[k]),
+                            1.0);
+                mix.setFractions(y);
+                const double Rm = pvt::kGasConstant / mix.molarMass();
+                dpdm[i] = Rm * TX[i] / (ag * dxs_[i]);
+                dpdT[i] = mX[i] * Rm / (ag * dxs_[i]);
+                continue;
+            }
+            const double rho = mX[i] / (ag * dxs_[i]);
+            double p = 0.0, dpdrho = 0.0;
+            realGasState(y, TX[i], rho, p, dpdrho);
+            pS[i] = p;
+            dpdm[i] = dpdrho / (ag * dxs_[i]);
+            if (1.0 - aX[i] > kAgFloor) dpda[i] = dpdrho * rho / ag;
+            const double h = 1e-5 * TX[i];
+            double pP = 0.0, pM = 0.0, dTmp = 0.0;
+            realGasState(y, TX[i] + h, rho, pP, dTmp);
+            realGasState(y, TX[i] - h, rho, pM, dTmp);
+            dpdT[i] = (pP - pM) / (2.0 * h);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            pS[i] = mX[i] * f.gasR * TX[i] / (agX[i] * dxs_[i]);
+            if (1.0 - aX[i] > kAgFloor)
+                dpda[i] = mX[i] * f.gasR * TX[i]
+                        / (agX[i] * agX[i] * dxs_[i]);
+            dpdm[i] = f.gasR * TX[i] / (agX[i] * dxs_[i]);
+            dpdT[i] = mX[i] * f.gasR / (agX[i] * dxs_[i]);
+        }
     }
     std::vector<double> dpdx(n);
     std::vector<double> Pf(n + 1);
@@ -15373,12 +15415,18 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
                     " hydrate/wax/freezeout: their latent-heat sources ride"
                     " thermalStep's right-hand side outside the block");
-        if (c.sixEquation.fullyCoupled
-            && (c.compositionRealGas || c.blackOilOn))
+        if (c.sixEquation.fullyCoupled && c.blackOilOn)
             cfFatal("twoFluid: sixEquation fullyCoupled prices the"
-                    " ideal-gas live pressure p = mG gasR T/(ag dx):"
-                    " real-gas/black-oil pressure closures are not in this"
-                    " block yet");
+                    " live pressure from the ideal/PR composition closure:"
+                    " black-oil pressure closure is not in this block yet");
+        if (c.sixEquation.fullyCoupled && c.compositionCoupledFlash)
+            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                    " composition coupledFlash: the fixed-point flash pressure"
+                    " derivative is not priced in this block");
+        if (c.sixEquation.fullyCoupled && !c.fluidZones.empty())
+            cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
+                    " fluidZones: zone-table pressure closures are not priced"
+                    " in this block yet");
         if (c.sixEquation.fullyCoupled && c.massTransferOn
             && !c.massTransferImplicit)
             cfFatal("twoFluid: sixEquation fullyCoupled with massTransfer{}"

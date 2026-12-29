@@ -1,0 +1,40 @@
+// 5.683 (K4 REALGASCPL): the five-row fully-coupled block Newton on a
+// Peng-Robinson gas (methane 0.95 / propane 0.05) with live PR pressure
+// p_PR(alpha, mG, T) priced in the block: dp/dm and dp/dalpha use the exact
+// isothermal derivative dp/drho, dp/dT the central difference of the same PR
+// state. Ten cells with a smooth holdup bump (0.40..0.62), every cell
+// initialised at the same PR pressure 3 MPa (gas density 22.6611039469 kg/m3
+// at 300 K) and fixed-pressure ends at 3 MPa; wall exchange 20000 W/(m K) to
+// 350 K drives T up a couple of kelvin so the pressure follows the PR
+// temperature dependence inside the same Newton block.
+// verified by tests/check_two_fluid_fully_coupled_realgas.py
+// (ctest verify.twoFluidFullyCoupledRealGas).
+fluid { cL 4180; cG 2150; rhoL 800; rhoG 22.661103947; muL 0.005; muG 1e-5; gasR 500; }
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+initial
+{
+    alpha 0.5; water 0; temperature 300;
+    fills
+    {
+        f0 { from 0; to 1; alpha 0.40; gas 22.661103946925287; }
+        f1 { from 1; to 2; alpha 0.43; gas 22.661103946925287; }
+        f2 { from 2; to 3; alpha 0.47; gas 22.661103946925287; }
+        f3 { from 3; to 4; alpha 0.52; gas 22.661103946925287; }
+        f4 { from 4; to 5; alpha 0.58; gas 22.661103946925287; }
+        f5 { from 5; to 6; alpha 0.62; gas 22.661103946925287; }
+        f6 { from 6; to 7; alpha 0.60; gas 22.661103946925287; }
+        f7 { from 7; to 8; alpha 0.55; gas 22.661103946925287; }
+        f8 { from 8; to 9; alpha 0.50; gas 22.661103946925287; }
+        f9 { from 9; to 10; alpha 0.45; gas 22.661103946925287; }
+    }
+}
+boundaries
+{
+    inlet  { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+    outlet { type fixedPressure; p 3.0e6; alpha 0.5; temperature 300; }
+}
+composition { methane 0.95; propane 0.05; eos pengRobinson; }
+thermal { wallHeatTransfer 20000; wallModel constant; wallTemperature 350; }
+sixEquation { enable true; implicitPV true; fullyCoupled true; newtonTol 1e-11; newtonMaxIter 25; }
+time { dt 0.02; endTime 0.1; reportEvery 1; }

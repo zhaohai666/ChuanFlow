@@ -4410,6 +4410,17 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
             ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoSolver/case.dict
             ${MPIEXEC_EXECUTABLE})
     set_tests_properties(verify.mpiPisoSolver PROPERTIES TIMEOUT 900)
+
+    # 5.684 (K5): domain-local AMG block-Jacobi preconditioner inside the
+    # distributed PISO pressure CG + same-pattern hierarchy refresh.
+    add_test(
+        NAME verify.mpiPisoAmg
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_piso_amg.py
+            $<TARGET_FILE:chflow-3d-mpi-piso>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoSolver/case.dict
+            ${MPIEXEC_EXECUTABLE})
+    set_tests_properties(verify.mpiPisoAmg PROPERTIES TIMEOUT 900)
 endif()
 
 # 5.672 (P2 / P1-16): distributed AMR decision, work-weighted migration and
@@ -7890,3 +7901,14 @@ add_test(
         $<TARGET_FILE:chflow-vof>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofCheckpoint/case.dict)
 set_tests_properties(verify.vofCheckpoint PROPERTIES TIMEOUT 300)
+
+# 5.683 (K4): Peng-Robinson pressure in the five-row fully-coupled block
+# Newton (independent Python PR replay, heated PR temperature feedback,
+# default/split/ideal twins, blackOil/coupledFlash/fluidZones refusals).
+add_test(
+    NAME verify.twoFluidFullyCoupledRealGas
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_fully_coupled_realgas.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFullyCoupledRealGas/case.dict)
+set_tests_properties(verify.twoFluidFullyCoupledRealGas PROPERTIES TIMEOUT 300)

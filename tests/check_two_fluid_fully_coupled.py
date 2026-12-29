@@ -50,8 +50,9 @@ Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         split arm.
 Part E: loud refusals: enable false, no implicitPV, saddlePoint true, no
         thermal{}, thermal phaseThermal, thermal htc, formation, hydrate,
-        wax, freezeout, real-gas eos, blackOil, massTransfer non-implicit,
-        unknown sixEquation key.
+        wax, freezeout, blackOil, composition coupledFlash, massTransfer
+        non-implicit, unknown sixEquation key (real-gas eos is accepted and
+        covered by check_two_fluid_fully_coupled_realgas.py).
 Part F: regression/performance guard: the 5-step full solve stays far under
         a generous wall-clock bound and the default split arm completes.
 """
@@ -847,9 +848,10 @@ def main():
         "\nfreezeout { meltingTemperature 273.15; fusionEnthalpy 6007; " \
         "dissolvedFraction 0.5; growthRate 0.01; dissolutionRate 0.02; " \
         "latentHeat 0; initial 0; }\n"
-    rej["realGas"] = baseA.replace(
+    rej["coupledFlash"] = baseA.replace(
         "composition { nPentane 0.5; nHexane 0.5; }",
-        "composition { nPentane 0.5; nHexane 0.5; eos pengRobinson; }")
+        "composition { nPentane 0.5; nHexane 0.5; "
+        "eos pengRobinson; coupledFlash true; }")
     bo = strip_block(strip_comp(baseA), "massTransfer") + \
         "\nblackOil\n{\n    gasGravity 0.65;\n    oilDensityStd 850;\n" \
         "    gorStd 120;\n    waterCut 0.2;\n    waterDensity 1000;\n" \
@@ -871,8 +873,8 @@ def main():
         "hydrate": "conflicts with hydrate/wax/freezeout",
         "wax": "conflicts with hydrate/wax/freezeout",
         "freezeout": "conflicts with hydrate/wax/freezeout",
-        "realGas": "real-gas/black-oil pressure closures",
-        "blackOil": "real-gas/black-oil pressure closures",
+        "coupledFlash": "conflicts with composition coupledFlash",
+        "blackOil": "black-oil pressure closure",
         "massTransfer non-implicit": "needs massTransfer implicit true",
         "unknown key": "declares unknown key 'bogusKey'",
     }

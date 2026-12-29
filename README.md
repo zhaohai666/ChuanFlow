@@ -146,7 +146,7 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   law on moving meshes), density-based explicit compressible route with **HLLC**, low-Mach
   variable-density PISO (still a kinematic projection, not a low-Mach compressible
   pressure equation), geometric multigrid, Krylov / Eigen / PETSc linear backends,
-  checkpoint / restart (1D transient, 3D Euler–Euler and PISO; not SIMPLE/VOF/compressible/combustion).
+  checkpoint / restart (1D transient, 3D Euler–Euler, PISO, and the VOF surface-tension momentum branch; not SIMPLE/compressible/combustion, nor VOF film/velocity-transport/DPM branches).
 - **Turbulence (full family)** — laminar; k-ε standard / realizable / RNG; k-ω SST / BSL;
   Spalart–Allmaras; γ–Reθ transition; **DES / DDES / IDDES**; **LES** (Smagorinsky, WALE,
   dynamic, wall-modelled LES); full second-moment closure (**LRR-IP, SSG**), SAS and v²-f;

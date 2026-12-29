@@ -3435,3 +3435,11 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - **K6**：checkpoint 仅覆盖 1D transient、3D Euler–Euler、3D PISO；`simpleFoamApp`（稳态无时间史）/`vofApp`（alpha/U/p/phi/PLIC 状态未接）/可压/燃烧/多相仍无文件级 restart；无 MPI 分域 checkpoint。
   - **K7**：`tests/external` 仍不存在、无外部实验真值入库（不能合成）；3D 伴随/UQ 只到 scalarTransport 标量稳态线性（PISO/SIMPLE/可压/湍流场级伴随、形状伴随、优化闭环、Sobol/LHS、并行采样未做）。
   - **维度级**：1D↔3D α 回灌/VOF-EE 伙伴/跨 rank MPI、Pipesim/OLGA/Fluent P1 余项与 PVT/平台 P2 余项见 §5.677 清单，本轮未动。
+
+
+## §5.682（K6 3D checkpoint 扩面 II）`chflow-vof` 动量分支 checkpoint / restart（`verify.vofCheckpoint`）
+
+- **问题**（对标缺口评审 K6）：§5.676 只把文件级 checkpoint 接到 3D PISO；`vofApp` 的 VOF 动量分支（`surfaceTension{}`）在步进前只从初始场起算，无法在长瞬态中断后续跑。
+- **改法**：`src/3d/apps/vofApp.cpp` 新增顶层 `checkpoint { prefix "cp"; every N; restartFrom "file"; }`（与 `pisoFoam` 同语法同响亮拒收：未知键、空块、`every` 非正整数、`every` 缺 `prefix`、既无 `prefix` 又无 `restartFrom`）。保存/恢复：`alpha`、`U`、`p`、面通量 `phi`、`ddt` 方案名、`mass0`、`step`、`time`；`backward` alpha 方案另有 `alphaOldOld` 与 `dtAlpha/alphaBdf2/alphaSteps` 历史（重启时缺失 `alphaOldOld` 响亮 `cfFatal: backward alpha scheme needs the alphaOldOld history`）；`phaseChange` 开启时保存/恢复 `pcRate/pcGradAlpha/pcTransferred/pcExpansion/pcLimitedTotal`；读入校验 `dimension=3`、`nCells/nFaces`、`ddt`、`mass0`（相对 1e-12）、`step ∈ [0,nSteps]`。携带 `film{}`、`velocity{}` 输运分支或 `vofDpm{}` 源状态时带 checkpoint 块响亮拒收（尚无对应状态字段）。写入文件名 `prefix_%06d.chk`，每 `every` 步在相变推进后写一次；循环起点 `cpStepBase + 1`，重启后 `step`/`t` 续接。
+- **checker 实测**（`tests/check_vof_checkpoint.py` + `tests/cases/vofCheckpoint/case.dict`，`verify.vofCheckpoint`，2.1 s，19 条判据全绿）：40×40 振荡液滴（surfaceTension σ 0.08、ρ 1、ν 0.001、dt 0.001、endTime 0.02、reportEvery 2）连续 20 步 vs 第 10 步写 checkpoint 后 `restartFrom cp_000010.chk` 续跑至 20 步：过滤簿记行（`restart` / `checkpoint wrote`）后 `vof t`、`vof alpha history`、`vof phaseChange t` 报告行逐字节相同；Part B `ddtExceptions { alpha backward; }` 同样 split+restart 与前缀连续逐字节一致；Part C 8 条拒收（unknown key、every without prefix、empty checkpoint、non-integer every、velocity transport 分支带 cp、film 分支带 cp、ddt 方案不匹配、mass0 不匹配）全部非零退出且消息含 `vof checkpoint` / 对应原因。在册 ctest 623→624。
+- **边界（如实）**：只覆盖 `vofApp` 的 `surfaceTension{}` 动量分支；`film{}`、`velocity{}` 输运分支、`vofDpm` 源状态明确拒收；`compressible` VOF、燃烧、SIMPLE（稳态无时间史）、多相 EE 以外的求解器仍无文件级 restart；不保存诊断累加器/输出计数器；未做 MPI 分域 checkpoint；重启依赖 case 的网格/边界重建，含空间变化 BC 的算例未验。

@@ -7879,3 +7879,14 @@ add_test(
         $<TARGET_FILE:chflow-scalar-transport>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/scalarAdjointUq/case.dict)
 set_tests_properties(verify.scalarAdjointUq PROPERTIES TIMEOUT 300)
+
+# 5.682 (K6): VOF momentum-branch checkpoint/restart. Split run at step 10
+# (prefix/every/restartFrom) must reproduce the continuous run's report lines
+# byte-for-byte for Euler and backward-alpha histories; mismatch refusals.
+add_test(
+    NAME verify.vofCheckpoint
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_checkpoint.py
+        $<TARGET_FILE:chflow-vof>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofCheckpoint/case.dict)
+set_tests_properties(verify.vofCheckpoint PROPERTIES TIMEOUT 300)

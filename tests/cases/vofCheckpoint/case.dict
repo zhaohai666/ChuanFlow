@@ -1,0 +1,58 @@
+// 5.682 (K6): small oscillating VOF droplet for checkpoint/restart coverage.
+// 40x40 cells, 20 steps at dt 0.001; alpha is advected by the PISO flux so
+// both the momentum (U,p,phi) and interface (alpha, alphaOldOld, counters)
+// state must round-trip through the checkpoint file.
+block
+{
+    min   (0 0 0);
+    max   (1 1 0.1);
+    cells (40 40 1);
+
+    xmin  { name left;   type wall;     }
+    xmax  { name right;  type wall;     }
+    ymin  { name bottom; type wall;     }
+    ymax  { name top;    type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+alpha
+{
+    ellipse { center (0.5 0.5 0); radiusA 0.184; radiusB 0.136; smooth 4.0; }
+}
+
+surfaceTension
+{
+    sigma 0.08;
+    rho   1;
+    nu    0.001;
+    advect true;
+    correctors    2;
+    continuityTol 1e-12;
+}
+
+patches
+{
+    left   { U (0 0 0); p 0;                 alphaType fixedValue; alpha 0; }
+    right  { U (0 0 0); pType zeroGradient;  alphaType fixedValue; alpha 0; }
+    bottom { U (0 0 0); pType zeroGradient;  alphaType fixedValue; alpha 0; }
+    top    { U (0 0 0); pType zeroGradient;  alphaType fixedValue; alpha 0; }
+}
+
+time
+{
+    dt                 0.001;
+    endTime            0.02;
+    reportEvery        2;
+    interfaceThreshold 0.1;
+}
+
+schemes
+{
+    ddt       Euler;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+solverTol 1e-12;

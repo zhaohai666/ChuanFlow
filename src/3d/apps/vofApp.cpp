@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "cf/common/Checkpoint.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/Fields.h"
@@ -1032,6 +1033,8 @@ int main(int argc, char** argv)
         // does not read alpha, surfaceTension{} or momentum at all.
         if (caseDict.has("film"))
         {
+            if (caseDict.has("checkpoint"))
+                cfFatal("vof checkpoint: film{} does not support checkpoint");
             if (caseDict.has("velocity") || caseDict.has("surfaceTension") ||
                 caseDict.has("properties"))
                 cfFatal("vof: film{} is a standalone mode; drop velocity{},"
@@ -1267,6 +1270,37 @@ int main(int argc, char** argv)
         const int nSteps = static_cast<int>(std::llround(endTime / dt));
         bool ok = true;
 
+        // 5.682 (K6): optional checkpoint/restart for the surface-tension
+        // momentum branch, same grammar as chflow-piso-foam:
+        //   checkpoint { prefix "cp"; every 10; restartFrom "cp_000020.chk"; }
+        bool cpOn = false;
+        std::string cpPrefix, cpRestartPath;
+        int cpEvery = 0;
+        if (caseDict.has("checkpoint"))
+        {
+            cpOn = true;
+            const Dictionary& cpd = caseDict.getDict("checkpoint");
+            for (const auto& k : cpd.keys())
+                if (k != "prefix" && k != "every" && k != "restartFrom")
+                    cfFatal("vof checkpoint: unknown key '" + k + "'");
+            if (cpd.has("prefix")) cpPrefix = cpd.getWord("prefix");
+            if (cpd.has("every"))
+            {
+                const scalar ev = cpd.getScalar("every");
+                cpEvery = static_cast<int>(ev);
+                if (!(ev == static_cast<scalar>(cpEvery)) || cpEvery < 1)
+                    cfFatal("vof checkpoint: every must be a positive integer");
+            }
+            if (cpd.has("restartFrom")) cpRestartPath = cpd.getWord("restartFrom");
+            if (cpEvery > 0 && cpPrefix.empty())
+                cfFatal("vof checkpoint: every requires prefix");
+            if (cpPrefix.empty() && cpRestartPath.empty())
+                cfFatal("vof checkpoint: needs prefix or restartFrom");
+            if (transport)
+                cfFatal("vof checkpoint: supports only the surfaceTension{}"
+                        " momentum branch, not velocity{} transport");
+        }
+
         if (transport)
         {
             Field<scalar> phi(static_cast<std::size_t>(mesh.nFaces()), 0.0);
@@ -1368,6 +1402,72 @@ int main(int argc, char** argv)
             volScalarField p(mesh, "p");
             surfaceScalarField phi(mesh, "phi", 0.0);
             loadMomentumPatches(caseDict, mesh, U, p);
+
+            // 5.682 (K6): restore the momentum-branch state before any
+            // derived field (normal/kappa/force/betaK) is built from alpha.
+            Checkpoint cpData;
+            bool cpRestart = false;
+            int cpStepBase = 0;
+            const std::size_t nCCp = static_cast<std::size_t>(mesh.nCells());
+            const std::size_t nFCp = static_cast<std::size_t>(mesh.nFaces());
+            if (cpOn && dpmSrc.enabled)
+                cfFatal("vof checkpoint: vofDpm source state has no checkpoint"
+                        " fields; drop checkpoint or vofDpm");
+            if (cpOn && !cpRestartPath.empty())
+            {
+                cpData = Checkpoint::read(cpRestartPath);
+                cpRestart = true;
+                if (cpData.metaString("dimension") != "3")
+                    cfFatal("vof checkpoint: expected a 3D checkpoint, got '"
+                            + cpData.metaString("dimension") + "'");
+                if (cpData.integer("nCells") != mesh.nCells()
+                    || cpData.integer("nFaces") != mesh.nFaces())
+                    cfFatal("vof checkpoint: mesh mismatch");
+                if (cpData.metaString("ddt") != schemes.ddt)
+                    cfFatal("vof checkpoint: ddt scheme mismatch (file '"
+                            + cpData.metaString("ddt") + "', case '"
+                            + schemes.ddt + "')");
+                if (!cpData.hasNumber("mass0")
+                    || std::abs(cpData.number("mass0") - mass0)
+                           > 1e-12 * std::max(1.0, std::abs(mass0)))
+                    cfFatal("vof checkpoint: initial phase volume (mass0)"
+                            " does not match this deck");
+                const auto scalarFromCp = [&](const char* name) {
+                    std::vector<double> v = cpData.scalarArray(name);
+                    if (v.size() != nCCp)
+                        cfFatal(std::string("vof checkpoint: array '") + name
+                                + "' has " + std::to_string(v.size())
+                                + " entries, expected " + std::to_string(nCCp));
+                    return Field<scalar>(v.begin(), v.end());
+                };
+                const std::vector<Vector> uv = cpData.vectorArray("U");
+                if (uv.size() != nCCp)
+                    cfFatal("vof checkpoint: array 'U' size mismatch");
+                U.internalField() = Field<Vector>(uv.begin(), uv.end());
+                p.internalField() = scalarFromCp("p");
+                std::vector<double> ph = cpData.scalarArray("phi");
+                if (ph.size() != nFCp)
+                    cfFatal("vof checkpoint: array 'phi' size mismatch");
+                phi.values() = Field<scalar>(ph.begin(), ph.end());
+                alpha.internalField() = scalarFromCp("alpha");
+                if (pc.enabled)
+                {
+                    pcRate = scalarFromCp("pcRate");
+                    const std::vector<Vector> pga =
+                        cpData.vectorArray("pcGradAlpha");
+                    if (pga.size() != nCCp)
+                        cfFatal("vof checkpoint: array 'pcGradAlpha' size mismatch");
+                    pcGradAlpha = Field<Vector>(pga.begin(), pga.end());
+                    pcTransferred = cpData.numberOr("pcTransferred", 0.0);
+                    pcExpansion = cpData.numberOr("pcExpansion", 0.0);
+                    pcLimitedTotal = cpData.integerOr("pcLimitedTotal", 0);
+                }
+                cpStepBase = static_cast<int>(cpData.integer("step"));
+                if (cpStepBase < 0 || cpStepBase > nSteps)
+                    cfFatal("vof checkpoint: invalid step in restart file");
+                log::info("vof: restarted from ", cpRestartPath, " at step ",
+                          cpStepBase, " t ", num(static_cast<scalar>(cpStepBase) * dt));
+            }
 
             // Per-cell sigma. Undeclared (the legacy path): one constant field,
             // which is exactly the value the original scalar kernel used.
@@ -1520,8 +1620,69 @@ int main(int argc, char** argv)
             Field<scalar> alphaOldOld;
             scalar dtAlpha = 0.0;
             long alphaBdf2 = 0, alphaSteps = 0;
+            if (cpRestart)
+            {
+                dtAlpha = cpData.numberOr("dtAlpha", 0.0);
+                alphaBdf2 = cpData.integerOr("alphaBdf2", 0);
+                alphaSteps = cpData.integerOr("alphaSteps", 0);
+                if (schemes.ddtFor("alpha") == "backward" && st.advect
+                    && cpStepBase > 0)
+                {
+                    if (cpData.hasArray("alphaOldOld"))
+                    {
+                        const std::vector<double> ao =
+                            cpData.scalarArray("alphaOldOld");
+                        if (ao.size() != nCCp)
+                            cfFatal("vof checkpoint: array 'alphaOldOld' size"
+                                    " mismatch");
+                        alphaOldOld = Field<scalar>(ao.begin(), ao.end());
+                    }
+                    else
+                        cfFatal("vof checkpoint: backward alpha scheme needs the"
+                                " alphaOldOld history, which the file does not"
+                                " carry");
+                }
+            }
+            const auto writeVofCheckpoint = [&](int stepNo, scalar stepTime)
+            {
+                if (cpPrefix.empty()) return;
+                if (dpmSrc.enabled)
+                    cfFatal("vof checkpoint: vofDpm source state has no"
+                            " checkpoint fields; drop checkpoint or vofDpm");
+                Checkpoint cp;
+                cp.setMeta("dimension", "3");
+                cp.setInteger("nCells", mesh.nCells());
+                cp.setInteger("nFaces", mesh.nFaces());
+                cp.setInteger("step", stepNo);
+                cp.setNumber("time", stepTime);
+                cp.setMeta("ddt", schemes.ddt);
+                cp.setNumber("mass0", mass0);
+                cp.addScalar("alpha", alpha.internalField());
+                cp.addVector("U", U.internalField());
+                cp.addScalar("p", p.internalField());
+                cp.addScalar("phi", phi.values());
+                if (!alphaOldOld.empty())
+                    cp.addScalar("alphaOldOld", alphaOldOld);
+                cp.setNumber("dtAlpha", dtAlpha);
+                cp.setInteger("alphaBdf2", alphaBdf2);
+                cp.setInteger("alphaSteps", alphaSteps);
+                if (pc.enabled)
+                {
+                    cp.addScalar("pcRate", pcRate);
+                    cp.addVector("pcGradAlpha", pcGradAlpha);
+                    cp.setNumber("pcTransferred", pcTransferred);
+                    cp.setNumber("pcExpansion", pcExpansion);
+                    cp.setInteger("pcLimitedTotal", pcLimitedTotal);
+                }
+                std::ostringstream name;
+                name << cpPrefix << '_' << std::setw(6) << std::setfill('0')
+                     << stepNo << ".chk";
+                cp.write(name.str());
+                log::info("vof: checkpoint wrote ", name.str(), " step ", stepNo,
+                          " t ", num(stepTime));
+            };
             const scalar kPi = 3.14159265358979323846;
-            for (int step = 1; step <= nSteps; ++step)
+            for (int step = cpStepBase + 1; step <= nSteps; ++step)
             {
                 Field<Vector> forceStep = force;
                 if (dpmSrc.enabled)
@@ -1587,6 +1748,8 @@ int main(int argc, char** argv)
                     refreshBetaK();
                 }
                 if (pc.enabled) advancePhaseChange(static_cast<scalar>(step) * dt);
+                if (cpOn && cpEvery > 0 && step % cpEvery == 0)
+                    writeVofCheckpoint(step, static_cast<scalar>(step) * dt);
                 if (st.advect || pc.enabled)
                 {
                     // the next step is driven by the interface as it now is

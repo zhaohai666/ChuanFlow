@@ -90,6 +90,6 @@ export const DICT_COVERAGE = {
     { word: "waterInjection", where: "src/1d/src/network.cpp:7306" },
     { word: "waterPhase", where: "src/1d/src/twoFluid.cpp:12856" },
     { word: "waxDeposit", where: "src/1d/src/twoFluid.cpp:14911" },
-    { word: "zoneTracking", where: "src/1d/src/twoFluid.cpp:15738" },
+    { word: "zoneTracking", where: "src/1d/src/twoFluid.cpp:15739" },
   ],
 };

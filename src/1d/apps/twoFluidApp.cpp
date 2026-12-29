@@ -482,7 +482,11 @@ int main(int argc, char** argv)
                       c.sixEquation.newtonMaxIter);
         // J1 (5.449): the saddle point names itself only when declared, so
         // the lagged implicit decks keep their header verbatim
-        if (c.sixEquationOn && c.sixEquation.saddlePoint)
+        // 5.690: on fullyCoupled the live pressure columns are already in the
+        // five-row block, so saddlePoint true is a silent no-op and only the
+        // fullyCoupled declaration line is printed.
+        if (c.sixEquationOn && c.sixEquation.saddlePoint
+            && !c.sixEquation.fullyCoupled)
             log::info("twoFluid sixEquation saddlePoint: true");
         // 5.485 (LIVECL): the live friction/drag closure names itself only
         // when declared, so the frozen implicit decks keep their header

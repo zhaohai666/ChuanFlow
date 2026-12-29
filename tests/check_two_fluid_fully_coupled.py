@@ -48,7 +48,7 @@ Part D: default-path twin: `fullyCoupled false` is byte-identical to the
         deleted key on both fully-coupled decks, and on an explicit
         sixEquation deck with no implicitPV; the full arm differs from the
         split arm.
-Part E: loud refusals: enable false, no implicitPV, saddlePoint true, no
+Part E: loud refusals: enable false, no implicitPV, no
         thermal{}, thermal phaseThermal, thermal htc, formation, hydrate,
         wax, freezeout, blackOil, composition coupledFlash, massTransfer
         non-implicit, unknown sixEquation key (real-gas eos is accepted and
@@ -768,6 +768,18 @@ def main():
            outF != (outA if tag == "caseClosed" else outB))
         ok("D: %s split twin has no fcp lines (four-row path untouched)"
            % tag, "fcp " not in outF and "fcpface" not in outF)
+    # 5.690: saddlePoint true is redundant on the fullyCoupled arm (the block
+    # always carries the live pressure columns); it must be byte-identical.
+    rcS, outS = run_text(baseA.replace(
+        "fullyCoupled true;", "fullyCoupled true; saddlePoint true;"),
+        "D_saddle_true")
+    ok("D: saddlePoint true on fullyCoupled is a byte-identical no-op",
+       rcS == 0 and outS == outA, "rc=%d len=%d" % (rcS, len(outS)))
+    rcSf, outSf = run_text(baseA.replace(
+        "fullyCoupled true;", "fullyCoupled true; saddlePoint false;"),
+        "D_saddle_false")
+    ok("D: saddlePoint false on fullyCoupled is a byte-identical no-op",
+       rcSf == 0 and outSf == outA, "rc=%d len=%d" % (rcSf, len(outSf)))
     # explicit arm with no implicitPV: false twin
     expTxt = re.sub(r"\nmassTransfer\s*\{[^{}]*\}\n", "\n", baseA)
     expTxt = expTxt.replace(
@@ -800,8 +812,6 @@ def main():
         "enable false; implicitPV false; fullyCoupled true;")
     rej["no implicitPV"] = baseA.replace(
         "implicitPV true; fullyCoupled true;", "fullyCoupled true;")
-    rej["saddlePoint"] = baseA.replace(
-        "fullyCoupled true;", "fullyCoupled true; saddlePoint true;")
     nt = strip_block(baseA, "thermal").replace(
         "massTransfer { relaxation 4.0; implicit true; latentHeat "
         "250000.0; }", "massTransfer { relaxation 4.0; implicit true; }")
@@ -865,7 +875,6 @@ def main():
     needles = {
         "enable false": "fullyCoupled needs the six-equation rows",
         "no implicitPV": "fullyCoupled needs implicitPV true",
-        "saddlePoint": "drop saddlePoint",
         "no thermal": "fullyCoupled needs thermal{}",
         "phaseThermal": "conflicts with thermal phaseThermal",
         "htc": "conflicts with thermal htc",

@@ -1297,7 +1297,9 @@ struct TwoFluidSixEquation
     /// dt divergence was the inconsistent Jacobian: new-p residual, no
     /// pressure columns). Needs implicitPV; the wall/drag secants and the
     /// flux/upwind branches stay frozen at the old time level. Undeclared
-    /// (false), the lagged implicit path is byte-identical.
+    /// (false), the lagged implicit path is byte-identical. On the
+    /// fullyCoupled arm the live pressure columns are always present, so
+    /// true is accepted as a redundant no-op (5.690).
     bool saddlePoint = false;
     /// 5.485 (LIVECL): complete the implicit two-fluid Newton by pricing the
     /// wall friction (both phases) and the interfacial drag at the LIVE

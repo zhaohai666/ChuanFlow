@@ -15497,11 +15497,12 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             cfFatal("twoFluid: sixEquation fullyCoupled needs implicitPV"
                     " true: the five-row block Newton extends the implicitPV"
                     " block system");
-        if (c.sixEquation.fullyCoupled && c.sixEquation.saddlePoint)
-            cfFatal("twoFluid: sixEquation fullyCoupled prices the live"
-                    " pressure gradient itself: drop saddlePoint (the"
-                    " fullyCoupled arm always carries the live p(alpha, mG,"
-                    " T) columns)");
+        // 5.690: saddlePoint is redundant on the fullyCoupled arm (the
+        // five-row block always prices the live p(alpha, mG, T) gradient
+        // columns, the very thing saddlePoint asks the four-row arm to add).
+        // Accepting true as a no-op keeps one meaning per flag and lets a
+        // deck carry the same sixEquation{} block across both arms; false and
+        // absent are unchanged.
         if (c.sixEquation.fullyCoupled && !c.thermalOn)
             cfFatal("twoFluid: sixEquation fullyCoupled needs thermal{}:"
                     " the energy row puts T in the block Newton");

@@ -425,3 +425,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.685，P1 热-水力单体）**：`thermalCoupling mode monolithic` 壁面松弛/电壁源/可控 HX 行的 `J_tp` 改为确定性 `marchPvtPipe` 出口压力隐式微分 `dq/dpUp=-(∂pOut/∂pUp)/(∂pOut/∂q)`、`dq/dpLow=1/(∂pOut/∂q)`；热源行审计改中心差分（容差 5e-7 对应 bracket 噪声），无热源行逐位保持；march 出口非正绝对温度响亮 `cfFatal`。`verify.thermalMonolithic` 25 条接受 + 8 条拒收全绿，5 项热窄回归通过；在册 626。边界：setpoint 夹持拐点/EOS-JT/黑油/live-flash 仍拒收，其余 P0/P1/P2 大项未动。
 
 **进展（§5.686，P1 3D）**：DPM `sizeDistribution model lognormal`（d50/σ_g 分层逆正态 CDF，独立 Python 复算 3.183e-12，σ_g<1 响亮拒收）；`wallFunctionFamily nonEquilibrium` Launder–Spalding 壁面函数接入 kEpsilon 场壁面层（四族均通过 `verify.p1DiagnosticsAcoustics`）。在册 ctest 仍 626（现有 checker 扩展覆盖，未新增测试名）。其余 P0/P1/P2 项未完成。
+
+**进展（§5.687，P2 辐射）**：非灰/光谱辐射：`radiation{ bands{...} }` 多带 P1，逐带发射/黑壁按黑体分数 f_b 缩放并求和，独立解析 checker `verify.radiationP1Spectral` 通过（误差 329.9 O(dx²)，平衡 -1.32e-10，3 拒收；在册 ctest 627）。

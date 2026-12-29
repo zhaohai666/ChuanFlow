@@ -3483,3 +3483,17 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - `check_dpm_spray.py`：原 Rosin–Rammler/锥角/多流/默认流逐位与拒收全绿；新增 `model lognormal` 臂逐粒子误差 3.183e-12，`stream1` 无 PSD 保持单粒径，新拒收 `lognormal spread < 1`；8 条响亮拒收全绿。
   - `verify.p1DiagnosticsAcoustics`：`standard / enhanced / scalable / nonEquilibrium` 四族均在 SIMPLE kEpsilon 场壁面层驱动出有限正 u_tau、y+ 且输出 `wallFunctionFamily=<fam>`，未知族仍拒收；1/1 通过。
 - **边界（如实）**：本轮新增 lognormal/非平衡壁面两子项；P0 的 OLGA 10 类 fullyCoupled、显式 CFL 自适应、声学泄压质量流回写平均质量守恒、Fluent MPI 12 类物理与并行粗层、1D↔3D α 回灌/伙伴块/两侧单进程、外部实验真值，以及 P1 其余项（Pipesim 统一三相机理、fluidZones×compositionTracking、段塞/流型/Tsat、可压 VOF-EE、soot、CAD 曲面 B-rep、工业规模算例）与 P2 其他项仍未在本包完成。
+
+## §5.687（P2 辐射）非灰多带光谱 P1 辐射（`verify.radiationP1Spectral`）
+
+- **配置**（`src/3d/include/cf/fvm/Radiation.h`、`src/3d/src/dpm/radiation.cpp`、`src/3d/apps/p1App.cpp`）：`radiation{ bands { band0 { absorption; scattering; fraction; } ... } }`；每个频带自带吸收/散射系数与黑体分数 `f_b`（要求正、各带 `β_b>0`、分数和与 1 偏差 ≤1e-9），逐带求解 P1：
+  - 发射 `4 κ_a,b σ T^4 f_b`（实现用 `f_b^{1/4}T` 精确缩放发射场，不改变求解器核）
+  - 黑壁 `G_b,w = f_b · 4σT_w^4`（边界 fixedValue 按分数缩放）
+  - 汇总 `G=ΣG_b`、`q_r=Σq_b`、`S_rad=ΣS_b`、边界/体积/平衡账本逐带相加，收敛/残差取最严
+  - 无 `bands` 时原灰体 P1 路径逐位不变
+- **验证**：新增 `tests/cases/radiationP1Spectral/case.dict` 与独立 checker `tests/check_p1_spectral.py`，注册 `verify.radiationP1Spectral`（ctest 627 项）：
+  - 2 带 1D 板各带解析解 `G_b(x)=f_b 4σT_m^4 + C1 cosh(m_b x)+C2 sinh(m_b x)` 叠加后，40 单元最大误差 329.9（O(dx²)，远小于壁面跳变 3e-3 门槛）
+  - 离散能量平衡 `-1.32e-10`，total wall G 正确
+  - 拒绝分数和不为 1、未知 band key、缺少 absorption 三条响亮拒收
+  - 原 `verify.radiationP1Slab` 同时通过（2/2）
+- **边界（如实）**：本包只完成 P2 的“非灰/光谱辐射”多带 P1（参与介质多区仍非本次范围）；P0/P1 其余大项未动。

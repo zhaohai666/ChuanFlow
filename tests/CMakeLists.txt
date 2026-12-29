@@ -641,6 +641,15 @@ add_test(
         $<TARGET_FILE:chflow-3d-p1>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/radiationP1Slab/case.dict)
 
+# 5.687 (P2): non-grey spectral P1 -- two bands, each the closed-form 1D P1 slab
+# scaled by its blackbody fraction, summed and checked with band-fraction refusals.
+add_test(
+    NAME verify.radiationP1Spectral
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_p1_spectral.py
+        $<TARGET_FILE:chflow-3d-p1>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/radiationP1Spectral/case.dict)
+
 # D8 increment 5: steady species transport with one-step Arrhenius chemistry.
 # Checker rebuilds k(T) with its own math.exp, the sinh closed form of the
 # pinned-oxidiser fuel equation, the rate law and the sharp fuel balance.

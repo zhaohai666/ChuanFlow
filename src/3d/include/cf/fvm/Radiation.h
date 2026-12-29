@@ -37,6 +37,20 @@ namespace cf
 ///
 /// sigma is the CODATA 2019 exact Stefan-Boltzmann constant; it is a physical
 /// constant, not a case input, so a case cannot silently change the scale.
+/// 5.687 (P2): one spectral band of a non-grey participating medium. The
+/// band carries its own absorption/scattering and its blackbody fraction
+/// f_b (sum over bands = 1). Spectral P1 solves one grey P1 per band with
+/// emission 4 kappa_a,b sigma T^4 f_b and black-wall G_b = f_b 4 sigma T_w^4,
+/// then sums G = sum_b G_b, q = sum_b q_b, S = sum_b S_b.
+struct RadiationBand
+{
+    scalar absorption = 0; // kappa_a,b [1/m], > 0
+    scalar scattering = 0; // kappa_s,b [1/m], >= 0
+    scalar fraction = 0;   // blackbody fraction f_b, > 0, sum = 1
+    scalar extinction() const { return absorption + scattering; }
+    scalar diffusion() const { return 1.0 / (3.0 * extinction()); }
+};
+
 struct RadiationConfig
 {
     bool enabled = false;
@@ -44,6 +58,7 @@ struct RadiationConfig
     scalar scattering = 0;         // kappa_s [1/m], must be >= 0
     scalar mediumTemperature = 0;  // K, uniform participating-medium T (> 0)
     scalar sbConstant = 5.670374419e-8; // W/m2/K4, CODATA 2019 (exact)
+    std::vector<RadiationBand> bands; // non-empty = non-grey spectral P1
 
     static constexpr scalar sigmaSB = 5.670374419e-8;
 
@@ -51,6 +66,7 @@ struct RadiationConfig
     scalar extinction() const { return absorption + scattering; }
     /// Photon mean free path 1/(3 beta): the P1 diffusion coefficient.
     scalar diffusion() const { return 1.0 / (3.0 * extinction()); }
+    bool spectral() const { return !bands.empty(); }
 
     void validate() const;
 };

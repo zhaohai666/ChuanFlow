@@ -8,14 +8,39 @@ namespace cf
 
 void RadiationConfig::validate() const
 {
-    if (!std::isfinite(absorption) || !(absorption > 0))
-        cfFatal("radiation: absorption kappa_a must be a finite positive number (1/m)");
-    if (!std::isfinite(scattering) || scattering < 0)
-        cfFatal("radiation: scattering kappa_s cannot be negative or non-finite (1/m)");
     if (!std::isfinite(mediumTemperature) || !(mediumTemperature > 0))
         cfFatal("radiation: mediumTemperature must be a finite positive temperature (K)");
     if (!std::isfinite(sbConstant) || !(sbConstant > 0))
         cfFatal("radiation: sigmaSB must be finite and positive");
+    if (spectral())
+    {
+        scalar sum = 0;
+        for (std::size_t b = 0; b < bands.size(); ++b)
+        {
+            const RadiationBand& band = bands[b];
+            if (!std::isfinite(band.absorption) || !(band.absorption > 0))
+                cfFatal("radiation: band " + std::to_string(b)
+                        + " absorption kappa_a must be finite and positive (1/m)");
+            if (!std::isfinite(band.scattering) || band.scattering < 0)
+                cfFatal("radiation: band " + std::to_string(b)
+                        + " scattering kappa_s cannot be negative or non-finite (1/m)");
+            if (!std::isfinite(band.fraction) || !(band.fraction > 0))
+                cfFatal("radiation: band " + std::to_string(b)
+                        + " fraction must be finite and positive");
+            if (!std::isfinite(band.extinction()) || !(band.extinction() > 0))
+                cfFatal("radiation: band " + std::to_string(b)
+                        + " extinction beta must be positive");
+            sum += band.fraction;
+        }
+        if (std::abs(sum - 1.0) > 1e-9)
+            cfFatal("radiation: band fractions must sum to 1 (got "
+                    + std::to_string(sum) + ")");
+        return;
+    }
+    if (!std::isfinite(absorption) || !(absorption > 0))
+        cfFatal("radiation: absorption kappa_a must be a finite positive number (1/m)");
+    if (!std::isfinite(scattering) || scattering < 0)
+        cfFatal("radiation: scattering kappa_s cannot be negative or non-finite (1/m)");
     if (!std::isfinite(extinction()) || !(extinction() > 0))
         cfFatal("radiation: extinction beta = kappa_a + kappa_s must be positive");
 }
@@ -35,6 +60,28 @@ RadiationConfig readRadiationConfig(const Dictionary& caseDict)
     cfg.absorption = rd.getScalarOr("absorption", 0.0);
     cfg.scattering = rd.getScalarOr("scattering", 0.0);
     cfg.mediumTemperature = rd.getScalarOr("mediumTemperature", 0.0);
+    if (rd.has("bands"))
+    {
+        const Dictionary& bd = rd.getDict("bands");
+        if (bd.size() == 0) cfFatal("radiation: bands declares no band");
+        for (const std::string& key : bd.keys())
+        {
+            const Dictionary& sb = bd.getDict(key);
+            for (const std::string& k : sb.keys())
+                if (k != "absorption" && k != "scattering" && k != "fraction")
+                    cfFatal("radiation: band '" + key + "' unknown key '" + k
+                            + "' (absorption, scattering, fraction)");
+            RadiationBand band;
+            if (!sb.has("absorption"))
+                cfFatal("radiation: band '" + key + "' needs absorption");
+            if (!sb.has("fraction"))
+                cfFatal("radiation: band '" + key + "' needs fraction");
+            band.absorption = sb.getScalar("absorption");
+            band.scattering = sb.getScalarOr("scattering", 0.0);
+            band.fraction = sb.getScalar("fraction");
+            cfg.bands.push_back(band);
+        }
+    }
     cfg.validate();
     return cfg;
 }
@@ -44,6 +91,55 @@ RadiationResult solveP1(const polyMesh& mesh, volScalarField& G,
                         const Field<scalar>& mediumT)
 {
     cfg.validate();
+    if (cfg.spectral())
+    {
+        const label nC = mesh.nCells();
+        RadiationResult total;
+        total.G.assign(nC, 0.0);
+        total.qRad.assign(nC, Vector::zero());
+        total.netSource.assign(nC, 0.0);
+        total.solved = true;
+        for (const RadiationBand& band : cfg.bands)
+        {
+            RadiationConfig bc;
+            bc.enabled = true;
+            bc.absorption = band.absorption;
+            bc.scattering = band.scattering;
+            // scale emission 4 kappa_b sigma Tm^4 by the band fraction using
+            // the fourth-root trick: (f^{1/4} Tm)^4 = f Tm^4 exactly.
+            bc.mediumTemperature = cfg.mediumTemperature
+                * std::pow(band.fraction, 0.25);
+            bc.sbConstant = cfg.sbConstant;
+            volScalarField Gb(mesh, "Gb", 0.0);
+            for (label pid = 0; pid < mesh.nPatches(); ++pid)
+            {
+                const std::string type = G.patchBcType(pid);
+                const scalar val = (type == "fixedValue")
+                    ? band.fraction * G.patchValue(pid) : 0.0;
+                Gb.setPatchValue(pid, type, val);
+            }
+            Field<scalar> bandT(mediumT.size());
+            const scalar fracRoot = std::pow(band.fraction, 0.25);
+            for (std::size_t c = 0; c < bandT.size(); ++c)
+                bandT[c] = mediumT[c] * fracRoot;
+            const RadiationResult br = solveP1(mesh, Gb, bc, schemes, bandT);
+            total.iterations = std::max(total.iterations, br.iterations);
+            total.residual = std::max(total.residual, br.residual);
+            total.solved = total.solved && br.solved;
+            total.boundaryFlux += br.boundaryFlux;
+            total.volumeSource += br.volumeSource;
+            total.balance += br.balance;
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                total.G[u] += br.G[u];
+                total.qRad[u] = total.qRad[u] + br.qRad[u];
+                total.netSource[u] += br.netSource[u];
+            }
+        }
+        G.internalField() = total.G;
+        return total;
+    }
     const label nC = mesh.nCells();
     RadiationResult out;
     out.G.assign(nC, 0.0);

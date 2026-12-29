@@ -85,10 +85,20 @@ int main(int argc, char** argv)
                                     rad.mediumTemperature);
         const Schemes schemes = loadSchemes(caseDict);
 
-        log::info("p1 model: kappa_a ", num(rad.absorption), " kappa_s ",
-                  num(rad.scattering), " beta ", num(rad.extinction()),
-                  " gamma ", num(rad.diffusion()), " T ", num(rad.mediumTemperature),
-                  " sigma ", num(rad.sbConstant));
+        if (rad.spectral())
+        {
+            log::info("p1 model: spectral bands ", rad.bands.size(), " T ",
+                      num(rad.mediumTemperature), " sigma ", num(rad.sbConstant));
+            for (std::size_t b = 0; b < rad.bands.size(); ++b)
+                log::info("p1 band ", b, ": kappa_a ", num(rad.bands[b].absorption),
+                          " kappa_s ", num(rad.bands[b].scattering),
+                          " fraction ", num(rad.bands[b].fraction));
+        }
+        else
+            log::info("p1 model: kappa_a ", num(rad.absorption), " kappa_s ",
+                      num(rad.scattering), " beta ", num(rad.extinction()),
+                      " gamma ", num(rad.diffusion()), " T ", num(rad.mediumTemperature),
+                      " sigma ", num(rad.sbConstant));
 
         const RadiationResult res = solveP1(mesh, G, rad, schemes, mediumT);
         if (!res.solved)

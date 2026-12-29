@@ -1,0 +1,46 @@
+// 5.687 (P2): non-grey spectral P1 slab -- two bands with distinct
+// absorption/scattering and blackbody fractions summing to 1. Each band is the
+// same closed-form 1D P1 slab as radiationP1Slab at its own kappa_a,b/kappa_s,b
+// with emission and black-wall G scaled by its fraction.
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (40 1 1);
+
+    xmin  { name left;   type wall;     }
+    xmax  { name right;  type wall;     }
+    ymin  { name bottom; type symmetry; }
+    ymax  { name top;    type symmetry; }
+    zmin  { name front;  type empty;    }
+    zmax  { name back;   type empty;    }
+}
+
+radiation
+{
+    mediumTemperature 1200;
+    bands
+    {
+        band0 { absorption 2.0; scattering 0.5; fraction 0.40; }
+        band1 { absorption 0.5; scattering 0.2; fraction 0.60; }
+    }
+}
+
+patches
+{
+    left  { wallTemperature 1500; }
+    right { wallTemperature 900;  }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian none;
+    grad      linear;
+}
+
+output
+{
+    vtk out_p1_spectral.vtu;
+}

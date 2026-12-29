@@ -737,7 +737,6 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     // Refuse unsupported entity types that show up in a typical B-rep: a
     // curved surface or curve would otherwise be read as if it were planar.
     static const std::set<std::string> refused = {
-        "SPHERICAL_SURFACE", "TOROIDAL_SURFACE",
         "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
         "SURFACE_OF_REVOLUTION", "SURFACE_OF_LINEAR_EXTRUSION", "OFFSET_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE_WITH_KNOTS", "B_SPLINE_CURVE",
@@ -788,6 +787,129 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no orientation flag");
             const bool faceSense = senseV.isTrue();
+            if (surf.type == "SPHERICAL_SURFACE" || surf.type == "TOROIDAL_SURFACE")
+            {
+                const bool isSphere = surf.type == "SPHERICAL_SURFACE";
+                if (!bounds.isList() || !bounds.list.empty())
+                    cfFatal("STEP: " + surf.type + " face #" + std::to_string(faceId)
+                            + " carries bounds; only bound-free closed "
+                              "spherical/toroidal faces are supported");
+                const Placement pl = placement(f, f.refArg(surf, 1));
+                const Val& rv = f.arg(surf, 2);
+                if (!rv.isNum()) cfFatal("STEP: " + surf.type + " #"
+                                         + std::to_string(surfV.ref)
+                                         + " radius is not a number");
+                const scalar R = rv.num;
+                if (!(R > 0) || !std::isfinite(R))
+                    cfFatal("STEP: " + surf.type + " #" + std::to_string(surfV.ref)
+                            + " radius must be positive and finite");
+                auto emit = [&](Vector a, Vector b, Vector c, const char* what)
+                {
+                    Vector nrm = cross(b - a, c - a);
+                    if (!(mag(nrm) > 0))
+                        cfFatal(std::string("STEP: ") + what + " face #"
+                                + std::to_string(faceId) + " produced a zero-area triangle");
+                    if (!faceSense) std::swap(b, c);
+                    const scalar aarea = 0.5 * mag(cross(b - a, c - a));
+                    if (!(aarea > 0))
+                        cfFatal(std::string("STEP: ") + what + " face #"
+                                + std::to_string(faceId) + " produced a zero-area triangle");
+                    res.tris.push_back(StlTriangle{a, b, c});
+                    res.area += aarea;
+                    addPoint(a); addPoint(b); addPoint(c);
+                };
+                if (isSphere)
+                {
+                    const scalar twoPi = 2.0 * 3.14159265358979323846;
+                    const scalar thetaMax = (tolerance / R < 2.0)
+                        ? 2.0 * std::acos(std::max(-1.0, 1.0 - tolerance / R))
+                        : 2.0;
+                    const scalar dth = (thetaMax > 0) ? thetaMax : 0.1;
+                    const int nLat = std::max(2, std::min(4096,
+                                         static_cast<int>(std::ceil(3.14159265358979323846 / dth))));
+                    const int nLon = std::max(3, std::min(4096,
+                                         static_cast<int>(std::ceil(twoPi / dth))));
+                    auto pt = [&](scalar th, scalar ph)
+                    {
+                        return pl.o + pl.z * (R * std::cos(th))
+                             + pl.x * (R * std::sin(th) * std::cos(ph))
+                             + pl.y * (R * std::sin(th) * std::sin(ph));
+                    };
+                    std::vector<std::vector<Vector>> ring(nLat - 1);
+                    for (int i = 1; i < nLat; ++i)
+                    {
+                        const scalar th = 3.14159265358979323846
+                                          * static_cast<scalar>(i) / nLat;
+                        ring[i - 1].reserve(nLon);
+                        for (int j = 0; j < nLon; ++j)
+                            ring[i - 1].push_back(pt(th, twoPi * j / nLon));
+                    }
+                    auto orient = [&](Vector& a, Vector& b, Vector& c)
+                    {
+                        const Vector cen = (a + b + c) / 3.0;
+                        const Vector nrm = cross(b - a, c - a);
+                        if (dot(nrm, cen - pl.o) < 0) std::swap(b, c);
+                    };
+                    const Vector north = pl.o + pl.z * R;
+                    const Vector south = pl.o - pl.z * R;
+                    for (int j = 0; j < nLon; ++j)
+                    {
+                        Vector a = north, b = ring[0][j], c = ring[0][(j + 1) % nLon];
+                        orient(a, b, c); emit(a, b, c, "SPHERICAL_SURFACE");
+                        a = south; b = ring[nLat - 2][j]; c = ring[nLat - 2][(j + 1) % nLon];
+                        orient(a, b, c); emit(a, b, c, "SPHERICAL_SURFACE");
+                    }
+                    for (int i = 0; i + 1 < nLat - 1; ++i)
+                    {
+                        for (int j = 0; j < nLon; ++j)
+                        {
+                            const int jn = (j + 1) % nLon;
+                            Vector a = ring[i][j], b = ring[i + 1][j], c = ring[i + 1][jn];
+                            orient(a, b, c); emit(a, b, c, "SPHERICAL_SURFACE");
+                            a = ring[i][j]; b = ring[i + 1][jn]; c = ring[i][jn];
+                            orient(a, b, c); emit(a, b, c, "SPHERICAL_SURFACE");
+                        }
+                    }
+                    ++res.sphericalFaces;
+                }
+                else
+                {
+                    const Val& mv = f.arg(surf, 3);
+                    if (!mv.isNum()) cfFatal("STEP: TOROIDAL_SURFACE #"
+                                             + std::to_string(surfV.ref)
+                                             + " minor radius is not a number");
+                    const scalar r = mv.num;
+                    if (!(r > 0) || !std::isfinite(r) || !(R > r))
+                        cfFatal("STEP: TOROIDAL_SURFACE #" + std::to_string(surfV.ref)
+                                + " needs finite major_radius > minor_radius > 0");
+                    const scalar twoPi = 2.0 * 3.14159265358979323846;
+                    const int nMajor = std::max(3, std::min(4096,
+                        arcSegments(R + r, tolerance, twoPi)));
+                    const int nMinor = std::max(3, std::min(4096,
+                        arcSegments(r, tolerance, twoPi)));
+                    auto pt = [&](int i, int j)
+                    {
+                        const scalar u = twoPi * i / nMajor;
+                        const scalar v = twoPi * j / nMinor;
+                        const Vector er = pl.x * std::cos(u) + pl.y * std::sin(u);
+                        const Vector c = pl.o + er * R;
+                        return c + er * (r * std::cos(v)) + pl.z * (r * std::sin(v));
+                    };
+                    for (int i = 0; i < nMajor; ++i)
+                    {
+                        for (int j = 0; j < nMinor; ++j)
+                        {
+                            const int in = (i + 1) % nMajor;
+                            const int jn = (j + 1) % nMinor;
+                            emit(pt(i, j), pt(in, j), pt(in, jn), "TOROIDAL_SURFACE");
+                            emit(pt(i, j), pt(in, jn), pt(i, jn), "TOROIDAL_SURFACE");
+                        }
+                    }
+                    ++res.toroidalFaces;
+                }
+                ++res.faces;
+                continue;
+            }
             if (!bounds.isList() || bounds.list.empty())
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no bound");

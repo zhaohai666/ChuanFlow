@@ -14,7 +14,7 @@ Fixtures (all generated here, independent of the solver):
      pointing inward, FACE sameSense .F., loop CCW about that inward z;
      the importer must still emit the same outward solid (volume +1, closed)
   E  rejections, each exit != 0 with the message naming the cause:
-     spherical surface, ellipse edge, inner bound outside outer,
+     revolved surface, ellipse edge, inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
      and the dictionary gates (unknown key, missing tolerance, tolerance <= 0).
@@ -23,6 +23,8 @@ Fixtures (all generated here, independent of the solver):
      prism volume/area in closed form, watertight in stl-repair.
   G  half-disc D-prism (semicircle arc + chord caps + partial cylinder [0,pi]).
   H  cone frustum r=1..1.01 h=1 (two circular caps + CONICAL_SURFACE).
+  K  bound-free closed SPHERICAL_SURFACE r=1 (UV sphere, watertight)
+  L  bound-free closed TOROIDAL_SURFACE R=1 r=0.25 (ring torus, watertight)
   J  two disjoint unit cubes in one STEP file (2 MANIFOLD_SOLID_BREP)
   I  square plate 2x2x1 with a circular through-hole r=0.5 (planar top/bottom
      faces with FACE_INNER_BOUND + inner cylindrical face); annular caps
@@ -437,6 +439,24 @@ def add_plate_hole(sb, L=2.0, h=1.0, r=0.5, cx=0.0, cy=0.0):
     return sb.solid(refs)
 
 
+
+def add_closed_surface(sb, kind, R=1.0, r=0.25, with_bound=False):
+    """Add a single bound-free closed SPHERICAL_SURFACE or TOROIDAL_SURFACE
+    solid (one ADVANCED_FACE in a CLOSED_SHELL)."""
+    s = sb.s
+    ax = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (
+        s.add("CARTESIAN_POINT('',(0.,0.,0.))"),
+        s.add("DIRECTION('',(0.,0.,1.))"),
+        s.add("DIRECTION('',(1.,0.,0.))")))
+    if kind == "sphere":
+        surf = s.add("SPHERICAL_SURFACE('',#%d,%s)" % (ax, fnum(R)))
+    else:
+        surf = s.add("TOROIDAL_SURFACE('',#%d,%s,%s)" % (ax, fnum(R), fnum(r)))
+    bounds = "(%s)" % ("#%d" % ax if with_bound else "")
+    face = s.add("ADVANCED_FACE('',%s,#%d,.T.)" % (bounds, surf))
+    return sb.solid([face])
+
+
 def write(tmp, name, text):
     p = os.path.join(tmp, name)
     with open(p, "w") as f:
@@ -732,6 +752,108 @@ def main():
               "%r %r" % (o["bmin"], o["bmax"]))
     check_repair(os.path.join(d, "out.stl"), "J", 2.0, 12.0, 24, rel=1e-9)
 
+    # ---------------------------------------------------------- K closed sphere
+    st = Step()
+    sb = SolidBuilder(st)
+    add_closed_surface(sb, "sphere", R=1.0)
+    ph = write(work, "sphere.step", st.text())
+    r, d = run_brep(ph, "K", tol="0.05")
+    check("K: closed sphere exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("K: sphere report parsed", o is not None)
+    if o:
+        thmax = 2*math.acos(1 - 0.05/1.0)
+        nLat = max(2, min(4096, math.ceil(math.pi/thmax)))
+        nLon = max(3, min(4096, math.ceil(2*math.pi/thmax)))
+        def ring(i):
+            th = math.pi * i / nLat
+            return [[math.sin(th)*math.cos(2*math.pi*j/nLon),
+                     math.sin(th)*math.sin(2*math.pi*j/nLon),
+                     math.cos(th)] for j in range(nLon)]
+        def tri_stats(tris):
+            area = 0.0; vol = 0.0
+            for a,b,c in tris:
+                cr = cross(sub(b,a), sub(c,a))
+                area += 0.5*math.sqrt(dot(cr,cr))
+                vol += dot(a, cross(b,c))/6.0
+            return area, vol
+        tris = []
+        north = [0.0, 0.0, 1.0]; south = [0.0, 0.0, -1.0]
+        r1 = ring(1); rl = ring(nLat-1)
+        for j in range(nLon):
+            tris.append((north, r1[j], r1[(j+1)%nLon]))
+            tris.append((south, rl[j], rl[(j+1)%nLon]))
+        for i in range(1, nLat-1):
+            ra, rb = ring(i), ring(i+1)
+            for j in range(nLon):
+                jn = (j+1)%nLon
+                tris.append((ra[j], rb[j], rb[jn]))
+                tris.append((ra[j], rb[jn], ra[jn]))
+        # orient outward from origin
+        otris = []
+        for a,b,c in tris:
+            cen = [(a[k]+b[k]+c[k])/3 for k in range(3)]
+            if dot(cross(sub(b,a), sub(c,a)), cen) < 0:
+                b, c = c, b
+            otris.append((a,b,c))
+        exp_area, exp_vol = tri_stats(otris)
+        tris_n = 2*nLon*(nLat-1)
+        pts_n = nLon*(nLat-1) + 2
+        check("K: sphere counts 1/1/0/0/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 1, 0, 0, tris_n, pts_n), str(o))
+        check("K: sphere area/volume vs independent triangulation",
+              abs(o["area"]-exp_area) < 1e-8 and abs(o["volume"]-exp_vol) < 1e-8,
+              "%r %r vs %r %r" % (o["area"], o["volume"], exp_area, exp_vol))
+        check("K: sphere closedSurface reported",
+              "closedSurface sphericalFaces 1 toroidalFaces 0" in r.stdout)
+    check_repair(os.path.join(d, "out.stl"), "K", exp_vol, exp_area, tris_n, rel=1e-5)
+
+    # ---------------------------------------------------------- L closed torus
+    st = Step()
+    sb = SolidBuilder(st)
+    add_closed_surface(sb, "torus", R=1.0, r=0.25)
+    ph = write(work, "torus.step", st.text())
+    r, d = run_brep(ph, "L", tol="0.05")
+    check("L: closed torus exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("L: torus report parsed", o is not None)
+    if o:
+        def circ_n(rad):
+            tmax = 2*math.acos(1 - 0.05/rad) if 0.05/rad < 2 else 2.0
+            return max(3, min(4096, math.ceil(2*math.pi/tmax)))
+        nMajor = circ_n(1.25); nMinor = circ_n(0.25)
+        def tor_pt(i,j):
+            u = 2*math.pi*i/nMajor; v = 2*math.pi*j/nMinor
+            er = [math.cos(u), math.sin(u), 0.0]
+            c = [er[k]*1.0 for k in range(3)]
+            return [c[k] + er[k]*0.25*math.cos(v) + ([0,0,1][k])*0.25*math.sin(v)
+                    for k in range(3)]
+        def tstats(tris):
+            area = 0.0; vol = 0.0
+            for a,b,c in tris:
+                cr = cross(sub(b,a), sub(c,a))
+                area += 0.5*math.sqrt(dot(cr,cr))
+                vol += dot(a, cross(b,c))/6.0
+            return area, vol
+        tris = []
+        for i in range(nMajor):
+            for j in range(nMinor):
+                inn = (i+1)%nMajor; jn = (j+1)%nMinor
+                tris.append((tor_pt(i,j), tor_pt(inn,j), tor_pt(inn,jn)))
+                tris.append((tor_pt(i,j), tor_pt(inn,jn), tor_pt(i,jn)))
+        exp_area, exp_vol = tstats(tris)
+        tris_n = 2*nMajor*nMinor; pts_n = nMajor*nMinor
+        check("L: torus counts 1/1/0/0/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 1, 0, 0, tris_n, pts_n), str(o))
+        check("L: torus area/volume vs independent triangulation",
+              abs(o["area"]-exp_area) < 1e-8 and abs(o["volume"]-exp_vol) < 1e-8,
+              "%r %r vs %r %r" % (o["area"], o["volume"], exp_area, exp_vol))
+        check("L: torus closedSurface reported",
+              "closedSurface sphericalFaces 0 toroidalFaces 1" in r.stdout)
+    check_repair(os.path.join(d, "out.stl"), "L", exp_vol, exp_area, tris_n, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -754,10 +876,10 @@ def main():
         check("E %s: rejected (%s)" % (tag, needle), ok,
               "" if ok else "rc=%d %s" % (r.returncode, blob[-300:]))
 
-    # E1 spherical surface (outside the planar + cylindrical + conical subset)
+    # E1 revolved surface (outside the supported surface subset)
     st, sb = case_text()
-    sphere = st.add("SPHERICAL_SURFACE('',#1,0.5)")
-    expect_fail("E1_sphere", st.text(), "outside the planar-facet subset")
+    rev = st.add("SURFACE_OF_REVOLUTION('',#1,#1)")
+    expect_fail("E1_revolution", st.text(), "outside the planar-facet subset")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()
@@ -769,6 +891,18 @@ def main():
     sb = SolidBuilder(st)
     add_plate_hole(sb, L=2.0, h=1.0, r=0.5, cx=5.0)
     expect_fail("E3_inner_outside", st.text(), "lies outside its outer loop")
+
+    # E13 bound-free closed rule: spherical face carrying a bound
+    st = Step()
+    sb = SolidBuilder(st)
+    add_closed_surface(sb, "sphere", R=1.0, with_bound=True)
+    expect_fail("E13_sphere_bound", st.text(), "carries bounds")
+
+    # E14 torus minor radius >= major radius (self-intersecting horn/spindle)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_closed_surface(sb, "torus", R=1.0, r=1.0)
+    expect_fail("E14_torus_minor", st.text(), "major_radius > minor_radius")
 
     # E4 vertex off plane: tilt one face's PLANE normal so its vertices no
     # longer lie on the plane (the edges stay on their own LINEs)

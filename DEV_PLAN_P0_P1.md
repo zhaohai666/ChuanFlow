@@ -456,3 +456,5 @@ ctest --test-dir build --output-on-failure
 **进展（§5.705，P1 CAD 曲面 B-rep 续）**：`brepImport` 支持平面带孔面（`FACE_INNER_BOUND` 任意内环、桥接 + 耳切；校验孔越界/重叠/off-plane）。`verify.brepImport` 新增 I 2×2×1 方板 r=0.5 圆通孔（N=7，7 面/16 边/12 顶点/44 三角/22 点，体积 3.31589745284、面积 17.6689810795，stl-repair closed），E3 改为孔越界拒收；A–H 与原拒收臂全绿。边界：仅平面内环，曲面内环/装配体/球环面/NURBS/体网格未做。
 
 **进展（§5.706，P1 CAD B-rep 续）**：注册多实体验收 J：同 STEP 两个分离单位立方体 → `solids 2/12 面/24 边/16 顶点/24 三角/16 点`，体积 2、面积 12、stl-repair closed；未解析 STEP 产品结构装配变换（仅多 BREP 原坐标导入）。
+
+**进展（§5.707，P1 CAD 曲面 B-rep 续）**：支持无边界闭合 `SPHERICAL_SURFACE` / `TOROIDAL_SURFACE`（新增 `sphericalFaces/toroidalFaces` 计数与 `closedSurface` 报告行）；球面 UV 细分、环面双参数细分，拒收带边界球/环面与 `minor>=major`。`verify.brepImport` 新增 K 整球 R=1（5×10，80 三角/42 点，area 11.5587833923、vol 3.54437836813，stl-repair closed）与 L 环面 R=1,r=.25（12×5，120 三角/60 点，area 8.97303133022、vol 0.891615484027，stl-repair closed），E1–E14 拒收全绿。边界：仅无边界整球/环面，未做裁剪曲面/NURBS/装配变换/体网格。

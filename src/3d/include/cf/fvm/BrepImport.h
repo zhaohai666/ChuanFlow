@@ -17,7 +17,8 @@ namespace cf
 ///   MANIFOLD_SOLID_BREP -> CLOSED_SHELL -> ADVANCED_FACE (one
 ///   FACE_OUTER_BOUND plus optional FACE_INNER_BOUND holes on PLANE faces ->
 ///   EDGE_LOOP -> ORIENTED_EDGE -> EDGE_CURVE on a LINE or a full/partial
-///   CIRCLE) with surface PLANE, CYLINDRICAL_SURFACE or CONICAL_SURFACE
+///   CIRCLE) with surface PLANE, CYLINDRICAL_SURFACE, CONICAL_SURFACE,
+///   or a bound-free closed SPHERICAL_SURFACE / TOROIDAL_SURFACE face
 ///   (AXIS2_PLACEMENT_3D), vertices VERTEX_POINT -> CARTESIAN_POINT,
 ///   directions DIRECTION / VECTOR. Circular loop boundaries (cap faces) are
 ///   discretised with chord sagitta <= tolerance; a cylindrical/conical lateral face
@@ -35,8 +36,9 @@ namespace cf
 /// solid comes out with outward normals and a positive signed volume.
 ///
 /// What is refused loudly (not silently approximated):
-///   - other curved surfaces (SPHERICAL_SURFACE, TOROIDAL_SURFACE,
-///     B-spline/NURBS/revolved/extruded/offset surfaces),
+///   - other curved surfaces (B-spline/NURBS/revolved/extruded/offset surfaces),
+///   - spherical/toroidal faces carrying bounds (only whole closed spheres
+///     and ring tori are tessellated), torus minor radius >= major radius,
 ///   - other non-linear edges (ELLIPSE, B_SPLINE_CURVE_WITH_KNOTS, ...),
 ///   - inner bounds on curved faces, holes outside the outer loop or overlapping,
 ///   - circular bounds with mismatched angular intervals, mismatched radii/stations,
@@ -52,6 +54,8 @@ struct BrepImportResult
     int faces = 0;
     int planarFaces = 0;
     int cylindricalFaces = 0;
+    int sphericalFaces = 0;
+    int toroidalFaces = 0;
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

@@ -60,6 +60,9 @@ int main(int argc, char** argv)
         if (r.cylindricalFaces > 0)
             log::info("brepImport: curved planarFaces ", r.planarFaces, " cylindricalFaces ",
                       r.cylindricalFaces, " circleEdges ", r.circleEdges);
+        if (r.sphericalFaces > 0 || r.toroidalFaces > 0)
+            log::info("brepImport: closedSurface sphericalFaces ", r.sphericalFaces,
+                      " toroidalFaces ", r.toroidalFaces);
         if (d.has("output"))
             writeAsciiStl(d.getWord("output"), r.tris);
         return 0;

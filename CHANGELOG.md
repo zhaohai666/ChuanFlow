@@ -3601,3 +3601,17 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **现状核查**：导入器本来就是遍历文件中所有 `MANIFOLD_SOLID_BREP` 累加三角形并单独计数，但没有注册验收，装配体中的多实体路径属于未验证状态。
 - **checker 实测**（`tests/check_brep_import.py` 新增 J）：两个分离单位立方体 `x∈[0,1]` 与 `x∈[2,3]`（同一 CLOSED_SHELL 各 6 面）→ `solids 2 faces 12 edges 24 vertices 16 triangles 24 points 16`；体积 `2.0`、面积 `12.0`、bbox `(0,0,0)..(3,1,1)` 精确匹配；stl-repair 双壳 `closed=1 watertight=1`。
 - **边界（如实）**：仅同坐标系的多个 B-rep 实体；STEP 产品结构（`NEXT_ASSEMBLY_USAGE_OCCURRENCE` / `ITEM_DEFINED_TRANSFORMATION` 的装配实例平移旋转）尚未解析，遇到时不会应用变换（仍按原 BREP 坐标导入）；体网格接线、球/环面/NURBS 仍未做。
+
+## §5.707（P1 CAD 曲面 B-rep 续）无边界闭合球面与环面
+
+- **问题**：`SPHERICAL_SURFACE` / `TOROIDAL_SURFACE` 仍在全局拒收集合，整球/圆环实体 STEP 无法导入。
+- **改法**（`src/3d/src/mesh/brepImport.cpp`、`BrepImport.h`、`brepImportApp.cpp`）：
+  - 支持**无边界闭合面** `ADVANCED_FACE('',(),#SPHERICAL_SURFACE/TOROIDAL_SURFACE,.T./.F.)`（`BrepImportResult` 新增 `sphericalFaces/toroidalFaces`，app 仅在非零时追加 `brepImport: closedSurface sphericalFaces ... toroidalFaces ...` 行，旧输出不变）。
+  - 球面：按弦高容差取 `nLat=ceil(π/θmax)`、`nLon=ceil(2π/θmax)`（均 clamp≥2/≥3，上限 4096），生成 UV 球两极点扇 + 纬带；逐三角按质心径向校外人向，再按 `faceSense` 统一翻向。
+  - 环面：`TOROIDAL_SURFACE(name, placement, majorR, minorR)`，要求 `majorR > minorR > 0`（喇叭/纺锤环面响亮拒收），`nMajor/nMinor` 由 `arcSegments` 按各自半径与容差取（clamp≥3），生成全闭合双参数条带，法向按 +u/+v 参数方向 outward。
+  - 带边界的球面/环面仍拒收（`carries bounds`）；`SURFACE_OF_REVOLUTION`、NURBS、椭圆等仍拒收。
+- **checker 实测**（`tests/check_brep_import.py` 新增 K/L，E1 改判，E13/E14 新拒收）：
+  - K 整球 R=1 tol=0.05：`nLat=5,nLon=10`，1/1 面/0 边/0 顶点/80 三角/42 点；面积 `11.5587833923`、体积 `3.54437836813` 与独立 Python 三角化一致（<1e-8）；stl-repair `closed=1 watertight=1`；`closedSurface sphericalFaces 1 toroidalFaces 0`。
+  - L 圆环 R=1 r=0.25 tol=0.05：`nMajor=12,nMinor=5`，1/1 面/0 边/0 顶点/120 三角/60 点；面积 `8.97303133022`、体积 `0.891615484027` 与独立三角化一致（<1e-8）；stl-repair `closed=1 watertight=1`；`closedSurface sphericalFaces 0 toroidalFaces 1`。
+  - E1 改为 `SURFACE_OF_REVOLUTION`；E13 带边界球面拒收；E14 环面 `minor==major` 拒收；A–J 与其余 E 全绿。
+- **边界（如实）**：仅**无边界整球/整环面**；带裁剪边界的球冠/球带/部分环面、NURBS/旋转/拉伸/偏移曲面、曲面内环、STEP 产品结构装配变换与体网格接线仍未做；球/环面网格为内接多面体近似（面积/体积略小于解析值，偏差随容差 O(tol²)），无自适应曲率加密。

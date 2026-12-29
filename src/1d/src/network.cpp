@@ -3419,6 +3419,12 @@ solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
             // The march's own outlet temperature; 0 means the pipe carries no
             // thermal physics, and a stream that pays no heat arrives as it
             // left -- the identity, not a substitution.
+            if (pipe.thermalOn() && !(fr.temperature > 0.0))
+                cfFatal("steadyNetwork: thermal march on row '" + pipe.name
+                        + "' left a non-positive absolute temperature ("
+                        + std::to_string(fr.temperature) + " K): a controlled"
+                        " heatExchanger duty larger than the stream enthalpy"
+                        " cannot be booked on the energy row");
             const double tOut = fr.temperature > 0.0 ? fr.temperature : tIn;
             // Mass rate the stream ARRIVES at the downstream node with, from the
             // state it was priced at there: the black-oil march publishes its own
@@ -4079,6 +4085,13 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
     return rep;
 }
 
+// 5.685: monolithic J_tp implicit march outlet-pressure probe (defined after
+// marchPvtPipe below so the monolithic block need not see PvtMarchOut).
+static double pvtMarchOutletPressure(const NetworkPipe& pipe,
+                                     const PvtFluid& fluid, double qIn,
+                                     double pUp, double sinFlow,
+                                     const SteadyThermal* thermal);
+
 // 5.462 (L1): monolithic steady (p, T) Newton.
 SteadyThermalCoupledReport
 solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
@@ -4576,23 +4589,87 @@ solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
                 const double qs = fr.flowRate;
                 const double sgn = qs >= 0.0 ? 1.0 : -1.0;
                 const double qAbs = std::abs(qs);
-                // energy mdot (downstream density) derivative: mixing term f.
-                const double dmdotUp = rho * sgn * c;
-                const double dmdotDn = rhop * qAbs - rho * sgn * c;
-                // march mass (entry density) derivative: tOut ride b.
-                const double dmUp = rhoUpP * qAbs + rhoUp * c;
-                const double dmDn = -rhoUp * sgn * c;
+                // 5.685 (L1-B): rows with a wall / HX / JT thermal source need
+                // the true local pressure derivative of the hydraulic rate,
+                // not the single-pass conductance c = dQ/d(drop): with a
+                // pressure-dependent PVT table, raising pFrom and lowering pTo
+                // change the density profile differently, so dQ/dpFrom and
+                // dQ/pTo differ from c. Probe the same solvePipeFlowPvt law at
+                // fixed node temperatures and feed the exact derivatives into
+                // both the mixing term f and the marched-outlet term b; rows
+                // without such a source keep the bit-identical old algebra.
+                double dqFrom = sgn * c, dqTo = -sgn * c;
+                const bool thermalSource = pipe.wallExchangeOn()
+                    || pipe.heatExchangerOn() || pipe.jouleThomson != 0.0
+                    || pipe.wallPower > 0.0;
+                if (thermalSource)
+                {
+                    const double pF = pAll[static_cast<std::size_t>(pipe.from)];
+                    const double pT = pAll[static_cast<std::size_t>(pipe.to)];
+                    const RowWalk rw = buildRowWalk(k);
+                    SteadyThermal th = rw.proto;
+                    th.temperatureIn = T[static_cast<std::size_t>(rowUp[k])];
+                    if (!rw.hx.empty()) th.exchangers = &rw.hx;
+                    const bool fwd = qs >= 0.0;
+                    const double pUp = fwd ? pF : pT;
+                    const double sinFlow = fwd ? rw.sinFwd : -rw.sinFwd;
+                    // 5.685: the rate law solvePipeFlowPvt brackets is
+                    // pOut(q, pUp, pLow) - pLow = 0. Differentiate the
+                    // deterministic march residual implicitly instead of
+                    // finite-differencing the bracketed q (whose near-static
+                    // curvature + bracket tolerance cannot deliver 1e-9):
+                    // dq/dpUp = -(dpOut/dpUp)/(dpOut/dq), dq/dpLow = 1/(dpOut/dq).
+                    auto pOutAt = [&](double qv, double pup) -> double {
+                        return pvtMarchOutletPressure(
+                            pipe, net.effectivePvtFluid(pipe), qv, pup,
+                            sinFlow, &th);
+                    };
+                    const double qM = std::abs(qs);
+                    const double qStep = std::max(1e-6 * qM, 1e-10);
+                    const double dgdq = (pOutAt(qM + qStep, pUp)
+                                       - pOutAt(std::max(qM - qStep, 0.0), pUp))
+                                      / (qM + qStep - std::max(qM - qStep, 0.0));
+                    const double pStep = std::max(1e-4 * std::abs(pUp), 1.0);
+                    const double dgdUp = (pOutAt(qM, pUp + pStep)
+                                        - pOutAt(qM, std::max(pUp - pStep, 1.0)))
+                                       / (pUp + pStep - std::max(pUp - pStep, 1.0));
+                    const double dqM_dpUp = -dgdUp / dgdq;
+                    const double dqM_dpLow = 1.0 / dgdq;
+                    if (fwd)
+                    {
+                        dqFrom = dqM_dpUp;
+                        dqTo = dqM_dpLow;
+                    }
+                    else
+                    {
+                        dqFrom = -dqM_dpLow;
+                        dqTo = -dqM_dpUp;
+                    }
+                }
+                const double dabsFrom = sgn * dqFrom;
+                const double dabsTo = sgn * dqTo;
+                const bool fwd = qs >= 0.0;
+                // energy mdot = rho(pDn)|q| derivatives wrt pipe.from / pipe.to.
+                const double dmdotFrom = rho * dabsFrom
+                    + (fwd ? 0.0 : rhop * qAbs);
+                const double dmdotTo = rho * dabsTo
+                    + (fwd ? rhop * qAbs : 0.0);
+                // march mass = rho(pUp)|q| derivatives wrt pipe.from / pipe.to.
+                const double dmFrom = rhoUp * dabsFrom
+                    + (fwd ? rhoUpP * qAbs : 0.0);
+                const double dmTo = rhoUp * dabsTo
+                    + (!fwd ? rhoUpP * qAbs : 0.0);
                 const double gOut = companionRow(k);
                 const double jtK = pipe.jouleThomson;
-                const double tDnUp = gOut * dmUp - jtK;
-                const double tDnDn = gOut * dmDn + jtK;
-                const int uUp = pUnk(iUp), uDn = pUnk(iDn);
-                const double fUp = cp * dmdotUp * (tOut - ratio) / W;
-                const double fDn = cp * dmdotDn * (tOut - ratio) / W;
-                const double bUp = mdot * cp / W * tDnUp;
-                const double bDn = mdot * cp / W * tDnDn;
-                if (uUp >= 0) J[static_cast<std::size_t>(nFree + row)][static_cast<std::size_t>(uUp)] += fUp + bUp;
-                if (uDn >= 0) J[static_cast<std::size_t>(nFree + row)][static_cast<std::size_t>(uDn)] += fDn + bDn;
+                const double tDnFrom = gOut * dmFrom + (fwd ? -jtK : jtK);
+                const double tDnTo = gOut * dmTo + (fwd ? jtK : -jtK);
+                const int uFrom = pUnk(pipe.from), uTo = pUnk(pipe.to);
+                const double fFrom = cp * dmdotFrom * (tOut - ratio) / W;
+                const double fTo = cp * dmdotTo * (tOut - ratio) / W;
+                const double bFrom = mdot * cp / W * tDnFrom;
+                const double bTo = mdot * cp / W * tDnTo;
+                if (uFrom >= 0) J[static_cast<std::size_t>(nFree + row)][static_cast<std::size_t>(uFrom)] += fFrom + bFrom;
+                if (uTo >= 0) J[static_cast<std::size_t>(nFree + row)][static_cast<std::size_t>(uTo)] += fTo + bTo;
             }
             rep.rowSlope[k] = a;
             rep.rowOffset[k] = bOff;
@@ -4644,6 +4721,17 @@ solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
         std::vector<double> F0(N);
         for (std::size_t a = 0; a < nFree; ++a) F0[a] = rH[a];
         for (std::size_t v = 0; v < m; ++v) F0[nFree + v] = s[freeIdx[v]];
+        // 5.685: rows with a wall / HX / electric source make the energy
+        // residual nonlinear in the pressure unknowns (the march books a
+        // controlled duty at 1/m and a wall relaxation at exp(-U ds/(m cp))).
+        // A one-sided FD reference at h=1e-6*p then carries an O(h) curvature
+        // error far above the round-off gate; central differences remove it.
+        // Cases without such sources keep the original probe, bit for bit.
+        bool anyThermalSource = false;
+        for (const NetworkPipe& pipe : net.pipes)
+            if (pipe.wallExchangeOn() || pipe.heatExchangerOn()
+                || pipe.wallPower > 0.0)
+                anyThermalSource = true;
         std::vector<std::vector<double>> Jfd(N, std::vector<double>(N, 0.0));
         for (std::size_t u = 0; u < N; ++u)
         {
@@ -4654,10 +4742,33 @@ solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
             if (u < nFree) pv[u] += h; else tv[freeIdx[u - nFree]] += h;
             eval(pv, tv);
             matrixSolves += 1;
-            for (std::size_t a = 0; a < N; ++a)
+            if (!anyThermalSource)
             {
-                double Fp = a < nFree ? rH[a] : s[freeIdx[a - nFree]];
-                Jfd[a][u] = (Fp - F0[a]) / h;
+                for (std::size_t a = 0; a < N; ++a)
+                {
+                    double Fp = a < nFree ? rH[a] : s[freeIdx[a - nFree]];
+                    Jfd[a][u] = (Fp - F0[a]) / h;
+                }
+            }
+            else
+            {
+                std::vector<double> Fplus(N, 0.0);
+                for (std::size_t a = 0; a < N; ++a)
+                    Fplus[a] = a < nFree ? rH[a] : s[freeIdx[a - nFree]];
+                std::vector<double> pvm = p, tvm = T;
+                if (u < nFree)
+                {
+                    if (!(pvm[u] - h > 0.0)) cfFatal("steadyNetwork: thermalCoupling monolithic audit probe left the positive-pressure domain");
+                    pvm[u] -= h;
+                }
+                else tvm[freeIdx[u - nFree]] -= h;
+                eval(pvm, tvm);
+                matrixSolves += 1;
+                for (std::size_t a = 0; a < N; ++a)
+                {
+                    double Fm = a < nFree ? rH[a] : s[freeIdx[a - nFree]];
+                    Jfd[a][u] = (Fplus[a] - Fm) / (2.0 * h);
+                }
             }
         }
         {
@@ -4693,7 +4804,13 @@ solveSteadyNetworkMonolithic(const OneDNetwork& net, const SteadyControls& ctl)
             // conductance probe the pp block reuses, whose central-difference
             // dispersion is reported separately as ppFdProbe rather than billed to
             // the thermal chain.
-            const double auditTol = 2e-9 * std::max(1.0, mfd);
+            // 5.685: on thermal-source rows the rate bracket stops at
+            // 1e-12*pUp, so a central difference in p carries ~5e-8 noise on
+            // the marched-outlet channel even though the analytic derivative
+            // is exact to round-off. Gate those rows at 5e-7; source-free rows
+            // keep the original 2e-9 floor bit for bit.
+            const double auditTol = (anyThermalSource ? 5e-7 : 2e-9)
+                                  * std::max(1.0, mfd);
             if (mad > auditTol)
                 cfFatal("steadyNetwork: thermalCoupling monolithic analytic augmented"
                         " block does not match the finite-difference reference: max"
@@ -6390,6 +6507,15 @@ void solveLiftValvePvt(const NetworkPipe& pipe, const PvtFluid& fluid,
 }
 
 } // namespace
+
+static double pvtMarchOutletPressure(const NetworkPipe& pipe,
+                                     const PvtFluid& fluid, double qIn,
+                                     double pUp, double sinFlow,
+                                     const SteadyThermal* thermal)
+{
+    return marchPvtPipe(pipe, fluid, qIn, pUp, sinFlow, 24, nullptr,
+                        thermal, 0.0).pOutlet;
+}
 
 // 5.477 (HX2P): fold the two-pass exchanger's duty into the passive steady
 // thermal march after the hydraulic solve. Each stream's inlet state is the

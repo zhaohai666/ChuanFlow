@@ -156,15 +156,14 @@ wall = pvt.replace(
     "from J1; to J2;\n        wallHeatTransfer 5; wallTemperature 280;"
     " heatCapacity 2200;", 1)
 rc, out = run(wall)
-check("G3 wall-relaxation row is refused loud",
-      rc != 0 and "not yet closed-form certified" in out, f"rc={rc}")
-check("G3 refusal prints FD magnitude 3.0e-6",
-      "max |dJ| = 0.000003" in out and "analytic 0.000024, fd 0.000021" in out,
-      "3.0e-6 / 2.4e-5 / 2.1e-5")
-check("G3 refusal is not stepped (no steady solved line)",
-      "steady solved" not in out)
-if rc != 0 and "not yet closed-form certified" in out:
-    refuse_n += 1
+# 5.685: the wall-relaxation J_tp channel is now closed through the
+# deterministic march implicit derivative, so the row is accepted and must
+# report a converged monolithic step instead of the old loud refusal.
+okw = ("thermalCoupling" in out and "converged yes" in out
+       and "mode monolithic" in out and "monolithic unknowns" in out)
+check("G3 wall-relaxation row accepted and converged", okw, f"rc={rc}")
+if okw:
+    accept += 1
 
 print(f"\n{accept} checks, {len(fails)} failed, {refuse_n} refused")
 if fails:

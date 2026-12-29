@@ -484,14 +484,29 @@ solve { maxIter 100; tol 1e-11; }
 """
 refuse("EOS joule-thomson coefficient", REF_EOS, "asking for a jouleThomson from the EOS")
 
-# 7. wall-relaxation row: the pressure->temperature channel needs the internal
-#    march-profile adjoint, not closed-form in this packet; the augmented FD audit
-#    catches it and refuses the step.
+# 7. wall-relaxation row: 5.685 closes the pressure->temperature channel with
+#    the deterministic march implicit derivative (pOut(q,pUp)); the monolithic
+#    step is accepted and must land on the same field as the default Picard run.
 REF_WALL = TEXT.replace(
     "from J1; to J2;",
     "from J1; to J2;\n        wallHeatTransfer 5; wallTemperature 280; heatCapacity 2200;")
-refuse("wall-relaxation row (profile channel not closed-form)", REF_WALL,
-       "pressure-coupled channel on this row is not yet closed-form certified")
+rc, out_w = run(REF_WALL)
+cw = coupling(out_w)
+lw = mono_ledger(out_w)
+check("wall-relaxation row accepted by monolithic", lw is not None and cw is not None
+      and cw["converged"], f"rc={rc}")
+if lw is not None:
+    check("wall row audit within the bracket-noise floor",
+          lw["auditDiff"] <= 5e-7 * max(1.0, lw["auditFd"]),
+          f"auditDiff={lw['auditDiff']:.3e}")
+    rc2, out_wd = run(REF_WALL.replace("    mode monolithic;\n", ""))
+    cwd = coupling(out_wd)
+    check("wall row monolithic matches default temperature field",
+          cwd is not None and cwd["converged"] and all(
+              abs(nodesT(out_w)[n] - nodesT(out_wd).get(n, 1e9)) < 1e-7
+              for n in nodesT(out_w)),
+          " / ".join(f"{n}:{nodesT(out_w)[n]:.3e}/{nodesT(out_wd).get(n):.3e}"
+                     for n in nodesT(out_w)))
 
 # 8. pure constant Joule-Thomson row: the parser refuses a row that books a cp /
 #    wall key without a wall exchange (the JT-only march reads none of them).
@@ -501,13 +516,36 @@ REF_JT = TEXT.replace(
 refuse("pure JT row (parser refusal)", REF_JT,
        "a pure Joule-Thomson march reads none of them")
 
-# 9. controlled heat exchanger row: the companion walk cannot reproduce the HX duty,
-#    the replay probe refuses before any unproven matrix is stepped on.
+# 9. controlled heat exchanger row: a physical duty is accepted by 5.685 (the
+#    march implicit derivative carries d(1/m)/dp through the controlled duty);
+#    a duty larger than the stream enthalpy (capacity -2e5) leaves a negative
+#    absolute temperature and is refused by the walk replay guard.
+REF_HX_OK = TEXT.replace(
+    "from J2; to TK;",
+    "from J2; to TK;\n        heatCapacity 2200;\n        heatExchanger { label cooler; "
+    "type controlled; capacity -2.0e4; absPosition 500; }")
+rc, out_h = run(REF_HX_OK)
+ch = coupling(out_h)
+lh = mono_ledger(out_h)
+check("controlled HX row accepted by monolithic", lh is not None and ch is not None
+      and ch["converged"], f"rc={rc}")
+if lh is not None:
+    check("controlled HX row audit within the bracket-noise floor",
+          lh["auditDiff"] <= 5e-7 * max(1.0, lh["auditFd"]),
+          f"auditDiff={lh['auditDiff']:.3e}")
+    rc2, out_hd = run(REF_HX_OK.replace("    mode monolithic;\n", ""))
+    chd = coupling(out_hd)
+    check("controlled HX row monolithic matches default temperature field",
+          chd is not None and chd["converged"] and all(
+              abs(nodesT(out_h)[n] - nodesT(out_hd).get(n, 1e9)) < 1e-7
+              for n in nodesT(out_h)),
+          " / ".join(f"{n}:{nodesT(out_h)[n]:.3e}/{nodesT(out_hd).get(n):.3e}"
+                     for n in nodesT(out_h)))
 REF_HX = TEXT.replace(
     "from J2; to TK;",
     "from J2; to TK;\n        heatCapacity 2200;\n        heatExchanger { label cooler; "
     "type controlled; capacity -2.0e5; absPosition 500; }")
-refuse("controlled HX row (companion replay cannot reproduce the duty)", REF_HX,
+refuse("over-cooling HX row (non-positive absolute temperature)", REF_HX,
        "walk replay off by")
 
 # ------------------------------------------------------------------- summary

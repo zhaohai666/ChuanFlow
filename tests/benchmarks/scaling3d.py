@@ -56,11 +56,18 @@ def _flagval(name):
         i = _argv.index(name)
         return os.path.abspath(_argv[i + 1])
     return None
+def _rawval(name, default=None):
+    return _argv[_argv.index(name) + 1] if name in _argv else default
 MPIEXEC = _flagval("--mpiexec")
 MPIPISO = _flagval("--mpi-piso")
+MPI_PRECOND = _rawval("--mpi-precond", "diag")
+MPI_KIND = _rawval("--mpi-kind", "mpi")
+APPEND_MPI = "--append-mpi" in _argv
+if MPI_PRECOND not in ("diag", "amg", "gamg"):
+    sys.exit("--mpi-precond must be diag, amg or gamg")
 _pos = [a for a in _argv if not a.startswith("--")]
-# drop the values consumed by --mpiexec/--mpi-piso from the positionals
-for _f in ("--mpiexec", "--mpi-piso"):
+# drop the values consumed by --mpiexec/--mpi-piso/--mpi-precond/--mpi-kind from the positionals
+for _f in ("--mpiexec", "--mpi-piso", "--mpi-precond", "--mpi-kind"):
     if _f in _argv:
         _v = _argv[_argv.index(_f) + 1]
         if _v in _pos:
@@ -306,6 +313,7 @@ piso
     momentumTol   1e-12;
     momentumIters 500;
     reportEvery   1000;
+    pressurePreconditioner %(precond)s;
 }
 """
 
@@ -346,9 +354,11 @@ if MPIEXEC:
     base = None
     for np in mranks:
         c1 = write_case("m1_%d" % np, MPI_DUCT % dict(
-            nx=mnx, ny=mny, nz=mnz, dt=repr(mdt), end=repr(mdt)))
+            nx=mnx, ny=mny, nz=mnz, dt=repr(mdt), end=repr(mdt),
+            precond=MPI_PRECOND))
         cn = write_case("mN_%d" % np, MPI_DUCT % dict(
-            nx=mnx, ny=mny, nz=mnz, dt=repr(mdt), end=repr(mdt * msteps)))
+            nx=mnx, ny=mny, nz=mnz, dt=repr(mdt), end=repr(mdt * msteps),
+            precond=MPI_PRECOND))
         t1, _ = run_mpi(np, c1, "mpi-1step-np%d" % np)
         tn, blob = run_mpi(np, cn, "mpi-%dstep-np%d" % (msteps, np))
         per_step = (tn - t1) / float(msteps - 1)
@@ -366,12 +376,20 @@ if MPIEXEC:
         if base is None:
             base = per_step
         speedup = base / per_step
-        row("mpi", mtag, mcells, np, tn, 0,
+        row(MPI_KIND, mtag, mcells, np, tn, 0,
             "perStep=%.5f s/step speedup=%.3f efficiency=%.3f contErr=%.3e "
-            "haloMoved=%d converged=%d steps=%d launcher=%s"
+            "haloMoved=%d converged=%d steps=%d precond=%s launcher=%s"
             % (per_step, speedup, speedup / np, cerr, halo, conv, msteps,
-               os.path.basename(MPIEXEC)))
+               MPI_PRECOND, os.path.basename(MPIEXEC)))
         mpi_rows_meta.append((np, per_step, speedup))
+
+if APPEND_MPI:
+    with open(OUT, "a", encoding="utf-8") as f:
+        for r in rows:
+            if r.startswith(MPI_KIND + "\t"):
+                f.write(r + "\n")
+    print("appended %s rows to %s" % (MPI_KIND, OUT))
+    sys.exit(0)
 
 header = ("kind\tsize\tcells\tdomains\tseconds\tmaxrss_bytes\tnotes")
 with open(OUT, "w", encoding="utf-8") as f:

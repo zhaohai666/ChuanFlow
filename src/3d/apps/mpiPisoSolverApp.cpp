@@ -19,14 +19,16 @@
 //
 // Scope, declared loudly rather than silently approximated: laminar, fixed
 // mesh, uniform nu, Euler ddt, wall/symmetry/inlet/outlet patches with the
-// velocity fixedValue / pressure fixedValue reading of simpleFoamApp. The
-// case must carry at least one fixedValue pressure patch (the Poisson
-// reference -- the serial step has the same requirement, it just does not say
-// so). Anything the serial step offers beyond that -- turbulence, energy,
-// porous, MRF, cyclic, totalPressure, ALE mesh motion, BDF2, backflow,
-// corrected gradients -- is refused with cfFatal, because a distributed
-// run quietly dropping one of those would print a number for different
-// physics than the case declared.
+// velocity fixedValue / pressure fixedValue reading of simpleFoamApp, plus
+// (opt-in, §5.716) the scalar-property incompressible energy equation with
+// Boussinesq buoyancy fed back into the momentum force. The case must carry
+// at least one fixedValue pressure patch (the Poisson reference -- the serial
+// step has the same requirement, it just does not say so). Anything the
+// serial step offers beyond that -- turbulence, porous, MRF, cyclic,
+// totalPressure, ALE mesh motion, BDF2, backflow, corrected gradients,
+// variable-property / phase-change / wall-function energy -- is refused with
+// cfFatal, because a distributed run quietly dropping one of those would
+// print a number for different physics than the case declared.
 //
 // Like the SIMPLE twin: the coordinate-median cut keeps interface cells
 // complete, the SUM reductions match the serial accumulate to round-off only
@@ -49,6 +51,7 @@
 #include "cf/common/Field.h"
 #include "cf/common/Log.h"
 #include "cf/fvm/AmgPreconditioner.h"
+#include "cf/fvm/EnergySolver.h"
 #include "cf/fvm/MeshLoader.h"
 #include "cf/fvm/PolyMesh.h"
 #include "cf/common/Matrix.h"
@@ -88,6 +91,8 @@ struct PatchBC
     std::string pType = "zeroGradient"; // fixedValue | zeroGradient
     scalar pValue = 0;
     bool zeroNormal = false;            // symmetry / empty: phi stays 0
+    std::string tType = "zeroGradient"; // fixedValue | fixedGradient | zeroGradient
+    scalar tValue = 0;                  // fixedValue temperature, or outward gradient
 };
 
 struct FaceGeom
@@ -231,7 +236,7 @@ struct MomentumLocal
 scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm comm,
                      const DomainMesh& dm, const Field<scalar>& phi,
                      const Field<Vector>& UOld, const Field<Vector>& gradPn,
-                     const Vector& bodyForce, scalar nu, scalar dt,
+                     const Field<Vector>& bodyForce, scalar nu, scalar dt,
                      const std::vector<PatchBC>& bc, const FaceGeom& fg,
                      int sweeps, int maxIters, scalar momentumTol,
                      Field<Vector>& U, MomentumLocal& m,
@@ -250,7 +255,7 @@ scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm co
         const std::size_t u = static_cast<std::size_t>(i);
         const scalar vd = vol[u] / dt;
         aP[u] += vd;
-        m.rhsBase[u] = vd * UOld[u] + bodyForce * vol[u];
+        m.rhsBase[u] = vd * UOld[u] + bodyForce[u] * vol[u];
         rhs[u] = m.rhsBase[u] - gradPn[u] * vol[u];
     }
 
@@ -314,6 +319,106 @@ scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm co
     {
         const std::size_t u = static_cast<std::size_t>(i);
         rAU[u] = vol[u] / std::max(aP[u], 1e-300);
+    }
+    return static_cast<scalar>(iters);
+}
+
+/// Distributed scalar transport on the same decomposition and PISO flux:
+///   V (s - sOld)/dt + sum_f [ phi_f s_up + gamma_f SnGrad(s) ] = sourceExt
+///
+/// The boundary linearisation is volScalarField::linearise's own: fixedValue
+/// gives c=0, k=s_bc (both convection and diffusion read the prescribed face
+/// value), fixedGradient gives c=1, k=grad*d (diffusion adds gamma |Sf| grad
+/// to the rhs, convection upwinds the owner), zeroGradient gives c=1, k=0.
+/// On internal faces upwind convection and the harmonic/constant face
+/// diffusivity are the serial fvm::div / fvm::laplacianFace stencils. The GS
+/// outer domain iteration's fixed point is that serial linear system's GS
+/// fixed point, so every rank converges to the same global field.
+scalar scalarTransportSolve(const parallel::Decomposition& dec, label rank, MPI_Comm comm,
+                            const DomainMesh& dm, const Field<scalar>& phi,
+                            const Field<scalar>& gammaFace,
+                            const Field<scalar>& sourceExt, scalar dt,
+                            const std::vector<PatchBC>& bc, const FaceGeom& fg,
+                            int sweeps, int maxIters, scalar tol,
+                            Field<scalar>& s, label& haloMoved)
+{
+    const std::size_t nL = static_cast<std::size_t>(dm.nLocal());
+    const Field<scalar> sOld = s;
+    std::vector<scalar> aP(nL, 0.0);
+    std::vector<std::vector<std::pair<label, scalar>>> links(nL);
+    std::vector<scalar> rhs(nL, 0.0);
+    const auto& vol = dm.cellVolumes();
+
+    for (label i = 0; i < dm.nOwned(); ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        const scalar vd = vol[u] / dt;
+        aP[u] = vd;
+        rhs[u] = vd * sOld[u] + sourceExt[u];
+    }
+
+    for (std::size_t k = 0; k < dm.faces().size(); ++k)
+    {
+        const DomainFace& df = dm.faces()[k];
+        const std::size_t i = static_cast<std::size_t>(df.cell);
+        const std::size_t f = static_cast<std::size_t>(df.face);
+        const scalar Fi = df.sign * phi[k];
+        const scalar coef = gammaFace[k] * fg.ortho[f];
+
+        if (df.peer < 0)
+        {
+            const PatchBC& pb = bc[static_cast<std::size_t>(fg.patch[df.face])];
+            if (pb.tType == "fixedValue")
+            {
+                // linearise: c=0, k=s_bc, for div (+1) and laplacian (-1)
+                aP[i] += coef;
+                rhs[i] += coef * pb.tValue - Fi * pb.tValue;
+            }
+            else if (pb.tType == "fixedGradient")
+            {
+                // gamma |Sf| grad enters the rhs; convection upwinds the owner
+                rhs[i] += gammaFace[k] * fg.magSf[f] * pb.tValue;
+                aP[i] += Fi;
+            }
+            else
+            {
+                aP[i] += Fi;
+            }
+            continue;
+        }
+        aP[i] += coef;
+        links[i].push_back({df.peer, coef});
+        if (Fi >= 0) aP[i] += Fi;
+        else         links[i].push_back({df.peer, -Fi});
+    }
+
+    int iters = 0;
+    for (int outer = 1; outer <= maxIters; ++outer)
+    {
+        iters = outer;
+        haloMoved += parallel::mpi::exchange(dec, rank, s, comm);
+        const Field<scalar> sPrev = s;
+        for (int sweep = 0; sweep < sweeps; ++sweep)
+        {
+            for (label i = 0; i < dm.nOwned(); ++i)
+            {
+                const std::size_t u = static_cast<std::size_t>(i);
+                scalar acc = rhs[u];
+                for (const auto& L : links[u])
+                    acc += s[static_cast<std::size_t>(L.first)] * L.second;
+                s[u] = acc / std::max(aP[u], 1e-300);
+            }
+        }
+        scalar dS = 0, sScale = 0;
+        for (label i = 0; i < dm.nOwned(); ++i)
+        {
+            const std::size_t u = static_cast<std::size_t>(i);
+            dS = std::max(dS, std::abs(s[u] - sPrev[u]));
+            sScale = std::max(sScale, std::abs(s[u]));
+        }
+        const scalar dG = parallel::mpi::reduceMax(dS, comm);
+        const scalar sG = std::max(parallel::mpi::reduceMax(sScale, comm), 1e-300);
+        if (dG / sG < tol) break;
     }
     return static_cast<scalar>(iters);
 }
@@ -600,7 +705,7 @@ int main(int argc, char** argv)
 
         // ---- scope refusals: anything the serial step offers beyond the
         // laminar fixed-mesh core must be refused, not quietly dropped ----
-        for (const char* key : {"turbulence", "energy", "porous", "rotatingFrame",
+        for (const char* key : {"turbulence", "porous", "rotatingFrame",
                                 "mrf", "cyclic", "ale", "meshMotion", "vof",
                                 "eulerEuler", "radiation", "dpm", "combustion"})
         {
@@ -673,6 +778,26 @@ int main(int argc, char** argv)
                         b.pType = pd.getWordOr("pType", "fixedValue");
                         b.pValue = pd.getScalar("p");
                     }
+                    if (pd.has("T"))
+                    {
+                        b.tType = pd.getWordOr("TType", "fixedValue");
+                        b.tValue = pd.getScalar("T");
+                    }
+                    else if (pd.has("heatFlux"))
+                    {
+                        b.tType = "fixedGradient";
+                        b.tValue = pd.getScalar("heatFlux");
+                    }
+                    else if (pd.has("TType"))
+                    {
+                        b.tType = pd.getWord("TType");
+                        b.tValue = pd.getScalarOr("TValue", 0.0);
+                    }
+                    if (b.tType != "zeroGradient" && b.tType != "fixedValue"
+                        && b.tType != "fixedGradient")
+                        cfFatal("mpiPiso: patch '" + pname + "' temperature type '"
+                                + b.tType + "' is not implemented distributed"
+                                " (zeroGradient, fixedValue or fixedGradient)");
                 }
             }
             bc[static_cast<std::size_t>(patch)] = b;
@@ -695,6 +820,45 @@ int main(int argc, char** argv)
         int momentumIters = 200;
         std::string pressurePreconditioner = "diag";
         Vector bodyForce = Vector::zero();
+
+        // ---- §5.716 (P0-1): opt-in distributed scalar-property energy ----
+        // Parsed through EnergyProps::fromCase so key spellings and validation
+        // stay aligned with the serial EnergyModel; the distributed stencil
+        // implements the constant-property convection-diffusion equation plus
+        // Boussinesq buoyancy. Anything that needs per-cell properties, wall
+        // functions, CN or enthalpy latent capacity is refused explicitly.
+        bool energyOn = dict.has("energy");
+        EnergyProps energyProps;
+        if (energyOn)
+        {
+            energyProps = EnergyProps::fromCase(dict);
+            if (energyProps.variableProperties || energyProps.variableDensityBuoyancy
+                || energyProps.pRgh || energyProps.phase.enabled)
+                cfFatal("mpiPiso: energy variableProperties /"
+                        " variableDensityBuoyancy / pRgh / phaseChange are not"
+                        " implemented distributed; use chflow-piso-foam for"
+                        " those thermal arms");
+            if (energyProps.viscousDissipation || energyProps.turbulentDissipation)
+                cfFatal("mpiPiso: energy viscousDissipation /"
+                        " turbulentDissipation need turbulence state, which the"
+                        " distributed step does not carry");
+            if (dict.has("patches"))
+            {
+                const Dictionary& ps = dict.getDict("patches");
+                for (const std::string& pname : ps.keys())
+                {
+                    const Dictionary& pd = ps.getDict(pname);
+                    if (pd.has("heatFlux"))
+                    {
+                        const label pid = mesh.patchIdByName(pname);
+                        bc[static_cast<std::size_t>(pid)].tType = "fixedGradient";
+                        bc[static_cast<std::size_t>(pid)].tValue =
+                            pd.getScalar("heatFlux") / energyProps.kappa;
+                    }
+                }
+            }
+        }
+
         if (!dict.has("piso"))
             cfFatal("mpiPiso: the case needs a piso { dt; endTime; ... } block");
         {
@@ -792,15 +956,67 @@ int main(int argc, char** argv)
         Field<scalar> divPhi(nL, 0.0);
         Field<Vector> UOld;
 
+        // §5.716: distributed scalar-property energy. alphaCell is uniform so
+        // harmonicFaceGamma is that same number on every face; Boussinesq
+        // buoyancy rides into the momentum solve as a per-cell force.
+        Field<scalar> T;
+        Field<scalar> gammaFace;
+        Field<scalar> sourceExt;
+        Field<Vector> bodyForceLocal(nL, bodyForce);
+        const bool buoyancyOn = energyOn && energyProps.beta != 0.0
+                             && mag2(energyProps.gravity) > 0.0;
+        if (energyOn)
+        {
+            const scalar alpha = energyProps.alphaMolecular();
+            gammaFace.assign(dm.faces().size(), alpha);
+            sourceExt.assign(static_cast<std::size_t>(dm.nOwned()), 0.0);
+            const scalar sExt = energyProps.volumetricSource
+                              / (energyProps.rho * energyProps.cp);
+            for (label i = 0; i < dm.nOwned(); ++i)
+                sourceExt[static_cast<std::size_t>(i)] =
+                    dm.cellVolumes()[static_cast<std::size_t>(i)] * sExt;
+            T.assign(nL, energyProps.initialT);
+            if (energyProps.initialMode > 0)
+            {
+                Vector lo = mesh.minX(), hi = mesh.maxX();
+                for (int a = 0; a < 3; ++a)
+                {
+                    lo[a] = parallel::mpi::reduceMin(lo[a], comm);
+                    hi[a] = parallel::mpi::reduceMax(hi[a], comm);
+                }
+                const int axis = energyProps.initialAxis == "x" ? 0
+                               : energyProps.initialAxis == "y" ? 1 : 2;
+                const scalar span = hi[axis] - lo[axis];
+                if (!(span > 0))
+                    cfFatal("mpiPiso: energy initialAxis has no extent");
+                for (label i = 0; i < dm.nOwned(); ++i)
+                {
+                    const Vector& c = mesh.cellCentres()[static_cast<std::size_t>(dm.cells()[static_cast<std::size_t>(i)])];
+                    const scalar xi = (c[axis] - lo[axis]) / span;
+                    T[static_cast<std::size_t>(i)] =
+                        energyProps.initialT
+                        + energyProps.initialAmplitude
+                          * std::cos(energyProps.initialMode * M_PI * xi);
+                }
+            }
+            parallel::mpi::exchange(dec, rank, T, comm);
+        }
+
         parallel::mpi::exchange(dec, rank, U, comm);
         faceFluxes(dm, U, bc, fg, phi);
 
         if (rank == 0)
+        {
             log::info("mpiPisoSolver start ranks ", size, " cells ", nC,
                       " domains ", dec.nDomains(), " coupledFaces ", dec.nCoupledFaces(),
                       " nu ", num(nu), " dt ", num(dt), " endTime ", num(endTime),
                       " correctors ", correctors, " gsSweeps ", gsSweeps,
                       " pressurePreconditioner ", pressurePreconditioner);
+            if (energyOn)
+                log::info("mpiPisoSolver energy alpha ", num(energyProps.alphaMolecular()),
+                          " expansion ", num(energyProps.beta),
+                          " initialT ", num(energyProps.initialT));
+        }
         AmgSetupCache localAmg;
         int localRefreshes = 0;
         parallel::mpi::GlobalAmg globalAmg(parallel::mpi::GlobalAmgOptions{});
@@ -837,11 +1053,19 @@ int main(int argc, char** argv)
                       // owned-only loop, copying keeps the exchange honest
             localGrad(dm, p, bc, fg, gradPn);
 
+            if (buoyancyOn)
+                for (label i = 0; i < dm.nOwned(); ++i)
+                {
+                    const std::size_t u = static_cast<std::size_t>(i);
+                    bodyForceLocal[u] = bodyForce
+                        - energyProps.beta * (T[u] - energyProps.tRef)
+                          * energyProps.gravity;
+                }
             MomentumLocal m;
             const double tm0 = doTiming ? MPI_Wtime() : 0.0;
             double haloMomentum = 0.0;
             const scalar mIters = momentumSolve(dec, rank, comm, dm, phi, UOld,
-                                                gradPn, bodyForce, nu, dt, bc, fg,
+                                                gradPn, bodyForceLocal, nu, dt, bc, fg,
                                                 gsSweeps, momentumIters, momentumTol,
                                                 U, m, rAU, haloMoved,
                                                 doTiming ? &haloMomentum : nullptr);
@@ -993,6 +1217,28 @@ int main(int argc, char** argv)
                 if (contErr < continuityTol) break;
             }
 
+            // ---------------- energy, once per step on the closed phi ----------------
+            if (energyOn)
+            {
+                const double te0 = doTiming ? MPI_Wtime() : 0.0;
+                scalarTransportSolve(dec, rank, comm, dm, phi, gammaFace,
+                                     sourceExt, dt, bc, fg, gsSweeps,
+                                     momentumIters, momentumTol, T, haloMoved);
+                if (doTiming) tMomentum += MPI_Wtime() - te0;
+                haloMoved += ex(T);
+                scalar tMin = 1e300, tMax = -1e300;
+                for (label i = 0; i < dm.nOwned(); ++i)
+                {
+                    tMin = std::min(tMin, T[static_cast<std::size_t>(i)]);
+                    tMax = std::max(tMax, T[static_cast<std::size_t>(i)]);
+                }
+                const scalar tLo = parallel::mpi::reduceMin(tMin, comm);
+                const scalar tHi = parallel::mpi::reduceMax(tMax, comm);
+                if (rank == 0 && ((step % reportEvery == 0) || t >= endTime - 1e-12 * endTime))
+                    log::info("mpiPisoSolver energy t ", num(t),
+                              " Tmin ", num(tLo), " Tmax ", num(tHi));
+            }
+
             if (rank == 0 && ((step % reportEvery == 0) || t >= endTime - 1e-12 * endTime))
                 log::info("mpiPisoSolver step ", step, " t ", num(t),
                           " cont ", num(contErr), " corr ", corrUsed,
@@ -1021,9 +1267,15 @@ int main(int argc, char** argv)
             {
                 const std::size_t slot = static_cast<std::size_t>(dm.nOwned()) + h;
                 hf << halo[h] << ' ' << p[slot] << ' ' << U[slot].x << ' '
-                   << U[slot].y << ' ' << U[slot].z << '\n';
+                   << U[slot].y << ' ' << U[slot].z;
                 checksum += std::abs(p[slot]) + std::abs(U[slot].x)
                           + std::abs(U[slot].y) + std::abs(U[slot].z);
+                if (energyOn)
+                {
+                    hf << ' ' << T[slot];
+                    checksum += std::abs(T[slot]);
+                }
+                hf << '\n';
             }
             log::info("mpiPisoSolver halo rank ", rank, " slots ",
                       static_cast<label>(halo.size()), " checksum ", num(checksum));
@@ -1049,6 +1301,8 @@ int main(int argc, char** argv)
         // ---- gather the fields and report ----
         const Field<scalar> pG = parallel::mpi::gatherScalar(dec, rank, p, comm);
         const Field<Vector> uG = parallel::mpi::gatherVector(dec, rank, U, comm);
+        const Field<scalar> tG = energyOn
+            ? parallel::mpi::gatherScalar(dec, rank, T, comm) : Field<scalar>{};
         scalar divMaxLocal = 0;
         for (label i = 0; i < dm.nOwned(); ++i)
             divMaxLocal = std::max(divMaxLocal, std::abs(divPhi[static_cast<std::size_t>(i)]));
@@ -1082,7 +1336,9 @@ int main(int argc, char** argv)
                 const std::size_t u = static_cast<std::size_t>(c);
                 const Vector& x = mesh.cellCentres()[u];
                 out << c << ' ' << x.x << ' ' << x.y << ' ' << x.z << ' '
-                    << pG[u] << ' ' << uG[u].x << ' ' << uG[u].y << ' ' << uG[u].z << '\n';
+                    << pG[u] << ' ' << uG[u].x << ' ' << uG[u].y << ' ' << uG[u].z;
+                if (energyOn) out << ' ' << tG[u];
+                out << '\n';
             }
         }
 

@@ -1,0 +1,9 @@
+# §5.716 distributed energy: np invariance (T K, U m/s, p m2/s2)
+case	np	dT_max	dU_max	dP_max
+decay	2	1.148237e-11	0.000000e+00	0.000000e+00
+decay	4	2.270895e-10	0.000000e+00	0.000000e+00
+channel	2	2.332172e-09	9.903361e-13	3.075318e-12
+channel	4	4.465733e-09	3.731356e-12	6.473488e-12
+# analytic decay: N=32 alpha=0.5 dt=0.005 steps=40 lambda_d=9.86167978
+#   amp_discrete=3.77491370289 amp_continuous=3.72707838853 max_err=2.330580e-12
+# buoyancy: max |Uy_beta - Uy_0| = 2.553368e-01 m/s

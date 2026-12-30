@@ -33,3 +33,7 @@ mpi	1.28e+05	128000	1	17.3205	0	perStep=1.31101 s/step speedup=1.000 efficiency=
 mpi	1.28e+05	128000	2	16.3103	0	perStep=1.36945 s/step speedup=0.957 efficiency=0.479 contErr=2.155e-11 haloMoved=150400 converged=1 steps=10 launcher=mpiexec
 mpi	1.28e+05	128000	4	13.5890	0	perStep=1.13788 s/step speedup=1.152 efficiency=0.288 contErr=2.123e-11 haloMoved=150400 converged=1 steps=10 launcher=mpiexec
 mpi	1.28e+05	128000	8	14.4646	0	perStep=1.10239 s/step speedup=1.189 efficiency=0.149 contErr=2.108e-11 haloMoved=248400 converged=1 steps=10 launcher=mpiexec
+mpi-gamg	1.28e+05	128000	1	15.6310	0	perStep=1.11928 s/step speedup=1.000 efficiency=1.000 contErr=2.391e-11 haloMoved=0 converged=1 steps=10 precond=gamg launcher=mpiexec
+mpi-gamg	1.28e+05	128000	2	16.4246	0	perStep=1.37357 s/step speedup=0.815 efficiency=0.407 contErr=1.765e-11 haloMoved=150400 converged=1 steps=10 precond=gamg launcher=mpiexec
+mpi-gamg	1.28e+05	128000	4	29.6298	0	perStep=2.89098 s/step speedup=0.387 efficiency=0.097 contErr=2.060e-11 haloMoved=150400 converged=1 steps=10 precond=gamg launcher=mpiexec
+mpi-gamg	1.28e+05	128000	8	41.5143	0	perStep=3.47829 s/step speedup=0.322 efficiency=0.040 contErr=1.872e-11 haloMoved=248400 converged=1 steps=10 precond=gamg launcher=mpiexec

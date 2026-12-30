@@ -3654,6 +3654,12 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.716（P0-1）分布式能量方程与 8-rank 墙钟台账刷新
+
+- **MPI 多物理首批**：`mpiPisoSolverApp.cpp` 解禁 opt-in `energy{}`（常物性 `scalarTransportSolve` + Boussinesq 浮力逐格回灌动量，热边界 `T` / `heatFlux` / `TType` 与串行 `EnergyProps::fromCase` 对齐，缺省无能量块时 stdout 与 8 列 dump 逐字节不变）；变物性、可变密度浮力、`pRgh`、相变、耗散与未知热边界响亮拒收。
+- **验收与台账**：新增 `tests/cases/mpiPisoEnergy/caseDecay.dict`、`caseChannel.dict`、`tests/check_mpi_piso_energy.py`（77 条）、`tests/benchmarks/mpiPisoEnergy.tsv`，注册 `verify.mpiPisoEnergy`；np=1/2/4 场差 ≤4.47e-9 K，离散余弦衰减解析误差 ≤2.33e-12 K。`scaling3d.py` 新增 `--mpi-precond/--mpi-kind/--append-mpi`，`scaling3d.tsv` 追加 128k 单元 `mpi-gamg` 1/2/4/8 rank 实测墙钟（8 rank 0.322×，rank 0 汇总广播成本）。ctest 637→638。
+- **边界**：MPI 湍流/多孔/GPU 尚未落地；gamg 在 128k 单元墙钟劣于 diag，工业扩展需分布式粗层。
+
 ## §5.715（K5）跨 rank 聚合 AMG 与全局粗层
 
 - **内核抽取**：`src/3d/include/cf/fvm/AmgKernel.h` 集中 `strongGraph / aggregate / galerkin / csrInvDiag / gsSweep / denseCholesky / denseSolve / fromCSR`，串行 `amgPreconditioner.cpp` 委托同一实现（`verify.linearAmg`、`verify.amgSpeedup`、`verify.mpiPisoAmg` 回归全绿）。

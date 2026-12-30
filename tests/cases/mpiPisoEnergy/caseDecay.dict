@@ -1,0 +1,61 @@
+// §5.716 (P0-1): pure conduction decay of a cosine temperature mode in a
+// closed box at rest, run under real MPI. With U = 0 everywhere the continuity
+// flux vanishes and the scalar-property energy stencil reduces to the 1D
+// Neumann Laplacian whose discrete eigenvalue is
+//   lambda_d = 4 sin^2(m pi / 2N) / dx^2,
+// so implicit Euler over n steps gives the closed amplitude
+//   A(t) = A0 / (1 + dt alpha lambda_d)^n.
+// The checker replays that factor and compares it with the gathered T column.
+block
+{
+    min   (0 0 0);
+    max   (1 0.1 0.1);
+    cells (32 1 1);
+
+    xmin  { name left;   type wall; }
+    xmax  { name right;  type wall; }
+    ymin  { name bottom; type wall; }
+    ymax  { name top;    type wall; }
+    zmin  { name front;  type wall; }
+    zmax  { name back;   type wall; }
+}
+
+nu 0.01;
+
+patches
+{
+    left   { U (0 0 0); UType fixedValue; p 0; pType fixedValue; }
+    right  { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    front  { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    back   { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+energy
+{
+    rho 1; cp 1; kappa 0.5;
+    initialT 300;
+    initialMode 1;
+    initialAmplitude 10;
+    initialAxis x;
+}
+
+piso
+{
+    dt            0.005;
+    endTime       0.2;
+    correctors    1;
+    continuityTol 1e-12;
+    linearTol     1e-12;
+    gsSweeps      20;
+    momentumTol   1e-13;
+    momentumIters 200;
+    reportEvery   40;
+    pressurePreconditioner gamg;
+}
+
+output
+{
+    dump flow.dat;
+}

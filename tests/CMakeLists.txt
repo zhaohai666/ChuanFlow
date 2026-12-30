@@ -4482,6 +4482,19 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
             ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoGamg/case.dict
             ${MPIEXEC_EXECUTABLE})
     set_tests_properties(verify.mpiPisoGamg PROPERTIES TIMEOUT 900)
+
+    # §5.716 (P0-1): distributed scalar-property energy + Boussinesq buoyancy,
+    # analytic cosine decay replay, np invariance, loud refusals.
+    add_test(
+        NAME verify.mpiPisoEnergy
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_piso_energy.py
+            $<TARGET_FILE:chflow-3d-mpi-piso>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoEnergy/caseDecay.dict
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoEnergy/caseChannel.dict
+            ${MPIEXEC_EXECUTABLE}
+            --ledger ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/mpiPisoEnergy.tsv)
+    set_tests_properties(verify.mpiPisoEnergy PROPERTIES TIMEOUT 900)
 endif()
 
 # 5.672 (P2 / P1-16): distributed AMR decision, work-weighted migration and

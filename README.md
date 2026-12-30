@@ -606,7 +606,8 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   a replicated coarse operator, and solves the GLOBAL coarsest level directly (dense Cholesky):
   on the 1024-cell channel, CG iterations stay 116/120/123 at np=1/2/4 (ratio 1.06) versus
   100/185/205 for domain-local amg and ~494 for diagonal CG. There is still no turbulence /
-  energy / porous distributed physics, no GPU build on real hardware, and coarse operators are
+  porous / turbulence distributed physics (§5.716 added the scalar-property `energy{}` arm with
+  Boussinesq buoyancy; `verify.mpiPisoEnergy`, 77 checks), no GPU build on real hardware, and coarse operators are
   replicated (not distributed-CSR coarse levels) with rank-0 hierarchy construction. Distributed
   AMR decision/migration exists (`chflow-3d-mpi-amr`), but its refinement kernel still runs on
   rank 0. The serial aggregation AMG has a measured

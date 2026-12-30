@@ -215,11 +215,12 @@ static int appRun(int argc, char** argv)
     // the first-order step" (steady, unset) are still normalised to Euler, and
     // anything else is still refused rather than silently downgraded.
     if (schemes.ddt.empty() || schemes.ddt == "steady") schemes.ddt = "Euler";
-    if (schemes.ddt != "Euler" && schemes.ddt != "backward")
+    if (schemes.ddt != "Euler" && schemes.ddt != "backward"
+        && schemes.ddt != "CrankNicolson")
     {
         log::error("cavitation: schemes ddt '", schemes.ddt,
                    "' is not a transient scheme: this solver honours"
-                     " Euler and backward (BDF2)");
+                     " Euler, backward (BDF2) and CrankNicolson (theta)");
         std::exit(2);
     }
 

@@ -37,6 +37,10 @@ struct Schemes
     std::string grad = "corrected";   // linear | corrected | leastSquares
     scalar blendCoeff = 0.9;          // for div=blend (fraction of central)
     scalar relaxation = 1.0;          // under-relaxation applied after solve
+    /// 5.712 (K3-2): theta weight of the unified Crank-Nicolson theta method,
+    /// used by fvm::ddtScheme for every scalar/vector equation. [0.5, 1.0]:
+    /// 0.5 is pure Crank-Nicolson (2nd order, A-stable), 1.0 is backward Euler.
+    scalar cnTheta = 0.5;
 
     /// 5.412 (T12): per-field time-scheme exceptions. `ddt` is the run-wide
     /// default and this table overrides it for named fields, which is the role
@@ -128,6 +132,41 @@ public:
         AmgSetupCache* amgCache = nullptr;
     };
 
+    /// 5.712 (K3-2): mark a Crank-Nicolson theta split on this equation.
+    /// Terms assembled BEFORE the mark (typically the implicit-Euler unsteady
+    /// diagonal and rhs) keep full weight; terms assembled AFTER it form the
+    /// spatial operator L(x) and get the theta split
+    ///   A_u x - b_u + theta L(x) + (1-theta) L(xOld) = 0.
+    /// L(xOld) is evaluated once at assemble() from the very same assembled
+    /// terms and correctors, so every fvm::ddtScheme consumer shares one CN
+    /// body. theta=1 leaves the system byte-identical to Euler.
+    void beginCnSplit(const std::vector<std::vector<double>>& oldField, scalar theta);
+    inline void beginCnSplit(const Field<scalar>& oldField, scalar theta)
+    {
+        beginCnSplit(std::vector<std::vector<double>>{
+            std::vector<double>(oldField.begin(), oldField.end())}, theta);
+    }
+    inline void beginCnSplit(const Field<Vector>& oldField, scalar theta)
+    {
+        std::vector<std::vector<double>> v(3, std::vector<double>(oldField.size()));
+        for (std::size_t u = 0; u < oldField.size(); ++u)
+            for (int c = 0; c < 3; ++c) v[static_cast<std::size_t>(c)][u] = oldField[u][c];
+        beginCnSplit(v, theta);
+    }
+
+    /// Build the CSR matrices from the accumulated terms without running a
+    /// linear solve. Called by solve() and by applyOperator(); extracting it
+    /// keeps the solving path byte-for-byte unchanged. Applies the deferred CN
+    /// transform when beginCnSplit() was called.
+    void assemble();
+
+    /// Evaluate the assembled discrete operator A*xIn - rhs on an arbitrary
+    /// field (correctors evaluated at xIn). With no unsteady or source terms
+    /// added, this is exactly the spatial operator of the equation -- the
+    /// old-time level L(xOld) a theta-split time scheme needs.
+    void applyOperator(const std::vector<Field<scalar>>& xIn,
+                       std::vector<Field<scalar>>& out);
+
     /// Assemble and solve; writes the result into `solution` (per comp) and
     /// returns the report of the last linear solve.
     SolverReport solve(const Controls&);
@@ -159,6 +198,18 @@ private:
     std::vector<Field<scalar>> baseRhs_;
     bool preferCG_ = true;
     std::vector<std::function<void(fvMatrix&, const std::vector<Field<scalar>>&)>> correctors_;
+    scalar correctorScale_ = 1.0;
+
+    struct CnSplit
+    {
+        bool active = false;
+        scalar theta = 1.0;
+        std::vector<std::vector<double>> oldField; // [comp][cell]
+        std::vector<Field<scalar>> baseDiag;       // diagonal at the mark
+        std::vector<Field<scalar>> baseRhs;        // rhs at the mark
+        std::size_t nCorrectors = 0;               // correctors registered at the mark
+    };
+    CnSplit cn_;
 };
 
 // ------------------------------------------------------------------
@@ -291,14 +342,17 @@ struct ScalarHistory
 /// The ddt term for one field, honouring Schemes::ddtFor(field). Returns true
 /// when the step actually took the quadratic (three-level) form.
 ///
-/// Only `backward` is treated specially: with a usable third level the equation
-/// gets the quadratic (BDF2) derivative, without one it gets Euler, which is the
-/// start-up every second-order scheme needs. Every other word - including the
-/// `steady` default and any value these fields have always been handed - keeps
-/// the first-order step they already took, so installing this cannot change a
-/// case that does not ask for `backward`. The momentum equation of pisoSolver
-/// additionally refuses unknown words (5.401); these fields do not, because
-/// several apps reach them with `steady` set while still marching in time.
+/// `backward` is treated specially: with a usable third level the equation gets
+/// the quadratic (BDF2) derivative, without one it gets Euler, which is the
+/// start-up every second-order scheme needs. `CrankNicolson` gets the shared
+/// theta split (5.712): backward-Euler unsteady diagonal plus an implicit
+/// theta / explicit (1-theta) split of the spatial terms assembled afterwards.
+/// Every other word - including the `steady` default and any value these fields
+/// have always been handed - keeps the first-order step they already took, so
+/// installing this cannot change a case that does not ask for a higher scheme.
+/// The momentum equation of pisoSolver additionally refuses unknown words
+/// (5.401); these fields do not, because several apps reach them with `steady`
+/// set while still marching in time.
 template <class T>
 inline bool ddtScheme(fvMatrix& eqn, const Field<T>& oldField, scalar dt,
                       const Schemes& schemes, const std::string& field,
@@ -306,12 +360,15 @@ inline bool ddtScheme(fvMatrix& eqn, const Field<T>& oldField, scalar dt,
 {
     const std::string scheme = schemes.ddtFor(field);
     if (scheme == "CrankNicolson")
-        cfFatal(std::string(tag) + ": CrankNicolson for '" + field + "' is not"
-                " available through fvm::ddtScheme: the theta split needs the"
-                " old-time spatial operator and is implemented by the PISO"
-                " momentum arm (pisoFoam incompressible laminar) and"
-                " scalarTransportApp; this equation carries Euler and backward"
-                " (BDF2) only");
+    {
+        // 5.712 (K3-2): the shared theta-split body lives in fvMatrix. The
+        // unsteady diagonal implied by backward Euler enters at full weight
+        // here; everything the caller assembles afterwards is the spatial
+        // operator L and is split by beginCnSplit() at solve/assemble time.
+        fvm::ddt(eqn, oldField, dt);
+        eqn.beginCnSplit(oldField, schemes.cnTheta);
+        return false;
+    }
     if (scheme != "backward")
     {
         ddt(eqn, oldField, dt);

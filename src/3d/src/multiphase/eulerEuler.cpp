@@ -1123,9 +1123,11 @@ StepReport advanceStep(polyMesh& mesh, Fields& f, const FluidProps& fluid,
             // 5.579: operator-split advection (implicit upwind M-matrix on
             // the gas flux) followed by explicit conservative diffusion. The
             // source step below then uses this transported (k, eps) base.
-            if (schemes.ddt != "Euler")
-                cfFatal("eulerEuler: turbulence transport supports schemes"
-                        " ddt Euler only");
+            const std::string ddtT = schemes.ddtFor("alpha");
+            if (ddtT != "Euler" && ddtT != "CrankNicolson")
+                cfFatal("eulerEuler: turbulence transport advects through"
+                        " vof::advectAlpha, so schemes ddt for alpha must be"
+                        " Euler or CrankNicolson (got '" + ddtT + "')");
             volScalarField kAdv(mesh, "kAdv", 0.0);
             volScalarField epsAdv(mesh, "epsAdv", 0.0);
             kAdv.internalField() = kBase;

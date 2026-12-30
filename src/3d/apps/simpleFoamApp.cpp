@@ -339,6 +339,35 @@ int main(int argc, char** argv)
                 ctl.bodyForce = Vector{f[0], f[1], f[2]};
             }
         }
+        // 5.714 (K3-3): app-level transient momentum arm. One implicit step
+        // from the seeded velocity, closed by the SIMPLE pressure coupling,
+        // sharing the unified fvMatrix theta split with turbulence, VOF alpha,
+        // EE transport and energy. Absent `simple{ dt }` leaves the steady path
+        // byte-for-byte unchanged. The app calls correctTurbulence(0) and has
+        // no transient energy integrator, so dt is refused with either.
+        scalar dtTransient = 0.0;
+        Field<Vector> uOld;
+        if (caseDict.has("simple") && caseDict.getDict("simple").has("dt"))
+        {
+            dtTransient = caseDict.getDict("simple").getScalar("dt");
+            if (!std::isfinite(dtTransient) || !(dtTransient > 0.0))
+                cfFatal("SIMPLE: simple{ dt } must be finite and positive");
+            if (turb || energy.model)
+                cfFatal("SIMPLE: simple{ dt } advances momentum by one step while"
+                        " the app calls correctTurbulence(0) and has no transient"
+                        " energy integrator; use pisoFoam for coupled transient"
+                        " physics");
+            const std::string ddtU = schemes.ddtFor("U");
+            if (ddtU != "Euler" && ddtU != "CrankNicolson")
+                cfFatal("SIMPLE: simple{ dt } requires schemes ddt (or the U"
+                        " exception) to be 'Euler' or 'CrankNicolson', not '"
+                        + ddtU + "'");
+            uOld = U.internalField();
+            ctl.dt = dtTransient;
+            ctl.uTimeOld = &uOld;
+            log::info("SIMPLE: transient one-step momentum dt ", num(dtTransient),
+                      " ddt ", ddtU, " cnTheta ", num(schemes.cnTheta));
+        }
         if (props)
         {
             ctl.props = props.get();

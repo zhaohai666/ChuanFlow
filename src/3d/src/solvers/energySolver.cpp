@@ -54,6 +54,7 @@ EnergyProps EnergyProps::fromCase(const Dictionary& caseDict)
         p.gravity = Vector{g[0], g[1], g[2]};
     }
     p.relaxation = e.getScalarOr("relaxation", p.relaxation);
+    p.cnTheta = e.getScalarOr("cnTheta", p.cnTheta);
     p.variableDensityBuoyancy =
         e.has("variableDensityBuoyancy") ? e.getBool("variableDensityBuoyancy") : false;
     p.rhoRef = e.getScalarOr("referenceRho", p.rhoRef);
@@ -102,6 +103,9 @@ void EnergyProps::validate() const
         cfFatal("energy: turbulentPrandtl must be positive");
     if (!(relaxation > 0 && relaxation <= 1))
         cfFatal("energy: relaxation must be in (0, 1]");
+    if (!std::isfinite(cnTheta) || !(cnTheta >= 0.5 && cnTheta <= 1.0))
+        cfFatal("energy: cnTheta must lie in [0.5, 1.0] (0.5 is pure"
+                " Crank-Nicolson, 1.0 is backward Euler)");
     if (initialMode < 0) cfFatal("energy: negative initialMode");
     if (variableDensityBuoyancy)
     {
@@ -373,6 +377,20 @@ void EnergyModel::correctEnergy(scalar dt)
     // crossing. Every case either lands here monotone, with no iteration to
     // oscillate (a Newton step on the clipped f_l does: it bounces between
     // the solid and liquid branches forever).
+    // 5.711 (K3): Crank-Nicolson theta method on the scalar-property energy
+    // equation, opt-in through `schemes { ddt CrankNicolson; }` or
+    // `ddtExceptions { T CrankNicolson; }` plus `energy { cnTheta; }`.
+    // theta=1 reproduces the Euler assembly bit for bit; theta=0.5 is pure
+    // Crank-Nicolson (second order, A-stable).
+    const bool cnT = schemes_.ddtFor("T") == "CrankNicolson";
+    if (cnT && !(dt > 0))
+        cfFatal("energy: CrankNicolson for T needs a transient step (dt > 0)");
+    const scalar oc = cnT ? 1.0 - props_.cnTheta : 0.0;
+    if (cnT && oc != 0.0 && props_.phase.enabled)
+        cfFatal("energy: CrankNicolson does not carry the phaseChange enthalpy"
+                " projection: the latent capacity is linearised at the old"
+                " temperature and has no matching old-time enthalpy level");
+
     fvMatrix eqn(mesh_, viewOf(t_), "TEqn");
     eqn.schemes() = schemes_;
     // the matrix' own relaxation would blend against its zero initial guess;
@@ -382,16 +400,63 @@ void EnergyModel::correctEnergy(scalar dt)
     {
         if (dt > 0)
         {
-            // 5.412 (T12): ddt schemes { ddt backward; } or the per-field exception
-            // ddtExceptions { T backward; } buys the quadratic derivative once the
-            // solver has two levels; every other word keeps the step this equation
-            // has always taken.
-            const bool quad = fvm::ddtScheme(eqn, oldT, dt, schemes_, "T",
-                                             tHist_.hist(), "energy");
-            tHist_.roll(oldT, dt, quad);
+            if (cnT)
+            {
+                // V rho cp (T^n - T^old)/dt + theta L(T^n)
+                //   = V src - (1 - theta) L(T^old),
+                // with L(T) = div(phi, T) - lap(alphaEff, T). The unsteady
+                // diagonal is the same implicit-Euler one; the theta split
+                // acts on the spatial operator only.
+                fvm::ddt(eqn, oldT, dt);
+                tHist_.roll(oldT, dt, false);
+            }
+            else
+            {
+                // 5.412 (T12): ddt schemes { ddt backward; } or the per-field exception
+                // ddtExceptions { T backward; } buys the quadratic derivative once the
+                // solver has two levels; every other word keeps the step this equation
+                // has always taken.
+                const bool quad = fvm::ddtScheme(eqn, oldT, dt, schemes_, "T",
+                                                 tHist_.hist(), "energy");
+                tHist_.roll(oldT, dt, quad);
+            }
         }
-        fvm::div(eqn, phi_.values(), schemes_.div);
-        fvm::laplacianFace(eqn, faceGamma(), schemes_.laplacian, -1);
+        if (cnT && oc != 0.0)
+        {
+            const scalar theta = props_.cnTheta;
+            Field<scalar> thetaPhi(phi_.values().size());
+            for (std::size_t f = 0; f < thetaPhi.size(); ++f)
+                thetaPhi[f] = theta * phi_.values()[f];
+            const Field<scalar> gamma = faceGamma();
+            Field<scalar> thetaGamma(gamma.size());
+            for (std::size_t f = 0; f < gamma.size(); ++f)
+                thetaGamma[f] = theta * gamma[f];
+            fvm::div(eqn, thetaPhi, schemes_.div);
+            fvm::laplacianFace(eqn, thetaGamma, schemes_.laplacian, -1);
+
+            // The old-time operator is the SAME discrete div, corrected
+            // laplacian and boundary linearisation as the implicit half,
+            // evaluated on oldT before the step (including deferred
+            // convection corrections and non-orthogonal diffusion).
+            fvMatrix oldEqn(mesh_, viewOf(t_), "TEqnOld");
+            oldEqn.schemes() = schemes_;
+            oldEqn.schemes().relaxation = 1.0;
+            fvm::div(oldEqn, phi_.values(), schemes_.div);
+            fvm::laplacianFace(oldEqn, gamma, schemes_.laplacian, -1);
+            std::vector<Field<scalar>> lOld;
+            oldEqn.applyOperator({oldT}, lOld);
+            const Field<scalar>& loss = lOld[0];
+            for (label c = 0; c < nC; ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                eqn.addRhs(c, 0, -oc * loss[u]);
+            }
+        }
+        else
+        {
+            fvm::div(eqn, phi_.values(), schemes_.div);
+            fvm::laplacianFace(eqn, faceGamma(), schemes_.laplacian, -1);
+        }
         for (label c = 0; c < nC; ++c)
         {
             eqn.addRhs(c, 0, vol[static_cast<std::size_t>(c)] * src[static_cast<std::size_t>(c)]);

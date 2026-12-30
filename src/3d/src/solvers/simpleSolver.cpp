@@ -140,14 +140,21 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
             if (ctl.uTimeOld == nullptr)
                 cfFatal("SIMPLE: a time step was supplied with no velocity at the"
                         " previous time level");
-            if (schemes.ddt != "Euler")
+            const std::string ddtU = schemes.ddtFor("U");
+            if (ddtU != "Euler" && ddtU != "CrankNicolson")
                 cfFatal("SIMPLE: the momentum equation is asked to step in time"
-                        " while schemes ddt is '" + schemes.ddt + "', not 'Euler'");
+                        " while schemes ddt for U is '" + ddtU
+                        + "', not 'Euler' or 'CrankNicolson'");
             if (ctl.uTimeOld->size() != static_cast<std::size_t>(nC))
                 cfFatal("SIMPLE: the old velocity carries "
                         + std::to_string(ctl.uTimeOld->size()) + " cells for a"
                           " mesh of " + std::to_string(nC));
+            // 5.712 (K3-2): the theta split rides the same fvMatrix body as
+            // every fvm::ddtScheme consumer: full-weight unsteady diagonal,
+            // theta implicit / (1-theta) explicit old-time spatial operator.
             fvm::ddt(UEqn, *ctl.uTimeOld, ctl.dt);
+            if (ddtU == "CrankNicolson")
+                UEqn.beginCnSplit(*ctl.uTimeOld, schemes.cnTheta);
         }
         fvm::div(UEqn, phi.values(), schemes.div);
         if (!nuFace.empty()) fvm::laplacianFace(UEqn, nuFace, schemes.laplacian, -1);

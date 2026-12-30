@@ -1621,8 +1621,14 @@ struct SteadyControls
     // a thermal fixed point starts within a few pascal of where it will land
     // and re-climbing from the datum would price a full Newton per sweep.
     std::vector<double> pressureSeed;
-    // 5.674 (K2): opt-in sparse Newton (`solve { sparseNewton true; }`).
-    bool sparseNewton = false;
+    // 5.674 (K2) / 5.711 (K2 default): row-sparse Newton is now the DEFAULT
+    // linear path (same assembly, equilibration and partial pivoting as the
+    // dense solver, O(nnz) assembly instead of O(N^2)); `sparseNewton false`
+    // opts back into the textbook dense path. The ledger line is printed only
+    // when the case explicitly declared `sparseNewton`, so a case that does not
+    // mention the key stays byte-identical to every previous release.
+    bool sparseNewton = true;
+    bool sparseNewtonDeclared = false;
 };
 
 /// The published laminar-turbulent transition locus of a yielded pipe. Wilson &

@@ -61,7 +61,8 @@ void fvMatrix::addRhs(label cell, int comp, scalar v)
 
 void fvMatrix::addCorrection(label cell, int comp, scalar v)
 {
-    rhs_[static_cast<std::size_t>(comp)][static_cast<std::size_t>(cell)] += v;
+    rhs_[static_cast<std::size_t>(comp)][static_cast<std::size_t>(cell)]
+        += correctorScale_ * v;
 }
 
 void fvMatrix::addOffDiag(label row, label col, int comp, scalar v)
@@ -73,6 +74,133 @@ void fvMatrix::registerCorrector(
     std::function<void(fvMatrix&, const std::vector<Field<scalar>>&)> fn)
 {
     correctors_.push_back(std::move(fn));
+}
+
+void fvMatrix::beginCnSplit(const std::vector<std::vector<double>>& oldField, scalar theta)
+{
+    if (cn_.active)
+        cfFatal("fvMatrix '" + name_ + "': beginCnSplit called twice");
+    if (!std::isfinite(theta) || !(theta >= 0.5 && theta <= 1.0))
+        cfFatal("fvMatrix '" + name_ + "': cnTheta must lie in [0.5, 1.0]");
+    if (static_cast<int>(oldField.size()) != unknown_.nComp)
+        cfFatal("fvMatrix '" + name_ + "': beginCnSplit component count mismatch");
+    for (int comp = 0; comp < unknown_.nComp; ++comp)
+        if (oldField[static_cast<std::size_t>(comp)].size() != mesh_.nCells())
+            cfFatal("fvMatrix '" + name_ + "': beginCnSplit old field size mismatch");
+    cn_.active = true;
+    cn_.theta = theta;
+    cn_.oldField = oldField;
+    cn_.baseDiag = diag_;
+    cn_.baseRhs = rhs_;
+    cn_.nCorrectors = correctors_.size();
+}
+
+void fvMatrix::assemble()
+{
+    baseRhs_ = rhs_;
+
+    std::vector<double> diagVec;
+    for (int comp = 0; comp < unknown_.nComp; ++comp)
+    {
+        const auto& d = diag_[static_cast<std::size_t>(comp)];
+        diagVec.assign(d.begin(), d.end());
+        matrices_[static_cast<std::size_t>(comp)] =
+            builders_[static_cast<std::size_t>(comp)].finishWithDiagonal(diagVec);
+    }
+
+    if (cn_.active && cn_.theta != 1.0)
+    {
+        // 5.712 (K3-2): deferred theta split. theta=1 leaves the assembled
+        // system untouched, so it is the implicit-Euler system bit for bit. Everything added before
+        // beginCnSplit is the unsteady/base operator (A_u, rhs_u); everything
+        // after is the spatial operator L(x) = A_s x - rhs_s(x). The old-time
+        // L(xOld) is evaluated from the SAME assembled matrix and correctors,
+        // then the implicit spatial matrix/rhs are scaled by theta and the
+        // explicit old-time part is added to rhs:
+        //   (A_u + theta A_s) x = rhs_u + theta rhs_s - (1-theta) L(xOld).
+        const scalar theta = cn_.theta;
+        const scalar oc = 1.0 - theta;
+        auto transformedRhs = rhs_;
+        const auto savedScale = correctorScale_;
+        correctorScale_ = 1.0;
+        std::vector<Field<scalar>> xOld;
+        xOld.reserve(cn_.oldField.size());
+        for (const auto& f : cn_.oldField)
+            xOld.emplace_back(f.begin(), f.end());
+        for (std::size_t j = cn_.nCorrectors; j < correctors_.size(); ++j)
+            correctors_[j](*this, xOld);
+
+        for (int comp = 0; comp < unknown_.nComp; ++comp)
+        {
+            const std::size_t cu = static_cast<std::size_t>(comp);
+            const auto& A = matrices_[cu];
+            const auto& bd = cn_.baseDiag[cu];
+            const auto& br = cn_.baseRhs[cu];
+            const auto& xOld = cn_.oldField[cu];
+            std::vector<double> ax;
+            A.product(xOld, ax);
+
+            Field<scalar> lOld(static_cast<std::size_t>(mesh_.nCells()), 0.0);
+            for (std::size_t u = 0; u < lOld.size(); ++u)
+                lOld[u] = ax[u] - bd[u] * xOld[u] - (rhs_[cu][u] - br[u]);
+
+            // Scale the off-diagonal spatial couplings by theta; the diagonal
+            // keeps its full unsteady part plus theta times the spatial part.
+            SparseMatrix::Builder b(mesh_.nCells());
+            const auto& rs = A.rowStart();
+            const auto& cols = A.cols();
+            const auto& vals = A.vals();
+            for (label row = 0; row < mesh_.nCells(); ++row)
+            {
+                const std::size_t ru = static_cast<std::size_t>(row);
+                for (label k = rs[ru]; k < rs[ru + 1]; ++k)
+                {
+                    const std::size_t ku = static_cast<std::size_t>(k);
+                    if (cols[ku] == row) continue; // diagonal supplied below
+                    b.add(row, cols[ku], theta * vals[ku]);
+                }
+            }
+            Field<scalar> newDiag(lOld.size(), 0.0);
+            for (std::size_t u = 0; u < newDiag.size(); ++u)
+            {
+                newDiag[u] = bd[u] + theta * (diag_[cu][u] - bd[u]);
+                transformedRhs[cu][u] = br[u]
+                    + theta * (transformedRhs[cu][u] - br[u]) - oc * lOld[u];
+            }
+            matrices_[cu] = b.finishWithDiagonal(
+                std::vector<double>(newDiag.begin(), newDiag.end()));
+            diag_[cu] = newDiag;
+        }
+        rhs_ = transformedRhs;
+        correctorScale_ = savedScale;
+        baseRhs_ = rhs_;
+    }
+}
+
+void fvMatrix::applyOperator(const std::vector<Field<scalar>>& xIn,
+                             std::vector<Field<scalar>>& out)
+{
+    assemble();
+    rhs_ = baseRhs_;
+    std::vector<Field<scalar>> x = xIn;
+    const scalar savedScale = correctorScale_;
+    for (std::size_t j = 0; j < correctors_.size(); ++j)
+    {
+        correctorScale_ = (cn_.active && j >= cn_.nCorrectors) ? cn_.theta : 1.0;
+        correctors_[j](*this, x);
+    }
+    correctorScale_ = savedScale;
+
+    out.resize(static_cast<std::size_t>(unknown_.nComp));
+    for (int comp = 0; comp < unknown_.nComp; ++comp)
+    {
+        const std::size_t cu = static_cast<std::size_t>(comp);
+        std::vector<double> ax;
+        matrices_[cu].product(std::vector<double>(xIn[cu].begin(), xIn[cu].end()), ax);
+        out[cu].assign(mesh_.nCells(), 0.0);
+        for (std::size_t u = 0; u < out[cu].size(); ++u)
+            out[cu][u] = ax[u] - rhs_[cu][u];
+    }
 }
 
 SolverReport fvMatrix::solve(const Controls& ctl)
@@ -107,16 +235,7 @@ SolverReport fvMatrix::solve(const Controls& ctl)
     const int gmresRestart =
         std::max(1, std::min(120, static_cast<int>(mesh_.nCells())));
 
-    baseRhs_ = rhs_;
-
-    std::vector<double> diagVec;
-    for (int comp = 0; comp < unknown_.nComp; ++comp)
-    {
-        const auto& d = diag_[static_cast<std::size_t>(comp)];
-        diagVec.assign(d.begin(), d.end());
-        matrices_[static_cast<std::size_t>(comp)] =
-            builders_[static_cast<std::size_t>(comp)].finishWithDiagonal(diagVec);
-    }
+    assemble();
 
     const int passes = correctors_.empty() ? 1 : std::max(1, ctl.nonOrth + 1);
 
@@ -177,7 +296,12 @@ SolverReport fvMatrix::solve(const Controls& ctl)
     for (int pass = 0; pass < passes; ++pass)
     {
         rhs_ = baseRhs_;
-        for (auto& corr : correctors_) corr(*this, x_);
+        for (std::size_t j = 0; j < correctors_.size(); ++j)
+        {
+            correctorScale_ = (cn_.active && j >= cn_.nCorrectors) ? cn_.theta : 1.0;
+            correctors_[j](*this, x_);
+        }
+        correctorScale_ = 1.0;
 
         const bool finalPass = (pass + 1 == passes);
         for (int comp = 0; comp < unknown_.nComp; ++comp)
@@ -443,6 +567,11 @@ Schemes loadSchemes(const Dictionary& caseDict)
     s.grad = d.getWordOr("grad", s.grad);
     s.blendCoeff = d.getScalarOr("blendCoeff", s.blendCoeff);
     s.relaxation = d.getScalarOr("relaxation", s.relaxation);
+    s.cnTheta = d.getScalarOr("cnTheta", s.cnTheta);
+    if (!std::isfinite(s.cnTheta) || !(s.cnTheta >= 0.5 && s.cnTheta <= 1.0))
+        cfFatal("schemes cnTheta '" + std::to_string(s.cnTheta)
+                + "' is outside [0.5, 1.0]: 0.5 is pure Crank-Nicolson"
+                  " (2nd order, A-stable), 1.0 is backward Euler");
     // 5.412 (T12): per-field ddt exceptions, e.g.
     //   schemes { ddt backward; ddtExceptions { T Euler; alpha Euler; } }
     // Validated here rather than at use: a misspelt word in a time scheme would

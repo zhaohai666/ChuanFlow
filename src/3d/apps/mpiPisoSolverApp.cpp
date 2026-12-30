@@ -24,7 +24,7 @@
 // reference -- the serial step has the same requirement, it just does not say
 // so). Anything the serial step offers beyond that -- turbulence, energy,
 // porous, MRF, cyclic, totalPressure, ALE mesh motion, BDF2, backflow,
-// corrected gradients, AMG -- is refused with cfFatal, because a distributed
+// corrected gradients -- is refused with cfFatal, because a distributed
 // run quietly dropping one of those would print a number for different
 // physics than the case declared.
 //
@@ -234,7 +234,8 @@ scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm co
                      const std::vector<PatchBC>& bc, const FaceGeom& fg,
                      int sweeps, int maxIters, scalar momentumTol,
                      Field<Vector>& U, MomentumLocal& m,
-                     Field<scalar>& rAU, label& haloMoved)
+                     Field<scalar>& rAU, label& haloMoved,
+                     double* haloTime = nullptr)
 {
     const std::size_t nL = static_cast<std::size_t>(dm.nLocal());
     m.links.assign(nL, {});
@@ -282,7 +283,9 @@ scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm co
     for (int outer = 1; outer <= maxIters; ++outer)
     {
         iters = outer;
+        const double th0 = haloTime ? MPI_Wtime() : 0.0;
         haloMoved += parallel::mpi::exchange(dec, rank, U, comm);
+        if (haloTime) *haloTime += MPI_Wtime() - th0;
         const Field<Vector> UPrev = U;
         for (int sweep = 0; sweep < sweeps; ++sweep)
         {
@@ -658,6 +661,25 @@ int main(int argc, char** argv)
         if (dict.has("output"))
             dumpName = dict.getDict("output").getWordOr("dump", dumpName);
 
+        // ---- 5.713 (K5): opt-in per-phase wall-clock timing ----
+        // Off by default so an existing case's stdout and dumps stay byte-for-byte
+        // identical. `timing {}` enables the breakdown; `enabled false` disables
+        // it explicitly; `file` overrides the TSV path (rank 0 writes it).
+        bool doTiming = false;
+        std::string timingFile;
+        if (dict.has("timing"))
+        {
+            const Dictionary& td = dict.getDict("timing");
+            for (const std::string& k : td.keys())
+                if (k != "enabled" && k != "file")
+                    cfFatal("mpiPiso: timing{ " + k
+                            + " } is not recognised (enabled or file)");
+            doTiming = td.has("enabled") ? td.getBool("enabled") : true;
+            const std::string base = dumpName.substr(0, dumpName.find_last_of('.'));
+            timingFile = td.getWordOr(
+                "file", base + "_timing_np" + std::to_string(size) + ".tsv");
+        }
+
         const parallel::Decomposition dec(mesh, size);
         const parallel::DomainSet ds(dec);
         const parallel::DomainMesh& dm = ds[rank];
@@ -695,23 +717,44 @@ int main(int argc, char** argv)
         int step = 0;
         scalar t = 0.0, contErr = 1e300, cgItsTotal = 0;
         int cgFailures = 0;
+        double tMomentum = 0.0, tPoisson = 0.0, tCg = 0.0, tHalo = 0.0, tWall = 0.0;
+        const double tLoop0 = doTiming ? MPI_Wtime() : 0.0;
+
+        // Step-level halo exchanges, timed without touching the default path.
+        auto ex = [&](auto& f)
+        {
+            const double t0 = doTiming ? MPI_Wtime() : 0.0;
+            const label moved = parallel::mpi::exchange(dec, rank, f, comm);
+            if (doTiming) tHalo += MPI_Wtime() - t0;
+            return moved;
+        };
         while (t < endTime - 1e-12 * std::max(endTime, 1.0))
         {
             ++step;
             t += dt;
 
             // ---------------- momentum, once per step ----------------
-            haloMoved += parallel::mpi::exchange(dec, rank, U, comm);
-            haloMoved += parallel::mpi::exchange(dec, rank, p, comm);
+            haloMoved += ex(U);
+            haloMoved += ex(p);
             UOld = U; // owned + halo history: the halo slots are read by no
                       // owned-only loop, copying keeps the exchange honest
             localGrad(dm, p, bc, fg, gradPn);
 
             MomentumLocal m;
+            const double tm0 = doTiming ? MPI_Wtime() : 0.0;
+            double haloMomentum = 0.0;
             const scalar mIters = momentumSolve(dec, rank, comm, dm, phi, UOld,
                                                 gradPn, bodyForce, nu, dt, bc, fg,
                                                 gsSweeps, momentumIters, momentumTol,
-                                                U, m, rAU, haloMoved);
+                                                U, m, rAU, haloMoved,
+                                                doTiming ? &haloMomentum : nullptr);
+            if (doTiming)
+            {
+                // momentumSolve's GS halo exchange is timed separately so the
+                // compute and halo buckets stay disjoint (never double-counted).
+                tMomentum += (MPI_Wtime() - tm0) - haloMomentum;
+                tHalo += haloMomentum;
+            }
 
             // ---------------- correctors ----------------
             int corrUsed = 0;
@@ -719,7 +762,7 @@ int main(int argc, char** argv)
             while (corrUsed < correctors)
             {
                 ++corrUsed;
-                haloMoved += parallel::mpi::exchange(dec, rank, U, comm);
+                haloMoved += ex(U);
                 buildHbyA(dm, U, m, rAU, HbyA);
                 // constrainHbyA: prescribed velocity keeps its face value at a
                 // fixedValue patch; zero-normal patches stay zero (faceFluxes
@@ -727,16 +770,17 @@ int main(int argc, char** argv)
                 // face's interpolation reads the peer side's response, and the
                 // peer computed it from the same frozen-halo inputs, so both
                 // ranks write the identical double into phiHbyA.
-                haloMoved += parallel::mpi::exchange(dec, rank, HbyA, comm);
+                haloMoved += ex(HbyA);
                 Field<scalar> phiHbyA(phi);
                 faceFluxes(dm, HbyA, bc, fg, phiHbyA);
 
                 cellDivPhi(dm, phiHbyA, divPhi);
 
                 rAUhalo = rAU;
-                haloMoved += parallel::mpi::exchange(dec, rank, rAUhalo, comm);
+                haloMoved += ex(rAUhalo);
                 LocalCSR L;
                 std::vector<double> b;
+                const double tp0 = doTiming ? MPI_Wtime() : 0.0;
                 assemblePoisson(dm, rAUhalo, divPhi, bc, fg, L, b);
                 parallel::mpi::DistReport rep;
                 if (pressurePreconditioner == "amg")
@@ -773,19 +817,26 @@ int main(int argc, char** argv)
                             localAmg.store(Aown,
                                            std::make_unique<AmgPreconditioner>(Aown));
                     }
+                    const double tc0 = doTiming ? MPI_Wtime() : 0.0;
                     rep = solveDistAMGCG(dec, rank, L, b, linearTol,
                                          linearMaxIter, comm, *localAmg.prec);
+                    if (doTiming) tCg += MPI_Wtime() - tc0;
                 }
                 else
+                {
+                    const double tc0 = doTiming ? MPI_Wtime() : 0.0;
                     rep = solveDistCG(dec, rank, L, b, linearTol,
                                       linearMaxIter, comm);
+                    if (doTiming) tCg += MPI_Wtime() - tc0;
+                }
+                if (doTiming) tPoisson += MPI_Wtime() - tp0;
                 cgItsTotal += rep.iterations;
                 if (!rep.converged) ++cgFailures;
 
                 Field<scalar> pSolved(static_cast<std::size_t>(nL), 0.0);
                 for (label i = 0; i < dm.nOwned(); ++i)
                     pSolved[static_cast<std::size_t>(i)] = rep.x[static_cast<std::size_t>(i)];
-                haloMoved += parallel::mpi::exchange(dec, rank, pSolved, comm);
+                haloMoved += ex(pSolved);
                 p = pSolved;
 
                 localGrad(dm, p, bc, fg, gradP);
@@ -834,6 +885,7 @@ int main(int argc, char** argv)
                           " cont ", num(contErr), " corr ", corrUsed,
                           " mIters ", static_cast<int>(mIters));
         }
+        if (doTiming) tWall += MPI_Wtime() - tLoop0;
 
         const int allFail = parallel::mpi::reduceSumInt(cgFailures, comm);
         const bool converged = contErr < continuityTol && allFail == 0;
@@ -911,6 +963,49 @@ int main(int argc, char** argv)
                 const Vector& x = mesh.cellCentres()[u];
                 out << c << ' ' << x.x << ' ' << x.y << ' ' << x.z << ' '
                     << pG[u] << ' ' << uG[u].x << ' ' << uG[u].y << ' ' << uG[u].z << '\n';
+            }
+        }
+
+        // ---- 5.713 (K5): per-rank / aggregate phase timing ----
+        // The phases are rank-local wall clocks around the solve loop only
+        // (dumps and field gathers are outside); `cg` is a subset of `poisson`,
+        // and `halo` is the Sendrecv/Allreduce exchange time disjoint from the
+        // local compute phases. `wall` is the whole solve loop, so the gap
+        // wall - (momentum + poisson + halo) is the residual sync / step overhead.
+        if (doTiming)
+        {
+            const double local[5] = {tMomentum, tPoisson, tCg, tHalo, tWall};
+            std::vector<double> all(static_cast<std::size_t>(size) * 5, 0.0);
+            MPI_Gather(local, 5, MPI_DOUBLE, all.data(), 5, MPI_DOUBLE, 0, comm);
+            if (rank == 0)
+            {
+                double sum[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+                double mx[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+                for (int r = 0; r < size; ++r)
+                    for (int q = 0; q < 5; ++q)
+                    {
+                        const double v = all[static_cast<std::size_t>(r) * 5 + q];
+                        sum[q] += v;
+                        mx[q] = std::max(mx[q], v);
+                    }
+                std::ofstream tf(timingFile);
+                tf << "rank\tsteps\tmomentum_s\tpoisson_s\tcg_s\thalo_s\twall_s\n";
+                tf << std::setprecision(17);
+                for (int r = 0; r < size; ++r)
+                    tf << r << '\t' << step << '\t'
+                       << all[static_cast<std::size_t>(r) * 5 + 0] << '\t'
+                       << all[static_cast<std::size_t>(r) * 5 + 1] << '\t'
+                       << all[static_cast<std::size_t>(r) * 5 + 2] << '\t'
+                       << all[static_cast<std::size_t>(r) * 5 + 3] << '\t'
+                       << all[static_cast<std::size_t>(r) * 5 + 4] << '\n';
+                tf << "SUM\t" << step << '\t' << sum[0] << '\t' << sum[1] << '\t'
+                   << sum[2] << '\t' << sum[3] << '\t' << sum[4] << '\n';
+                tf << "MAX\t" << step << '\t' << mx[0] << '\t' << mx[1] << '\t'
+                   << mx[2] << '\t' << mx[3] << '\t' << mx[4] << '\n';
+                log::info("mpiPisoSolver timing ranks ", size, " steps ", step,
+                          " momentum ", num(sum[0]), " poisson ", num(sum[1]),
+                          " cg ", num(sum[2]), " halo ", num(sum[3]),
+                          " wall ", num(sum[4]), " wallMax ", num(mx[4]));
             }
         }
 

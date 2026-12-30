@@ -553,7 +553,8 @@ def main():
                "eulerEuler kProfile low and high must be distinct")
         reject(work, "transport backward ddt",
                base_txt.replace("ddt Euler;", "ddt backward;", 1),
-               "turbulence transport supports schemes ddt Euler only")
+               "turbulence transport advects through vof::advectAlpha, so schemes"
+               " ddt for alpha must be Euler or CrankNicolson (got 'backward')")
 
     if fails:
         print("%d/%d checks failed" % (len(fails), total))

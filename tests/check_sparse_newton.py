@@ -14,10 +14,13 @@ published residual / iteration / nnz fields that are the thing under test):
 
   1. A chain of `n = 150` free nodes between two fixed-pressure nodes plus a
      lateral fixed-pressure stub every 10 nodes (166 nodes, 165 pipes):
-       * default run and sparse run print the SAME iteration count and the
-         SAME relative residual string, and their full stdout is byte-for-byte
-         identical once the sparse-only ledger line is removed (so every node
-         pressure and pipe flow agrees to the last printed digit);
+       * default run (sparse is now the DEFAULT linear path, 5.711), explicit
+         sparse run and explicit dense run all print the SAME iteration count
+         and the SAME relative residual string, and their full stdout is
+         byte-for-byte identical once the sparse-only ledger line is removed
+         (so every node pressure and pipe flow agrees to the last printed
+         digit); the default run prints NO ledger line, preserving byte-for-
+         byte compatibility with every case that does not mention the key;
        * the sparse ledger line exists and reports `solver=sparse` with
          `jacobianNnz == 448`, which is the structural count the checker
          derives itself: n diagonal entries + 2*(n-1) chain off-diagonals; the
@@ -55,8 +58,8 @@ def make_case(n, sparse):
         pipes.append(f"    L{i} {{ from N{i}; to R{i}; length 5; diameter 0.03; }}")
     lines.append("nodes\n{\n" + "\n".join(nodes) + "\n}\n")
     lines.append("pipes\n{\n" + "\n".join(pipes) + "\n}\n")
-    if sparse is True:
-        lines.append("solve\n{\n    sparseNewton true;\n}\n")
+    if sparse is not None:
+        lines.append(f"solve\n{{\n    sparseNewton {'true' if sparse else 'false'};\n}}\n")
     return "\n".join(lines)
 
 
@@ -92,18 +95,27 @@ def main():
 
         # --- 1. n = 150: byte-identical trajectory, structural nnz ---------
         n = 150
+        p0 = run(binary, make_case(n, None), work, "default150")
         pd = run(binary, make_case(n, False), work, "dense150")
         ps = run(binary, make_case(n, True), work, "sparse150")
+        check(p0.returncode == 0, f"default150 exit {p0.returncode}")
         check(pd.returncode == 0, f"dense150 exit {pd.returncode}")
         check(ps.returncode == 0, f"sparse150 exit {ps.returncode}")
+        default_body, default_ledger = split_ledger(p0.stdout)
         dense_body, dense_ledger = split_ledger(pd.stdout)
         sparse_body, sparse_ledger = split_ledger(ps.stdout)
-        check(dense_ledger == [],
-              "default run prints no sparse ledger line (output unchanged)")
+        check(default_ledger == [],
+              "undeclared default prints no ledger line (byte-identical output)")
+        check(len(dense_ledger) == 1 and "solver=dense" in dense_ledger[0],
+              f"explicit dense run prints solver=dense ledger: {dense_ledger}")
         check(len(sparse_ledger) == 1,
               f"sparse run prints exactly one ledger line: {sparse_ledger}")
-        check(dense_body == sparse_body,
-              "dense and sparse stdout identical after dropping ledger line")
+        check(default_body == dense_body == sparse_body,
+              "default, dense and sparse stdout identical after dropping ledger")
+        m_def = re.search(r"solver=(\S+) jacobianNnz=(\d+)",
+                          sparse_ledger[0] if sparse_ledger else "")
+        check(m_def is not None and m_def.group(1) == "sparse",
+              "ledger reports solver=sparse")
         it_d = re.search(r"iterations=(\d+) residual=(\S+)", dense_body)
         it_s = re.search(r"iterations=(\d+) residual=(\S+)", sparse_body)
         check(it_d and it_s and it_d.groups() == it_s.groups(),
@@ -120,13 +132,17 @@ def main():
 
         # --- 2. n = 1200: sparsity ratio vs dense storage -------------------
         n2 = 1200
+        big_default = run(binary, make_case(n2, None), work, "default1200")
         big_dense = run(binary, make_case(n2, False), work, "dense1200")
         big_sparse = run(binary, make_case(n2, True), work, "sparse1200")
+        b0_body, b0_ledger = split_ledger(big_default.stdout)
         bd_body, bd_ledger = split_ledger(big_dense.stdout)
         bs_body, bs_ledger = split_ledger(big_sparse.stdout)
-        check(bd_ledger == [], "n=1200 default run has no ledger line")
-        check(bd_body == bs_body,
-              "n=1200 dense and sparse stdout identical after dropping ledger")
+        check(b0_ledger == [] and len(bd_ledger) == 1
+              and "solver=dense" in bd_ledger[0],
+              "n=1200 default no ledger, explicit dense solver=dense ledger")
+        check(b0_body == bd_body == bs_body,
+              "n=1200 default, dense and sparse stdout identical after dropping ledger")
         m2 = re.search(r"jacobianNnz=(\d+)", bs_ledger[0] if bs_ledger else "")
         nnz2 = int(m2.group(1)) if m2 else -1
         check(2 * n2 <= nnz2 <= 5 * n2,

@@ -97,10 +97,13 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
 
 - **离散**：`fvMatrix` + Gauss linear / least-squares 梯度与限幅器；对流
   `upwind | linear | central`（`fvm::div` 白名单）+ TVD 限幅族；`QUICK / NVD(SMART) / WENO`
-  目前只是 reconstruction / 可压 app 的延迟修正路径（不在默认 `fvm::div` 白名单）；时间
-  `Euler | backward | BDF2`（Crank–Nicolson 仅作为 opt-in theta 分裂落在 PISO 动量臂
-  `piso { cnTheta; }` 与 `chflow-3d-scalar-transport`；`fvm::ddt` 本体与 SIMPLE/能量/湍流/
-  VOF/Euler–Euler 时间臂仍为 `steady | Euler | backward`；`ddtExceptions` 接受 `CrankNicolson`）；
+  目前只是 reconstruction / 可压 app 的延迟修正路径（不在默认 `fvm::div` 白名单）；  时间
+  `Euler | backward | BDF2`（opt-in 统一 Crank–Nicolson theta 分裂由
+  `schemes { ddt CrankNicolson; cnTheta; }` 驱动 `fvm::ddtScheme` /
+  `fvMatrix::beginCnSplit`，覆盖湍流输运、VOF 代数 alpha、空化 alpha、Euler–Euler
+  alpha/湍流输运与 SIMPLE 瞬态动量 `simple { dt; }`；能量方程走独立 `energy { cnTheta; }`
+  分裂，PISO 动量臂保留独立 `piso { cnTheta; }`；VOF geometric PLIC 拒收 `cnTheta < 1` 的 CN；
+  `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
 - **压速耦合**：SIMPLE、瞬态 PISO（动网格满足 GCL）、密度基显式可压 + **HLLC**、低马赫变密度
@@ -447,9 +450,11 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
 
 - 91 个 `src/3d/apps` 可执行文件里只有 **≈34 个真带网格场推进**，其余是 0D 点元或工具；
   **点元能力 ≠ 求解器功能**，这是三维侧最大的结构性差距。
-- Crank–Nicolson 仅作为 opt-in 落在 PISO 动量臂（`piso { cnTheta; }`，theta 分裂）与
-  `scalarTransportApp`；`fvm::ddt` 本体与 SIMPLE/能量/湍流/EE/VOF 时间臂只有
-  `steady | Euler | backward`；无三阶时间格式。
+- Crank–Nicolson 为 opt-in：统一 theta 分裂（`fvm::ddtScheme` / `fvMatrix::beginCnSplit`，
+  `schemes { cnTheta; }`）覆盖湍流、VOF 代数 alpha、空化 alpha、Euler–Euler
+  alpha/湍流输运与 SIMPLE 瞬态动量（`simple { dt; }`）；能量走独立 `energy { cnTheta; }`、
+  PISO 动量臂保留 `piso { cnTheta; }`。VOF geometric PLIC 拒收 `cnTheta < 1` 的 CN，
+  SIMPLE `dt` 拒收耦合湍流/能量；无三阶时间格式。
 - 全域 0 命中：soot；场级 NOx；喷雾注入粒径分布（`Rosin-Rammler` / `lognormal`）与锥角；
   LES 入口湍流合成；颗粒动理论（Gidaspow / Syamlal / KTGF，即流化床不可用）；
   Euler–Euler 硬限两相（`alphaL = 1 − alphaG`）；非平衡壁面函数；三维流场求解器的伴随 / 优化 / UQ

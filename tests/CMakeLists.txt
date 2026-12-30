@@ -14,6 +14,28 @@ add_executable(linear_solver_tests unit/linearSolverTests.cpp)
 target_link_libraries(linear_solver_tests PRIVATE cf_common)
 add_test(NAME linear.unit COMMAND linear_solver_tests)
 
+# 5.712 (K3-2): unified Crank-Nicolson theta split in fvMatrix /
+# fvm::ddtScheme (shared by turbulence, VOF, cavitation and SIMPLE momentum)
+add_executable(cn_unified_tests unit/cnUnifiedTests.cpp)
+target_link_libraries(cn_unified_tests PRIVATE cf3d)
+add_test(NAME cnUnified.unit COMMAND cn_unified_tests)
+
+add_test(
+    NAME verify.cnUnifiedApps
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_cn_apps.py
+        ${CMAKE_CURRENT_BINARY_DIR}/../src/3d/apps
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases)
+
+# 5.714 (K3-3): app-level transient SIMPLE momentum arm (`simple{ dt }`)
+# sharing the unified CN theta split; steady default stays byte-identical.
+add_test(
+    NAME verify.simpleTransientCn
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_simple_cn.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/simpleBoundaries/case.dict)
+
 add_executable(network_tests unit/networkTests.cpp)
 target_link_libraries(network_tests PRIVATE cf1d)
 target_compile_definitions(network_tests PRIVATE
@@ -1137,6 +1159,15 @@ add_test(
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyDecay/case.dict
         decay)
+
+# 5.711 (K3): Crank-Nicolson theta split on the energy equation via
+# ddtExceptions { T CrankNicolson; } + energy { cnTheta; }
+add_test(
+    NAME verify.energyCrankNicolson
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_energy_cn.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/energyDecay/case.dict)
 
 add_test(
     NAME verify.energyBuoyantRest
@@ -4430,6 +4461,17 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
             ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoSolver/case.dict
             ${MPIEXEC_EXECUTABLE})
     set_tests_properties(verify.mpiPisoAmg PROPERTIES TIMEOUT 900)
+
+    # 5.713 (K5): opt-in per-phase wall-clock timing (momentum / poisson /
+    # cg / halo / wall) for distributed PISO, with per-rank SUM/MAX ledger.
+    add_test(
+        NAME verify.mpiPisoTiming
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_piso_timing.py
+            $<TARGET_FILE:chflow-3d-mpi-piso>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoSolver/case.dict
+            ${MPIEXEC_EXECUTABLE})
+    set_tests_properties(verify.mpiPisoTiming PROPERTIES TIMEOUT 900)
 endif()
 
 # 5.672 (P2 / P1-16): distributed AMR decision, work-weighted migration and

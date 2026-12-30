@@ -2298,9 +2298,10 @@ int main(int argc, char** argv)
         log::info("steady solved: iterations=", res.iterations,
                   " residual=", num(res.relativeResidual),
                   res.converged ? " (converged)" : " (NOT converged)");
-        // 5.674 (K2): opt-in sparse Newton prints its linear-path ledger; every
-        // default (dense) run stays byte-identical.
-        if (ctl.sparseNewton)
+        // 5.674 (K2) / 5.711: sparse is now the default, but the ledger is
+        // printed only for cases that explicitly declared `sparseNewton`, so
+        // an undeclared case stays byte-identical to every previous release.
+        if (ctl.sparseNewtonDeclared)
             log::info("steady newton solver=", res.newtonSolver,
                       " jacobianNnz=", res.jacobianNnz);
 

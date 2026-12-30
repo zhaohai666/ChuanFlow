@@ -3304,10 +3304,10 @@ SteadyNetworkResult solveSteadyNetworkImpl(const OneDNetwork& net,
 SteadyNetworkResult solveSteadyNetwork(const OneDNetwork& net,
                                        const SteadyControls& ctl)
 {
-    // 5.674 (K2): opt-in sparse Newton. Default stays the dense path bit for
-    // bit; `solve { sparseNewton true; }` routes the same assembled Jacobian
-    // through the row-sparse solver (map-backed rows, same equilibration and
-    // partial pivoting, zero-filled dense fallback never allocated).
+    // 5.674 (K2) / 5.711: row-sparse Newton is the DEFAULT path; the same
+    // assembled Jacobian goes through map-backed rows with the same
+    // equilibration and partial pivoting, never allocating a dense N x N
+    // matrix. `solve { sparseNewton false; }` opts back into DenseSolve.h.
     if (ctl.sparseNewton)
         return solveSteadyNetworkImpl<detail::SparseJac>(net, ctl);
     return solveSteadyNetworkImpl<std::vector<std::vector<double>>>(net, ctl);
@@ -10948,7 +10948,10 @@ SteadyControls loadSteadyControls(const Dictionary& caseDict)
         ctl.tol = sd.getScalarOr("tol", ctl.tol);
         ctl.relax = sd.getScalarOr("relax", ctl.relax);
         if (sd.has("sparseNewton"))
+        {
             ctl.sparseNewton = sd.getBool("sparseNewton");
+            ctl.sparseNewtonDeclared = true;
+        }
     }
     return ctl;
 }

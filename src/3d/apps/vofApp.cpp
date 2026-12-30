@@ -1082,10 +1082,14 @@ int main(int argc, char** argv)
         // quietly downgraded.
 
         if (schemes.ddt.empty() || schemes.ddt == "steady") schemes.ddt = "Euler";
-        if (schemes.ddt != "Euler" && schemes.ddt != "backward")
+        // 5.712 (K3-2): alpha advection rides vof::advectAlpha ->
+        // fvm::ddtScheme, which now honours the unified CrankNicolson theta
+        // split (cnTheta from the schemes block).
+        if (schemes.ddt != "Euler" && schemes.ddt != "backward"
+            && schemes.ddt != "CrankNicolson")
             cfFatal("vof: schemes ddt '" + schemes.ddt
                     + "' is not a time scheme this solver honours"
-                      " (Euler or backward)");
+                      " (Euler, backward or CrankNicolson)");
 
         volScalarField alpha(mesh, "alpha", 0.0);
         loadAlpha(caseDict, alpha);
@@ -1098,6 +1102,12 @@ int main(int argc, char** argv)
         const int reportEvery = std::max(1, static_cast<int>(td.getScalarOr("reportEvery", 1.0)));
         const scalar threshold = td.getScalarOr("interfaceThreshold", 0.1);
         const ReconstructionControls plic = loadReconstruction(caseDict);
+        if (plic.geometricAdvect && schemes.ddtFor("alpha") == "CrankNicolson"
+            && schemes.cnTheta < 1.0)
+            cfFatal("vof: CrankNicolson (cnTheta<1) does not apply to"
+                    " reconstruction { transport geometric; }: geometric PLIC"
+                    " remaps the interface by swept face prisms with no fvMatrix"
+                    " time derivative to split; use transport alpha for CN");
         const PhaseChangeConfig pc = loadPhaseChange(caseDict, mesh);
         const ContactAngleConfig ca = loadContactAngle(caseDict, mesh);
         const label nCellsPc = mesh.nCells();

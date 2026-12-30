@@ -3645,3 +3645,11 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - 球带：取 `theta0=min(acos(s0/R),acos(s1/R))`、`theta1=max(...)`，经向按 `ceil((theta1−theta0)/thetaMax)` 分段、纬向复用边界圆分段；逐三角按质心径向校外人向再按 `faceSense` 翻向；累计 `circleEdges/sphericalFaces`。
   - 修正验收夹具：半球/球带底盖圆边界为 +z 绕向而平面法向 −z，按 STEP 语义将底盖 `FACE_OUTER_BOUND` 置 `.F.`，消除底盖内向三角（`stl-repair` 不再报 `orientationFlips`）；半球体积不变（底盖在 z=0，对散度体积无贡献）。
 - **验收**：`tests/check_brep_import.py` 新增 O `R=1, z=−0.5..0.5` 球带 + 双圆盘（1 solid / 3 faces / 2 edges / 2 vertices / 56 triangles / 30 points，面积 `10.3590152703`、体积 `2.56276858661`，独立 Python 三角化 `<1e-8`，stl-repair closed/watertight）；E15 同纬双边界拒收；A–O 与 E1–E15 全绿。边界：非对称站位（两圆分段数不同）仍拒收、部分环面、NURBS/旋转拉伸/偏移曲面、曲面内环、装配变换与体网格未做。
+
+## §5.711–§5.714（K2/K3/K5）1D 稀疏默认、统一 CN 时间臂与 MPI 分相位计时
+
+- **§5.711（K2/K3）**：1D 稳态压力 Newton 行稀疏路径升为默认（`sparseNewton false` 可选回稠密，未声明时无台账行、逐字节不变）；n=3000 墙钟 5.1852 s vs 稠密 10.7813 s、`jacobianNnz=8994` vs 9,000,000，三路轨迹一致（`steadySparseLedger.py/.tsv`）。能量方程 opt-in CN（`energy { cnTheta; }`，`verify.energyCrankNicolson`），θ=1 与 Euler 逐位一致，相变焓投影与 CN<1 拒收。
+- **§5.712（K3-2）**：`Schemes::cnTheta` + `fvMatrix::beginCnSplit()` / `assemble()` / `applyOperator()` 统一 CN theta 分裂，经 `fvm::ddtScheme` 覆盖湍流全族、VOF 代数 alpha、空化 alpha、EE alpha/湍流输运与 SIMPLE 瞬态动量；VOF geometric PLIC 拒收 CN<1，`eulerEulerApp` 接受 `Euler | backward | CrankNicolson`。新增 `cnUnified.unit`、`verify.cnUnifiedApps`（θ=1 字节门 + θ=0.5 轨迹改变 + 拒收）。
+- **§5.713（K5）**：`chflow-3d-mpi-piso` opt-in `timing { enabled; file; }`：momentum/poisson/cg/halo/wall 分相位 rank-local 墙钟 + rank 0 `MPI_Gather` 写 TSV（逐 rank/SUM/MAX）与全局摘要行；默认无块逐字节不变。新增 `verify.mpiPisoTiming`（38 条）与 `tests/benchmarks/mpiPisoTiming.tsv` 台账。边界：AMG 仍域内块 Jacobi、MPI 12 类物理拒收未放开。
+- **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
+- **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。

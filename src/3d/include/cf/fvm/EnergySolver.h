@@ -71,6 +71,14 @@ struct EnergyProps
     /// and nonzero gravity. Default false keeps the plain Boussinesq /
     /// variable-density force.
     bool pRgh = false;
+    /// 5.711 (K3): theta weight of the Crank-Nicolson theta method on the
+    /// scalar-property energy equation, opt-in through `schemes { ddt
+    /// CrankNicolson; }` or `ddtExceptions { T CrankNicolson; }` and
+    /// `energy { cnTheta; }`. theta=1-offCentering in [0.5, 1.0]: 0.5 is
+    /// pure Crank-Nicolson (2nd order, A-stable), 1.0 is backward Euler and
+    /// takes the byte-identical Euler assembly. Unused by every case that
+    /// keeps the Euler/backward time arm.
+    scalar cnTheta = 0.5;
     scalar relaxation = 0.8;       // steady under-relaxation of T
     scalar initialT = 0;           // K, uniform starting temperature
     int initialMode = 0;           // cosine mode of the starting perturbation

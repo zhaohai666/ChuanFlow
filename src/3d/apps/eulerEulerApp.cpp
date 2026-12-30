@@ -703,15 +703,14 @@ int main(int argc, char** argv)
                                  &turbDisp, &turb);
 
         Schemes schemes = loadSchemes(caseDict);
-        if (turb.transport && schemes.ddt != "Euler")
-            cfFatal("eulerEuler: turbulence transport supports schemes ddt"
-                    " Euler only");
-        // 5.443 (increment 1): the phase-fraction transport accepts the same
-        // Euler | backward pair as every other transient field; the phase
-        // momenta are alpha-weighted backward Euler by construction and are
-        // untouched by the word. Anything else is refused loudly.
-        if (schemes.ddt != "Euler" && schemes.ddt != "backward")
-            cfFatal("eulerEuler: schemes ddt must be Euler or backward");
+        // 5.712 (K3-2): turbulence transport and the phase-fraction equation
+        // both ride vof::advectAlpha -> fvm::ddtScheme, which now honours the
+        // unified CrankNicolson theta split. Phase momenta remain alpha-weighted
+        // backward Euler by construction and are untouched by the word.
+        if (schemes.ddt != "Euler" && schemes.ddt != "backward"
+            && schemes.ddt != "CrankNicolson")
+            cfFatal("eulerEuler: schemes ddt must be Euler, backward or"
+                    " CrankNicolson");
 
         eulerEuler::Fields f(mesh, alphaG0);
         if (turb.enabled)

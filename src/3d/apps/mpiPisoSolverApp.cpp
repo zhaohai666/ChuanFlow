@@ -55,6 +55,7 @@
 #include "cf/parallel/DomainDecomposition.h"
 
 #include "mpiDistCG.h"
+#include "mpiGlobalAmg.h"
 
 using namespace cf;
 using cf::parallel::DomainFace;
@@ -427,6 +428,95 @@ parallel::mpi::DistReport solveDistAMGCG(
     return rep;
 }
 
+/// 5.715 (K5): distributed CG with the global cross-rank aggregation AMG
+/// preconditioner (one hierarchy across ranks, global coarse direct solve).
+/// The outer CG is the same collectives as solveDistCG / solveDistAMGCG; only
+/// applyPrec changes to the distributed V-cycle of GlobalAmg.
+parallel::mpi::DistReport solveDistGlobalAMGCG(
+    const parallel::Decomposition& dec, label rank, const LocalCSR& L,
+    const std::vector<double>& bOwned, double tol, int maxIter, MPI_Comm comm,
+    parallel::mpi::GlobalAmg& prec, const std::vector<label>& gRow)
+{
+    using parallel::mpi::Vec;
+    using parallel::mpi::localMatvec;
+    using parallel::mpi::globalDot;
+    using parallel::mpi::globalInfNorm;
+    const label nOwn = dec.nCells(rank);
+    const label nLocal = dec.nLocal(rank);
+    const std::size_t no = static_cast<std::size_t>(nOwn);
+
+    parallel::mpi::DistReport rep;
+    Vec x(static_cast<std::size_t>(nLocal), 0.0);
+    Vec r(no, 0.0), z(static_cast<std::size_t>(nLocal), 0.0), p(no, 0.0), Ap(no, 0.0);
+
+    const Vec Ax = localMatvec(dec, rank, L, x, comm);
+    for (label i = 0; i < nOwn; ++i)
+        r[static_cast<std::size_t>(i)] =
+            bOwned[static_cast<std::size_t>(i)] - Ax[static_cast<std::size_t>(i)];
+
+    double bInf = 0;
+    for (label i = 0; i < nOwn; ++i)
+        bInf = std::max(bInf, std::abs(bOwned[static_cast<std::size_t>(i)]));
+    rep.bnorm = std::max(parallel::mpi::reduceMax(bInf, comm), 1e-300);
+    rep.finalResidual = globalInfNorm(dec, rank, r, comm);
+    if (rep.finalResidual / rep.bnorm < tol)
+    {
+        rep.converged = true;
+        rep.x = x;
+        return rep;
+    }
+
+    auto applyPrec = [&](const Vec& rin, Vec& pOut)
+    {
+        Vec zLocal(static_cast<std::size_t>(nLocal), 0.0);
+        prec.apply(dec, rank, comm, L, gRow, rin, zLocal);
+        pOut.assign(no, 0.0);
+        for (label i = 0; i < nOwn; ++i)
+            pOut[static_cast<std::size_t>(i)] = zLocal[static_cast<std::size_t>(i)];
+    };
+    applyPrec(r, z);
+
+    Vec pLocal(static_cast<std::size_t>(nLocal), 0.0);
+    for (label i = 0; i < nOwn; ++i)
+        pLocal[static_cast<std::size_t>(i)] = z[static_cast<std::size_t>(i)];
+    double rz = globalDot(dec, rank, r, z, comm);
+
+    for (int it = 1; it <= maxIter; ++it)
+    {
+        Ap = localMatvec(dec, rank, L, pLocal, comm);
+        const double pAp = globalDot(dec, rank, pLocal, Ap, comm);
+        if (pAp <= 0 || std::abs(rz) < 1e-300) break;
+
+        const double alpha = rz / pAp;
+        for (label i = 0; i < nOwn; ++i)
+        {
+            const std::size_t u = static_cast<std::size_t>(i);
+            x[u] += alpha * pLocal[u];
+            r[u] -= alpha * Ap[u];
+        }
+        rep.iterations = it;
+        rep.finalResidual = globalInfNorm(dec, rank, r, comm);
+        if (rep.finalResidual / rep.bnorm < tol)
+        {
+            rep.converged = true;
+            break;
+        }
+
+        applyPrec(r, z);
+        const double rzNew = globalDot(dec, rank, r, z, comm);
+        const double beta = rzNew / rz;
+        rz = rzNew;
+        for (label i = 0; i < nOwn; ++i)
+        {
+            const std::size_t u = static_cast<std::size_t>(i);
+            pLocal[u] = z[u] + beta * pLocal[u];
+        }
+    }
+
+    rep.x = x;
+    return rep;
+}
+
 /// The full-p Poisson as a rank-local CSR: laplacian(rAUf, p) = div(phi) with
 /// the case's own pressure BCs. Diagonal from every incident face coefficient,
 /// off-diagonal -coef on the neighbour slot (owned or halo), Dirichlet faces
@@ -623,10 +713,11 @@ int main(int argc, char** argv)
             {
                 pressurePreconditioner = sd.getWord("pressurePreconditioner");
                 if (pressurePreconditioner != "diag"
-                    && pressurePreconditioner != "amg")
+                    && pressurePreconditioner != "amg"
+                    && pressurePreconditioner != "gamg")
                     cfFatal("mpiPiso: piso pressurePreconditioner '"
                             + pressurePreconditioner
-                            + "' is not recognised (diag or amg)");
+                            + "' is not recognised (diag, amg or gamg)");
             }
             if (sd.has("force"))
             {
@@ -712,6 +803,12 @@ int main(int argc, char** argv)
                       " pressurePreconditioner ", pressurePreconditioner);
         AmgSetupCache localAmg;
         int localRefreshes = 0;
+        parallel::mpi::GlobalAmg globalAmg(parallel::mpi::GlobalAmgOptions{});
+        // Global cell id of each owned row / local column slot: the bridge
+        // from the rank-local CSR to the global aggregation hierarchy.
+        std::vector<label> gRow(static_cast<std::size_t>(dm.nOwned()));
+        for (label i = 0; i < dm.nOwned(); ++i)
+            gRow[static_cast<std::size_t>(i)] = dm.cells()[static_cast<std::size_t>(i)];
 
         label haloMoved = 0;
         int step = 0;
@@ -820,6 +917,22 @@ int main(int argc, char** argv)
                     const double tc0 = doTiming ? MPI_Wtime() : 0.0;
                     rep = solveDistAMGCG(dec, rank, L, b, linearTol,
                                          linearMaxIter, comm, *localAmg.prec);
+                    if (doTiming) tCg += MPI_Wtime() - tc0;
+                }
+                else if (pressurePreconditioner == "gamg")
+                {
+                    std::vector<label> gCol(L.cols.size());
+                    for (std::size_t k = 0; k < L.cols.size(); ++k)
+                    {
+                        const label slot = L.cols[k];
+                        gCol[k] = slot < dm.nOwned()
+                                      ? dm.cells()[static_cast<std::size_t>(slot)]
+                                      : dm.haloCells()[static_cast<std::size_t>(slot - dm.nOwned())];
+                    }
+                    globalAmg.refreshOrBuild(dec, rank, comm, L, gRow, gCol);
+                    const double tc0 = doTiming ? MPI_Wtime() : 0.0;
+                    rep = solveDistGlobalAMGCG(dec, rank, L, b, linearTol,
+                                               linearMaxIter, comm, globalAmg, gRow);
                     if (doTiming) tCg += MPI_Wtime() - tc0;
                 }
                 else
@@ -947,6 +1060,13 @@ int main(int argc, char** argv)
         if (rank == 0 && pressurePreconditioner == "amg")
             log::info("mpiPisoSolver pressure amg builds ", amgBuildsAll,
                       " reuses ", amgReusesAll, " refreshes ", amgRefreshAll);
+        if (rank == 0 && pressurePreconditioner == "gamg")
+            log::info("mpiPisoSolver pressure gamg builds ", globalAmg.setups(),
+                      " reuses ", globalAmg.reuses(),
+                      " broadcasts ", globalAmg.broadcasts(),
+                      " levels ", globalAmg.levels(),
+                      " coarsestSize ", globalAmg.coarsestSize(),
+                      " crossRankAggregates ", globalAmg.crossRankAggregates());
         if (rank == 0)
         {
             log::info("mpiPisoSolver solve ranks ", size, " steps ", step,

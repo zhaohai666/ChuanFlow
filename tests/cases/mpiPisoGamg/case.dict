@@ -1,0 +1,54 @@
+// 5.715 (K5 GAMG): the 32 x 8 x 4 = 1024-cell started channel between no-slip
+// walls, marched by the distributed transient PISO coupling over real MPI.
+// Large enough that the global aggregation hierarchy coarsens several levels
+// (1024 -> ~352 -> ~66) and its finest aggregates span rank boundaries at
+// np = 2/4; the checker compares diag, domain-local amg and global gamg at
+// np = 1/2/4 and also derives the 128-cell direct-global-coarse twin.
+block
+{
+    min   (0 0 0);
+    max   (1 0.8 0.4);
+    cells (32 8 4);
+
+    xmin  { name inlet;  type patch;    }
+    xmax  { name outlet; type patch;    }
+    ymin  { name lower;  type wall;     }
+    ymax  { name upper;  type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    inlet  { U (1 0 0); }
+    outlet { p 0; }
+    lower  { }
+    upper  { }
+}
+
+initial
+{
+    U (0 0 0);
+}
+
+piso
+{
+    dt            0.05;
+    endTime       0.25;
+    correctors    2;
+    continuityTol 1e-9;
+    linearTol     1e-11;
+    linearMaxIter 5000;
+    gsSweeps      20;
+    momentumTol   1e-12;
+    momentumIters 500;
+    reportEvery   1;
+    pressurePreconditioner gamg;
+}
+
+output
+{
+    dump flow.dat;
+}

@@ -105,17 +105,19 @@ off = variant(base, "timing { enabled false; }")
 on = variant(base, "timing {}")
 on_amg = variant(base, "timing {}").replace(
     "reportEvery   1;", "reportEvery   1;\n    pressurePreconditioner amg;")
+on_gamg = variant(base, "timing {}").replace(
+    "reportEvery   1;", "reportEvery   1;\n    pressurePreconditioner gamg;")
 custom = variant(base, 'timing { file custom_timing.tsv; }')
 bad_key = variant(base, "timing { bogus 1; }")
 bad_bool = variant(base, "timing { enabled maybe; }")
 for tag, txt in (("base", base), ("off", off), ("on", on),
-                 ("on_amg", on_amg), ("custom", custom),
+                 ("on_amg", on_amg), ("on_gamg", on_gamg), ("custom", custom),
                  ("bad_key", bad_key), ("bad_bool", bad_bool)):
     (TD / (tag + ".dict")).write_text(txt)
 
 runs = {}
 for np in (1, 2, 4):
-    for arm in ("base", "on", "on_amg"):
+    for arm in ("base", "on", "on_amg", "on_gamg"):
         runs[(arm, np)] = run_mpi(np, TD / (arm + ".dict"), "%s_np%d" % (arm, np))
 
 # A. default byte gate
@@ -131,7 +133,7 @@ ok("A: no timing line or TSV without timing",
 
 # B. timing runs
 for np in (1, 2, 4):
-    for arm, tag in (("on", "diag"), ("on_amg", "amg")):
+    for arm, tag in (("on", "diag"), ("on_amg", "amg"), ("on_gamg", "gamg")):
         rc, out, cwd = runs[(arm, np)]
         tm = parse_timing(out)
         s = parse_solve(out)

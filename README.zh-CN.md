@@ -466,7 +466,7 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
   `IDensityFromPressure`），`cf3d` 本体仍不链流体库；可压 app 的 PR 闭式（`RealGasEos.h`）与
   多相各相物性仍是分开的接线。
 - MPI 仅覆盖层流单相不可压 SIMPLE/PISO 与标量 halo 输运；分布式 PISO 压力 Poisson 新增 opt-in
-  域内 AMG 块 Jacobi 预条件（`piso { pressurePreconditioner amg; }`，`verify.mpiPisoAmg`，np=1/2/4 下 CG 迭代 5/25/65 对 diag 179，128 单元 started channel），每 rank 在 owned 主子矩阵上建聚合 AMG、同稀疏模式跨步刷新，外层仍是分布式 CG；仍无全局/并行粗层 AMG、无 turbulence/energy/porous 分布式物理、无 GPU 实机验证。分布式 AMR 决策/迁移已有（`chflow-3d-mpi-amr`），但细化算子仍在 rank 0 执行。串行聚合 AMG 有同机墙钟台账
+  域内 AMG 块 Jacobi 预条件（`piso { pressurePreconditioner amg; }`，`verify.mpiPisoAmg`，np=1/2/4 下 CG 迭代 5/25/65 对 diag 179，128 单元 started channel），每 rank 在 owned 主子矩阵上建聚合 AMG、同稀疏模式跨步刷新，外层仍是分布式 CG；§5.715 另增 opt-in `piso { pressurePreconditioner gamg; }`（`verify.mpiPisoGamg`）：rank 0 汇总细层 CSR 建**单一全局聚合层次**，界面优先播种使最细聚合跨 rank（np=2/4 下 32 个跨 rank 聚合），`MPI_Allreduce` 限制、粗层按全局聚合区间分布平滑（粗算子各 rank 复制）、**全局最粗层稠密 Cholesky 直接解**；1024 单元槽道 np=1/2/4 下 CG 迭代 116/120/123（比 1.06），域内 amg 为 100/185/205、diag 约 494。仍无 turbulence/energy/porous 分布式物理、无 GPU 实机验证，粗层算子仍是各 rank 复制且层次构建在 rank 0（非分布式 CSR 粗层）。分布式 AMR 决策/迁移已有（`chflow-3d-mpi-amr`），但细化算子仍在 rank 0 执行。串行聚合 AMG 有同机墙钟台账
   （`tests/data/amg_speedup_ledger.tsv`、`verify.amgSpeedup`：61k–128k 单元 PISO 槽道 1.05–1.13×，迭代数约 0.11–0.17×）。
 - 前处理断链：Gmsh ASCII / OpenFOAM ASCII 之外新增**平面面片 STEP B-rep 子集**导入
   （`chflow-3d-brep-import`：PLANE+LINE 的 `MANIFOLD_SOLID_BREP` → 耳切三角化 ASCII STL；

@@ -1,0 +1,5 @@
+# 5.715 (K5) global cross-rank aggregation AMG: 1024-cell started channel
+# columns: ranks cgIts levels coarsestSize crossRankAggregates
+1	116	4	68	0
+2	120	4	66	32
+4	123	4	66	32

@@ -598,10 +598,18 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   distributed PISO pressure Poisson has an opt-in domain-local AMG block-Jacobi preconditioner
   (`piso { pressurePreconditioner amg; }`, `verify.mpiPisoAmg`, np=1/2/4, 5/25/65 vs 179 diag CG
   iterations on the 128-cell started channel): per-rank aggregation AMG on the owned principal
-  submatrix with same-pattern refresh across steps, inside the distributed outer CG; there is
-  still no global/parallel AMG coarse grid, no turbulence/energy/porous distributed physics, no
-  GPU build on real hardware. Distributed AMR decision/migration exists (`chflow-3d-mpi-amr`),
-  but its refinement kernel still runs on rank 0. The serial aggregation AMG has a measured
+  submatrix with same-pattern refresh across steps, inside the distributed outer CG. A second
+  opt-in `piso { pressurePreconditioner gamg; }` (§5.715, `verify.mpiPisoGamg`) builds ONE
+  global aggregation hierarchy from the rank-0-gathered fine CSR with interface-first seeding
+  so finest aggregates span rank boundaries (32 cross-rank aggregates at np=2/4), restricts by
+  MPI_Allreduce, smooths coarse levels distributed over contiguous global aggregate ranges with
+  a replicated coarse operator, and solves the GLOBAL coarsest level directly (dense Cholesky):
+  on the 1024-cell channel, CG iterations stay 116/120/123 at np=1/2/4 (ratio 1.06) versus
+  100/185/205 for domain-local amg and ~494 for diagonal CG. There is still no turbulence /
+  energy / porous distributed physics, no GPU build on real hardware, and coarse operators are
+  replicated (not distributed-CSR coarse levels) with rank-0 hierarchy construction. Distributed
+  AMR decision/migration exists (`chflow-3d-mpi-amr`), but its refinement kernel still runs on
+  rank 0. The serial aggregation AMG has a measured
   wall-clock ledger (`tests/data/amg_speedup_ledger.tsv`, `verify.amgSpeedup`): 1.05–1.13× on
   61k–128k-cell PISO channel runs, iteration count ~0.11–0.17× the native diagonal solve.
 - Pre-processing: Gmsh ASCII and OpenFOAM ASCII import, plus a planar-facet STEP B-rep

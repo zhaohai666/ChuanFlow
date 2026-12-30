@@ -3653,3 +3653,10 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.713（K5）**：`chflow-3d-mpi-piso` opt-in `timing { enabled; file; }`：momentum/poisson/cg/halo/wall 分相位 rank-local 墙钟 + rank 0 `MPI_Gather` 写 TSV（逐 rank/SUM/MAX）与全局摘要行；默认无块逐字节不变。新增 `verify.mpiPisoTiming`（38 条）与 `tests/benchmarks/mpiPisoTiming.tsv` 台账。边界：AMG 仍域内块 Jacobi、MPI 12 类物理拒收未放开。
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
+
+## §5.715（K5）跨 rank 聚合 AMG 与全局粗层
+
+- **内核抽取**：`src/3d/include/cf/fvm/AmgKernel.h` 集中 `strongGraph / aggregate / galerkin / csrInvDiag / gsSweep / denseCholesky / denseSolve / fromCSR`，串行 `amgPreconditioner.cpp` 委托同一实现（`verify.linearAmg`、`verify.amgSpeedup`、`verify.mpiPisoAmg` 回归全绿）。
+- **分布式层次**：新增 `src/3d/apps/mpiGlobalAmg.h`，`piso { pressurePreconditioner gamg; }` 由 rank 0 汇总细层全局 CSR、界面优先播种构造跨 rank 聚合、全局 Galerkin 粗化直至全局最粗层（≤128）稠密 Cholesky；细层对称 Jacobi（真 halo）、粗层分布式 lexicographic SGS + `MPI_Allgatherv`、全局限制 `MPI_Allreduce`。`diag` 与 §5.684 域内 `amg` 路径逐字节不变。
+- **验收**：新增 `tests/cases/mpiPisoGamg/case.dict`、`tests/check_mpi_piso_gamg.py`（24 条）、`tests/benchmarks/mpiPisoGamg.tsv`，注册 `verify.mpiPisoGamg`；1024 单元 CG 迭代 gamg 116/120/123 vs amg 100/185/205 vs diag 494/494/495（np=1/2/4），跨 rank 聚合 32，场差 ≤1.25e-10。`verify.mpiPisoTiming` 53 条含 gamg 相位；ctest 636→637。
+- **边界**：粗层算子各 rank 复制（非分布式 CSR 粗层），层次构建/同模式刷新广播在 rank 0；小网格上层次广播成本高于收益（128 单元 timing 台账如实记录）；MPI 12 类物理拒收未放开；无 GPU 实机验证。

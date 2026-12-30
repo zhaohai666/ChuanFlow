@@ -4472,6 +4472,16 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
             ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoSolver/case.dict
             ${MPIEXEC_EXECUTABLE})
     set_tests_properties(verify.mpiPisoTiming PROPERTIES TIMEOUT 900)
+
+    # 5.715 (K5): global cross-rank aggregation AMG with a global coarse level.
+    add_test(
+        NAME verify.mpiPisoGamg
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_piso_gamg.py
+            $<TARGET_FILE:chflow-3d-mpi-piso>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoGamg/case.dict
+            ${MPIEXEC_EXECUTABLE})
+    set_tests_properties(verify.mpiPisoGamg PROPERTIES TIMEOUT 900)
 endif()
 
 # 5.672 (P2 / P1-16): distributed AMR decision, work-weighted migration and

@@ -146,6 +146,15 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Frozen-flow adjoint & UQ (§5.720)** — `chflow-simple-foam` opt-in `objective { cells; component; }`
+  + `adjoint { }` transposes the CONVERGED SIMPLE momentum row (`div(phi,U) − lap(ν,U) = −V grad(p)`,
+  exact at the fixed point; solveUError ledger 1.2e-5) for `dJ/dν = λᵀ(b_lap − A_lap·U)`, anchored
+  against the frozen system's own central difference to 8.3e-7 relative; `uq { samples;
+  relativeStddev | stddev; seed; reportSamples; }` Monte-Carlo re-solves the frozen system per
+  viscosity sample (deterministic per seed, type-7 percentiles, stddev matches |dJ/dν|·σ_ν inside
+  the MC band). Turbulence / energy / properties / porous / rotating-frame / body-force /
+  transient-dt arms refuse loudly; the full-SIMPLE re-converged derivative collapses (fixed-flux
+  channel) and is reported as a distinct quantity, never claimed equal.
 - **Pressure–velocity** — pressure-based **SIMPLE**, transient **PISO** (geometric conservation
   law on moving meshes), density-based explicit compressible route with **HLLC**, low-Mach
   variable-density PISO (still a kinematic projection, not a low-Mach compressible
@@ -248,7 +257,7 @@ ChuanFlow/
 **Scale at `dd45808`:** ≈155 k lines of C++ (`cf1d` 66 k, `cf3d` 61 k, `cf_pvt` 14 k,
 `cf_coupling` 6.3 k, bindings 4.8 k, `cf_common` 3.4 k), 3.9 k lines of Rust (CLI 0.43 k +
 GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **563** case decks, **530**
-`tests/check_*.py` checker scripts, **626** registered tests (MPI-enabled configuration).
+`tests/check_*.py` checker scripts, **643** registered tests (MPI-enabled configuration).
 
 ---
 
@@ -477,13 +486,13 @@ Single entry point: `ctest --test-dir build`.
 | `<module>.unit` | 21 | Library-level unit tests (`kernel`, `linear`, `network`, `transient`, `twoFluid`, `nodal`, `pvt`, `piso`, `mrf`, `cyclic`, `aleSolver`, `realGas`, `gmshMesh`, `turbulence`, `gradient`, `vof`, `plic`, `coupling`, …) |
 | `cli.*` | 4 | Dispatch, output pass-through, missing-kernel errors |
 | `gui.*` | 5 | Rust unit/build, frontend logic, DOM smoke, real-kernel GUI tests |
-| **total** | **626** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
+| **total** | **643** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
 
 On a machine without MPI the four distributed suites (`verify.mpiLinearSolver`,
 `verify.mpiFlowSolver`, `verify.mpiPisoSolver`, `verify.mpiScalingSmoke`) do not register and
 the same tree runs **599/599**; `verify.p1StructurePolyAmr` keeps its serial legs in both.
 
-With Python bindings enabled the `python.*` family is registered on top of the 626 (it is not
+With Python bindings enabled the `python.*` family is registered on top of the 643 (it is not
 part of the number quoted in the badge above), so always quote the configure flags together
 with a test count.
 
@@ -560,10 +569,14 @@ What "verified" means here, stated plainly:
 - **Independent numerical re-derivation — strong.** Checkers recompute quantities by a second
   method: adaptive Simpson quadrature, 2-D finite-difference Poisson with Richardson
   extrapolation, tangent-linear and central-difference gradients, profile integration.
-- **Published experimental / field data — this is the weak spot.** One dataset ships:
-  5 pressure-drop points from the WASP 18.5 km field line, at a single pressure and a single
-  geometry. `tests/external/` does not exist (there is no external validation set on disk);
-  hydrate, wax and slug numbers are physically calibrated,
+- **Published experimental / field data — still the weak spot, but no longer empty.** Two
+  datasets ship: 5 pressure-drop points from the WASP 18.5 km field line (single pressure,
+  single geometry), and `tests/external/nikuradse1933/nikuradse1933.csv` — 362 line-by-line
+  traceable rows from NACA TM 1292 tables 2–8 (US Government work) via PMLB `nikuradse_1`;
+  `verify.externalNikuradse1933` drives the steady network at each measured drop and lands on
+  the data point (worst f deviation +3.4%, mean +0.85% on the fully-rough plateau — the known
+  Churchill k/3.7D vs Nikuradse 2log(r/k)+1.74 offset, recorded not fitted — plus exact
+  laminar 64/Re anchors). Hydrate, wax and slug numbers remain physically calibrated,
   not measured; some transcriptions (Duns–Ros, Orkiszewski, Gray, Ansari, Taitel–Dukler,
   Bell–Delaware, Pedersen C7+ α) were never re-checked against their source examples and are
   labelled "engineering estimate" in the development log.
@@ -594,8 +607,11 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   injection size distribution (`Rosin-Rammler` / `lognormal`) and cone angle; LES inflow
   turbulence synthesis; granular kinetic theory (Gidaspow / Syamlal / KTGF), so fluidised beds
   are out; Euler–Euler is hard-limited to two phases (`alphaL = 1 − alphaG`); non-equilibrium
-  wall functions; 3D flow-solver adjoint, optimisation and UQ (only the
-  steady linear scalar-transport app has opt-in `objective`/`adjoint`/`uq`).
+  wall functions; 3D flow-solver adjoint, optimisation and UQ beyond the frozen-momentum-row
+  opt-in (`chflow-simple-foam` prices dJ/dν on the laminar constant-nu frozen row only;
+  turbulence, energy, properties, porous, rotating-frame and body-force arms refuse;
+  the steady linear scalar-transport app and the frozen SIMPLE momentum row are the only
+  two `objective`/`adjoint`/`uq` surfaces).
 - The energy equation is opt-in variable density and opt-in per-cell variable properties
   (conservative enthalpy with capacity flux `phi·(rho cp)_up`, harmonic face kappa, implicit
   Euler only), and `energy { pRgh true; }` carries the stratified hydrostatic head outside the

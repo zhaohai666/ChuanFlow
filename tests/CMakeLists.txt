@@ -8058,6 +8058,31 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/scalarAdjointUq/case.dict)
 set_tests_properties(verify.scalarAdjointUq PROPERTIES TIMEOUT 300)
 
+# 5.720 (K7-2): frozen-flow adjoint + Monte Carlo UQ on the CONVERGED SIMPLE
+# momentum row (transpose vs the app's own frozen central FD, full-SIMPLE
+# collapse honesty check, sample replay/statistics, opt-in zero footprint,
+# loud refusals).
+add_test(
+    NAME verify.simpleAdjointUq
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_simple_adjoint_uq.py
+        $<TARGET_FILE:chflow-simple-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/simpleAdjointUq/case.dict)
+set_tests_properties(verify.simpleAdjointUq PROPERTIES TIMEOUT 300)
+
+# 5.720 (K7-2) external truth: the steady network's Churchill friction against
+# the Nikuradse (1933) sand-roughness experiments (NACA TM 1292 tables 2-8 via
+# PMLB nikuradse_1, provenance in the data file header; no synthetic data).
+# Fully-rough plateau points driven at the measured drop, plus laminar 64/Re
+# anchors.
+add_test(
+    NAME verify.externalNikuradse1933
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_external_nikuradse.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/external/nikuradse1933/nikuradse1933.csv)
+set_tests_properties(verify.externalNikuradse1933 PROPERTIES TIMEOUT 300)
+
 # 5.682 (K6): VOF momentum-branch checkpoint/restart. Split run at step 10
 # (prefix/every/restartFrom) must reproduce the continuous run's report lines
 # byte-for-byte for Euler and backward-alpha histories; mismatch refusals.

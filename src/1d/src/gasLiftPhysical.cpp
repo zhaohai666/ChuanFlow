@@ -248,7 +248,12 @@ double allocateForLambda(const Curve& c, double lambda)
         const double f = c.q[i] - lambda * c.g[i];
         if (f > bestF) { bestF = f; bi = i; }
     }
-    const double lo = c.g[std::max<std::size_t>(0, bi - 1)];
+    // bi is unsigned: when the maximiser picks the first grid point, bi - 1
+    // would wrap to SIZE_MAX and std::max(0, SIZE_MAX) would keep it -- a
+    // data()-8 heap read whose junk varies with the allocator layout (this
+    // was the intermittent wrong-allocation ASan pinned to line 602). Guard
+    // with a branch, not max().
+    const double lo = c.g[bi > 0 ? bi - 1 : 0];
     const double hi = c.g[std::min(c.g.size() - 1, bi + 1)];
     const double phi = (std::sqrt(5.0) - 1.0) / 2.0;
     double a = lo, b = hi;
@@ -477,6 +482,8 @@ namespace
 double marginalOnCurve(const Curve& c, double g)
 {
     if (c.g.size() < 2) return 0.0;
+    if (c.g.size() == 2)
+        return (c.q[1] - c.q[0]) / (c.g[1] - c.g[0]);
     if (g <= c.g.front())
         return (c.q[1] - c.q[0]) / (c.g[1] - c.g[0]);
     if (g >= c.g.back())
@@ -484,8 +491,12 @@ double marginalOnCurve(const Curve& c, double g)
         const std::size_t m = c.g.size() - 1;
         return (c.q[m] - c.q[m - 1]) / (c.g[m] - c.g[m - 1]);
     }
+    // bracketing interval [i-1, i] with i <= size-2 always: the loop steps
+    // while i+1 <= size-2, so even when g sits in the last grid interval the
+    // central difference clamps to [size-3, size-1] instead of reading
+    // q[size] off the end (the previous form could exit with i == size-1)
     std::size_t i = 1;
-    for (; i < c.g.size() - 1; ++i)
+    for (; i + 1 < c.g.size() - 1; ++i)
         if (g <= c.g[i]) break;
     return (c.q[i + 1] - c.q[i - 1]) / (c.g[i + 1] - c.g[i - 1]);
 }

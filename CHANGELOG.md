@@ -3654,6 +3654,13 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.718（P0-1b）MPI 解禁分布式 kEpsilon
+
+- **分布式湍流**：`chflow-3d-mpi-piso` 解禁 opt-in `turbulence { model kEpsilon; ... }`（`mpiTurbulence.h`）。逐步顺序与串行 `RansModel::correctTurbulence` 一致：应变率（每分量 Gauss linear 梯度，`localGrad` 同式）→ 壁面层（逐 owned 壁面，`wallStateWith` 律壁反演；串行 wallDist 本就是逐面 owner 中心到法向距离，无跨 rank BFS）→ k/eps 输运（`scalarTransportSolve` 扩展隐式 `C2·eps/k` 对角与逐面壁面 epsilon 两可选入参；扩散为距离加权调和 `nu + nut/σ`，壁面取 `nu + nutWall/σ`）→ 壁面平衡逐格最强剪切胜 → nut 更新 → 逐面调和 nutFace/nuEffFace。动量扩散改逐面 `nuEff = nu + harmonic(nut)`（缺省无 `turbulence{}` 仍逐字节不变）。
+- **np 不变性关键修复**：build 期初始 k/eps/nut 必须覆盖 halo 槽（否则首个耦合面调和平均读到 0，动量矩阵 np 相关）；耦合面调和权重两侧半距从全局网格一次性预计算（owner 侧在邻居 rank 上是 halo 槽，DomainMesh owned-only 中心数组不可用）。
+- **边界（响亮拒收）**：仅 kEpsilon + wallFunction true；模型族、wallFunction false、energy+turbulence（能量臂无湍流扩散率）、未知 turbulence 键（串行 fromCase 静默忽略，分布式改为拒收）全部拒绝；串行 uReference 的「最快内部格」回退改为要求 fixedValue U 或非零初始场。
+- **验收**：`tests/cases/mpiPisoTurb/caseChannel.dict` + `tests/check_mpi_piso_turbulence.py`（26 条，`verify.mpiPisoTurbulence`）：np=1/2/4 聚合场 p ≤ 2.5e-9、U ≤ 4.6e-11、k ≤ 4.3e-11、eps ≤ 1.1e-9、nut ≤ 6.5e-13；逐壁面格 `nut = κ·uTau·y` 相对误差 ≤ 5.1e-14（对数律恒等式本身）；halo 槽与 owner owned 槽逐位相同；5 类拒收。旧 `verify.mpiPisoSolver` 的 dropped-model 拒收断言改为 rejected-model（kOmegaSST → "kEpsilon only"）。在册 ctest +1（→640）。
+
 ## §5.717（P1-5）checkpoint 全覆盖：可压推进与 1D↔3D 瞬态耦合
 
 - **共享语法**：新增 `src/3d/apps/caseCheckpoint.h`（`CheckpointConfig::parse` / `checkpointHeader` / `checkpointValidate` / `cpScalarArray` / `cpVectorArray`），统一 `checkpoint { prefix "cp"; every N; restartFrom "cp_000025.chk"; }` 语法、维度/nCells/nFaces/app 名头校验与数组尺寸校验——一个求解器的 checkpoint 喂给另一个或换网格都响亮拒绝。可压 app（`compressibleApp.cpp`）显式臂与隐式 BE 臂各自保存守恒量/物种/时间与冲量历史，恢复后刷新 primitive，分裂重跑逐位相同。

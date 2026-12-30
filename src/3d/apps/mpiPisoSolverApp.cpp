@@ -241,7 +241,8 @@ scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm co
                      int sweeps, int maxIters, scalar momentumTol,
                      Field<Vector>& U, MomentumLocal& m,
                      Field<scalar>& rAU, label& haloMoved,
-                     double* haloTime = nullptr)
+                     double* haloTime = nullptr,
+                     const Field<scalar>* nuEffFace = nullptr)
 {
     const std::size_t nL = static_cast<std::size_t>(dm.nLocal());
     m.links.assign(nL, {});
@@ -265,7 +266,11 @@ scalar momentumSolve(const parallel::Decomposition& dec, label rank, MPI_Comm co
         const std::size_t i = static_cast<std::size_t>(df.cell);
         const scalar Fi = df.sign * phi[k];           // outward from cell i
         const std::size_t f = static_cast<std::size_t>(df.face);
-        const scalar coef = nu * fg.ortho[f];
+        // §5.718: per-face effective viscosity (nu + harmonic nut) when the
+        // case declares turbulence; absent, the uniform molecular nu keeps
+        // the laminar arithmetic bit for bit
+        const scalar nuFace = nuEffFace ? (*nuEffFace)[k] : nu;
+        const scalar coef = nuFace * fg.ortho[f];
 
         if (df.peer < 0)
         {
@@ -340,7 +345,9 @@ scalar scalarTransportSolve(const parallel::Decomposition& dec, label rank, MPI_
                             const Field<scalar>& sourceExt, scalar dt,
                             const std::vector<PatchBC>& bc, const FaceGeom& fg,
                             int sweeps, int maxIters, scalar tol,
-                            Field<scalar>& s, label& haloMoved)
+                            Field<scalar>& s, label& haloMoved,
+                            const std::vector<scalar>* spExt = nullptr,
+                            const std::vector<scalar>* bValueFace = nullptr)
 {
     const std::size_t nL = static_cast<std::size_t>(dm.nLocal());
     const Field<scalar> sOld = s;
@@ -354,6 +361,7 @@ scalar scalarTransportSolve(const parallel::Decomposition& dec, label rank, MPI_
         const std::size_t u = static_cast<std::size_t>(i);
         const scalar vd = vol[u] / dt;
         aP[u] = vd;
+        if (spExt) aP[u] += (*spExt)[u];   // §5.718: implicit destruction
         rhs[u] = vd * sOld[u] + sourceExt[u];
     }
 
@@ -368,11 +376,15 @@ scalar scalarTransportSolve(const parallel::Decomposition& dec, label rank, MPI_
         if (df.peer < 0)
         {
             const PatchBC& pb = bc[static_cast<std::size_t>(fg.patch[df.face])];
+            // §5.718: a per-face boundary value (the log-layer wall epsilon)
+            // overrides the patch-level one; absent, the serial patch value
+            const scalar bValue =
+                bValueFace ? (*bValueFace)[k] : pb.tValue;
             if (pb.tType == "fixedValue")
             {
                 // linearise: c=0, k=s_bc, for div (+1) and laplacian (-1)
                 aP[i] += coef;
-                rhs[i] += coef * pb.tValue - Fi * pb.tValue;
+                rhs[i] += coef * bValue - Fi * bValue;
             }
             else if (pb.tType == "fixedGradient")
             {
@@ -422,6 +434,10 @@ scalar scalarTransportSolve(const parallel::Decomposition& dec, label rank, MPI_
     }
     return static_cast<scalar>(iters);
 }
+
+// §5.718 (P0-1b): distributed k-epsilon, defined in terms of the scalar
+// transport above (it reads the anonymous-namespace serial-twin arithmetic
+// from inside cf::app, so the formulas are literally the same functions)
 
 /// HbyA on owned slots from the current (haloed) velocity: the serial
 /// rebuildHbyA's arithmetic, rAU (rhsBase + sum coef U_peer) / V.
@@ -687,6 +703,11 @@ void assemblePoisson(const DomainMesh& dm, const Field<scalar>& rAU,
 
 } // namespace
 
+// §5.718 (P0-1b): distributed k-epsilon; reads the anonymous-namespace
+// serial-twin arithmetic above from inside cf::app
+#include "mpiTurbulence.h"
+using cf::app::MpiTurb;
+
 int main(int argc, char** argv)
 {
     MPI_Init(&argc, &argv);
@@ -704,8 +725,10 @@ int main(int argc, char** argv)
         const Dictionary dict = Dictionary::parseFile(casePath);
 
         // ---- scope refusals: anything the serial step offers beyond the
-        // laminar fixed-mesh core must be refused, not quietly dropped ----
-        for (const char* key : {"turbulence", "porous", "rotatingFrame",
+        // fixed-mesh core must be refused, not quietly dropped. §5.718 moved
+        // `turbulence` out of this list: opt-in kEpsilon is implemented
+        // distributed (kEpsilon + wall functions only, validated below).
+        for (const char* key : {"porous", "rotatingFrame",
                                 "mrf", "cyclic", "ale", "meshMotion", "vof",
                                 "eulerEuler", "radiation", "dpm", "combustion"})
         {
@@ -821,6 +844,43 @@ int main(int argc, char** argv)
         std::string pressurePreconditioner = "diag";
         Vector bodyForce = Vector::zero();
 
+        // ---- §5.718 (P0-1b): opt-in distributed k-epsilon
+        bool turbOn = dict.has("turbulence");
+        TurbulenceConfig turbCfg;
+        if (turbOn)
+        {
+            turbCfg = TurbulenceConfig::fromCase(dict);
+            // the serial fromCase silently ignores unknown words; the
+            // distributed step refuses them instead
+            {
+                static const char* known[] = {
+                    "model", "intensity", "lengthScale", "relaxation",
+                    "wallFunction", "wallFunctionFamily", "C_DES", "reOnset",
+                    "onsetWidth", "gammaRate", "gammaInlet", "testRatio",
+                    "Cdes", "Aplus", "kappa", "sasC",
+                    "v2fCmu", "v2fC1", "v2fC2", "v2fCt", "v2fCl"};
+                const Dictionary& td = dict.getDict("turbulence");
+                for (const std::string& k : td.keys())
+                {
+                    bool ok = false;
+                    for (const char* w : known)
+                        if (k == w) { ok = true; break; }
+                    if (!ok)
+                        cfFatal("mpiPiso: turbulence{ " + k
+                                + " } is not recognised");
+                }
+            }
+            if (turbCfg.model != "kEpsilon")
+                cfFatal("mpiPiso: turbulence model '" + turbCfg.model
+                        + "' is not implemented distributed (kEpsilon only);"
+                          " use chflow-piso-foam for the full family");
+            if (!turbCfg.wallFunction)
+                cfFatal("mpiPiso: turbulence wallFunction false is not"
+                        " implemented distributed (the wall layer is the"
+                        " law-of-the-wall nut; use chflow-piso-foam for"
+                        " wall-resolved runs)");
+        }
+
         // ---- §5.716 (P0-1): opt-in distributed scalar-property energy ----
         // Parsed through EnergyProps::fromCase so key spellings and validation
         // stay aligned with the serial EnergyModel; the distributed stencil
@@ -829,6 +889,10 @@ int main(int argc, char** argv)
         // functions, CN or enthalpy latent capacity is refused explicitly.
         bool energyOn = dict.has("energy");
         EnergyProps energyProps;
+        if (energyOn && turbOn)
+            cfFatal("mpiPiso: energy{} and turbulence{} together are not"
+                    " implemented distributed (the energy arm has no turbulent"
+                    " diffusivity to read nut from); run them separately");
         if (energyOn)
         {
             energyProps = EnergyProps::fromCase(dict);
@@ -1002,6 +1066,16 @@ int main(int argc, char** argv)
             parallel::mpi::exchange(dec, rank, T, comm);
         }
 
+        // §5.718: the distributed k-epsilon state, built once from the same
+        // BCs and face geometry the momentum arm reads
+        MpiTurb turb;
+        const Field<scalar>* nuEffFacePtr = nullptr;
+        if (turbOn)
+        {
+            turb.build(mesh, dm, fg, bc, nu, turbCfg, rank, U);
+            nuEffFacePtr = &turb.nuEffFace;
+        }
+
         parallel::mpi::exchange(dec, rank, U, comm);
         faceFluxes(dm, U, bc, fg, phi);
 
@@ -1011,7 +1085,9 @@ int main(int argc, char** argv)
                       " domains ", dec.nDomains(), " coupledFaces ", dec.nCoupledFaces(),
                       " nu ", num(nu), " dt ", num(dt), " endTime ", num(endTime),
                       " correctors ", correctors, " gsSweeps ", gsSweeps,
-                      " pressurePreconditioner ", pressurePreconditioner);
+                      " pressurePreconditioner ", pressurePreconditioner,
+                      " turbulence ", (turbOn ? "kEpsilon" : "off"),
+                      " energy ", (energyOn ? "on" : "off"));
             if (energyOn)
                 log::info("mpiPisoSolver energy alpha ", num(energyProps.alphaMolecular()),
                           " expansion ", num(energyProps.beta),
@@ -1068,7 +1144,8 @@ int main(int argc, char** argv)
                                                 gradPn, bodyForceLocal, nu, dt, bc, fg,
                                                 gsSweeps, momentumIters, momentumTol,
                                                 U, m, rAU, haloMoved,
-                                                doTiming ? &haloMomentum : nullptr);
+                                                doTiming ? &haloMomentum : nullptr,
+                                                nuEffFacePtr);
             if (doTiming)
             {
                 // momentumSolve's GS halo exchange is timed separately so the
@@ -1217,6 +1294,21 @@ int main(int argc, char** argv)
                 if (contErr < continuityTol) break;
             }
 
+            // ---------------- turbulence, once per step on the closed phi
+            if (turbOn)
+            {
+                haloMoved += ex(U);
+                turb.correctStep(dec, rank, comm, mesh, dm, phi, U, bc, fg,
+                                 dt, gsSweeps, momentumIters, momentumTol,
+                                 haloMoved, ex);
+                if (rank == 0 && ((step % reportEvery == 0)
+                                  || t >= endTime - 1e-12 * endTime))
+                    log::info("mpiPisoSolver turbulence t ", num(t),
+                              " yPlusMax ", num(turb.yPlusMax),
+                              " uTauMax ", num(turb.uTauMax),
+                              " nutMax ", num(turb.nutMax));
+            }
+
             // ---------------- energy, once per step on the closed phi ----------------
             if (energyOn)
             {
@@ -1252,6 +1344,12 @@ int main(int argc, char** argv)
         // final halo-consistent state for the dumps
         haloMoved += parallel::mpi::exchange(dec, rank, U, comm);
         haloMoved += parallel::mpi::exchange(dec, rank, p, comm);
+        if (turbOn)
+        {
+            haloMoved += parallel::mpi::exchange(dec, rank, turb.k, comm);
+            haloMoved += parallel::mpi::exchange(dec, rank, turb.eps, comm);
+            haloMoved += parallel::mpi::exchange(dec, rank, turb.nut, comm);
+        }
         cellDivPhi(dm, phi, divPhi);
 
         // ---- per-rank halo dump + checksum (the SIMPLE twin's format: the
@@ -1274,6 +1372,14 @@ int main(int argc, char** argv)
                 {
                     hf << ' ' << T[slot];
                     checksum += std::abs(T[slot]);
+                }
+                if (turbOn)
+                {
+                    hf << ' ' << turb.k[slot] << ' ' << turb.eps[slot]
+                       << ' ' << turb.nut[slot];
+                    checksum += std::abs(turb.k[slot])
+                              + std::abs(turb.eps[slot])
+                              + std::abs(turb.nut[slot]);
                 }
                 hf << '\n';
             }
@@ -1303,6 +1409,14 @@ int main(int argc, char** argv)
         const Field<Vector> uG = parallel::mpi::gatherVector(dec, rank, U, comm);
         const Field<scalar> tG = energyOn
             ? parallel::mpi::gatherScalar(dec, rank, T, comm) : Field<scalar>{};
+        // §5.718: k / epsilon / nut as the flow dump's trailing columns
+        Field<scalar> kG, epsG, nutG;
+        if (turbOn)
+        {
+            kG = parallel::mpi::gatherScalar(dec, rank, turb.k, comm);
+            epsG = parallel::mpi::gatherScalar(dec, rank, turb.eps, comm);
+            nutG = parallel::mpi::gatherScalar(dec, rank, turb.nut, comm);
+        }
         scalar divMaxLocal = 0;
         for (label i = 0; i < dm.nOwned(); ++i)
             divMaxLocal = std::max(divMaxLocal, std::abs(divPhi[static_cast<std::size_t>(i)]));
@@ -1327,6 +1441,10 @@ int main(int argc, char** argv)
                       " converged ", (converged ? 1 : 0), " cgFail ", allFail,
                       " contErr ", num(contErr), " cgIts ", num(cgItsTotal),
                       " haloMoved ", haloMoved, " divPhiMax ", num(divMax));
+            if (turbOn)
+                log::info("mpiPisoSolver turbulence final yPlusMax ",
+                          num(turb.yPlusMax), " uTauMax ", num(turb.uTauMax),
+                          " nutMax ", num(turb.nutMax));
 
             const std::string base = dumpName.substr(0, dumpName.find_last_of('.'));
             std::ofstream out(base + "_np" + std::to_string(size) + ".dat");
@@ -1338,6 +1456,7 @@ int main(int argc, char** argv)
                 out << c << ' ' << x.x << ' ' << x.y << ' ' << x.z << ' '
                     << pG[u] << ' ' << uG[u].x << ' ' << uG[u].y << ' ' << uG[u].z;
                 if (energyOn) out << ' ' << tG[u];
+                if (turbOn) out << ' ' << kG[u] << ' ' << epsG[u] << ' ' << nutG[u];
                 out << '\n';
             }
         }

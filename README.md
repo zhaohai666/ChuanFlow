@@ -606,9 +606,17 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
   MPI_Allreduce, smooths coarse levels distributed over contiguous global aggregate ranges with
   a replicated coarse operator, and solves the GLOBAL coarsest level directly (dense Cholesky):
   on the 1024-cell channel, CG iterations stay 116/120/123 at np=1/2/4 (ratio 1.06) versus
-  100/185/205 for domain-local amg and ~494 for diagonal CG. There is still no turbulence /
-  porous / turbulence distributed physics (§5.716 added the scalar-property `energy{}` arm with
-  Boussinesq buoyancy; `verify.mpiPisoEnergy`, 77 checks), no GPU build on real hardware, and coarse operators are
+  100/185/205 for domain-local amg and ~494 for diagonal CG. §5.718 (P0-1b) unblocked the opt-in
+  distributed `turbulence { model kEpsilon; }` arm (the serial correctTurbulence order reproduced
+  on the decomposition: Gauss-linear strain rate, per-owned-wall law-of-the-wall layer, implicit
+  k/eps transport, wall equilibrium, per-face harmonic nutFace; the momentum diffusion reads the
+  per-face nu + harmonic(nut), and the default laminar path stays byte-identical): gathered
+  p/U/k/eps/nut agree across np=1/2/4 to <= 2.5e-9, the per-cell nut = kappa*uTau*y identity
+  holds to 5.1e-14, and halo slots match their owners bit for bit (`verify.mpiPisoTurbulence`,
+  26 checks; the rest of the turbulence family, wallFunction false and energy+turbulence refuse
+  loudly). §5.716 (P0-1) added the scalar-property `energy{}` arm with Boussinesq buoyancy
+  (`verify.mpiPisoEnergy`, 77 checks). There is still no porous distributed physics, no GPU build
+  on real hardware, and coarse operators are
   replicated (not distributed-CSR coarse levels) with rank-0 hierarchy construction. Distributed
   AMR decision/migration exists (`chflow-3d-mpi-amr`), but its refinement kernel still runs on
   rank 0. The serial aggregation AMG has a measured

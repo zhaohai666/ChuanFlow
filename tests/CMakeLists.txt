@@ -4495,6 +4495,21 @@ if(MPI_CXX_FOUND AND MPIEXEC_EXECUTABLE AND TARGET chflow-3d-mpi-piso)
             ${MPIEXEC_EXECUTABLE}
             --ledger ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/mpiPisoEnergy.tsv)
     set_tests_properties(verify.mpiPisoEnergy PROPERTIES TIMEOUT 900)
+
+    # §5.718 (P0-1b): opt-in distributed k-epsilon with the law-of-the-wall
+    # layer, per-face harmonic nut into the momentum diffusion, np invariance
+    # of the gathered p/U/k/eps/nut, halo-slot bit-identity, and the loud
+    # refusals (model family, wallFunction false, energy+turbulence, unknown
+    # keys, still-refused physics).
+    add_test(
+        NAME verify.mpiPisoTurbulence
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_mpi_piso_turbulence.py
+            $<TARGET_FILE:chflow-3d-mpi-piso>
+            ${CMAKE_CURRENT_SOURCE_DIR}/cases/mpiPisoTurb/caseChannel.dict
+            ${MPIEXEC_EXECUTABLE}
+            --ledger ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/mpiPisoTurbulence.tsv)
+    set_tests_properties(verify.mpiPisoTurbulence PROPERTIES TIMEOUT 900)
 endif()
 
 # 5.672 (P2 / P1-16): distributed AMR decision, work-weighted migration and

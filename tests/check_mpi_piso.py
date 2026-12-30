@@ -333,13 +333,13 @@ check(max(abs(v[5]) for v in ref.values()) < 0.5 * uxmax,
 mismatch = BASE + "\nmpi { domains 3; }\n"
 tiny = re.sub(r"cells \(\d+ \d+ \d+\);", "cells (2 1 1);", mismatch)
 tiny = tiny.replace("domains 3;", "domains 4;")
-turb = BASE.replace("nu ", "turbulence { type kEpsilon; }\nnu ", 1)
+turb = BASE.replace("nu ", "turbulence { model kOmegaSST; }\nnu ", 1)
 bdf2 = BASE.replace("nu ", "schemes { ddt backward; }\nnu ", 1)
 nop = re.sub(r"outlet \{ p 0; \}", "outlet { }", BASE)
 for name, txt, np, needle in (
         ("np mismatch", mismatch, 2, "does not match"),
         ("domains > mesh segments", tiny, 4, "more domains than mesh segments"),
-        ("dropped model block", turb, 2, "laminar"),
+        ("rejected turbulence model", turb, 2, "kEpsilon only"),
         ("unimplemented ddt", bdf2, 2, "not implemented"),
         ("no pressure reference", nop, 2, "no reference"),
 ):

@@ -1,0 +1,62 @@
+// 5.718 (P0-1b): the 32 x 8 x 4 = 1024-cell started channel between no-slip
+// walls, marched by the distributed transient PISO over real MPI with the
+// opt-in distributed k-epsilon model. The checker compares k / epsilon / nut
+// / U between np = 1/2/4, ties the wall layer to the law of the wall
+// (nut_wall = kappa uTau y, y+ reported, wall-adjacent k = uTau^2/sqrt(Cmu)),
+// and exercises the loud refusals.
+block
+{
+    min   (0 0 0);
+    max   (1 0.8 0.4);
+    cells (32 8 4);
+
+    xmin  { name inlet;  type patch;    }
+    xmax  { name outlet; type patch;    }
+    ymin  { name lower;  type wall;     }
+    ymax  { name upper;  type wall;     }
+    zmin  { name front;  type symmetry; }
+    zmax  { name back;   type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    inlet  { U (1 0 0); }
+    outlet { p 0; }
+    lower  { }
+    upper  { }
+}
+
+initial
+{
+    U (0 0 0);
+}
+
+turbulence
+{
+    model kEpsilon;
+    intensity 0.05;
+    lengthScale 0.1;
+    relaxation 1.0;
+}
+
+piso
+{
+    dt            0.05;
+    endTime       0.25;
+    correctors    2;
+    continuityTol 1e-9;
+    linearTol     1e-11;
+    linearMaxIter 5000;
+    gsSweeps      20;
+    momentumTol   1e-12;
+    momentumIters 500;
+    reportEvery   1;
+    pressurePreconditioner diag;
+}
+
+output
+{
+    dump flow.dat;
+}

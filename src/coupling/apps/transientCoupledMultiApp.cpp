@@ -173,6 +173,14 @@ int main(int argc, char** argv)
         // J5 (5.453): the flow-sign diagram, opt-in; absent = the old
         // magnitude-only interface, byte-identical.
         ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
+        // §5.717 (P1-5): a multi-network checkpoint would need one file per
+        // network plus per-network signs/t1; until that exists, refuse
+        // instead of silently checkpointing only one network's state.
+        if (cd.has("checkpoint"))
+            cfFatal("coupled1d3dTransientMulti: couple{ checkpoint } is not"
+                    " supported for multi-network interfaces (one file cannot"
+                    " hold every network's state); use the single-network"
+                    " transient app");
 
         // Each named set is one whole-series run and quotes a starting
         // coefficient for every coupled edge at once: an edge that starts far off

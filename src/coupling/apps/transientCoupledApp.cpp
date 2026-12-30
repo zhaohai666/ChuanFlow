@@ -100,6 +100,33 @@ int main(int argc, char** argv)
         // magnitude-only interface, byte-identical.
         ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
         ctl.tolerance = cd.getScalarOr("tolerance", ctl.tolerance);
+        // §5.717 (P1-5): opt-in checkpoint/restart; absent = the old
+        // behaviour, byte-identical.
+        if (cd.has("checkpoint"))
+        {
+            const Dictionary& cpd = cd.getDict("checkpoint");
+            for (const std::string& k : cpd.keys())
+                if (k != "prefix" && k != "every" && k != "restartFrom")
+                    cfFatal("coupled1d3dTransient: checkpoint{ " + k
+                            + " } is not recognised (prefix, every or"
+                              " restartFrom)");
+            ctl.checkpointPrefix = cpd.getWordOr("prefix", "");
+            ctl.checkpointRestartFrom = cpd.getWordOr("restartFrom", "");
+            if (cpd.has("every"))
+            {
+                const scalar ev = cpd.getScalar("every");
+                if (!(ev >= 1.0) || ev != std::floor(ev))
+                    cfFatal("coupled1d3dTransient: checkpoint every must be"
+                            " a positive integer");
+                ctl.checkpointEvery = static_cast<long long>(ev);
+            }
+            if (ctl.checkpointEvery > 0 && ctl.checkpointPrefix.empty())
+                cfFatal("coupled1d3dTransient: checkpoint every requires"
+                        " prefix");
+            if (ctl.checkpointPrefix.empty() && ctl.checkpointRestartFrom.empty())
+                cfFatal("coupled1d3dTransient: checkpoint needs prefix or"
+                        " restartFrom");
+        }
         // the starting interface coefficients: each one runs the whole transient
         // series on its own, so a seed that lands anywhere else is not a
         // coupling but a trajectory the initial value still owns

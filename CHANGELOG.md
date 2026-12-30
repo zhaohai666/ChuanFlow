@@ -3654,6 +3654,13 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.717（P1-5）checkpoint 全覆盖：可压推进与 1D↔3D 瞬态耦合
+
+- **共享语法**：新增 `src/3d/apps/caseCheckpoint.h`（`CheckpointConfig::parse` / `checkpointHeader` / `checkpointValidate` / `cpScalarArray` / `cpVectorArray`），统一 `checkpoint { prefix "cp"; every N; restartFrom "cp_000025.chk"; }` 语法、维度/nCells/nFaces/app 名头校验与数组尺寸校验——一个求解器的 checkpoint 喂给另一个或换网格都响亮拒绝。可压 app（`compressibleApp.cpp`）显式臂与隐式 BE 臂各自保存守恒量/物种/时间与冲量历史，恢复后刷新 primitive，分裂重跑逐位相同。
+- **耦合瞬态**：`TransientCoupledControls` 增 `checkpointPrefix/RestartFrom/Every`（缺省 0 = 原行为逐字节不变）；`solveTransientCoupled1d3d` 的 checkpoint 携带 1D 已提交状态（`TransientNetwork::writeState`）+ 已装耦合系数（仅耦合边，无伙伴管道被 `setCoupledConvective` 设计性拒收故只存边索引）+ 流向符号 + 集总热节点 `t1` + **接口残差历史 `interfaceR`（恢复后同时回装 `setCoupledResistance`，否则重启会从算例种子重新收敛、只到容差而非逐位）** + 每 3D block 的暖启动场（`U`/`p`/`phi`，非定常块另带 `UOldLevel`/`levelDt`/`levelQPrev`，`ICoupledElement::saveState/restoreState` 虚接口）。含湍流/能量/相场/可压 block 与 `accelerate`（Newton 割线历史）checkpoint 响亮拒收；多网络 app 拒收 `couple{ checkpoint }`（单文件装不下 N 个网络状态）。
+- **稳态类 app 口径（如实）**：combustion/CHT/DPM/radiation/p1 均为稳态收敛解、无时间轨迹，checkpoint 不适用；瞬态推进族 piso/vof/eulerEuler（既有 §）+ 可压 + 耦合至此全覆盖，simpleFoam 仅 §5.714 单步瞬态臂（一步无轨迹可存）。
+- **验收**：`tests/check_checkpoint_split.py`（27 条，`verify.checkpointSplit`）：可压 Sod 与瞬态耦合各跑"整程/存档/断点重启"三支，最终 VTU 数组逐位相同、存档行为与整程逐位相同（存档不扰动轨迹）、checkpoint 文件携带全部恢复状态 token（`interfaceR/coupledConvective/signs/t1/block0U/block0p/block0phi`）、未知键/`every` 无 prefix/缺失重启文件/accelerate+checkpoint/多网络 checkpoint 全部响亮拒绝。在册 ctest +1（→639）。
+
 ## §5.716（P0-1）分布式能量方程与 8-rank 墙钟台账刷新
 
 - **MPI 多物理首批**：`mpiPisoSolverApp.cpp` 解禁 opt-in `energy{}`（常物性 `scalarTransportSolve` + Boussinesq 浮力逐格回灌动量，热边界 `T` / `heatFlux` / `TType` 与串行 `EnergyProps::fromCase` 对齐，缺省无能量块时 stdout 与 8 列 dump 逐字节不变）；变物性、可变密度浮力、`pRgh`、相变、耗散与未知热边界响亮拒收。

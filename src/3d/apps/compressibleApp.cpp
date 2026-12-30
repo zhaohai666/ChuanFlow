@@ -25,6 +25,7 @@
 
 #include "CompositionEos.h"
 #include "RealGasEos.h"
+#include "caseCheckpoint.h"
 
 using namespace cf;
 
@@ -1606,6 +1607,69 @@ int main(int argc, char* argv[])
         scalar impulseX = 0;
         scalar cfl = 0;
 
+        // §5.717 (P1-5): checkpoint/restart of the conserved state. The
+        // primitive arrays rho/p/c/vel are derived from massV/momV/energyV by
+        // primitives(), so only the conserved extensive arrays, the species
+        // masses and the accumulated wall impulse need saving.
+        const app::CheckpointConfig cpCfg = app::CheckpointConfig::parse(caseDict, "compressible");
+        long long stepBase = 0;
+        if (cpCfg.on && steadyOn)
+            cfFatal("compressible checkpoint: a steady run has no transient step"
+                    " to restart; drop checkpoint or use a time arm");
+        const std::string cpApp = std::string("compressible-")
+                                + (implicitBe ? "implicit" : (rk2 ? "rk2" : "explicit"));
+        if (!cpCfg.restartFrom.empty())
+        {
+            const Checkpoint cp = Checkpoint::read(cpCfg.restartFrom);
+            app::checkpointValidate(cp, mesh, cpApp, "compressible");
+            if (cp.metaStringOr("mixture", "off") != (mixtureOn ? "on" : "off")
+                || cp.integerOr("nSpec", 0) != static_cast<long long>(nSpec))
+                cfFatal("compressible checkpoint: mixture/species mismatch");
+            if (cp.numberOr("dt", -1.0) != dt || cp.numberOr("endTime", -1.0) != endTime)
+                cfFatal("compressible checkpoint: dt/endTime mismatch");
+            massV = app::cpScalarArray(cp, "massV", static_cast<std::size_t>(n), "compressible");
+            momV = app::cpVectorArray(cp, "momV", static_cast<std::size_t>(n), "compressible");
+            energyV = app::cpScalarArray(cp, "energyV", static_cast<std::size_t>(n), "compressible");
+            if (mixtureOn)
+                for (std::size_t k = 0; k < nSpec; ++k)
+                    specMass[k] = app::cpScalarArray(
+                        cp, "specMass_" + std::to_string(k),
+                        static_cast<std::size_t>(n), "compressible");
+            t = cp.number("time");
+            impulseX = cp.numberOr("impulseX", 0.0);
+            cfl = cp.numberOr("cfl", 0.0);
+            stepBase = cp.integer("step");
+            if (stepBase < 0 || !(t >= 0.0))
+                cfFatal("compressible checkpoint: invalid time/step in restart file");
+            primitives();
+            log::info("compressible: restarted from ", cpCfg.restartFrom,
+                      " at step ", stepBase, " t ", num(t));
+        }
+        const auto writeCheckpoint = [&](long long stepNo)
+        {
+            if (cpCfg.prefix.empty()) return;
+            Checkpoint cp;
+            app::checkpointHeader(cp, mesh, cpApp);
+            cp.setInteger("step", stepNo);
+            cp.setNumber("time", t);
+            cp.setNumber("dt", dt);
+            cp.setNumber("endTime", endTime);
+            cp.setNumber("impulseX", impulseX);
+            cp.setNumber("cfl", cfl);
+            cp.setMeta("mixture", mixtureOn ? "on" : "off");
+            cp.setInteger("nSpec", static_cast<long long>(nSpec));
+            cp.addScalar("massV", massV);
+            cp.addVector("momV", momV);
+            cp.addScalar("energyV", energyV);
+            if (mixtureOn)
+                for (std::size_t k = 0; k < nSpec; ++k)
+                    cp.addScalar("specMass_" + std::to_string(k), specMass[k]);
+            const std::string name = app::checkpointFileName(cpCfg.prefix, stepNo);
+            cp.write(name);
+            log::info("compressible: checkpoint wrote ", name, " step ", stepNo,
+                      " t ", num(t));
+        };
+
         // Report lambda shared by both arms: the exact wording of the standing
         // frame line, with implicit diagnostics appended only on the implicit
         // arm, so every existing explicit byte stays where it was.
@@ -1695,7 +1759,7 @@ int main(int argc, char* argv[])
         };
 
         if (!implicitBe)
-        for (int step = 1; step <= nSteps && ok; ++step)
+        for (int step = static_cast<int>(stepBase) + 1; step <= nSteps && ok; ++step)
         {
             std::vector<scalar> dm(n, 0.0), dE(n, 0.0);
             std::vector<Vector> dmom(n, Vector::zero());
@@ -1791,7 +1855,8 @@ int main(int argc, char* argv[])
                 impulseX += 0.5 * dt * (wallRaw + wallRaw2);
             }
             t += dt;
-
+            if (cpCfg.on && (step % cpCfg.every == 0 || step == nSteps))
+                writeCheckpoint(step);
 
             if (step % reportEvery != 0 && step != nSteps) continue;
             if (!reportStep(t, nullptr))
@@ -1865,7 +1930,7 @@ int main(int argc, char* argv[])
             int steadyAttempts = 0;
             const int steadyAttemptCap
                 = steadyOn ? std::max(steadyCtl.maxIter * 64, 64) : 0;
-            for (int step = 1; step <= impSteps && ok && !steadyDone; ++step)
+            for (int step = static_cast<int>(stepBase) + 1; step <= impSteps && ok && !steadyDone; ++step)
             {
                 bool stepSolved = false;
                 while (!stepSolved && ok)
@@ -2556,6 +2621,8 @@ int main(int argc, char* argv[])
                 impulseX += dt * lastWallRaw;
                 t += dt;
                 stepSolved = true;
+                if (cpCfg.on && (step % cpCfg.every == 0 || step == nSteps))
+                    writeCheckpoint(step);
                 if (step % reportEvery != 0 && step != nSteps) break;
                 if (!reportStep(t, &rep))
                 {

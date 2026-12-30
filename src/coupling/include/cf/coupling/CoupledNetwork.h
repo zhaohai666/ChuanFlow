@@ -6,6 +6,7 @@
 
 #include "cf/1d/Network.h"
 #include "cf/1d/Transient.h"
+#include "cf/common/Checkpoint.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Labels.h"
 #include "cf/common/Rheology.h"
@@ -379,6 +380,18 @@ public:
     /// ledger just like `profileLedger()`. Disabled for every partner that
     /// carries no energy model.
     virtual ThermalLedger thermalLedger() const { return {}; }
+
+    /// §5.717 (P1-5): the block's own checkpointable state, appended to the
+    /// interface checkpoint under `tag`. Default: nothing beyond the config
+    /// the constructor already owns.
+    virtual void saveState(Checkpoint& /*cp*/, const std::string& /*tag*/) const {}
+    /// The inverse of `saveState`: a size or flag mismatch refuses loudly,
+    /// never silently defaults.
+    virtual void restoreState(const Checkpoint& /*cp*/, const std::string& /*tag*/) {}
+    /// Physics the checkpoint does not carry (turbulence, energy, phases,
+    /// compressibility). Non-empty refuses checkpoint/restart loudly instead of
+    /// restoring a state the next solve would drift away from.
+    virtual std::string checkpointUnsupportedPhysics() const { return {}; }
 };
 
 /// What the last solve of a `DetailBlock` produced. Every number is measured on
@@ -741,6 +754,12 @@ private:
     scalar levelQPrev_ = 0;
     Field<Vector> UOldLevel_;
 
+    /// §5.717 (P1-5): the block's warm-start state (velocity, pressure, face
+    /// fluxes, unsteady history) rides the interface checkpoint under `tag`.
+    void saveState(Checkpoint& cp, const std::string& tag) const override;
+    void restoreState(const Checkpoint& cp, const std::string& tag) override;
+    std::string checkpointUnsupportedPhysics() const override;
+
     /// A non-Newtonian declaration replaces the constant `nu` the SIMPLE
     /// solver assembles with a per-face apparent viscosity. Both viscosity
     /// models hold references to the fields above, so both are declared after
@@ -987,6 +1006,14 @@ CoupledResult solveCoupled1d3d(OneDNetwork& net,
 /// once.
 struct TransientCoupledControls
 {
+    /// §5.717 (P1-5): optional checkpoint/restart of the coupled transient
+    /// state (1D network + interface coefficients + thermal node + signs).
+    /// `every` uses the same step count as the interface loop; absent means
+    /// no checkpointing, so existing cases are byte-identical.
+    std::string checkpointPrefix;
+    std::string checkpointRestartFrom;
+    long long checkpointEvery = 0;
+
     label maxSubIterations = 8;
     scalar relax = 1.0;
     scalar tolerance = 1e-4;

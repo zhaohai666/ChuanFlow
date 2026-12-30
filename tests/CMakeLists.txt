@@ -7230,6 +7230,24 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleMultiphase/case.dict)
 set_tests_properties(verify.compressibleMultiphase PROPERTIES TIMEOUT 300)
 
+# 5.717 (P1-5) checkpoint split-restart: the compressible march and the
+# partitioned 1D<->3D transient interface. Three runs per app (whole / save /
+# restart from the mid-march checkpoint) must land on bit-identical final
+# fields, checkpointing must not perturb the trajectory, the checkpoint files
+# must carry every piece of state the restart consumes (1D committed state,
+# interface resistance, signs, thermal node, block warm-start fields), and the
+# bad grammars (unknown keys, every without prefix, accelerate+checkpoint,
+# missing restart file, the multi-network app's couple{ checkpoint }) refuse.
+add_test(
+    NAME verify.checkpointSplit
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_checkpoint_split.py
+        $<TARGET_FILE:chflow-3d-compressible>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/compressibleMultiphase/caseLegacySod.dict
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupled1d3d/case.dict)
+set_tests_properties(verify.checkpointSplit PROPERTIES TIMEOUT 900)
+
 # 5.559 (FWH): stationary-surface Ffowcs Williams-Hawkings acoustics
 # (Farassat Formulation 1A, M = 0) in `chflow-3d-fwh`: a declared sphere
 # carries normal-velocity (`radialVelocity`) and pressure (`pressure`) time

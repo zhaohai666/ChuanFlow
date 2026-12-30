@@ -108,8 +108,8 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
 - **压速耦合**：SIMPLE、瞬态 PISO（动网格满足 GCL）、密度基显式可压 + **HLLC**、低马赫变密度
   PISO（变密度路径仍是不可压投影，不是低马赫可压压力方程）、几何多重网格、
-  Krylov / Eigen / PETSc 后端、checkpoint / restart（1D 瞬态、3D Euler–Euler、PISO 与 VOF surfaceTension 动量分支；
-  SIMPLE / 可压 / 燃烧及 VOF film/velocity 输运/DPM 分支未接）；1D 稳态 Newton 可选稀疏行存储求解
+  Krylov / Eigen / PETSc 后端、checkpoint / restart（1D 瞬态、3D Euler–Euler、PISO、VOF surfaceTension 动量分支、可压推进（§5.717，分裂重跑逐位相同）与 1D↔3D 瞬态耦合接口（§5.717，含接口残差历史与 3D block 暖启动场；湍流/能量/相场/可压 block 与 accelerate 割线历史响亮拒收）；
+  SIMPLE（仅 §5.714 单步瞬态臂）/ 燃烧 / CHT / DPM / 辐射为稳态收敛解、无时间轨迹，checkpoint 不适用）；1D 稳态 Newton 可选稀疏行存储求解
   `solve { sparseNewton true; }`（`SparseSolve.h`，默认稠密逐字节不变）。
 - **湍流全族**：层流；k-ε 标准/realizable/RNG；k-ω SST/BSL；SA；γ–Reθ 转捩；
   **DES / DDES / IDDES**；**LES**（Smagorinsky、WALE、动态、壁模型 WMLES）；完整二阶矩

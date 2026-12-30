@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "cf/common/Error.h"
+#include "cf/common/Log.h"
 
 namespace cf
 {
@@ -25,6 +26,17 @@ namespace
 scalar bandOf(scalar extent)
 {
     return 1e-9 * std::max(extent, 1e-30);
+}
+
+std::vector<double> checkpointScalars(const Checkpoint& cp, const std::string& name,
+                                      std::size_t expected)
+{
+    std::vector<double> v = cp.scalarArray(name);
+    if (v.size() != expected)
+        cfFatal("coupling checkpoint: array '" + name + "' has "
+                + std::to_string(v.size()) + " entries, expected "
+                + std::to_string(expected));
+    return v;
 }
 
 Vector patchAreaVector(const polyMesh& mesh, label patch)
@@ -822,6 +834,86 @@ ThermalLedger DetailBlock::thermalLedger() const
                        + energy_->volumetricHeatRate() - ledger.enthalpyOut;
     ledger.length = thermalCfg_.length;
     return ledger;
+}
+
+// §5.717 (P1-5): the warm-start state the next `lossAt` accelerates from.
+// Velocity, pressure and face fluxes cover every laminar steady block; an
+// unsteady block adds the level history its du/dt row is assembled against.
+// Turbulence / energy / phase / compressible blocks are refused instead:
+// their model states also warm-start, and a checkpoint that restored half
+// the state would print numbers for physics it did not restore.
+std::string DetailBlock::checkpointUnsupportedPhysics() const
+{
+    if (turbModel_ || turb_.model != "laminar") return "turbulence";
+    if (energy_) return "energy";
+    if (phase_) return "phases";
+    if (compressCfg_.enabled) return "compressibility";
+    return {};
+}
+
+void DetailBlock::saveState(Checkpoint& cp, const std::string& tag) const
+{
+    cp.addVector(tag + "U", std::vector<Vector>(U_.internalField().begin(),
+                                                U_.internalField().end()));
+    cp.addScalar(tag + "p", std::vector<double>(p_.internalField().begin(),
+                                                p_.internalField().end()));
+    cp.addScalar(tag + "phi", std::vector<double>(phi_.values().begin(),
+                                                  phi_.values().end()));
+    cp.addScalar(tag + "unsteady", std::vector<double>{unsteady_ ? 1.0 : 0.0});
+    if (unsteady_)
+    {
+        cp.addVector(tag + "UOldLevel",
+                     std::vector<Vector>(UOldLevel_.begin(), UOldLevel_.end()));
+        cp.addScalar(tag + "levelDt", std::vector<double>{levelDt_});
+        cp.addScalar(tag + "levelQPrev", std::vector<double>{levelQPrev_});
+    }
+}
+
+void DetailBlock::restoreState(const Checkpoint& cp, const std::string& tag)
+{
+    const auto get = [&](const char* suffix, std::size_t expected)
+    {
+        std::vector<double> v = cp.scalarArray(tag + suffix);
+        if (v.size() != expected)
+            cfFatal("coupling checkpoint: block state '" + tag + suffix
+                    + "' has " + std::to_string(v.size()) + " entries, expected "
+                    + std::to_string(expected));
+        return v;
+    };
+    const auto getV = [&](const char* suffix, std::size_t expected)
+    {
+        std::vector<Vector> v = cp.vectorArray(tag + suffix);
+        if (v.size() != expected)
+            cfFatal("coupling checkpoint: block state '" + tag + suffix
+                    + "' has " + std::to_string(v.size()) + " entries, expected "
+                    + std::to_string(expected));
+        return v;
+    };
+    const std::size_t n = static_cast<std::size_t>(mesh_.nCells());
+    const std::size_t nf = static_cast<std::size_t>(mesh_.nFaces());
+    const std::vector<Vector> u = getV("U", n);
+    const std::vector<double> p = get("p", n);
+    const std::vector<double> phi = get("phi", nf);
+    const std::vector<double> unsteady = get("unsteady", 1);
+    if ((unsteady[0] != 0.0 && unsteady[0] != 1.0)
+        || (unsteady[0] != 0.0) != unsteady_)
+        cfFatal("coupling checkpoint: block '" + tag
+                + "' unsteady flag mismatches the case's own schemes ddt");
+    for (std::size_t c = 0; c < n; ++c)
+    {
+        U_.internalField()[static_cast<label>(c)] = u[c];
+        p_.internalField()[static_cast<label>(c)] = p[c];
+    }
+    for (std::size_t f = 0; f < nf; ++f)
+        phi_.values()[static_cast<label>(f)] = phi[f];
+    if (unsteady[0] != 0.0)
+    {
+        const std::vector<Vector> uOld = getV("UOldLevel", n);
+        for (std::size_t c = 0; c < n; ++c)
+            UOldLevel_[static_cast<label>(c)] = uOld[c];
+        levelDt_ = get("levelDt", 1)[0];
+        levelQPrev_ = get("levelQPrev", 1)[0];
+    }
 }
 
 void DetailBlock::buildSections()
@@ -1806,7 +1898,97 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
         cfFatal("coupling: endTime " + fmt(endTime) + " is shorter than one"
                 " step of " + fmt(dt));
 
+    // §5.717 (P1-5): checkpoint/restart of the coupled transient state. The
+    // 1D network's own writeState/readState carries its committed state; the
+    // interface adds the installed coupled coefficients, the latched flow
+    // signs, the lumped thermal node and the carried interface resistance R[]
+    // (a restart that re-seeds from the case's starting resistance would
+    // re-converge through the interface tolerance instead of continuing the
+    // trajectory bit-for-bit). Restoring BEFORE R[] is seeded lets the
+    // quasi-Newton start from the restored coefficients.
     std::vector<scalar> R(edges.size());
+    std::vector<double> rRestored;
+    std::size_t sStart = 0;
+    if (ctl.checkpointEvery > 0 && ctl.checkpointPrefix.empty())
+        cfFatal("coupling checkpoint: every requires prefix");
+    if (ctl.accelerate && (!ctl.checkpointPrefix.empty()
+                           || !ctl.checkpointRestartFrom.empty()))
+        cfFatal("coupling checkpoint: accelerate true carries a secant history"
+                " that the checkpoint does not save; drop accelerate or checkpoint");
+    if (!ctl.checkpointPrefix.empty() || !ctl.checkpointRestartFrom.empty())
+        for (std::size_t i = 0; i < blocks.size(); ++i)
+        {
+            const std::string why = blocks[i]->checkpointUnsupportedPhysics();
+            if (!why.empty())
+                cfFatal("coupling checkpoint: block " + std::to_string(i)
+                        + " solves " + why + ", whose warm-start state the"
+                          " checkpoint does not carry; use a laminar, steady,"
+                          " single-phase Newtonian block or drop the checkpoint");
+        }
+    if (!ctl.checkpointRestartFrom.empty())
+    {
+        const Checkpoint cp = Checkpoint::read(ctl.checkpointRestartFrom);
+        if (cp.metaStringOr("app", "") != "coupled-1d3d-transient")
+            cfFatal("coupling checkpoint: expected app 'coupled-1d3d-transient', got '"
+                    + cp.metaStringOr("app", "(none)") + "'");
+        if (cp.numberOr("dt", -1.0) != dt || cp.numberOr("endTime", -1.0) != endTime)
+            cfFatal("coupling checkpoint: dt/endTime mismatch");
+        net.readState(cp);
+        const std::vector<double> conv = checkpointScalars(
+            cp, "coupledConvective", edges.size());
+        for (std::size_t i = 0; i < conv.size(); ++i)
+            net.setCoupledConvective(edges[i], conv[i]);
+        const std::vector<double> sg = checkpointScalars(
+            cp, "signs", edges.size());
+        for (std::size_t i = 0; i < edges.size(); ++i)
+        {
+            const int v = static_cast<int>(sg[i]);
+            if (sg[i] != v || (v != -1 && v != 0 && v != 1))
+                cfFatal("coupling checkpoint: invalid sign entry");
+            signs[i] = v;
+        }
+        t1 = checkpointScalars(cp, "t1", edges.size());
+        rRestored = checkpointScalars(cp, "interfaceR", edges.size());
+        for (std::size_t i = 0; i < blocks.size(); ++i)
+            blocks[i]->restoreState(cp, "block" + std::to_string(i));
+        const long long stepBase = cp.integer("step");
+        if (stepBase < 0)
+            cfFatal("coupling checkpoint: invalid step in restart file");
+        sStart = static_cast<std::size_t>(stepBase);
+        if (sStart >= nSteps)
+            cfFatal("coupling checkpoint: step " + std::to_string(stepBase)
+                    + " is beyond endTime (" + std::to_string(nSteps) + " steps)");
+        log::info("coupling: restarted from ", ctl.checkpointRestartFrom,
+                  " at step ", stepBase, " t ", fmt(net.time()));
+    }
+    const auto writeCheckpoint = [&](std::size_t stepNo)
+    {
+        if (ctl.checkpointPrefix.empty()) return;
+        Checkpoint cp;
+        net.writeState(cp);
+        cp.setMeta("app", "coupled-1d3d-transient");
+        cp.setInteger("step", static_cast<long long>(stepNo));
+        cp.setNumber("dt", dt);
+        cp.setNumber("endTime", endTime);
+        // only the coupled edges own interface coefficients: pipes without a
+        // partner have none, and setCoupledConvective refuses them by design
+        std::vector<double> conv(edges.size(), 0.0);
+        for (std::size_t i = 0; i < edges.size(); ++i)
+            conv[i] = net.coupledConvectiveOf(edges[i]);
+        cp.addScalar("coupledConvective", conv);
+        cp.addScalar("signs", std::vector<double>(signs.begin(), signs.end()));
+        cp.addScalar("t1", t1);
+        cp.addScalar("interfaceR", std::vector<double>(R.begin(), R.end()));
+        for (std::size_t i = 0; i < blocks.size(); ++i)
+            blocks[i]->saveState(cp, "block" + std::to_string(i));
+        std::ostringstream name;
+        name << ctl.checkpointPrefix << '_' << std::setw(6) << std::setfill('0')
+             << stepNo << ".chk";
+        cp.write(name.str());
+        log::info("coupling: checkpoint wrote ", name.str(), " step ", stepNo,
+                  " t ", fmt(net.time()));
+    };
+
     for (std::size_t i = 0; i < edges.size(); ++i)
     {
         const label edge = edges[i];
@@ -1828,6 +2010,21 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
 
     // the coefficients the run starts from: the quasi-Newton works in units of
     // them, edge by edge
+    if (!rRestored.empty())
+        for (std::size_t i = 0; i < R.size(); ++i)
+        {
+            R[i] = rRestored[i];
+            // the installed resistance is what the network's momentum row
+            // reads before any pass updates it; a restart that leaves the
+            // case's seed installed would re-converge through the interface
+            // tolerance instead of continuing the trajectory bit-for-bit
+            net.setCoupledResistance(edges[i], R[i]);
+        }
+    for (std::size_t i = 0; i < R.size(); ++i)
+        if (!(R[i] > 0))
+            cfFatal("coupling checkpoint: restored interface resistance on"
+                    " edge '" + net.pipeNames()[static_cast<std::size_t>(edges[i])]
+                    + "' is not positive");
     const std::vector<scalar> Rseed = R;
 
     TransientCoupledResult out;
@@ -1907,7 +2104,7 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
         }
     }
 
-    for (std::size_t s = 0; s < nSteps; ++s)
+    for (std::size_t s = sStart; s < nSteps; ++s)
     {
         TransientCoupledStep step;
         label passes = 0;
@@ -2184,6 +2381,10 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
         step.pressure = net.pressure();
         step.flowRate = net.pipeFlows();
         out.steps.push_back(std::move(step));
+        if (ctl.checkpointEvery > 0
+            && ((s + 1) % static_cast<std::size_t>(ctl.checkpointEvery) == 0
+                || s + 1 == nSteps))
+            writeCheckpoint(s + 1);
     }
 
     out.state = out.steps.back().edges;

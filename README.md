@@ -199,6 +199,13 @@ distributed inlet profiles) until both sides agree.
   (`ConservativeSurfaceMap`) for 3D ↔ 3D block exchange; SystemC-style component harness.
 - Companion blocks support laminar / RANS, frozen two-phase fields, isothermal compressible
   ducts and provider-backed fluid properties.
+- The transported alpha closes the loop BOTH ways (§5.719): the block can declare a Wallis
+  drift-flux slip (`phases { slipVelocity u; }` — `j_l = α·u + u_s·α(1−α)`, the steady holdup
+  is the root of `α·u + u_s·α(1−α) = α_in·u`, monotonicity refused loudly beyond 0.9× the
+  plug speed, inner loop accepted on the discrete balance residual), and `couple { feedback {
+  alpha yes; } }` prices the block's holdup back onto the 1D row's gravity head
+  (`ρ_mix·g·elevation` with ownership split: the row owns the holdup head, the partner owns
+  everything else — a gravity-declaring partner or the transient interface refuses loudly).
 
 ### Shared PVT / thermodynamics
 

@@ -1902,6 +1902,30 @@ add_test(
         $<TARGET_FILE:chflow-coupled-1d3d>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledVofTransport/case.dict)
 
+# 5.719 (P0): the transported alpha closes the loop BOTH ways. Part A: the
+# partner block declares `phases { slipVelocity u; }` and the phase flux
+# becomes the Wallis drift j_l = alpha*u + u_s*alpha*(1-alpha) -- a negative
+# slip holds liquid, a positive slip sheds it, the steady holdup is the root
+# of alpha*u + u_s*alpha*(1-alpha) = alphaInlet*u, and the root moves with q.
+# The drift enters the upwind transport Newton-linearized with forward-flux
+# damping, accepted on the discrete balance residual. Part B: `couple {
+# feedback { alpha yes; } }` prices the block's holdup back onto the 1D row's
+# gravity head (rhoMix*g*elevation), ownership split -- row owns the head,
+# partner owns the rest, the residual closes as (dpTotal - head - dpBlock).
+# The checker anchors alphaOutlet on the dict-only bisection root for both
+# slip directions and the doubled rate, proves the ordering, the flux
+# conservation, the feedback ledger closure, that slipVelocity 0 is a
+# bit-identical twin, and six loud refusals (monotonicity bound, slip on a
+# frozen field, feedback over a gravity partner or a frozen partner, unknown
+# feedback key, feedback on the transient interface).
+add_test(
+    NAME verify.coupledAlphaFeedback
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_alpha_feedback.py
+        $<TARGET_FILE:chflow-coupled-1d3d>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledAlphaFeedback/case.dict
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>)
+
 # the partner block goes COMPRESSIBLE: detail{ compressible{ pRef; RsT; mu; } }
 # marches an isothermal ideal gas along the mesh's own cross-sections, so
 # rho=p/(RsT), the mass rate is conserved and p_in^2-p_out^2 is linear in q_in.
@@ -8055,3 +8079,5 @@ add_test(
         $<TARGET_FILE:chflow-1d-twofluid>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidFullyCoupledRealGas/case.dict)
 set_tests_properties(verify.twoFluidFullyCoupledRealGas PROPERTIES TIMEOUT 300)
+
+set_tests_properties(verify.coupledAlphaFeedback PROPERTIES TIMEOUT 900)

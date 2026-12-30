@@ -343,6 +343,8 @@
 **进展（§5.627，ALPHA）**：P1-17 α 臂已交付 `chflow-3d-alpha-fn`（Mathias–Copeman 与 Twu α(T) 及解析导数）；`verify.alphaFn` 26 项/13 拒收（基例 MC `α=0.867188993125`、Twu `α=0.846944819764`；临界 α=1、亚临界、ω=0、c3 缺省/变化、13 拒收）。边界：单组分 α 点元，不含 PR 逸度组装/混合物 kij/3D 路由。
 
 **进展（§5.640，PRMIXALPHA）**：P1-17 混合物 PR α 臂已交付 `chflow-3d-pr-mix-alpha`（逐组分 classic/Mathias–Copeman/Twu `α(T)` 及导数进二次混合 `a/dAdT`，气液根选择）；`verify.prMixAlpha` 90 项/29 拒收（基例 `a=0.321039747893, Z=0.809684726187, relPError=−1.55e-16`；classic 孪生 `a=0.329992526585, Z=0.800888736673`；气液双根、标度、纯组分临界、29 拒收）。边界：混合物 PR 状态方程点元，不含逸度/剩余焓熵/闪蒸或 3D 路由；P1-17 其余未动。
+**进展（§5.719，P0-2 耦合 α 回灌 + VOF/EE 漂移伙伴）**：③ 通用场级耦合的 α 双向回路首增量落地。Part A：`detail{ phases{ slipVelocity u; } }`（需 `transport yes`）把相通量变为 Wallis 漂移 `j_l = αu + u_s α(1−α)`——入口面无漂移（声明的是进口组成），漂移 Newton 线性化骑正向面（`θ = min(1, fwdFlux/|u_s·sfa|)` 阻尼保面通量对 α 单调、逆流面 θ=0），对角 `−0.9φ` 下界防贴 clamp 奇异；单调性 `|u_s| ≥ 0.9×plug` 响亮拒收；内层循环在**离散平衡残差**上接受（贴 clamp 近壁带是双重退化根，|Δα| 判据 O(1−α) 爬行、残差 O((1−α)²) 衰减 ~50 pass 收敛）。Part B：`couple{ feedback{ alpha yes; } }`（仅稳态 app）每外层 pass 把块 `alphaOutlet` 与混合密度 `α·ρL+(1−α)·ρG` 回灌 1D 行五处静水头位点（`rowGravityDensity`）；所有权劈开：行拥有持液率头、伙伴拥有其余——伙伴同时声明 gravity / 瞬态 app / 未知键 / 冻结伙伴全部拒收；台账新增 `coupled alpha-feedback` 行且行残差 `= |dpTotal − head − dpBlock|/|dpBlock|` 闭合成文。`verify.coupledAlphaFeedback` 29 s：dict 独立二分 Wallis 根逐臂锚（负滑移 +1.2%、正滑移 −2.3%、倍率 +1.2%，2.5% 带覆盖近壁足迹）、q→根依赖见证、imbalance ≤1.8e-11、`slipVelocity 0` 孪生逐位、feedback 臂 `holdup3d==alphaOutlet`（1e-12）+ `headPa=ρ_mix·g·elev`（≠ fluid.rho 头）+ 行闭合 2.05e-6 + bodyDrop 0、6 拒收。缺省逐字节不变；ctest 640→641。边界：常滑移 Wallis 一支（无流型判别/液池追迹）、feedback 仅稳态界面、持液率只进重力头（未进摩擦/惯性）。
+
 ### P1-18 Fluent 旗舰物理族尾项
 **目标**：气动声学 FW-H/宽带噪声、等离子/电池等，高保真燃烧与多相反应流完整链路。
 **落点**：新增 `src/3d/apps/` 对应 app 与 `src/3d/src/` 新模块。

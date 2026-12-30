@@ -143,6 +143,11 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
 - 求解器依赖图 + 成环检测 + 拓扑排序执行；能量/质量/动量/熵账本打印并被断言；
   守恒型非匹配界面映射（`ConservativeSurfaceMap`）支撑 3D ↔ 3D 块间接口；SystemC 风格组件联合仿真。
 - 伙伴块已支持层流/RANS、冻结两相场、等温可压管道、provider 物性。
+- 输运 α 把循环**双向闭上**（§5.719）：块可声明 Wallis 漂移通量滑移（`phases { slipVelocity u; }`
+  ——`j_l = α·u + u_s·α(1−α)`，稳态持液率是 `α·u + u_s·α(1−α) = α_in·u` 的根，越过 0.9×plug
+  速度响亮拒收，内层按离散平衡残差接受）；`couple { feedback { alpha yes; } }` 把块持液率
+  回灌 1D 行重力头（`ρ_mix·g·elevation`），所有权劈开——行拥有持液率头、伙伴拥有其余
+  （gravity 伙伴与瞬态界面响亮拒收）。
 
 ### 统一 PVT 物性库
 

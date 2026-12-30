@@ -1222,6 +1222,18 @@ double pipeLossAt(const NetworkPipe& pipe, const FluidProperties& fluid,
     return loss;
 }
 
+/// 5.719 (P0-2): the density a row's static head `rho*g*elevation` is priced
+/// with. A coupled edge whose case armed the alpha feedback carries the
+/// partner's reported mixed density in `coupledHoldupRhoMix` and prices its
+/// head with it; every other row keeps the network fluid's density, and every
+/// coupled edge without the feedback keeps it too, bit for bit. Machines and
+/// other q-dependent heads stay on the network fluid: they are refused on a
+/// coupled edge anyway, so the two densities can never disagree there.
+double rowGravityDensity(const NetworkPipe& pipe, const FluidProperties& fluid)
+{
+    return pipe.coupledHoldupRhoMix > 0 ? pipe.coupledHoldupRhoMix : fluid.rho;
+}
+
 /// Friction factor to report for a solved rate: the Churchill number for the
 /// all-regime law, and for a yielded pipe the exact factor implied by that
 /// law's drop, f = 8 tau_w / (rho v^2) -- the number that reproduces the drop
@@ -1284,7 +1296,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     // the pump/PCP/jet head. Its rise is already in Pa (rho_mix g H), so it is
     // NOT multiplied by the row liquid density a second time.
     auto espRise = [&](double q) { return espRowOf(pipe, q, fluid.rho).rise; };
-    const bool forward = fluid.rho * kGravity * pipe.elevation
+    const bool forward = rowGravityDensity(pipe, fluid) * kGravity * pipe.elevation
                        - fluid.rho * kGravity
                              * machineHeadOf(pipe, 0.0, fluid.rho)
                        - espRise(0.0)
@@ -1297,7 +1309,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
         // flow it is priced on (0 on every pipe without one)
         return s * (pipeLossAt(pipe, fluid, x)
                     + pigDropPa(pipe, x, fluid.rho))
-             + fluid.rho * kGravity * pipe.elevation
+             + rowGravityDensity(pipe, fluid) * kGravity * pipe.elevation
              - fluid.rho * kGravity * machineHeadOf(pipe, x, fluid.rho)
              - espRise(x)
              - tableLift(pipe, x)
@@ -1307,7 +1319,7 @@ RawFlow equipmentFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     // bracket: forward g(0) <= 0, expand to a positive sample; reverse
     // g(0) > 0, expand to a negative sample (keep the near-zero endpoint)
     const double pScale = std::max(std::abs(dpTotal),
-                                   fluid.rho * kGravity
+                                   rowGravityDensity(pipe, fluid) * kGravity
                                      * (std::abs(pipe.elevation)
                                         + machineHeadOf(pipe, 0.0, fluid.rho))
                                    + espRise(0.0) + tableLift(pipe, 0.0));
@@ -2131,7 +2143,7 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
                               fluid.rho);
         out.pigUpstreamDensity = fluid.rho;
     }
-    out.dpFriction = dpTotal - fluid.rho * kGravity * pipe.elevation
+    out.dpFriction = dpTotal - rowGravityDensity(pipe, fluid) * kGravity * pipe.elevation
                    - out.dpPig;
     out.dpValve = pipe.valveK * fluid.rho * std::abs(r.velocity) * r.velocity
                 / 2.0;
@@ -2186,7 +2198,7 @@ void solvePipeFlow(const NetworkPipe& pipe, const FluidProperties& fluid,
     // loss' = friction' + valve' + completion'; the analytic leg supplies
     // valve'/completion'/pig'/machine'/espRise', the FD leg supplies friction'.
     const double scale = std::max(std::abs(dpTotal),
-                                  fluid.rho * kGravity * std::abs(pipe.elevation));
+                                  rowGravityDensity(pipe, fluid) * kGravity * std::abs(pipe.elevation));
     const double h = std::max(1e-6 * std::abs(out.dpFriction), 1e-7 * scale);
     // for a coupled element the slope of its own law is the exact bound; the
     // Hagen-Poiseuille limit of the pipe geometry is not its physics

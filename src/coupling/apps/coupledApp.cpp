@@ -185,6 +185,23 @@ int main(int argc, char** argv)
         // J5 (5.453): the flow-sign diagram, opt-in; absent = the old
         // magnitude-only interface, byte-identical.
         ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
+        // 5.719 (P0-2): the alpha feedback, opt-in. `feedback { alpha yes; }`
+        // prices the coupled row's gravity with the partner's mixed density;
+        // unknown keys inside feedback{} are refused by whitelist, because
+        // Dictionary does not reject what nobody reads.
+        if (cd.has("feedback"))
+        {
+            const Dictionary& fd = cd.getDict("feedback");
+            for (const std::string& k : fd.keys())
+                if (k != "alpha")
+                    cfFatal("coupled1d3d: couple.feedback declares unknown key"
+                            " '" + k + "': the feedback reads alpha");
+            const std::string fa = fd.getWordOr("alpha", "no");
+            if (fa != "yes" && fa != "no")
+                cfFatal("coupled1d3d: couple.feedback alpha is '" + fa
+                        + "'; it understands 'yes' and 'no'");
+            ctl.feedbackAlpha = fa == "yes";
+        }
         ctl.tolerance = cd.getScalarOr("tolerance", ctl.tolerance);
         // the starting interface coefficients. The legacy scalar list `seeds (
         // R ... )` charges every coupled edge with the same coefficient for
@@ -386,6 +403,26 @@ int main(int argc, char** argv)
                               res.converged ? " (converged)" : " (NOT converged)",
                               " accelerate ", (accelerates[s] ? 1 : 0));
                 }
+            }
+
+            // 5.719 (P0-2): the alpha feedback ledger, one line per edge the
+            // case armed: the partner's outlet holdup, the mixed density the
+            // 1D row priced its gravity with, that head, and the two sides of
+            // the split interface statement rowDpPa - headPa*flowSign == dpPa.
+            for (std::size_t i = 0; i < res.state.size(); ++i)
+            {
+                const EdgeExchange& st = res.state[i];
+                if (!st.alphaFeedbackOn) continue;
+                log::info("coupled alpha-feedback ", armLabel,
+                          multiEdge ? std::string(" edge ") + edgeNames[i] : "",
+                          ": holdup3d ", num(st.holdup3d),
+                          " rhoMix1d ", num(st.rhoMix1d),
+                          " headPa ", num(st.holdupHeadPa),
+                          " rowDpPa ", num(st.rowDpPa),
+                          " dpPa ", num(st.dpPa),
+                          " flowSign ", st.flowSign,
+                          " residual ", num(st.residual),
+                          res.converged ? " (converged)" : " (NOT converged)");
             }
 
             for (std::size_t i = 0; i < owners.size(); ++i)

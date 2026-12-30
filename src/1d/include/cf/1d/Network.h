@@ -881,6 +881,16 @@ struct NetworkPipe
     /// geometry, used for the reported velocity and Reynolds number.
     double coupledResistance = 0; // Pa/(m3/s), i.e. Pa.s/m3
 
+    /// §5.719 (P0-2): the mixed density the alpha feedback prices this coupled
+    /// row's gravity with. When > 0 the row's static head term
+    /// `rho*g*elevation` uses THIS density instead of the network fluid's - the
+    /// partner's transported holdup feeding the 1D momentum statement through
+    /// `rhoMix = alpha*rhoL + (1-alpha)*rhoG`. The friction coefficient stays
+    /// the partner's own; only the gravity density is fed back. 0 (the default
+    /// and every case that declared no feedback) keeps the network fluid's
+    /// density, bit for bit.
+    double coupledHoldupRhoMix = 0; // kg/m3
+
     // 5.464 (D2): opt-in analytic device leg. When true the constant-row
     // conductance assembles the closed-form device/machine/completion/valve
     // slope analytically and finite-differences only the friction/march leg;

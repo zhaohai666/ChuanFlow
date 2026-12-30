@@ -181,6 +181,12 @@ int main(int argc, char** argv)
                     " supported for multi-network interfaces (one file cannot"
                     " hold every network's state); use the single-network"
                     " transient app");
+        // 5.719 (P0-2): the alpha feedback is a steady-interface exchange;
+        // refused rather than silently ignored, same as the checkpoint above.
+        if (cd.has("feedback"))
+            cfFatal("coupled1d3dTransientMulti: couple.feedback is a"
+                    " steady-interface exchange; the transient interface does"
+                    " not carry the holdup gravity row it needs");
 
         // Each named set is one whole-series run and quotes a starting
         // coefficient for every coupled edge at once: an edge that starts far off

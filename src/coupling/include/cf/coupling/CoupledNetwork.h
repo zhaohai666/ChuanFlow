@@ -76,6 +76,19 @@ struct PhaseConfig
     bool transport = false;
     scalar alphaInlet = 0;   // liquid fraction imposed on the inlet patch
     scalar diffusivity = 0;  // m2/s, optional alpha diffusion (0 = pure advection)
+    /// §5.719 (P0-2): the EE/drift-flux interface transport. VOF semantics (the
+    /// default, slipVelocity 0) make alpha ride the mixture flux with no slip
+    /// of its own; a non-zero `slipVelocity` is the Wallis drift velocity
+    /// u_s in j_l = alpha*j + alpha*(1-alpha)*u_s, so the liquid flux through
+    /// every face carries an extra alpha*(1-alpha)*u_s*A term and the steady
+    /// holdup separates from the inlet composition: the duct fills to the root
+    /// of alpha*u + u_s*alpha*(1-alpha) = alphaInlet*u instead of alphaInlet.
+    /// The declared inlet composition is the flux fraction of the feed (the
+    /// drift is zero ON the inlet plane, where the mixture is made); inside the
+    /// duct and on the outlet the drift develops. Requires |u_s| below the
+    /// plug speed (else the face flux is not monotone in alpha and the upwind
+    /// solve has no bounded root) - refused loudly, with the numbers.
+    scalar slipVelocity = 0; // m/s, Wallis drift velocity of the liquid phase
 };
 
 /// Read `phases{ rhoL; rhoG; muL; muG; gravity (gx gy gz); alpha (...);
@@ -105,7 +118,8 @@ public:
     /// keeps its empty correctEnergy, so its solve is bit for bit the old one.
     void initTransport(const volVectorField& U, const surfaceScalarField& phi,
                        label inletPatch, label outletPatch, const Schemes& schemes,
-                       scalar alphaInlet, scalar diffusivity);
+                       scalar alphaInlet, scalar diffusivity,
+                       scalar slipVelocity = 0);
 
     const Field<Vector>* buoyancyForce() const override { return &buoy_; }
     /// Frozen field: no-op (algebraic). Transported field: one steady
@@ -132,6 +146,13 @@ public:
     scalar alphaInlet() const { return alphaInlet_; }
     scalar alphaOutlet() const { return alphaOutlet_; }
     scalar alphaFluxImbalance() const { return fluxImbalance_; }
+    /// §5.719: the declared Wallis drift velocity (0 = VOF, no slip) and the
+    /// mixture density the 1D side's alpha feedback prices its gravity with.
+    scalar slipVelocity() const { return slipVelocity_; }
+    scalar mixtureDensity(scalar alpha) const
+    {
+        return alpha * rhoL_ + (1.0 - alpha) * rhoG_;
+    }
 
 private:
     /// Rebuild buoy_, nuFace_, the volume means and bodyDropPa_ from alpha_.
@@ -153,6 +174,8 @@ private:
     scalar rhoRef_ = 0, nuRef_ = 0;
     scalar rhoL_ = 0, rhoG_ = 0, muL_ = 0, muG_ = 0;
     scalar alphaInlet_ = 0, diffusivity_ = 0;
+    scalar slipVelocity_ = 0;
+    scalar inletArea_ = 0;
     int axis_ = 0, flowSign_ = 1;
     Vector gravity_ = Vector::zero();
     bool viscosityMix_ = false;
@@ -380,6 +403,27 @@ public:
     /// ledger just like `profileLedger()`. Disabled for every partner that
     /// carries no energy model.
     virtual ThermalLedger thermalLedger() const { return {}; }
+
+    /// §5.719 (P0-2): the 3D alpha profile feeding the 1D row. When the case
+    /// arms `couple { feedback { alpha yes; } }`, the interface writes the
+    /// partner's flux-weighted outlet holdup into the coupled pipe's row law
+    /// as a mixed-density gravity head `rhoMix(alphaOutlet)*g*elevation` - the
+    /// first 1D equation that consumes the partner's phase field. The defaults
+    /// below are every analytic law and every unconfigured block: no holdup to
+    /// feed, refused loudly if the case asked for it anyway.
+    virtual bool feedbackAlphaReady() const { return false; }
+    /// Why `feedbackAlphaReady` is false. Empty when ready.
+    virtual std::string feedbackAlphaBlocked() const
+    {
+        return "the partner has no transported phase field to report a holdup"
+               " from";
+    }
+    /// The flux-weighted liquid fraction the last solve left at the outlet
+    /// patch (0 when not ready).
+    virtual scalar feedbackAlphaHoldup() const { return 0; }
+    /// The mixed density that holdup prices: alpha*rhoL + (1-alpha)*rhoG on the
+    /// partner's own phase declaration (0 when not ready).
+    virtual scalar feedbackAlphaRhoMix() const { return 0; }
 
     /// §5.717 (P1-5): the block's own checkpointable state, appended to the
     /// interface checkpoint under `tag`. Default: nothing beyond the config
@@ -628,6 +672,36 @@ public:
 
     label lastSweeps() const override { return measure_.sweeps; }
     bool lastConverged() const override { return measure_.converged; }
+
+    /// §5.719 (P0-2): the alpha feedback only a transported, gravity-free
+    /// phase field can serve. A block whose phases{} declares a gravity body
+    /// force is refused with the reason spelled out, because the 1D row would
+    /// price the same head the block's buoyancy already charges.
+    bool feedbackAlphaReady() const override
+    {
+        return phase_ && phase_->transported()
+            && phaseCfg_.gravity == Vector::zero();
+    }
+    std::string feedbackAlphaBlocked() const override
+    {
+        if (!phase_ || !phase_->transported())
+            return "the partner has no transported phase field to report a"
+                   " holdup from";
+        return "the partner's phases{} declares a gravity body force; alpha"
+               " feedback prices the same mixed-density head on the 1D row and"
+               " would charge it twice (drop `gravity` from the block's"
+               " phases{})";
+    }
+    scalar feedbackAlphaHoldup() const override
+    {
+        return feedbackAlphaReady() ? phase_->alphaOutlet() : 0;
+    }
+    scalar feedbackAlphaRhoMix() const override
+    {
+        return feedbackAlphaReady()
+            ? phase_->mixtureDensity(phase_->alphaOutlet()) : 0;
+    }
+
 
     /// The shape this block was handed, the rate and the factor read back off
     /// the inlet faces it wrote, and the factor its own field carries at the two
@@ -920,6 +994,23 @@ struct EdgeExchange
     scalar t1d = 0;
     scalar thermalResidual = 0;
     scalar thermalBalance = 0;
+
+    /// §5.719 (P0-2): the alpha feedback on this pass. Off (and all zeros)
+    /// unless the case declared `couple { feedback { alpha yes; } }` and the
+    /// edge's partner carries a transported phase field. `holdup3d` is the
+    /// flux-weighted liquid fraction the partner's last solve left at the
+    /// outlet; `rhoMix1d` is the mixed density the 1D row currently prices its
+    /// gravity with; `holdupHeadPa` is that density's static head over the
+    /// pipe's declared elevation, signed along the drawing (positive uphill).
+    /// `rowDpPa` is the network's own signed drop for the edge, so a checker
+    /// can read `rowDpPa - holdupHeadPa*flowSign == dpPa` as the interface's
+    /// split statement: the 1D row owns the holdup gravity, the partner owns
+    /// everything else.
+    bool alphaFeedbackOn = false;
+    scalar holdup3d = 0;
+    scalar rhoMix1d = 0;
+    scalar holdupHeadPa = 0;
+    scalar rowDpPa = 0;
 };
 
 /// One pass of the steady interface: every coupled edge evaluated against the
@@ -958,6 +1049,17 @@ struct CoupledControls
     /// flow actually runs. Off (the default) the residual is the old
     /// magnitude-only comparison, byte-identical for every shipped arm.
     bool flowSignDiagram = false;
+
+    /// §5.719 (P0-2): feed the partner's outlet holdup back into the 1D row.
+    /// With `feedback { alpha yes; }` the coupled pipe's loss gains the
+    /// mixed-density static head `rhoMix(alphaOutlet)*g*elevation` the partner
+    /// reports each pass (relaxed with the interface relaxation), and the
+    /// interface residual splits accordingly: the 1D row owns that head, the
+    /// partner owns everything else. The partner must not price a gravity body
+    /// force of its own at the same time - that would charge the same head
+    /// twice - so a block whose phases{} declares gravity is refused. Off by
+    /// default: every shipped arm is bit for bit the old interface.
+    bool feedbackAlpha = false;
 };
 
 struct CoupledResult

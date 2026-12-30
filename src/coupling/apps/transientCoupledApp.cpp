@@ -99,6 +99,13 @@ int main(int argc, char** argv)
         // J5 (5.453): the flow-sign diagram, opt-in; absent = the old
         // magnitude-only interface, byte-identical.
         ctl.flowSignDiagram = cd.has("flowSign") && cd.getBool("flowSign");
+        // 5.719 (P0-2): the alpha feedback is a steady-interface exchange (the
+        // holdup gravity feeds a row the transient march does not carry); a
+        // transient case declaring it is refused instead of silently ignored.
+        if (cd.has("feedback"))
+            cfFatal("coupled1d3dTransient: couple.feedback is a steady-interface"
+                    " exchange; the transient interface does not carry the"
+                    " holdup gravity row it needs");
         ctl.tolerance = cd.getScalarOr("tolerance", ctl.tolerance);
         // §5.717 (P1-5): opt-in checkpoint/restart; absent = the old
         // behaviour, byte-identical.

@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "cf/common/Error.h"
 #include "cf/common/Log.h"
@@ -18,6 +19,10 @@ namespace coupling
 {
 namespace
 {
+
+/// Standard gravity, the same number the 1D rows price their static heads with
+/// (network.cpp's own file-local constant; the value must agree by definition).
+constexpr double kGravity = 9.80665;
 
 /// Coordinate band used to decide "same cross-section": geometric noise, not a
 /// physical separation. Centroids of a structured block agree to ~1e-16, so a
@@ -322,6 +327,13 @@ PhaseConfig readPhases(const Dictionary& detailDict)
         if (!(cfg.diffusivity >= 0) || !std::isfinite(cfg.diffusivity))
             cfFatal("detailBlock: phases diffusivity must be finite and"
                     " non-negative (m2/s)");
+        // 5.719 (P0-2): the EE/drift-flux slip. Any sign is legal (a positive
+        // slip lets the declared phase run ahead, a negative one accumulates
+        // holdup); the monotonicity bound against the plug speed is checked
+        // per solve, where the rate is known.
+        cfg.slipVelocity = pd.getScalarOr("slipVelocity", 0.0);
+        if (!std::isfinite(cfg.slipVelocity))
+            cfFatal("detailBlock: phases slipVelocity must be finite (m/s)");
     }
     else
     {
@@ -329,6 +341,9 @@ PhaseConfig readPhases(const Dictionary& detailDict)
             cfFatal("detailBlock: phases alphaInlet/diffusivity need"
                     " `transport yes`; a frozen field has no inlet condition to"
                     " advect and no diffusion to solve");
+        if (pd.has("slipVelocity"))
+            cfFatal("detailBlock: phases slipVelocity needs `transport yes`;"
+                    " a frozen field has no flux to carry a drift velocity");
     }
     return cfg;
 }
@@ -519,7 +534,8 @@ void PhaseField::rebuildMixing()
 void PhaseField::initTransport(const volVectorField& U, const surfaceScalarField& phi,
                                label inletPatch, label outletPatch,
                                const Schemes& schemes,
-                               scalar alphaInlet, scalar diffusivity)
+                               scalar alphaInlet, scalar diffusivity,
+                               scalar slipVelocity)
 {
     transport_ = true;
     U_ = &U;
@@ -529,6 +545,7 @@ void PhaseField::initTransport(const volVectorField& U, const surfaceScalarField
     schemes_ = schemes;
     alphaInlet_ = alphaInlet;
     diffusivity_ = diffusivity;
+    slipVelocity_ = slipVelocity;
     // The alpha field rides the block's mesh; its inlet carries the prescribed
     // liquid fraction, every other patch is zero-gradient (walls included), so
     // the steady transport fills the duct from the inlet condition alone.
@@ -537,6 +554,13 @@ void PhaseField::initTransport(const volVectorField& U, const surfaceScalarField
     for (label p = 0; p < mesh_->nPatches(); ++p)
         alphaField_->setPatchValue(p, "zeroGradient", 0.0);
     alphaField_->setPatchValue(inletPatch_, "fixedValue", alphaInlet_);
+    // 5.719: the drift monotonicity bound is stated against the plug speed, so
+    // the inlet area is precomputed once from the same faces the balance reads.
+    const auto& patches = mesh_->patches();
+    const auto& sf = mesh_->faceSf();
+    const polyMesh::Patch& pin = patches[static_cast<std::size_t>(inletPatch_)];
+    for (label j = 0; j < pin.size; ++j)
+        inletArea_ += mag(sf[static_cast<std::size_t>(pin.start + j)]);
 }
 
 void PhaseField::correctEnergy(scalar dt)
@@ -548,31 +572,244 @@ void PhaseField::correctEnergy(scalar dt)
     // flux the momentum solve just produced: div(phi, alpha) - lap(D, alpha) = 0.
     // Upwind keeps alpha bounded in [0,1] for a divergence-free flux; the inlet
     // fixedValue / outlet zeroGradient pair makes the duct fill from the inlet.
-    fvMatrix eqn(mesh, viewOf(*alphaField_), "alphaEqn");
-    eqn.schemes() = schemes_;
-    eqn.schemes().relaxation = 1.0;
-    fvm::div(eqn, phi_->values(), "upwind");
-    if (diffusivity_ > 0)
-        fvm::laplacian(eqn, diffusivity_, schemes_.laplacian, -1);
-    const SolverReport rep =
-        eqn.solve(fvMatrix::Controls{1e-10, 2000, 0, "", nullptr});
-    if (!rep.converged)
-        cfFatal("detailBlock: the transported alpha equation did not converge"
-                " (residual " + std::to_string(rep.finalResidual) + ")");
+    // 5.719: with a declared Wallis drift the phase flux is
+    //   j_l = alpha*phi + alpha*(1-alpha)*u_s*(Sf . flowAxis)
+    // and the drift half enters as an EXPLICIT face-flux source (it must not be
+    // folded into phi: the upwind kernel would multiply it by alpha a second
+    // time). On the inlet plane the mixture is made, so the declared
+    // composition enters with no drift; inside and on the outlet it develops.
+    const scalar uS = slipVelocity_;
+    const Vector flowAxis = unitAxis(axis_) * scalar(flowSign_);
+    const auto& sfAll = mesh.faceSf();
+    const auto& ownAll = mesh.owner();
+    const auto& nbAll = mesh.neighbour();
+    const label nInt = mesh.nInternalFaces();
+    const Field<scalar>& phivIn = phi_->values();
+    if (uS != 0)
+    {
+        // The face flux F(alpha) = alpha*u + u_s*alpha*(1-alpha) must be
+        // monotone in alpha for the upwind solve to have the bounded root the
+        // analytic holdup comes from: F'(alpha) = u + u_s*(1-2*alpha) >=
+        // u - |u_s| per unit area, i.e. |u_s| < the plug speed. Refuse with
+        // both numbers rather than converge to a spurious branch.
+        scalar qIn = 0;
+        const auto& patches = mesh.patches();
+        const polyMesh::Patch& pin = patches[static_cast<std::size_t>(inletPatch_)];
+        for (label j = 0; j < pin.size; ++j)
+            qIn += -phivIn[static_cast<std::size_t>(pin.start + j)];
+        const scalar uPlug = inletArea_ > 0 ? qIn / inletArea_ : 0;
+        if (!(std::abs(uS) < 0.9 * uPlug))
+            cfFatal("detailBlock: phases slipVelocity "
+                    + std::to_string(uS) + " m/s is not below 0.9x the plug"
+                    " speed " + std::to_string(uPlug) + " m/s of this pass;"
+                    " the drift flux alpha*u + u_s*alpha*(1-alpha) would not be"
+                    " monotone in alpha and the upwind holdup has no bounded"
+                    " root");
+    }
+    // 5.719: the drift half of the phase flux enters the upwind transport as a
+    // Newton-linearized face flux (derivative on the upwind coefficient,
+    // constant on the right-hand side), so the transport solve runs as an
+    // inner Newton loop - assemble with the current alpha, solve, repeat until
+    // the field stops moving. Without a declared slip the map is linear and
+    // the first solve IS the fixed point, so the loop runs once - the old
+    // path, bit for bit. Boundary faces: the outlet carries the drift, the
+    // inlet does not (the declared composition enters the duct, the slip
+    // develops inside), and walls/symmetry drop out on their own through
+    // Sf.flowAxis == 0.
+    //
+    // The drift rides the faces whose mixture flux actually ADVANCES along
+    // the declared axis (theta below). Wherever the local flow runs along the
+    // axis at least as fast as the slip, theta is 1 and the drift is exactly
+    // the declared Wallis term alpha*(1-alpha)*u_s (the duct core, where the
+    // analytic holdup root lives).
+    const auto& patches = mesh.patches();
+    const polyMesh::Patch& pin = patches[static_cast<std::size_t>(inletPatch_)];
     Field<scalar>& a = alphaField_->internalField();
-    a = eqn.solution()[0];
-    for (scalar& v : a) v = std::clamp(v, 0.0, 1.0);
+    const int maxPic = uS != 0 ? 500 : 1;
+    bool picConverged = false;
+    for (int pic = 0; pic < maxPic && !picConverged; ++pic)
+    {
+        fvMatrix eqn(mesh, viewOf(*alphaField_), "alphaEqn");
+        eqn.schemes() = schemes_;
+        eqn.schemes().relaxation = 1.0;
+        fvm::div(eqn, phi_->values(), "upwind");
+        if (diffusivity_ > 0)
+            fvm::laplacian(eqn, diffusivity_, schemes_.laplacian, -1);
+        if (uS != 0)
+        {
+            // 5.719: the drift face flux d(alpha_up) = theta*u_s*alpha_up*
+            // (1-alpha_up)*Sf.flowAxis enters the upwind transport NEWTON-
+            // linearized, not as a lagged explicit source: its derivative
+            // joins the upwind coefficient the div scheme already built (so
+            // the matrix stays an M-matrix - |d'| <= |phi_f| by the theta
+            // bound) and the constant part joins the right-hand side. A
+            // lagged Picard here crawls against the [0,1] clamp on the wall
+            // cells (an undamped update limit-cycles at the clamp's own
+            // amplitude); the Newton form converges in a handful of passes.
+            for (label f = 0; f < mesh.nFaces(); ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const scalar sfa = dot(sfAll[u], flowAxis);
+                if (sfa == 0) continue;  // walls / symmetry: no axial drift
+                const bool internal = f < nInt;
+                if (!internal && f >= pin.start && f < pin.start + pin.size)
+                    continue;  // the inlet composition enters with no drift
+                const label o = ownAll[u];
+                const bool upIsOwner = phivIn[u] >= 0;
+                const std::size_t upC = static_cast<std::size_t>(
+                    upIsOwner ? o : nbAll[u]);
+                const scalar up = a[upC];
+                // forward-flux damping: the drift rides only the faces whose
+                // mixture advances along the declared axis, scaled by how far
+                // that face's flux can carry the slip. Both sides are volume
+                // rates (m3/s): the face's flux signed along the axis against
+                // the slip flux through the same face. Wherever the local
+                // flow runs along the axis at least as fast as the slip,
+                // theta is 1 and the drift is exactly the declared Wallis
+                // term (the duct core, where the analytic holdup root lives);
+                // where it is slower the drift fades with it; and on a face
+                // whose flow runs AGAINST the axis theta is 0 - a constant
+                // slip closure has nothing to say inside a reversed eddy,
+                // and pumping one there traps the liquid fraction at the
+                // clamp.
+                const scalar fwdFlux = phivIn[u] * (sfa > 0 ? 1.0 : -1.0);
+                const scalar slipFlux = std::abs(uS * sfa);
+                const scalar theta =
+                    fwdFlux > 0 ? std::min(1.0, fwdFlux / slipFlux) : 0.0;
+                if (theta == 0) continue;
+                const scalar dprimeRaw = theta * uS * (1.0 - 2.0 * up) * sfa;
+                const scalar dprev = theta * uS * up * (1.0 - up) * sfa;
+                // Under-linearize where the Newton derivative would cancel the
+                // advective diagonal: a wall cell pinned at the clamp with a
+                // local flux at the slip bound has d' = -phi exactly, and a
+                // zero diagonal stalls the linear solve. The floor keeps the
+                // M-matrix strictly dominant; the loop's fixed point satisfies
+                // the TRUE face flux either way, because at a_new == a_prev
+                // the assembled row reduces to phi*a + d(a) whatever d' was.
+                const scalar dFloor = -0.9 * phivIn[u];
+                const scalar dprime = std::max(dprimeRaw, dFloor);
+                const scalar dConst = dprev - dprime * up;
+                if (upIsOwner)
+                {
+                    eqn.addDiag(o, 0, dprime);
+                    eqn.addRhs(o, 0, -dConst);
+                    if (internal)
+                    {
+                        eqn.addOffDiag(nbAll[u], o, 0, -dprime);
+                        eqn.addRhs(nbAll[u], 0, dConst);
+                    }
+                }
+                else
+                {
+                    eqn.addOffDiag(o, nbAll[u], 0, dprime);
+                    eqn.addRhs(o, 0, -dConst);
+                    if (internal)
+                    {
+                        eqn.addDiag(nbAll[u], 0, -dprime);
+                        eqn.addRhs(nbAll[u], 0, dConst);
+                    }
+                }
+            }
+        }
+        // the drift loop needs the linear solve tighter than the loop
+        // tolerance itself, else the iteration floors at the solve residual
+        const SolverReport rep =
+            eqn.solve(fvMatrix::Controls{uS != 0 ? 1e-11 : 1e-10, 2000, 0, "",
+                                         nullptr});
+        if (!rep.converged)
+            cfFatal("detailBlock: the transported alpha equation did not"
+                    " converge (residual " + std::to_string(rep.finalResidual)
+                    + ")");
+        const Field<scalar> aOld = a;
+        Field<scalar> aSolved = eqn.solution()[0];
+        for (scalar& v : aSolved) v = std::clamp(v, 0.0, 1.0);
+        a = aSolved;
+        scalar worst = 0;
+        for (std::size_t c = 0; c < a.size(); ++c)
+            worst = std::max(worst, std::abs(a[c] - aOld[c]));
+        // 5.719: where the local mixture flux barely carries the slip the
+        // damped closure has phi == theta*u_s*|Sf| per face identically, and
+        // at the pure-liquid clamp the cell balance derivative vanishes - a
+        // DEGENERATE (double) root. There the per-pass field change decays
+        // only like O(1-alpha) while the true balance residual decays like
+        // O((1-alpha)^2), so a |Delta alpha| stopping rule crawls past any
+        // pass budget on a field that is already a fixed point to tolerance.
+        // Accept the loop on the statement the fixed point must satisfy: the
+        // discrete alpha balance below, per cell, against the inlet alpha
+        // flux - the same face fluxes the outlet ledger reports. A genuine
+        // limit cycle or divergence keeps a large residual and still dies on
+        // the pass budget.
+        scalar worstRes = 0;
+        if (uS != 0)
+        {
+            std::vector<scalar> res(mesh.cellCentres().size(), 0.0);
+            scalar fluxInScale = 0;
+            for (label j = 0; j < pin.size; ++j)
+                fluxInScale +=
+                    -phivIn[static_cast<std::size_t>(pin.start + j)]
+                    * alphaInlet_;
+            fluxInScale = std::max(std::abs(fluxInScale), 1e-30);
+            for (label f = 0; f < mesh.nFaces(); ++f)
+            {
+                const std::size_t u = static_cast<std::size_t>(f);
+                const scalar sfa = dot(sfAll[u], flowAxis);
+                const scalar phif = phivIn[u];
+                scalar af = 0, driftSfa = sfa;
+                if (f >= nInt)
+                {
+                    if (f >= pin.start && f < pin.start + pin.size)
+                    {
+                        af = alphaInlet_;  // the declared composition, no drift
+                        driftSfa = 0;
+                    }
+                    else
+                        af = alphaField_->faceValue(f);
+                }
+                else
+                {
+                    const bool upIsOwner = phif >= 0;
+                    af = a[static_cast<std::size_t>(
+                        upIsOwner ? ownAll[u] : nbAll[u])];
+                }
+                scalar d = 0;
+                if (driftSfa != 0)
+                {
+                    const scalar fwdFlux = phif * (sfa > 0 ? 1.0 : -1.0);
+                    const scalar theta =
+                        fwdFlux > 0
+                            ? std::min(1.0, fwdFlux / std::abs(uS * sfa))
+                            : 0.0;
+                    d = theta * uS * af * (1.0 - af) * sfa;
+                }
+                const scalar F = phif * af + d;
+                if (F == 0) continue;
+                res[static_cast<std::size_t>(ownAll[u])] += F;
+                if (f < nInt)
+                    res[static_cast<std::size_t>(nbAll[u])] -= F;
+            }
+            for (const scalar r : res)
+                worstRes = std::max(worstRes, std::abs(r));
+            if (worstRes <= 1e-9 * fluxInScale)
+                picConverged = true;
+        }
+        // no slip: the map is linear, the first solve IS the fixed point, and
+        // the field moved from its initial guess - there is nothing to iterate
+        picConverged = picConverged || uS == 0 || worst <= 1e-10;
+    }
+    if (!picConverged)
+        cfFatal("detailBlock: the drift-flux alpha Picard did not converge"
+                " within " + std::to_string(maxPic) + " passes");
     alpha_ = a;
     rebuildMixing();
 
     // The discrete conservation statement: net alpha flux out of the outlet
     // minus into the inlet, relative to the inlet alpha flux. phi is the volume
     // flux (m3/s) per face, outward on the inlet patch, so the inlet alpha flux
-    // is -sum_inlet phi*alphaInlet and the outlet is sum_outlet phi*alpha_face.
-    const auto& patches = mesh.patches();
+    // is -sum_inlet phi*alphaInlet and the outlet is sum_outlet phi*alpha_face
+    // (+ the drift the outlet carries, which the inlet deliberately does not:
+    // the declared composition enters the duct, the slip develops inside).
     const Field<scalar>& phiv = phi_->values();
     scalar fluxIn = 0, fluxOut = 0, alphaOutNum = 0;
-    const polyMesh::Patch& pin = patches[static_cast<std::size_t>(inletPatch_)];
     for (label j = 0; j < pin.size; ++j)
     {
         const std::size_t f = static_cast<std::size_t>(pin.start + j);
@@ -583,7 +820,21 @@ void PhaseField::correctEnergy(scalar dt)
     {
         const std::size_t f = static_cast<std::size_t>(pout.start + j);
         const scalar af = alphaField_->faceValue(static_cast<label>(f));
-        fluxOut += phiv[f] * af;
+        scalar d = 0;
+        if (uS != 0)
+        {
+            // the same forward-flux damping the equation's drift uses, so the
+            // balance below is the statement the discrete solve actually
+            // satisfies, not a prettier one
+            const scalar sfa = dot(sfAll[f], flowAxis);
+            const scalar fwdFlux = phiv[f] * (sfa > 0 ? 1.0 : -1.0);
+            const scalar theta =
+                fwdFlux > 0
+                    ? std::min(1.0, fwdFlux / std::abs(uS * sfa))
+                    : 0.0;
+            d = theta * uS * af * (1.0 - af) * sfa;
+        }
+        fluxOut += phiv[f] * af + d;
         alphaOutNum += phiv[f] * af;
     }
     scalar qOut = 0;
@@ -759,7 +1010,8 @@ DetailBlock::DetailBlock(polyMesh mesh, scalar nu, scalar rho,
                 cfFatal("detailBlock: phases transport and a `properties{}`"
                         " provider cannot both own the partner's mixture state");
             phase_->initTransport(U_, phi_, inletPatch_, outletPatch_, schemes_,
-                                  phaseCfg_.alphaInlet, phaseCfg_.diffusivity);
+                                  phaseCfg_.alphaInlet, phaseCfg_.diffusivity,
+                                  phaseCfg_.slipVelocity);
         }
     }
 
@@ -1739,6 +1991,12 @@ CoupledResult solveCoupled1d3d(OneDNetwork& net,
         if (!(pipe.coupledResistance > 0))
             cfFatal("coupling: pipe '" + pipe.name + "' is a coupled edge but"
                     " carries no starting resistance");
+        // 5.719 (P0-2): alpha feedback needs a partner that can report a
+        // holdup. The blocked reason names the actual configuration error -
+        // usually a phases{} gravity the 1D row would price a second time.
+        if (ctl.feedbackAlpha && !blocks[i]->feedbackAlphaReady())
+            cfFatal("coupling: edge '" + pipe.name + "' asked for alpha"
+                    " feedback but " + blocks[i]->feedbackAlphaBlocked());
         coupled.push_back(&pipe);
     }
 
@@ -1787,6 +2045,16 @@ CoupledResult solveCoupled1d3d(OneDNetwork& net,
             // With the diagram off the comparison is the old one verbatim.
             const int sgn = ctl.flowSignDiagram
                                 ? (edgeFlow.flowRate < 0 ? -1 : 1) : 1;
+            // 5.719 (P0-2): with alpha feedback the 1D row owns the mixed-
+            // density static head the partner's holdup prices (the row law is
+            // `R*q + rhoMix*g*elevation`), so the interface splits the same
+            // way: the partner's drop is compared against the row's drop
+            // minus that head, on the same side of the diagram. Without the
+            // feedback the comparison is the old one verbatim.
+            const scalar holdupHeadPa =
+                pipe.coupledHoldupRhoMix > 0
+                    ? pipe.coupledHoldupRhoMix * kGravity * pipe.elevation
+                    : 0.0;
 
             EdgeExchange ex;
             ex.edge = edge;
@@ -1798,10 +2066,23 @@ CoupledResult solveCoupled1d3d(OneDNetwork& net,
             // The network's own statement about this edge against the partner's.
             // Both come out of a solver, so this gap is a cross-solver residual and
             // not a number compared with itself.
-            ex.residual = std::abs(edgeFlow.dpTotal * sgn - dpBlock)
+            ex.residual =
+                ctl.feedbackAlpha
+                    ? std::abs(edgeFlow.dpTotal * sgn - sgn * holdupHeadPa
+                               - dpBlock)
+                          / std::max(std::abs(dpBlock), 1e-300)
+                    : std::abs(edgeFlow.dpTotal * sgn - dpBlock)
                           / std::max(std::abs(dpBlock), 1e-300);
             ex.sweeps = blocks[i]->lastSweeps();
             ex.blockConverged = blocks[i]->lastConverged();
+            ex.alphaFeedbackOn = ctl.feedbackAlpha
+                                 && blocks[i]->feedbackAlphaReady();
+            ex.holdup3d = ex.alphaFeedbackOn
+                              ? blocks[i]->feedbackAlphaHoldup() : 0.0;
+            ex.rhoMix1d = ex.alphaFeedbackOn
+                              ? pipe.coupledHoldupRhoMix : 0.0;
+            ex.holdupHeadPa = ex.alphaFeedbackOn ? holdupHeadPa : 0.0;
+            ex.rowDpPa = edgeFlow.dpTotal;
             worst = std::max(worst, ex.residual);
             step.edges.push_back(ex);
         }
@@ -1842,6 +2123,21 @@ CoupledResult solveCoupled1d3d(OneDNetwork& net,
                 const EdgeExchange& ex = step.edges[i];
                 coupled[i]->coupledResistance =
                     (1.0 - ctl.relax) * ex.resistance + ctl.relax * (ex.dpPa / ex.q);
+            }
+        }
+        // 5.719 (P0-2): the holdup feedback rides the same relaxation as the
+        // resistance. The next pass's network solve prices the coupled row's
+        // gravity with the mixed density the partner just reported; the
+        // accepted state above keeps the head it was solved with, so a caller
+        // reading (R, q, dpNetwork, dpBlock, holdup) reads one operating point.
+        if (ctl.feedbackAlpha)
+        {
+            for (std::size_t i = 0; i < coupled.size(); ++i)
+            {
+                const scalar fresh = blocks[i]->feedbackAlphaRhoMix();
+                coupled[i]->coupledHoldupRhoMix =
+                    (1.0 - ctl.relax) * coupled[i]->coupledHoldupRhoMix
+                    + ctl.relax * fresh;
             }
         }
     }

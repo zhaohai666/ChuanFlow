@@ -1,11 +1,16 @@
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
+#include "cf/common/Matrix.h"
 #include "cf/fvm/Fields.h"
 #include "cf/fvm/FvMatrix.h"
 #include "cf/fvm/MeshLoader.h"
@@ -15,6 +20,7 @@
 #include "cf/fvm/MeshQualityCheck.h"
 #include "cf/fvm/PorousZone.h"
 #include "cf/fvm/MrfZone.h"
+#include "cf/fvm/UQ.h"
 #include "FluidProperties.h"
 #include "cf/fvm/VtkWriter.h"
 
@@ -31,6 +37,15 @@ std::string num(double v)
 {
     std::ostringstream os;
     os << std::setprecision(12) << v;
+    return os.str();
+}
+
+// the adjoint sensitivity and the uq statistics are anchored by the checker
+// against central differences and its own recap, so emit 17 digits.
+std::string num17(double v)
+{
+    std::ostringstream os;
+    os << std::setprecision(17) << v;
     return os.str();
 }
 } // namespace
@@ -413,6 +428,124 @@ int main(int argc, char** argv)
             log::info("p_rgh mode: absorbing force into p_rgh = p - force.x");
         }
 
+        // 5.720 (K7-2): opt-in frozen-flow adjoint and Monte Carlo UQ on the
+        // CONVERGED momentum row. At the SIMPLE fixed point the assembled
+        // frozen system holds exactly (aDiag*U - offdiag*U = V*force
+        // - V*grad(p), documented in SimpleSolver) and its viscosity enters
+        // only through the laplacian, so the discrete adjoint of that linear
+        // system prices dJ/dnu with the same formula the scalar-transport
+        // adjoint uses. The flow answers (phi, p) stay frozen: this is the
+        // derivative of the converged discrete state w.r.t. nu, verified
+        // against a central difference of the frozen system itself.
+        std::vector<label> objectiveCells;
+        std::string objectiveComp = "x";
+        const bool hasAdjoint = caseDict.has("adjoint");
+        const bool hasUq = caseDict.has("uq");
+        if (caseDict.has("objective"))
+        {
+            const Dictionary& od = caseDict.getDict("objective");
+            for (const auto& k : od.keys())
+                if (k != "cells" && k != "component")
+                    cfFatal("SIMPLE: unknown objective key '" + k + "'");
+            const std::vector<double> raw = od.getScalarList("cells");
+            if (raw.empty())
+                cfFatal("SIMPLE: objective cells must not be empty");
+            std::vector<label> seen(static_cast<std::size_t>(mesh.nCells()), 0);
+            for (double v : raw)
+            {
+                const double r = std::round(v);
+                if (std::abs(v - r) > 1e-12 || r < 0
+                    || r >= static_cast<double>(mesh.nCells()))
+                    cfFatal("SIMPLE: objective cell out of range");
+                const label c = static_cast<label>(r);
+                if (seen[static_cast<std::size_t>(c)])
+                    cfFatal("SIMPLE: duplicate objective cell");
+                seen[static_cast<std::size_t>(c)] = 1;
+                objectiveCells.push_back(c);
+            }
+            objectiveComp = od.getWordOr("component", "x");
+            if (objectiveComp != "x" && objectiveComp != "y" && objectiveComp != "z")
+                cfFatal("SIMPLE: objective component must be x, y or z, not '"
+                        + objectiveComp + "'");
+            log::info("SIMPLE: objective cells ", objectiveCells.size(),
+                      " component ", objectiveComp, " (J = sum of U)",
+                      hasAdjoint || hasUq ? "" : " (reported only)");
+        }
+        bool uqRelative = true;
+        int uqSamples = 0;
+        scalar uqSpread = 0.0;
+        std::uint64_t uqSeed = 1;
+        bool uqReportSamples = false;
+        if (hasAdjoint)
+        {
+            const Dictionary& ad = caseDict.getDict("adjoint");
+            if (!ad.keys().empty())
+                cfFatal("SIMPLE: unknown adjoint key '" + ad.keys()[0] + "'");
+        }
+        if (hasUq)
+        {
+            const Dictionary& ud = caseDict.getDict("uq");
+            for (const auto& k : ud.keys())
+                if (k != "samples" && k != "relativeStddev" && k != "stddev"
+                    && k != "seed" && k != "reportSamples")
+                    cfFatal("SIMPLE: unknown uq key '" + k + "'");
+            uqSamples = static_cast<int>(ud.getScalar("samples"));
+            if (uqSamples < 1)
+                cfFatal("SIMPLE: uq samples must be a positive integer");
+            if (ud.has("relativeStddev") == ud.has("stddev"))
+                cfFatal("SIMPLE: uq needs exactly one of relativeStddev or"
+                        " stddev");
+            uqRelative = ud.has("relativeStddev");
+            uqSpread = ud.getScalar(uqRelative ? "relativeStddev" : "stddev");
+            if (!(uqSpread > 0.0) || !std::isfinite(uqSpread))
+                cfFatal("SIMPLE: uq spread must be positive and finite");
+            if (ud.has("seed"))
+            {
+                const scalar sv = ud.getScalar("seed");
+                if (!(sv >= 0.0) || sv != std::floor(sv))
+                    cfFatal("SIMPLE: uq seed must be a non-negative integer");
+                uqSeed = static_cast<std::uint64_t>(sv);
+            }
+            const std::string rs = ud.getWordOr("reportSamples", "false");
+            if (rs == "true") uqReportSamples = true;
+            else if (rs != "false")
+                cfFatal("SIMPLE: uq reportSamples must be true or false");
+        }
+        if (hasAdjoint || hasUq)
+        {
+            if (objectiveCells.empty())
+                cfFatal("SIMPLE: adjoint/uq needs objective { cells (..); }");
+            if (turb)
+                cfFatal("SIMPLE: the frozen-flow adjoint differentiates the"
+                        " laminar constant-nu momentum row; a turbulence model"
+                        " makes nuEff a field the solve updates");
+            if (energy.model)
+                cfFatal("SIMPLE: the frozen-flow adjoint does not carry the"
+                        " energy equation's buoyancy and property feedback");
+            if (props)
+                cfFatal("SIMPLE: the frozen-flow adjoint needs the case scalar"
+                        " 'nu'; a properties provider IS the viscosity");
+            if (caseDict.has("porous"))
+                cfFatal("SIMPLE: the frozen-flow adjoint does not carry the"
+                        " porous sink");
+            if (caseDict.has("rotatingFrame"))
+                cfFatal("SIMPLE: the frozen-flow adjoint does not carry the"
+                        " rotating-frame Coriolis term");
+            bool hasForce = pRgh;
+            if (caseDict.has("simple")
+                && caseDict.getDict("simple").has("force"))
+                hasForce = true;
+            if (hasForce)
+                cfFatal("SIMPLE: the frozen-flow adjoint does not carry a body"
+                        " force or p_rgh hydrostatic absorption");
+            if (dtTransient != 0.0)
+                cfFatal("SIMPLE: the frozen-flow adjoint needs the steady"
+                        " solve; simple{ dt } is a one-step transient arm");
+            if (pbmCfg.enabled)
+                cfFatal("SIMPLE: the frozen-flow adjoint does not carry the"
+                        " population-balance transport");
+        }
+
         const SimpleResult res = solveIncompressibleSimple(mesh, U, p, phi, nu, schemes, ctl,
                                                           turb.get(), energy.model.get());
 
@@ -505,6 +638,176 @@ int main(int argc, char** argv)
                 log::info(propertiesThermoReading(
                     *props, energy.model ? energy.model->fluidUpdates() : 0,
                     energy.model ? energy.model->fluidMovedCount() : 0));
+        }
+
+        // ---- 5.720 (K7-2): frozen-flow adjoint + Monte Carlo UQ ----------
+        if (!objectiveCells.empty() && (hasAdjoint || hasUq))
+        {
+            if (!res.converged)
+                cfFatal("SIMPLE: the frozen-flow adjoint needs a converged"
+                        " solve");
+            const int compIdx
+                = objectiveComp == "x" ? 0 : objectiveComp == "y" ? 1 : 2;
+            double J = 0.0;
+            for (const label c : objectiveCells)
+                J += U.internalField()[static_cast<std::size_t>(c)][compIdx];
+            log::info("objective: cells ", objectiveCells.size(), " value ",
+                      num17(J));
+
+            // the frozen system: div(phi,U) - lap(nu,U) = -V grad(p) with the
+            // CONVERGED flux and pressure. At the SIMPLE fixed point this
+            // balance holds exactly (see SimpleSolver's fixed-point note), so
+            // its solution is the converged velocity up to the linear
+            // tolerance and its matrix is what the adjoint transposes.
+            const auto& vol = mesh.cellVolumes();
+            auto assembleFrozen = [&](scalar nuK)
+            {
+                auto eqnPtr = std::make_unique<fvMatrix>(mesh, viewOf(U), "UEqn");
+                eqnPtr->schemes() = schemes;
+                eqnPtr->schemes().relaxation = 1.0;
+                fvm::div(*eqnPtr, phi.values(), schemes.div);
+                fvm::laplacian(*eqnPtr, nuK, schemes.laplacian, -1);
+                const Field<Vector> gradP = fvc::grad(p, schemes.grad);
+                for (label c = 0; c < mesh.nCells(); ++c)
+                {
+                    const std::size_t u = static_cast<std::size_t>(c);
+                    for (int k = 0; k < 3; ++k)
+                        eqnPtr->addRhs(c, k, -vol[u] * gradP[u][k]);
+                }
+                return eqnPtr;
+            };
+            fvMatrix::Controls mctl{1e-10, 5000, ctl.nonOrthCorrectors, "",
+                                    nullptr};
+            auto solveJ = [&](scalar nuK)
+            {
+                auto eqn = assembleFrozen(nuK);
+                const SolverReport r = eqn->solve(mctl);
+                if (!r.converged)
+                    cfFatal("SIMPLE: the frozen momentum system did not"
+                            " converge");
+                double Jk = 0.0;
+                for (const label c : objectiveCells)
+                    Jk += eqn->solution()[static_cast<std::size_t>(compIdx)]
+                        [static_cast<std::size_t>(c)];
+                return Jk;
+            };
+
+            auto baseEqn = assembleFrozen(nu);
+            const SolverReport fr = baseEqn->solve(mctl);
+            if (!fr.converged)
+                cfFatal("SIMPLE: the frozen momentum system did not converge");
+            const Field<scalar>& Uc
+                = baseEqn->solution()[static_cast<std::size_t>(compIdx)];
+            double uErr = 0.0, uScale = 0.0;
+            for (label c = 0; c < mesh.nCells(); ++c)
+            {
+                const std::size_t u = static_cast<std::size_t>(c);
+                uErr = std::max(uErr, std::abs(
+                    Uc[u] - U.internalField()[u][compIdx]));
+                uScale = std::max(uScale,
+                    std::abs(U.internalField()[u][compIdx]));
+            }
+            log::info("frozen: rows ", mesh.nCells(), " nnz ",
+                      baseEqn->matrix(compIdx).vals().size(), " solveUError ",
+                      num17(uErr / std::max(uScale, 1e-300)));
+
+            if (hasAdjoint)
+            {
+                const label n = mesh.nCells();
+                const SparseMatrix& A = baseEqn->matrix(compIdx);
+                const SparseMatrix AT = transpose(A);
+                Field<scalar> gradJ(static_cast<std::size_t>(n), 0.0);
+                for (const label c : objectiveCells)
+                    gradJ[static_cast<std::size_t>(c)] = 1.0;
+                Field<scalar> lam(static_cast<std::size_t>(n), 0.0);
+                const int restartAdj = std::max(
+                    1, std::min(120, static_cast<int>(n)));
+                const SolverReport ar = solveGMRES(
+                    AT, gradJ, lam, mctl.tol, mctl.maxIter, restartAdj);
+                if (!ar.converged)
+                    cfFatal("SIMPLE: the adjoint transpose solve did not"
+                            " converge");
+                std::vector<double> ATl;
+                AT.product(std::vector<double>(lam.begin(), lam.end()), ATl);
+                double rmax = 0.0, gmax = 0.0, lmax = 0.0;
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t u = static_cast<std::size_t>(i);
+                    rmax = std::max(rmax, std::abs(ATl[u] - gradJ[u]));
+                    gmax = std::max(gmax, std::abs(gradJ[u]));
+                    lmax = std::max(lmax, std::abs(lam[u]));
+                }
+                // dR/dnu for the frozen row R(x,nu) = A_div x + nu*A_lap x
+                // - nu*b_lap - b_p is A_lap*x - b_lap (the laplacian's own
+                // static rhs carries its fixedValue boundary contribution),
+                // so the sensitivity is lambda^T (b_lap - A_lap*U) -- the
+                // same expression the scalar-transport adjoint prices with.
+                fvMatrix dEqn(mesh, viewOf(U), "dUEqn");
+                dEqn.schemes() = schemes;
+                fvm::laplacian(dEqn, 1.0, schemes.laplacian, -1);
+                // the SparseMatrix per component is materialised at solve
+                // time (the builder flushes there), so the unit-viscosity
+                // laplacian must be solved before its matrix can be read
+                const SolverReport dr = dEqn.solve(mctl);
+                if (!dr.converged)
+                    cfFatal("SIMPLE: the adjoint unit-viscosity laplacian"
+                            " matrix solve did not converge");
+                std::vector<double> Uvec(static_cast<std::size_t>(n), 0.0);
+                for (label c = 0; c < n; ++c)
+                    Uvec[static_cast<std::size_t>(c)]
+                        = U.internalField()[static_cast<std::size_t>(c)][compIdx];
+                std::vector<double> lapU;
+                dEqn.matrix(compIdx).product(Uvec, lapU);
+                const Field<scalar>& blap = dEqn.baseRhs(compIdx);
+                double sens = 0.0;
+                for (label i = 0; i < n; ++i)
+                {
+                    const std::size_t u = static_cast<std::size_t>(i);
+                    sens += lam[u] * (blap[u] - lapU[u]);
+                }
+                // the derivative this adjoint actually prices: a central
+                // difference of the FROZEN system itself (re-assembled at
+                // nu +- delta with the same frozen flux and pressure)
+                const scalar dNu = std::abs(nu) * 1e-3;
+                const scalar fd = (solveJ(nu + dNu) - solveJ(nu - dNu))
+                                  / (2.0 * dNu);
+                log::info("adjoint: rows ", n, " nnz ", A.vals().size(),
+                          " converged 1 lambdaResidual ",
+                          num17(rmax / std::max(1.0, gmax)), " lambdaMax ",
+                          num17(lmax), " dJdNu ", num17(sens),
+                          " frozenFd ", num17(fd));
+            }
+
+            if (hasUq)
+            {
+                UqRng rng(uqSeed);
+                std::vector<double> vals;
+                vals.reserve(static_cast<std::size_t>(uqSamples));
+                const scalar spreadNu
+                    = uqRelative ? nu * uqSpread : uqSpread;
+                for (int s = 0; s < uqSamples; ++s)
+                {
+                    const double z = rng.normal();
+                    const scalar nuK = uqRelative ? nu * (1.0 + uqSpread * z)
+                                                  : nu + uqSpread * z;
+                    if (!(nuK > 0.0) || !std::isfinite(nuK))
+                        cfFatal("SIMPLE: uq sample viscosity is non-positive"
+                                " or non-finite; reduce the spread");
+                    const double Jk = solveJ(nuK);
+                    vals.push_back(Jk);
+                    if (uqReportSamples)
+                        log::info("uq sample ", s, " z ", num17(z), " nu ",
+                                  num17(nuK), " objective ", num17(Jk));
+                }
+                const UqStatistics st = summarizeUq(vals);
+                log::info("uq: samples ", st.samples, " mean ",
+                          num17(st.mean), " stddev ", num17(st.stddev),
+                          " min ", num17(st.min), " p05 ", num17(st.p05),
+                          " p50 ", num17(st.p50), " p95 ", num17(st.p95),
+                          " max ", num17(st.max), " parameter viscosity"
+                          " meanNu ", num17(nu), " stddevNu ",
+                          num17(spreadNu));
+            }
         }
 
         Field<scalar> pTrue(static_cast<std::size_t>(mesh.nCells()), 0.0);

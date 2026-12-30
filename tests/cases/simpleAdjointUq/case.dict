@@ -1,0 +1,55 @@
+// 5.720 (K7-2): frozen-flow adjoint and Monte Carlo UQ on the CONVERGED
+// SIMPLE momentum row. A 60x20x1 laminar channel (3 x 0.2 x 0.1, nu=0.01,
+// fixedValue U=1 inlet, p=0 outlet, no-slip walls, symmetry front/back) whose
+// objective J is the sum of U_x over four cells near the outlet. The adjoint
+// transposes the frozen momentum row A (div(phi,U) - lap(nu,U) = -V grad(p),
+// exact at the SIMPLE fixed point) and anchors dJ/dnu against a central
+// difference of the frozen system itself; the UQ block draws 64 normal
+// relative-viscosity samples (5% spread, seed 7) and reports every sample so
+// a checker can replay the statistics.
+block
+{
+    min   (0 0 0);
+    max   (3 0.2 0.1);
+    cells (60 20 1);
+
+    xmin  { name inlet;   type inlet;    }
+    xmax  { name outlet;  type outlet;   }
+    ymin  { name bottom;  type wall;     }
+    ymax  { name top;     type wall;     }
+    zmin  { name front;   type symmetry; }
+    zmax  { name back;    type symmetry; }
+}
+
+nu 0.01;
+
+patches
+{
+    inlet  { U (1 0 0); UType fixedValue; pType zeroGradient; }
+    outlet { p 0; pType fixedValue; }
+    bottom { U (0 0 0); UType fixedValue; pType zeroGradient; }
+    top    { U (0 0 0); UType fixedValue; pType zeroGradient; }
+}
+
+schemes
+{
+    ddt       steady;
+    div       upwind;
+    laplacian corrected;
+    grad      corrected;
+}
+
+simple
+{
+    maxIterations 300;
+    continuityTol 1e-6;
+    pcorrTol      1e-4;
+    momentumTol   1e-4;
+    relaxU        0.9;
+    relaxP        0.03;
+    pRelaxStart   0.02;
+}
+
+objective { cells ( 630 631 632 633 ); component x; }
+adjoint { }
+uq { samples 64; relativeStddev 0.05; seed 7; reportSamples true; }

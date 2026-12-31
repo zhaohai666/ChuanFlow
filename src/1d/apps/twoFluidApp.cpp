@@ -5,6 +5,7 @@
 #include <string>
 
 #include "cf/1d/TwoFluid.h"
+#include "cf/1d/TwoFluidResultJson.h"
 #include "cf/1d/GasLiftValve.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
@@ -190,6 +191,532 @@ void logDistFeed(const TwoFluidCase& c)
         log::info(line);
     }
 }
+
+// 5.733 (TFJSON): a gated cell column -- JSON null when the readout vector is
+// absent (the family was not declared), never a made-up zero.
+resultjson::TransientCell optNumCell(const std::vector<double>& v, int i)
+{
+    return (i >= 0 && i < static_cast<int>(v.size()))
+               ? resultjson::tNum(v[i]) : resultjson::tNull();
+}
+
+resultjson::TransientCell optIntCell(const std::vector<int>& v, int i)
+{
+    return (i >= 0 && i < static_cast<int>(v.size()))
+               ? resultjson::tNum(static_cast<double>(v[i]))
+               : resultjson::tNull();
+}
+
+// 5.733 (TFJSON): append the cell line's `comp ...` block cells (the same
+// compositionReport() fields in the same order) to a row.
+void appendCompositionCells(std::vector<resultjson::TransientCell>& row,
+                            const TwoFluidPipe& s, int i)
+{
+    using namespace resultjson;
+    row.push_back(tNum(s.cellVaporFraction()[i]));
+    if (s.compositionThreePhase())
+    {
+        const TwoFluidPipe::CellPhaseWater pw = s.cellPhaseWater(i);
+        row.push_back(tNum(pw.betaO));
+        row.push_back(tNum(pw.betaW));
+        row.push_back(tNum(pw.wV));
+        row.push_back(tNum(pw.wO));
+        row.push_back(tNum(pw.wW));
+        row.push_back(tNum(pw.balance));
+    }
+    const int nc = s.compositionCount();
+    for (int k = 0; k < nc; ++k)
+        row.push_back(tNum(s.cellComposition(k)[i]));
+    if (s.compositionRealGas())
+    {
+        const TwoFluidPipe::CellRealGasState rg = s.cellRealGasState(i);
+        row.push_back(tNum(rg.rhoG));
+        row.push_back(tNum(rg.rhoL));
+        for (int k = 0; k < nc; ++k)
+            row.push_back(tNum(s.cellGasComposition(k)[i]));
+    }
+    if (s.compositionGasPhaseOn())
+        for (int k = 0; k < nc; ++k)
+            row.push_back(tNum(s.cellGasMassComposition(k)[i]));
+}
+
+// 5.733 (TFJSON): append the cell line's `bo ...` block cells (the same
+// blackOilReport() fields in the same order) to a row.
+void appendBlackOilCells(std::vector<resultjson::TransientCell>& row,
+                         const TwoFluidPipe& s, int i)
+{
+    using namespace resultjson;
+    const TwoFluidPipe::CellBlackOilState b = s.cellBlackOilState(i);
+    row.push_back(tNum(b.bo));
+    row.push_back(tNum(b.rs));
+    row.push_back(tNum(b.rhoL));
+    row.push_back(tNum(b.rhoG));
+    row.push_back(tNum(b.muL));
+    row.push_back(tNum(b.muGas));
+}
+
+// 5.733 (TFJSON): declare the two-fluid result document schema. Shared by
+// both branches: `network` selects the always-present core series (the
+// network report has junction/pipe/pnode/pcell, the serial report
+// node/cell); every optional family is declared too -- the writer omits an
+// empty optional table, so the document carries exactly the families the
+// case reported. Column keys mirror the printed token names (the serial cell
+// slip column printed `s` is keyed `slip`); every cell is read from the same
+// readout accessor the line is printed from.
+void declareTwoFluidDoc(resultjson::TwoFluidResultDoc& doc, bool network,
+                        const TwoFluidCase& c, bool tabulatedPvt,
+                        int pipes, int sections, int junctions,
+                        double dt, double endTime, int reportEvery,
+                        bool adaptive)
+{
+    using namespace resultjson;
+    doc.meta.mode = network ? "network" : "serial";
+    doc.meta.pipes = pipes;
+    doc.meta.sections = sections;
+    doc.meta.junctions = junctions;
+    doc.meta.dt = dt;
+    doc.meta.endTime = endTime;
+    doc.meta.reportEvery = reportEvery > 0 ? reportEvery : 1;
+    doc.meta.adaptive = adaptive;
+
+    const auto series = [&](const char* name, bool always,
+                            const std::vector<TransientColumn>& cols)
+    { doc.declare(name, always, false, cols); };
+    const auto events = [&](const char* name,
+                            const std::vector<TransientColumn>& cols)
+    { doc.declare(name, false, true, cols); };
+
+    series("frames", true,
+        { tCol("t", "time", "s"),
+          tCol("vm", "mixtureVelocity", "m/s"),
+          tCol("dp", "pressureDrop", "Pa") });
+
+    if (network)
+    {
+        series("junction", true,
+            { tCol("t", "time", "s"), tCol("junction", "junction", ""),
+              tCol("p", "pressure", "Pa"),
+              tCol("net", "netFlowRate", "m3/s") });
+        series("pipe", true,
+            { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+              tCol("vm", "mixtureVelocity", "m/s"),
+              tCol("dp", "pressureDrop", "Pa") });
+        series("pnode", true,
+            { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+              tCol("index", "nodeIndex", ""), tCol("p", "pressure", "Pa") });
+        series("pcell", true,
+            { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+              tCol("cell", "section", ""),
+              tCol("alpha", "liquidFraction", ""),
+              tCol("water", "waterCut", ""),
+              tCol("vsl", "superficialLiquidVelocity", "m/s"),
+              tCol("vsg", "superficialGasVelocity", "m/s"),
+              tCol("T", "temperature", "K"),
+              tCol("htc", "heatTransferCoefficient", "W/(m2 K)"),
+              tCol("p", "pressure", "Pa"),
+              tCol("h", "hydrateFraction", ""),
+              tCol("wax", "waxFraction", ""),
+              tCol("waxSat", "waxSaturation", ""),
+              tCol("dEff", "effectiveDiameter", "m"),
+              tCol("asph", "asphalteneFraction", ""),
+              tCol("scale", "scaleFraction", ""),
+              tCol("scaleSI", "scaleSaturationIndex", ""),
+              tCol("scaleRate", "scaleRate", ""),
+              tCol("entr", "entrainedFraction", ""),
+              tCol("inh", "inhibitorFraction", ""),
+              tCol("Teq", "equilibriumTemperature", "K"),
+              tCol("dTsub", "subcooling", "K") });
+    }
+    else
+    {
+        series("node", true,
+            { tCol("t", "time", "s"), tCol("node", "node", ""),
+              tCol("p", "pressure", "Pa") });
+        series("cell", true,
+            { tCol("t", "time", "s"), tCol("cell", "section", ""),
+              tCol("alpha", "liquidFraction", ""),
+              tCol("water", "waterCut", ""),
+              tCol("vsl", "superficialLiquidVelocity", "m/s"),
+              tCol("vsg", "superficialGasVelocity", "m/s"),
+              tCol("T", "temperature", "K"),
+              tCol("htc", "heatTransferCoefficient", "W/(m2 K)"),
+              tCol("slip", "slipVelocity", "m/s"),
+              tCol("zone", "slugZone", ""),
+              tCol("pA", "acousticPressure", "Pa"),
+              tCol("pT", "totalPressure", "Pa"),
+              tCol("rhoA", "acousticDensity", "kg/m3"),
+              tCol("aA", "acousticSpeed", "m/s"),
+              tCol("p", "pressure", "Pa"),
+              tCol("h", "hydrateFraction", ""),
+              tCol("wax", "waxFraction", ""),
+              tCol("waxSat", "waxSaturation", ""),
+              tCol("frz", "freezeoutFraction", ""),
+              tCol("frzSat", "freezeoutSaturation", ""),
+              tCol("frzSup", "freezeoutSupersaturation", ""),
+              tCol("dEff", "effectiveDiameter", "m"),
+              tCol("blk", "blockageThickness", "m"),
+              tCol("phi", "plugOcclusion", ""),
+              tCol("asph", "asphalteneFraction", ""),
+              tCol("scale", "scaleFraction", ""),
+              tCol("scaleSI", "scaleSaturationIndex", ""),
+              tCol("scaleRate", "scaleRate", ""),
+              tCol("entr", "entrainedFraction", ""),
+              tCol("inh", "inhibitorFraction", ""),
+              tCol("Teq", "equilibriumTemperature", "K"),
+              tCol("dTsub", "subcooling", "K"),
+              tCol("muEff", "effectiveViscosity", "Pa s"),
+              tCol("tauY", "yieldStress", "Pa"),
+              tCol("tauE", "elasticStress", "Pa"),
+              tCol("solid", "solidsFraction", ""),
+              tCol("sand", "sandFraction", ""),
+              tCol("bed", "bedFraction", ""),
+              tCol("wallT", "wallTemperature", "K"),
+              tCol("uG", "gasVelocity", "m/s"),
+              tCol("uL", "liquidVelocity", "m/s"),
+              tCol("kdtsub", "kineticSubcooling", "K"),
+              tCol("hdep", "hydrateDepositThickness", "m"),
+              tCol("wdep", "waxDepositThickness", "m"),
+              tCol("wdrv", "waxDepositDrive", ""),
+              tCol("wT", "waxDepositTemperature", "K"),
+              tCol("sdep", "scaleDepositThickness", "m"),
+              tCol("somg", "scaleOmega", ""),
+              tCol("sp", "scalePressure", "Pa"),
+              tCol("vcrit", "sandCriticalVelocity", "m/s"),
+              tCol("wA", "waterHoldup", ""),
+              tCol("vW", "waterVelocity", "m/s"),
+              tCol("vO", "oilVelocity", "m/s"),
+              tCol("wS", "waterSlip", "m/s"),
+              tCol("vwm", "waterMomentumVelocity", "m/s"),
+              tCol("wdp", "waterMomentumGradient", "Pa/m"),
+              tCol("wfw", "waterMomentumFriction", "Pa/m"),
+              tCol("wvl", "waterMomentumLiquidVelocity", "m/s"),
+              tCol("aO", "oilHoldup", ""),
+              tCol("aW", "waterHoldup3", ""),
+              tCol("aG", "gasHoldup", ""),
+              tCol("susp", "sandSuspended", ""),
+              tCol("sandbed", "sandBed", ""),
+              tCol("aPh", "phaseLiquidFraction", ""),
+              tCol("Tl", "liquidTemperature", "K"),
+              tCol("Tg", "gasTemperature", "K"),
+              tCol("Tm", "mixtureTemperature", "K"),
+              tCol("qpc", "phaseWallHeat", "W/m"),
+              tCol("gam", "phaseGain", "W/m") });
+    }
+
+    series("staticHold", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("hold", "staticHold", "") });
+
+    // composition companion: the `comp` block with the gated three-phase /
+    // real-gas / gas-composition blocks; z*/y*/gY* follow the component count
+    if (c.compositionOn)
+    {
+        std::vector<TransientColumn> cols;
+        cols.push_back(tCol("t", "time", "s"));
+        if (network) cols.push_back(tCol("pipe", "pipe", ""));
+        cols.push_back(tCol("cell", "section", ""));
+        cols.push_back(tCol("comp", "vapourFraction", ""));
+        if (c.compositionThreePhase)
+        {
+            cols.push_back(tCol("bO", "hydrocarbonLiquidFraction", ""));
+            cols.push_back(tCol("bW", "aqueousLiquidFraction", ""));
+            cols.push_back(tCol("wV", "waterInVapour", ""));
+            cols.push_back(tCol("wO", "waterInOil", ""));
+            cols.push_back(tCol("wA", "waterInAqueous", ""));
+            cols.push_back(tCol("bcl", "componentBalance", ""));
+        }
+        const int nc = static_cast<int>(c.compositionNames.size());
+        for (int k = 0; k < nc; ++k)
+            cols.push_back(tCol("z" + std::to_string(k), "moleFraction", ""));
+        if (c.compositionRealGas)
+        {
+            cols.push_back(tCol("rG", "gasDensity", "kg/m3"));
+            cols.push_back(tCol("rL", "liquidDensity", "kg/m3"));
+            for (int k = 0; k < nc; ++k)
+                cols.push_back(tCol("y" + std::to_string(k),
+                                    "gasMoleFraction", ""));
+        }
+        if (c.compositionGasPhase)
+            for (int k = 0; k < nc; ++k)
+                cols.push_back(tCol("gY" + std::to_string(k),
+                                    "gasMassFraction", ""));
+        series(network ? "pcellComposition" : "cellComposition", false, cols);
+    }
+    if (c.blackOilOn)
+    {
+        std::vector<TransientColumn> cols;
+        cols.push_back(tCol("t", "time", "s"));
+        if (network) cols.push_back(tCol("pipe", "pipe", ""));
+        cols.push_back(tCol("cell", "section", ""));
+        cols.push_back(tCol("bo", "oilFormationVolumeFactor", "rm3/sm3"));
+        cols.push_back(tCol("rs", "solutionGasOilRatio", "sm3/sm3"));
+        cols.push_back(tCol("rL", "liquidDensity", "kg/m3"));
+        cols.push_back(tCol("rG", "gasDensity", "kg/m3"));
+        cols.push_back(tCol("muL", "liquidViscosity", "Pa s"));
+        cols.push_back(tCol("muG", "gasViscosity", "Pa s"));
+        series(network ? "pcellBlackOil" : "cellBlackOil", false, cols);
+    }
+    if (!network && tabulatedPvt)
+        series("cellTabPvt", false,
+            { tCol("t", "time", "s"), tCol("cell", "section", ""),
+              tCol("aPvt", "gasFraction", ""), tCol("mG", "gasMass", "kg"),
+              tCol("pPvt", "pvtPressure", "Pa"),
+              tCol("rGt", "tableGasDensity", "kg/m3"),
+              tCol("rLt", "tableLiquidDensity", "kg/m3"),
+              tCol("muLt", "tableLiquidViscosity", "Pa s"),
+              tCol("muGt", "tableGasViscosity", "Pa s") });
+
+    if (network) return;
+
+    // ---- serial-only optional readout families ----------------------------
+    series("waterMom", false,
+        { tCol("t", "time", "s"), tCol("vmOld", "mixtureVelocityBefore", "m/s"),
+          tCol("vmNew", "mixtureVelocityAfter", "m/s") });
+    series("gasLift", false,
+        { tCol("t", "time", "s"), tCol("cell", "injectionCell", ""),
+          tCol("pt", "tubingPressure", "Pa"),
+          tCol("pc", "casingPressure", "Pa"),
+          tCol("pvo", "valveOpeningPressure", "Pa"),
+          tCol("pvc", "valveClosingPressure", "Pa"),
+          tCol("mdot", "injectionMassRate", "kg/s"),
+          tCol("cum", "cumulativeMass", "kg"),
+          tCol("open", "valveOpen", ""), tCol("choked", "choked", "") });
+    series("plug", false,
+        { tCol("t", "time", "s"), tCol("max", "maxOcclusion", ""),
+          tCol("mean", "meanOcclusion", ""), tCol("tau", "maxWallShear", "Pa"),
+          tCol("budget", "hydrateBudget", "kg"),
+          tCol("failing", "failingSections", "") });
+    series("zoneTracking", false,
+        { tCol("t", "time", "s"), tCol("mixMean", "mixMean", ""),
+          tCol("mixMax", "mixMax", ""),
+          tCol("liqInv", "liquidInventory", "m3"),
+          tCol("gasInv", "gasInventory", "m3") });
+    series("zoneTrackingZone", false,
+        { tCol("t", "time", "s"), tCol("zone", "zone", ""),
+          tCol("liq", "liquidVolume", "m3"), tCol("gas", "gasVolume", "m3"),
+          tCol("front", "front", "m") });
+    series("threePhase", false,
+        { tCol("t", "time", "s"), tCol("aqueous", "aqueousFraction", ""),
+          tCol("max", "maxAqueousFraction", ""),
+          tCol("waterMax", "maxWaterFraction", ""),
+          tCol("balance", "componentBalance", "") });
+    series("plugTravel", false,
+        { tCol("t", "time", "s"), tCol("count", "lumpCount", ""),
+          tCol("moving", "movingLumps", "") });
+    series("plugLump", false,
+        { tCol("t", "time", "s"), tCol("lump", "lump", ""),
+          tCol("front", "front", "m"), tCol("vol", "volume", "m3"),
+          tCol("dp", "pressureDrop", "Pa"),
+          tCol("mob", "mobilizingDrop", "Pa"),
+          tCol("mobile", "mobile", ""), tCol("u", "velocity", "m/s"),
+          tCol("g", "gatheredVolume", "m3"), tCol("d", "dissolvedVolume", "m3"),
+          tCol("gsum", "gatheredSum", "m3"), tCol("dsum", "dissolvedSum", "m3"),
+          tCol("from", "fromCell", "") });
+    series("stratified", false,
+        { tCol("t", "time", "s"), tCol("live", "liveSections", ""),
+          tCol("sections", "sections", ""), tCol("us", "maxSlip", "m/s"),
+          tCol("dpdz", "meanGradient", "Pa/m") });
+    series("htcMap", false,
+        { tCol("t", "time", "s"), tCol("cell", "section", ""),
+          tCol("regime", "regime", ""), tCol("pattern", "pattern", "") });
+    series("satFlash", false,
+        { tCol("t", "time", "s"), tCol("cell", "section", ""),
+          tCol("bubble", "bubbleTemperature", "K"),
+          tCol("dew", "dewTemperature", "K") });
+    series("fcp", false,
+        { tCol("t", "time", "s"), tCol("cell", "section", ""),
+          tCol("alpha", "liquidFraction", ""), tCol("m", "gasMass", "kg"),
+          tCol("T", "temperature", "K"), tCol("uG", "gasVelocity", "m/s"),
+          tCol("uL", "liquidVelocity", "m/s") });
+    series("aunode", false,
+        { tCol("t", "time", "s"), tCol("face", "face", ""),
+          tCol("u", "acousticVelocity", "m/s") });
+    series("face", false,
+        { tCol("t", "time", "s"), tCol("face", "face", ""),
+          tCol("F", "liquidVolumeFlux", "m3/s"),
+          tCol("G", "gasVolumeFlux", "m3/s") });
+    series("fcpface", false,
+        { tCol("t", "time", "s"), tCol("face", "face", ""),
+          tCol("F", "liquidVolumeFlux", "m3/s"),
+          tCol("G", "gasVolumeFlux", "m3/s"),
+          tCol("vm", "mixtureVelocity", "m/s") });
+    series("face3", false,
+        { tCol("t", "time", "s"), tCol("face", "face", ""),
+          tCol("Fo", "oilVolumeFlux", "m3/s"),
+          tCol("Fw", "waterVolumeFlux", "m3/s"),
+          tCol("Fg", "gasVolumeFlux", "m3/s"),
+          tCol("vm", "mixtureVelocity", "m/s") });
+    series("sandclamp", false,
+        { tCol("t", "time", "s"), tCol("vol", "clampedVolume", "m3") });
+    series("titration", false,
+        { tCol("t", "time", "s"), tCol("V", "titrantVolume", "m3"),
+          tCol("w", "weight", "") });
+    series("slugstat", false,
+        { tCol("t", "time", "s"), tCol("count", "slugCount", ""),
+          tCol("first", "firstPassage", "s"), tCol("last", "lastPassage", "s"),
+          tCol("period", "period", "s"), tCol("length", "slugLength", "m"),
+          tCol("freq", "frequency", "1/s") });
+    series("sandprod", false,
+        { tCol("t", "time", "s"), tCol("rate", "sandRate", "kg/s"),
+          tCol("maxSeg", "maxSection", ""),
+          tCol("cum", "cumulativeMass", "kg") });
+    series("sandprodP", false,
+        { tCol("t", "time", "s"), tCol("cell", "section", ""),
+          tCol("p", "pressure", "Pa") });
+    series("riskErosion", false,
+        { tCol("t", "time", "s"), tCol("seg", "section", ""),
+          tCol("vm", "mixtureVelocity", "m/s"),
+          tCol("rhom", "mixtureDensity", "kg/m3"),
+          tCol("velim", "erosionalLimit", "m/s"), tCol("ratio", "ratio", ""),
+          tCol("over", "overLimitSections", ""),
+          tCol("exceeded", "exceeded", "") });
+    series("riskHydrate", false,
+        { tCol("t", "time", "s"), tCol("seg", "section", ""),
+          tCol("p", "pressure", "Pa"), tCol("T", "temperature", "K"),
+          tCol("Teq", "equilibriumTemperature", "K"),
+          tCol("dTsub", "subcooling", "K"), tCol("grade", "grade", "") });
+    series("riskCorrosion", false,
+        { tCol("t", "time", "s"), tCol("co2", "co2PartialPressure", "Pa"),
+          tCol("h2s", "h2sPartialPressure", "Pa"), tCol("band", "band", ""),
+          tCol("sour", "sourService", "") });
+    series("slugCount", false,
+        { tCol("t", "time", "s"), tCol("count", "slugCount", "") });
+    series("slugbody", false,
+        { tCol("t", "time", "s"), tCol("slug", "slug", ""),
+          tCol("rear", "rear", "m"), tCol("front", "front", "m"),
+          tCol("length", "length", "m"), tCol("inv", "inventory", "m") });
+    series("slugtrackCount", false,
+        { tCol("t", "time", "s"), tCol("count", "slugCount", "") });
+    series("slugtrack", false,
+        { tCol("t", "time", "s"), tCol("id", "slugId", ""),
+          tCol("xR", "rear", "m"), tCol("xF", "front", "m"),
+          tCol("L", "length", "m"), tCol("inv", "inventory", "m"),
+          tCol("uF", "frontVelocity", "m/s"),
+          tCol("uR", "rearVelocity", "m/s") });
+    series("slugStats", false,
+        { tCol("t", "time", "s"), tCol("gen", "generated", ""),
+          tCol("merge", "merged", ""), tCol("out", "exited", ""),
+          tCol("meanVolume", "meanSlugVolume", "m3"),
+          tCol("meanLength", "meanSlugLength", "m"),
+          tCol("freq", "slugFrequency", "1/s") });
+    series("slugcap", false,
+        { tCol("t", "time", "s"), tCol("id", "slugId", ""),
+          tCol("xR", "rear", "m"), tCol("xF", "front", "m"),
+          tCol("L", "length", "m"), tCol("inv", "inventory", "m"),
+          tCol("holdup", "holdup", "m"), tCol("uF", "frontVelocity", "m/s"),
+          tCol("uR", "rearVelocity", "m/s"), tCol("cap", "captured", "m3"),
+          tCol("shed", "shed", "m3") });
+    series("slugcapStats", false,
+        { tCol("t", "time", "s"), tCol("live", "liveSlugs", ""),
+          tCol("init", "initiated", ""), tCol("merge", "merged", ""),
+          tCol("dissolve", "dissolved", ""), tCol("out", "exited", ""),
+          tCol("meanLength", "meanLength", "m"),
+          tCol("meanVolume", "meanVolume", "m3"),
+          tCol("meanHoldup", "meanHoldup", "m"),
+          tCol("meanSpeed", "meanSpeed", "m/s"),
+          tCol("cap", "captured", "m3"), tCol("shed", "shed", "m3"),
+          tCol("freq", "frequency", "1/s"),
+          tCol("outVol", "outVolume", "m3") });
+    series("purge", false,
+        { tCol("t", "time", "s"), tCol("phase", "phase", ""),
+          tCol("x_wave", "waveFront", "m"),
+          tCol("u_wave", "waveVelocity", "m/s"),
+          tCol("cap", "capPressure", "Pa"),
+          tCol("pbase", "basePressure", "Pa"), tCol("head", "head", "m"),
+          tCol("cycles", "cycles", ""), tCol("out", "outVolume", "m3") });
+    series("pig", false,
+        { tCol("t", "time", "s"), tCol("x", "position", "m"),
+          tCol("v", "velocity", "m/s"),
+          tCol("holdupFront", "holdupFront", "m"),
+          tCol("outVol", "outVolume", "m3"), tCol("arrived", "arrived", "") });
+    series("terrainCount", false,
+        { tCol("t", "time", "s"), tCol("count", "dipCount", "") });
+    series("terrainDip", false,
+        { tCol("t", "time", "s"), tCol("dip", "dip", ""),
+          tCol("s", "position", "m"), tCol("depth", "depth", "m"),
+          tCol("len", "basinLength", "m"), tCol("inv", "inventory", "m3"),
+          tCol("cap", "capacity", "m3"), tCol("fill", "fill", ""),
+          tCol("head", "head", "m"), tCol("slugReady", "slugReady", "") });
+    series("terrainDeposits", false,
+        { tCol("t", "time", "s"), tCol("deposits", "deposits", "") });
+    {
+        std::vector<TransientColumn> cols;
+        cols.push_back(tCol("t", "time", "s"));
+        cols.push_back(tCol("slug", "slug", ""));
+        cols.push_back(tCol("front", "front", "m"));
+        cols.push_back(tCol("vol", "volume", "m3"));
+        cols.push_back(tCol("from", "capturedFrom", "m"));
+        if (c.terrainOn && c.terrain.dynamicUs)
+        {
+            cols.push_back(tCol("us", "velocity", "m/s"));
+            cols.push_back(tCol("pcap", "capPressure", "Pa"));
+            cols.push_back(tCol("cfront", "calcFront", "m"));
+        }
+        else if (c.terrainOn && c.terrain.migrate == 1)
+        {
+            cols.push_back(tCol("us", "velocity", "m/s"));
+            cols.push_back(tCol("c0uM", "advective", "m/s"));
+            cols.push_back(tCol("uj", "drift", "m/s"));
+            cols.push_back(tCol("xv", "viscosityCorrection", ""));
+            cols.push_back(tCol("cfront", "calcFront", "m"));
+        }
+        if (c.terrainOn && c.terrain.exchange)
+        {
+            cols.push_back(tCol("pick", "picked", ""));
+            cols.push_back(tCol("dep", "deposited", ""));
+            cols.push_back(tCol("af", "sweepAlpha", ""));
+            cols.push_back(tCol("uf", "sweepVelocity", "m/s"));
+            cols.push_back(tCol("psum", "pickSum", ""));
+            cols.push_back(tCol("dsum", "depSum", ""));
+        }
+        cols.push_back(tCol("active", "active", ""));
+        series("terrainSlug", false, cols);
+    }
+    series("thermal", false,
+        { tCol("t", "time", "s"), tCol("qWall", "wallHeatRate", "W"),
+          tCol("qInlet", "inletHeatRate", "W") });
+    series("phaseThermal", false,
+        { tCol("t", "time", "s"), tCol("qPhase", "phaseHeatRate", "W") });
+    series("formation", false,
+        { tCol("t", "time", "s"), tCol("qFar", "formationHeatRate", "W"),
+          tCol("qIntake", "intakeRate", "W"),
+          tCol("qStore", "storageRate", "W"),
+          tCol("farRise", "farFieldRise", "K") });
+    series("formationE1", false,
+        { tCol("t", "time", "s"), tCol("e0p1", "E1(0.1)", ""),
+          tCol("e1", "E1(1)", ""), tCol("e10", "E1(10)", ""),
+          tCol("e50", "E1(50)", "") });
+    series("form", false,
+        { tCol("t", "time", "s"), tCol("cell", "section", ""),
+          tCol("layer", "layer", ""), tCol("value", "profileValue", "") });
+
+    events("slugtrackEvent",
+        { tCol("t", "time", "s"), tCol("id", "slugId", ""),
+          tCol("xR", "rear", "m"), tCol("xF", "front", "m"),
+          tCol("L", "length", "m"), tCol("inv", "inventory", "m"),
+          tCol("uF", "frontVelocity", "m/s"),
+          tCol("uR", "rearVelocity", "m/s"), tCol("event", "event", ""),
+          tCol("out", "outVolume", "m3"), tCol("duration", "duration", "s") });
+    events("slugcapEvent",
+        { tCol("t", "time", "s"), tCol("id", "slugId", ""),
+          tCol("xR", "rear", "m"), tCol("xF", "front", "m"),
+          tCol("L", "length", "m"), tCol("inv", "inventory", "m"),
+          tCol("holdup", "holdup", "m"), tCol("uF", "frontVelocity", "m/s"),
+          tCol("uR", "rearVelocity", "m/s"), tCol("cap", "captured", "m3"),
+          tCol("shed", "shed", "m3"), tCol("event", "event", ""),
+          tCol("out", "outVolume", "m3"), tCol("duration", "duration", "s") });
+    events("purgeEvent",
+        { tCol("t", "time", "s"), tCol("x_wave", "waveFront", "m"),
+          tCol("head", "head", "m"), tCol("cap", "capPressure", "Pa"),
+          tCol("phase", "phase", ""), tCol("cycle", "cycle", ""),
+          tCol("out", "outVolume", "m3"), tCol("duration", "duration", "s"),
+          tCol("period", "period", "s") });
+    events("pigArrivals",
+        { tCol("t", "time", "s"), tCol("x", "position", "m"),
+          tCol("v", "velocity", "m/s"),
+          tCol("holdupFront", "holdupFront", "m"),
+          tCol("outVol", "outVolume", "m3") });
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -233,6 +760,25 @@ int main(int argc, char** argv)
                     " adaptive step");
         const int nSteps = static_cast<int>(std::round(endTime / dt));
 
+        // 5.733 (TFJSON): `output { json <path>; }` writes the unified
+        // two-fluid result document (TwoFluidResultJson.h) from the same
+        // readout accessors the per-frame lines print from. File-only:
+        // stdout stays byte-identical to a run without the block. Any other
+        // key in the output block is refused loud rather than silently
+        // ignored; rows are recorded during the march and the file is only
+        // written when a path was declared.
+        std::string jsonPath;
+        if (caseDict.has("output"))
+        {
+            const Dictionary& od = caseDict.getDict("output");
+            for (const std::string& k : od.keys())
+                if (k != "json")
+                    cfFatal("twoFluid output: unknown key '" + k
+                            + "' (supported: json)");
+            jsonPath = od.getWordOr("json", "");
+        }
+        resultjson::TwoFluidResultDoc doc;
+
         if (caseDict.has("network"))
         {
             const TwoFluidNetworkCase nc = loadTwoFluidNetworkCase(caseDict);
@@ -254,27 +800,57 @@ int main(int argc, char** argv)
             }
             if (nc.perPipe.blackOilOn) logBlackOil(nc.perPipe); // 5.518
 
+            declareTwoFluidDoc(doc, true, nc.perPipe, false,
+                               static_cast<int>(nc.pipes.size()), sections,
+                               static_cast<int>(nc.junctions.size()), dt,
+                               endTime, report, adaptive);
+
             TwoFluidNetwork net(nc);
             auto emit = [&](const TwoFluidNetwork& n)
             {
+                using namespace resultjson;
+                const double tNow = n.time();
+                ++doc.status.frames;
                 log::info("t ", num(n.time()), " net");
+                doc.addRow("frames", { tNum(tNow), tNull(), tNull() });
                 for (const std::string& j : n.junctionNames())
+                {
                     log::info("junction ", j, " p ",
                               num(n.junctionPressure(j)), " net ",
                               num(n.junctionNetRate(j)));
+                    doc.addRow("junction",
+                               { tNum(tNow), tText(j),
+                                 tNum(n.junctionPressure(j)),
+                                 tNum(n.junctionNetRate(j)) });
+                }
                 for (const std::string& pn : n.pipeNames())
                 {
                     const TwoFluidPipe& s = n.pipe(pn);
                     log::info("pipe ", pn, " vm ", num(s.mixtureVelocity()),
                               " dp ", num(s.pressureDrop()));
+                    doc.addRow("pipe",
+                               { tNum(tNow), tText(pn),
+                                 tNum(s.mixtureVelocity()),
+                                 tNum(s.pressureDrop()) });
                     // 5.77: the per-pipe latch flag, same wording as the
                     // serial report but named (a network has many rows)
                     if (nc.perPipe.fluid.yieldStress > 0)
+                    {
                         log::info("static hold ", pn, " ",
                                   s.staticHold() ? 1 : 0);
+                        doc.addRow("staticHold",
+                                   { tNum(tNow), tText(pn),
+                                     tBool(s.staticHold()) });
+                    }
                     const std::vector<double> p = s.nodePressure();
                     for (std::size_t q = 0; q < p.size(); ++q)
+                    {
                         log::info("pnode ", pn, " ", q, " p ", num(p[q]));
+                        doc.addRow("pnode",
+                                   { tNum(tNow), tText(pn),
+                                     tNum(static_cast<double>(q)),
+                                     tNum(p[q]) });
+                    }
                     const std::vector<double> a = s.cellAlpha();
                     const std::vector<double> w = s.cellWater();
                     const std::vector<double> vsl = s.cellVsl();
@@ -331,6 +907,7 @@ int main(int argc, char** argv)
                             ? s.cellSubcooling()
                             : std::vector<double>();
                     for (int i = 0; i < s.sections(); ++i)
+                    {
                         log::info("pcell ", pn, " ", i, " alpha ",
                                   num(a[i]), " water ", num(w[i]), " vsl ",
                                   num(vsl[i]), " vsg ", num(vsg[i]),
@@ -357,6 +934,40 @@ int main(int argc, char** argv)
                                                  + " dTsub " + num(dts[i])),
                                   compositionReport(s, i),
                                   blackOilReport(s, i));
+                        doc.addRow("pcell",
+                                   { tNum(tNow), tText(pn),
+                                     tNum(static_cast<double>(i)),
+                                     tNum(a[i]), tNum(w[i]), tNum(vsl[i]),
+                                     tNum(vsg[i]), optNumCell(T, i),
+                                     optNumCell(hc, i), optNumCell(ep, i),
+                                     optNumCell(hy, i), optNumCell(wx, i),
+                                     optNumCell(ws, i), optNumCell(de, i),
+                                     optNumCell(az, i), optNumCell(sc, i),
+                                     optNumCell(scsi, i),
+                                     optNumCell(scrt, i),
+                                     optNumCell(ent, i),
+                                     optNumCell(inh, i),
+                                     optNumCell(teq, i),
+                                     optNumCell(dts, i) });
+                        if (nc.perPipe.compositionOn)
+                        {
+                            std::vector<TransientCell> row;
+                            row.push_back(tNum(tNow));
+                            row.push_back(tText(pn));
+                            row.push_back(tNum(static_cast<double>(i)));
+                            appendCompositionCells(row, s, i);
+                            doc.addRow("pcellComposition", row);
+                        }
+                        if (nc.perPipe.blackOilOn)
+                        {
+                            std::vector<TransientCell> row;
+                            row.push_back(tNum(tNow));
+                            row.push_back(tText(pn));
+                            row.push_back(tNum(static_cast<double>(i)));
+                            appendBlackOilCells(row, s, i);
+                            doc.addRow("pcellBlackOil", row);
+                        }
+                    }
                 }
             };
 
@@ -367,6 +978,10 @@ int main(int argc, char** argv)
                 if (i % report == 0 || i == nSteps) emit(net);
             }
             log::info("twoFluid network solved: steps=", nSteps);
+            doc.status.steps = nSteps;
+            doc.status.finalTime = net.time();
+            doc.status.completed = true;
+            if (!jsonPath.empty()) doc.write(jsonPath);
             return 0;
         }
 
@@ -593,6 +1208,10 @@ int main(int argc, char** argv)
 
         TwoFluidPipe sim(c);
 
+        declareTwoFluidDoc(doc, false, c, sim.tabulatedFluidZonesOn(),
+                           static_cast<int>(c.pipes.size()), sections, 0, dt,
+                           endTime, report, adaptive);
+
         // O2 (5.161): cursor over the slug tracking event journal, so every
         // GEN/MERGE/OUT is reported even between two sampled frames
         std::size_t slugTrackCursor = 0;
@@ -622,15 +1241,27 @@ int main(int argc, char** argv)
 
         auto emit = [&](const TwoFluidPipe& s)
         {
+            using namespace resultjson;
+            const double tNow = s.time();
+            ++doc.status.frames;
             log::info("t ", num(s.time()), " vm ", num(s.mixtureVelocity()),
                       " dp ", num(s.pressureDrop()));
+            doc.addRow("frames",
+                       { tNum(tNow), tNum(s.mixtureVelocity()),
+                         tNum(s.pressureDrop()) });
             // 5.532 (WATMOMP): the mixture velocity levels the independent
             // water momentum step saw (before / after momentumSolve) at 17
             // digits, so an independent checker can recompute the local drive
             // and replay the water row from the report alone. Gated.
             if (c.waterPhaseOn && c.waterPhase.waterMomentum)
-                log::info("waterMom vmOld ", num17(s.waterMomentumVmOld()),
-                          " vmNew ", num17(s.waterMomentumVmNew()));
+            {
+                const double vmOld = s.waterMomentumVmOld();
+                const double vmNew = s.waterMomentumVmNew();
+                log::info("waterMom vmOld ", num17(vmOld), " vmNew ",
+                          num17(vmNew));
+                doc.addRow("waterMom", { tNum(tNow), tNum(vmOld),
+                                         tNum(vmNew) });
+            }
             // 5.527 (GLTRANS): the gas-lift state of this frame - injection
             // cell, its tubing pressure, the casing pressure, the valve's
             // force-balance thresholds at that pressure, the port rate, the
@@ -655,13 +1286,23 @@ int main(int argc, char** argv)
                     pvo = th.openingPressure;
                     pvc = th.closingPressure;
                 }
+                const double pcs = s.gasLiftCasingPressure();
+                const double mdot = s.gasLiftInjectionRate();
+                const double cum = s.gasLiftCumulativeMass();
+                const bool vOpen = s.gasLiftValveOpen();
+                const bool choked = s.gasLiftChoked();
                 log::info("gasLift cell ", cell, " pt ", num17(pt),
-                          " pc ", num17(s.gasLiftCasingPressure()),
+                          " pc ", num17(pcs),
                           " pvo ", num17(pvo), " pvc ", num17(pvc),
-                          " mdot ", num17(s.gasLiftInjectionRate()),
-                          " cum ", num17(s.gasLiftCumulativeMass()),
-                          " open ", s.gasLiftValveOpen() ? 1 : 0,
-                          " choked ", s.gasLiftChoked() ? 1 : 0);
+                          " mdot ", num17(mdot),
+                          " cum ", num17(cum),
+                          " open ", vOpen ? 1 : 0,
+                          " choked ", choked ? 1 : 0);
+                doc.addRow("gasLift",
+                           { tNum(tNow), tNum(static_cast<double>(cell)),
+                             tNum(pt), tNum(pcs), tNum(pvo), tNum(pvc),
+                             tNum(mdot), tNum(cum), tBool(vOpen),
+                             tBool(choked) });
             }
             // 5.410 (T3): prove the separated-layer closure is driving the
             // solve, not just being parsed - printed only when a section
@@ -670,11 +1311,22 @@ int main(int argc, char** argv)
             // line mean, the largest shear the plugs felt, and the conserved
             // hydrate inventory (plug + slurry) the checker pins
             if (s.plugOn())
-                log::info("plug max ", num(s.plugMax()), " mean ",
-                          num(s.plugVolume()), " tau ",
-                          num(s.plugMaxShear()), " budget ",
-                          num(s.plugBudget()), " failing ",
-                          s.plugFailingCount());
+            {
+                const double plMax = s.plugMax();
+                const double plMean = s.plugVolume();
+                const double plTau = s.plugMaxShear();
+                const double plBudget = s.plugBudget();
+                const int plFailing = s.plugFailingCount();
+                log::info("plug max ", num(plMax), " mean ",
+                          num(plMean), " tau ",
+                          num(plTau), " budget ",
+                          num(plBudget), " failing ",
+                          plFailing);
+                doc.addRow("plug",
+                           { tNum(tNow), tNum(plMax), tNum(plMean),
+                             tNum(plTau), tNum(plBudget),
+                             tNum(static_cast<double>(plFailing)) });
+            }
             // 5.655 (P1-1): opt-in multi-zone composition tracking readout.
             if (s.zoneTrackingOn())
             {
@@ -682,9 +1334,19 @@ int main(int argc, char** argv)
                 log::info("zoneTracking mixMean ", num17(zt.mixMean), " mixMax ",
                           num17(zt.mixMax), " liqInv ", num17(zt.liquidInventory),
                           " gasInv ", num17(zt.gasInventory));
+                doc.addRow("zoneTracking",
+                           { tNum(tNow), tNum(zt.mixMean), tNum(zt.mixMax),
+                             tNum(zt.liquidInventory),
+                             tNum(zt.gasInventory) });
                 for (std::size_t zi = 0; zi < zt.zoneLiquid.size(); ++zi)
+                {
                     log::info("zoneTracking zone ", zi, " liq ", num17(zt.zoneLiquid[zi]),
                               " gas ", num17(zt.zoneGas[zi]), " front ", num17(zt.fronts[zi]));
+                    doc.addRow("zoneTrackingZone",
+                               { tNum(tNow), tNum(static_cast<double>(zi)),
+                                 tNum(zt.zoneLiquid[zi]),
+                                 tNum(zt.zoneGas[zi]), tNum(zt.fronts[zi]) });
+                }
             }
             // 5.458 (C1): the resolved free-water ledger for this frame - how much
             // aqueous phase the line carries, the wettest cell, the most concentrated
@@ -704,6 +1366,9 @@ int main(int argc, char** argv)
                 }
                 log::info("threePhase aqueous ", num17(bw), " max ", num17(bmax),
                           " waterMax ", num17(wa), " balance ", num17(cl));
+                doc.addRow("threePhase",
+                           { tNum(tNow), tNum(bw), tNum(bmax), tNum(wa),
+                             tNum(cl) });
             }
             // 5.456 (J8): the travelling plugs - one line per lump in flight,
             // carrying the piston balance it was judged on so the checker
@@ -713,8 +1378,12 @@ int main(int argc, char** argv)
                 const std::vector<TwoFluidPlugTraveller> tv = s.plugTravellers();
                 log::info("plug travel ", tv.size(), " moving ",
                           num17(s.plugMoved()));
+                doc.addRow("plugTravel",
+                           { tNum(tNow), tNum(static_cast<double>(tv.size())),
+                             tNum(s.plugMoved()) });
                 for (std::size_t k = 0; k < tv.size(); ++k)
                     if (tv[k].active)
+                    {
                         log::info("plug lump ", k, " front ",
                                   num17(tv[k].front), " vol ",
                                   num17(tv[k].volume), " dp ",
@@ -727,20 +1396,48 @@ int main(int argc, char** argv)
                                   num17(tv[k].gSum), " dsum ",
                                   num17(tv[k].dSum), " from ",
                                   std::to_string(tv[k].fromCell));
+                        doc.addRow("plugLump",
+                                   { tNum(tNow),
+                                     tNum(static_cast<double>(k)),
+                                     tNum(tv[k].front), tNum(tv[k].volume),
+                                     tNum(tv[k].dp), tNum(tv[k].dpMob),
+                                     tBool(tv[k].mobilized),
+                                     tNum(tv[k].speed), tNum(tv[k].gathered),
+                                     tNum(tv[k].dissolved),
+                                     tNum(tv[k].gSum), tNum(tv[k].dSum),
+                                     tNum(static_cast<double>(
+                                         tv[k].fromCell)) });
+                    }
             }
             if (s.stratLiveCells() > 0)
+            {
                 log::info("stratified sections ", s.stratLiveCells(), " of ",
                           s.sections(), " us ", num(s.stratMaxSlip()),
                           " dpdz ", num(s.stratMeanGrad()));
+                doc.addRow("stratified",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(s.stratLiveCells())),
+                             tNum(static_cast<double>(s.sections())),
+                             tNum(s.stratMaxSlip()), tNum(s.stratMeanGrad()) });
+            }
             // 5.77: the latch the step that produced this sample started
             // with -- 1 means this velocity is the row's own u = 0, not a
             // value the moving-wall law was solved for. At t = 0 no step
             // has been taken, so the flag reads 0 even for a held case.
             if (c.fluid.yieldStress > 0)
+            {
                 log::info("static hold ", s.staticHold() ? 1 : 0);
+                doc.addRow("staticHold",
+                           { tNum(tNow), tNull(), tBool(s.staticHold()) });
+            }
             const std::vector<double> p = s.nodePressure();
             for (std::size_t j = 0; j < p.size(); ++j)
+            {
                 log::info("node ", j, " p ", num(p[j]));
+                doc.addRow("node",
+                           { tNum(tNow), tNum(static_cast<double>(j)),
+                             tNum(p[j]) });
+            }
             const std::vector<double> a = s.cellAlpha();
             const std::vector<double> w = s.cellWater();
             const std::vector<double> vsl = s.cellVsl();
@@ -999,7 +1696,12 @@ int main(int argc, char** argv)
             // node pressure lines), gated on the acoustics{} block
             if (!uAc.empty())
                 for (std::size_t j = 0; j < uAc.size(); ++j)
+                {
                     log::info("aunode ", j, " u ", num(uAc[j]));
+                    doc.addRow("aunode",
+                               { tNum(tNow), tNum(static_cast<double>(j)),
+                                 tNum(uAc[j]) });
+                }
             // face flux columns (EOS-gated, and 5.521 for the thermal htc
             // report so a checker can replay the implicit energy step): this
             // step's face liquid volume flux F and gas volume flux G, one
@@ -1010,13 +1712,25 @@ int main(int argc, char** argv)
                 const std::vector<double> fl = s.faceLiquidFlux();
                 const std::vector<double> fg = s.faceGasVolumeFlux();
                 for (std::size_t j = 0; j < fl.size(); ++j)
+                {
                     log::info("face ", j, " F ", num(fl[j]), " G ",
                               num(fg[j]));
+                    doc.addRow("face",
+                               { tNum(tNow), tNum(static_cast<double>(j)),
+                                 tNum(fl[j]), tNum(fg[j]) });
+                }
                 if (fcpReport)
                     for (std::size_t j = 0; j < fl.size(); ++j)
+                    {
                         log::info("fcpface ", j, " F ", num17(fl[j]),
                                   " G ", num17(fg[j]), " vm ",
                                   num17(s.mixtureVelocity()));
+                        doc.addRow("fcpface",
+                                   { tNum(tNow),
+                                     tNum(static_cast<double>(j)),
+                                     tNum(fl[j]), tNum(fg[j]),
+                                     tNum(s.mixtureVelocity()) });
+                    }
             }
             // 5.530 (THCONS): the three independent phase face volume fluxes of
             // the last transport step, one line per face at 17 digits so an
@@ -1029,9 +1743,15 @@ int main(int argc, char** argv)
                 const std::vector<double> fw = s.faceWaterFlux();
                 const std::vector<double> fg = s.faceGasPhaseFlux();
                 for (std::size_t j = 0; j < fo.size(); ++j)
+                {
                     log::info("face3 ", j, " Fo ", num17(fo[j]), " Fw ",
                               num17(fw[j]), " Fg ", num17(fg[j]),
                               " vm ", num17(s.mixtureVelocity()));
+                    doc.addRow("face3",
+                               { tNum(tNow), tNum(static_cast<double>(j)),
+                                 tNum(fo[j]), tNum(fw[j]), tNum(fg[j]),
+                                 tNum(s.mixtureVelocity()) });
+                }
             }
             // 5.552 (ZONEPVT): opt-in 17-digit columns of the tabulated zone
             // phase state (holdup, gas inventory, inverted pressure, table
@@ -1149,29 +1869,118 @@ int main(int argc, char** argv)
                                  + " gam " + num17(phGam[i])),
                           compositionReport(s, i),
                           blackOilReport(s, i), tabPvtCols(i));
+                doc.addRow("cell",
+                           { tNum(tNow), tNum(static_cast<double>(i)),
+                             tNum(a[i]), tNum(w[i]), tNum(vsl[i]),
+                             tNum(vsg[i]), optNumCell(T, i),
+                             optNumCell(hc, i), optNumCell(sl, i),
+                             optIntCell(zoned, i), optNumCell(pAc, i),
+                             optNumCell(pTot, i), optNumCell(rhoAc, i),
+                             optNumCell(spdAc, i), optNumCell(ep, i),
+                             optNumCell(hy, i), optNumCell(wx, i),
+                             optNumCell(ws, i), optNumCell(fz, i),
+                             optNumCell(fzSat, i), optNumCell(fzSup, i),
+                             optNumCell(de, i), optNumCell(bl, i),
+                             optNumCell(ph, i), optNumCell(az, i),
+                             optNumCell(sc, i), optNumCell(scsi, i),
+                             optNumCell(scrt, i), optNumCell(ent, i),
+                             optNumCell(inh, i), optNumCell(teq, i),
+                             optNumCell(dts, i), optNumCell(me, i),
+                             optNumCell(ty, i), optNumCell(te, i),
+                             optNumCell(ems, i), optNumCell(sa, i),
+                             optNumCell(be, i), optNumCell(wt, i),
+                             optNumCell(ug, i), optNumCell(ul, i),
+                             optNumCell(kdt, i), optNumCell(hd, i),
+                             optNumCell(wp, i), optNumCell(wdrv, i),
+                             optNumCell(wt17, i), optNumCell(sp, i),
+                             optNumCell(somg, i), optNumCell(sp17, i),
+                             optNumCell(vc, i), optNumCell(wa, i),
+                             optNumCell(vw, i), optNumCell(vo, i),
+                             optNumCell(wsl, i), optNumCell(wmv, i),
+                             optNumCell(wmp, i), optNumCell(wmf, i),
+                             optNumCell(wml, i), optNumCell(aO3, i),
+                             aO3.empty() ? tNull() : tNum(wa[i]),
+                             optNumCell(aG3, i), optNumCell(su, i),
+                             optNumCell(sb, i),
+                             phTl.empty() ? tNull() : tNum(a[i]),
+                             optNumCell(phTl, i), optNumCell(phTg, i),
+                             phTl.empty() ? tNull() : tNum(T[i]),
+                             optNumCell(phQpc, i), optNumCell(phGam, i) });
+                if (s.compositionOn())
+                {
+                    std::vector<TransientCell> row;
+                    row.push_back(tNum(tNow));
+                    row.push_back(tNum(static_cast<double>(i)));
+                    appendCompositionCells(row, s, i);
+                    doc.addRow("cellComposition", row);
+                }
+                if (s.blackOilOn())
+                {
+                    std::vector<TransientCell> row;
+                    row.push_back(tNum(tNow));
+                    row.push_back(tNum(static_cast<double>(i)));
+                    appendBlackOilCells(row, s, i);
+                    doc.addRow("cellBlackOil", row);
+                }
+                if (tabPvtReport)
+                {
+                    const TwoFluidPipe::CellTabulatedPvt tp
+                        = s.cellTabulatedPvt(i);
+                    if (tp.on)
+                        doc.addRow("cellTabPvt",
+                                   { tNum(tNow),
+                                     tNum(static_cast<double>(i)),
+                                     tNum(aTab[i]), tNum(gmTab[i]),
+                                     tNum(tp.p), tNum(tp.rhoG),
+                                     tNum(tp.rhoL), tNum(tp.muL),
+                                     tNum(tp.muG) });
+                }
                 if (!hmReg.empty())
+                {
                     log::info("htcMap ", i, " regime ", hmReg[i],
                               " pattern ", hmPat[i]);
+                    doc.addRow("htcMap",
+                               { tNum(tNow), tNum(static_cast<double>(i)),
+                                 tNum(static_cast<double>(hmReg[i])),
+                                 tNum(static_cast<double>(hmPat[i])) });
+                }
                 if (!tbub.empty())
+                {
                     log::info("satFlash ", i, " bubble ", num17(tbub[i]),
                               " dew ", num17(tdew[i]));
+                    doc.addRow("satFlash",
+                               { tNum(tNow), tNum(static_cast<double>(i)),
+                                 tNum(tbub[i]), tNum(tdew[i]) });
+                }
                 if (fcpReport)
+                {
                     log::info("fcp ", i, " alpha ", num17(a[i]), " m ",
                               num17(gmFcp[i]), " T ", num17(T[i]),
                               " uG ", num17(ug[i]), " uL ", num17(ul[i]));
+                    doc.addRow("fcp",
+                               { tNum(tNow), tNum(static_cast<double>(i)),
+                                 tNum(a[i]), tNum(gmFcp[i]), tNum(T[i]),
+                                 tNum(ug[i]), tNum(ul[i]) });
+                }
             }
             // 5.195 (G10 fix): the clamp that used to drop sand silently. It
             // prints only when it fired (the cumulative volume the transport
             // step found over-full and put into the bed), so an ordinary case
             // report is byte-identical to the pre-fix one.
             if (c.sandOn && s.sandClampToBed() > 0.0)
+            {
                 log::info("sandclamp vol ", num(s.sandClampToBed()));
+                doc.addRow("sandclamp",
+                           { tNum(tNow), tNum(s.sandClampToBed()) });
+            }
             // 5.274: the AFT titration readout - one line per frame, absent
             // unless asphalteneTitration{} was declared.
             if (c.asphalteneTitrationOn)
             {
                 const std::vector<double> tr = s.titrationReadout();
                 log::info("titration V ", num17(tr[0]), " w ", num17(tr[1]));
+                doc.addRow("titration",
+                           { tNum(tNow), tNum(tr[0]), tNum(tr[1]) });
             }
             // 5.277: the synthetic periodic slug train statistics - one line
             // per frame, absent unless slugStats{} was declared.
@@ -1183,6 +1992,10 @@ int main(int argc, char** argv)
                           num17(r.lastT), " period ", num17(r.period),
                           " length ", num17(r.length), " freq ",
                           num17(r.frequency));
+                doc.addRow("slugstat",
+                           { tNum(tNow), tNum(static_cast<double>(r.count)),
+                             tNum(r.firstT), tNum(r.lastT), tNum(r.period),
+                             tNum(r.length), tNum(r.frequency) });
             }
             // 5.278: the sand production rate readout - one line per frame,
             // absent unless sandProduction{} was declared. rate, cum and the
@@ -1202,6 +2015,15 @@ int main(int argc, char** argv)
                 for (std::size_t i = 0; i < spp.size(); ++i)
                     line += (i == 0 ? " p " : " ") + num17(spp[i]);
                 log::info(line);
+                doc.addRow("sandprod",
+                           { tNum(tNow), tNum(s.sandProductionRate()),
+                             tNum(static_cast<double>(
+                                 s.sandProductionMaxSeg())),
+                             tNum(s.sandProductionCum()) });
+                for (std::size_t i = 0; i < spp.size(); ++i)
+                    doc.addRow("sandprodP",
+                               { tNum(tNow), tNum(static_cast<double>(i)),
+                                 tNum(spp[i]) });
             }
             // 5.187 (F-class): the transient risk report - one erosion line,
             // plus the hydrate (non-blocking) and corrosion lines when their
@@ -1217,29 +2039,64 @@ int main(int argc, char** argv)
                           " ratio ", num(rk.erosionRatio),
                           " over ", rk.erosionOverCount,
                           rk.erosionRatio > 1.0 ? " OVER" : " OK");
+                doc.addRow("riskErosion",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(rk.erosionSeg)),
+                             tNum(rk.erosionVm), tNum(rk.erosionRhoM),
+                             tNum(rk.erosionVelim), tNum(rk.erosionRatio),
+                             tNum(static_cast<double>(
+                                 rk.erosionOverCount)),
+                             tBool(rk.erosionRatio > 1.0) });
                 if (rk.hydrateOn)
+                {
                     log::info("risk hydrate seg ", rk.hydrateSeg,
                               " p ", num(rk.hydrateP),
                               " T ", num(rk.hydrateT),
                               " Teq ", num(rk.hydrateTeq),
                               " dTsub ", num(rk.hydrateSubcool),
                               " grade ", rk.hydrateGrade);
+                    doc.addRow("riskHydrate",
+                               { tNum(tNow),
+                                 tNum(static_cast<double>(rk.hydrateSeg)),
+                                 tNum(rk.hydrateP), tNum(rk.hydrateT),
+                                 tNum(rk.hydrateTeq),
+                                 tNum(rk.hydrateSubcool),
+                                 tNum(static_cast<double>(rk.hydrateGrade)) });
+                }
                 if (rk.corrosionOn)
+                {
                     log::info("risk corrosion co2 ", num(rk.co2Partial),
                               " h2s ", num(rk.h2sPartial),
                               " band ", rk.co2Band,
                               " sour ", rk.sour ? 1 : 0);
+                    doc.addRow("riskCorrosion",
+                               { tNum(tNow), tNum(rk.co2Partial),
+                                 tNum(rk.h2sPartial),
+                                 tNum(static_cast<double>(rk.co2Band)),
+                                 tBool(rk.sour) });
+                }
             }
             if (c.slugOn)
             {
                 const std::vector<TwoFluidSlugBody> bodies = s.slugBodies();
                 log::info("slug count ", bodies.size());
+                doc.addRow("slugCount",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(bodies.size())) });
                 for (std::size_t k = 0; k < bodies.size(); ++k)
+                {
                     log::info("slugbody ", k, " rear ",
                               num(bodies[k].rear), " front ",
                               num(bodies[k].front), " length ",
                               num(bodies[k].length), " inv ",
                               num(bodies[k].inventory));
+                    doc.addRow("slugbody",
+                               { tNum(tNow), tNum(static_cast<double>(k)),
+                                 tNum(bodies[k].rear),
+                                 tNum(bodies[k].front),
+                                 tNum(bodies[k].length),
+                                 tNum(bodies[k].inventory) });
+                }
             }
             if (c.slugTrackingOn)
             {
@@ -1248,12 +2105,22 @@ int main(int argc, char** argv)
                 // reported; the event token separates the two kinds
                 const std::vector<TwoFluidSlugTrack>& objs = s.slugTracks();
                 log::info("slugtrack count ", objs.size());
+                doc.addRow("slugtrackCount",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(objs.size())) });
                 for (const TwoFluidSlugTrack& o : objs)
+                {
                     log::info("slugtrack ", o.id, " t ", num(s.time()),
                               " xR ", num(o.xR), " xF ", num(o.xF), " L ",
                               num(o.xF - o.xR), " inv ", num(o.inv),
                               " uF ", num(o.uF), " uR ", num(o.uR),
                               " event NONE");
+                    doc.addRow("slugtrack",
+                               { tNum(tNow), tNum(static_cast<double>(o.id)),
+                                 tNum(o.xR), tNum(o.xF),
+                                 tNum(o.xF - o.xR), tNum(o.inv),
+                                 tNum(o.uF), tNum(o.uR) });
+                }
                 const std::vector<TwoFluidSlugTrackEvent>& evs
                     = s.slugTrackEvents();
                 for (; slugTrackCursor < evs.size(); ++slugTrackCursor)
@@ -1286,6 +2153,13 @@ int main(int argc, char** argv)
                         line += " out " + num(e.outVol) + " duration "
                               + num(e.duration);
                     log::info(line);
+                    doc.addRow("slugtrackEvent",
+                               { tNum(e.t), tNum(static_cast<double>(e.id)),
+                                 tNum(e.xR), tNum(e.xF),
+                                 tNum(e.xF - e.xR), tNum(e.inv),
+                                 tNum(e.uF), tNum(e.uR), tText(kind),
+                                 e.kind == 3 ? tNum(e.outVol) : tNull(),
+                                 e.kind == 3 ? tNum(e.duration) : tNull() });
                 }
                 // 5.474 (F1): the SLUGCALC statistics surface - Mean Slug
                 // Volume (inv * bore area at GEN), Mean Slug Length (L at
@@ -1307,6 +2181,13 @@ int main(int argc, char** argv)
                               " out ", slugOutCount, " meanVolume ",
                               num17(meanVol), " meanLength ",
                               num17(meanLen), " freq ", num17(freq));
+                    doc.addRow("slugStats",
+                               { tNum(tNow),
+                                 tNum(static_cast<double>(slugGenCount)),
+                                 tNum(static_cast<double>(slugMergeCount)),
+                                 tNum(static_cast<double>(slugOutCount)),
+                                 tNum(meanVol), tNum(meanLen),
+                                 tNum(freq) });
                 }
             }
             if (c.slugCaptureOn)
@@ -1326,6 +2207,12 @@ int main(int argc, char** argv)
                               num17(o.uF), " uR ", num17(o.uR), " cap ",
                               num17(o.captured), " shed ", num17(o.shed),
                               " event NONE");
+                    doc.addRow("slugcap",
+                               { tNum(tNow), tNum(static_cast<double>(o.id)),
+                                 tNum(o.xR), tNum(o.xF), tNum(o.length),
+                                 tNum(o.inv), tNum(o.holdup), tNum(o.uF),
+                                 tNum(o.uR), tNum(o.captured),
+                                 tNum(o.shed) });
                     liveCap += o.captured;
                     liveShed += o.shed;
                     liveLen += o.length;
@@ -1368,6 +2255,15 @@ int main(int argc, char** argv)
                     else if (e.kind == 4)
                         line += " duration " + num17(e.duration);
                     log::info(line);
+                    doc.addRow("slugcapEvent",
+                               { tNum(e.t), tNum(static_cast<double>(e.id)),
+                                 tNum(e.xR), tNum(e.xF), tNum(e.length),
+                                 tNum(e.inv), tNum(e.holdup), tNum(e.uF),
+                                 tNum(e.uR), tNum(e.captured), tNum(e.shed),
+                                 tText(kind),
+                                 e.kind == 3 ? tNum(e.outVol) : tNull(),
+                                 (e.kind == 3 || e.kind == 4)
+                                     ? tNum(e.duration) : tNull() });
                 }
                 if (!objs.empty())
                 {
@@ -1389,6 +2285,16 @@ int main(int argc, char** argv)
                           num17(liveSpd), " cap ", num17(liveCap),
                           " shed ", num17(liveShed), " freq ", num17(freq),
                           " outVol ", num17(slugCapOutVol));
+                doc.addRow("slugcapStats",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(objs.size())),
+                             tNum(static_cast<double>(slugCapInit)),
+                             tNum(static_cast<double>(slugCapMerge)),
+                             tNum(static_cast<double>(slugCapDissolve)),
+                             tNum(static_cast<double>(slugCapOut)),
+                             tNum(liveLen), tNum(liveVol), tNum(liveHol),
+                             tNum(liveSpd), tNum(liveCap), tNum(liveShed),
+                             tNum(freq), tNum(slugCapOutVol) });
             }
             if (c.purgeWaveOn)
             {
@@ -1407,6 +2313,12 @@ int main(int argc, char** argv)
                           " pbase ", num(ps.basePressure), " head ",
                           num(ps.head), " cycles ", ps.cycles, " out ",
                           num(ps.outVol));
+                doc.addRow("purge",
+                           { tNum(tNow), tText(ph), tNum(ps.xWave),
+                             tNum(ps.uWave), tNum(ps.capPressure),
+                             tNum(ps.basePressure), tNum(ps.head),
+                             tNum(static_cast<double>(ps.cycles)),
+                             tNum(ps.outVol) });
                 const std::vector<TwoFluidPurgeEvent>& evs = s.purgeEvents();
                 for (; purgeCursor < evs.size(); ++purgeCursor)
                 {
@@ -1420,6 +2332,16 @@ int main(int argc, char** argv)
                               + " out " + num(e.outVol) + " duration "
                               + num(e.duration) + " period " + num(e.period);
                     log::info(line);
+                    doc.addRow("purgeEvent",
+                               { tNum(e.t), tNum(e.xWave), tNum(e.head),
+                                 tNum(e.capPressure),
+                                 tText(e.kind == 1 ? "TRIGGER" : "COMPLETE"),
+                                 e.kind == 2
+                                     ? tNum(static_cast<double>(e.cycle))
+                                     : tNull(),
+                                 e.kind == 2 ? tNum(e.outVol) : tNull(),
+                                 e.kind == 2 ? tNum(e.duration) : tNull(),
+                                 e.kind == 2 ? tNum(e.period) : tNull() });
                 }
             }
             if (c.piggingOn)
@@ -1433,6 +2355,10 @@ int main(int argc, char** argv)
                           " v ", num(ps.v), " holdupFront ",
                           num(ps.holdupFront), " outVol ", num(ps.outVol),
                           " event ", ps.arrived ? "NONE" : "RUN");
+                doc.addRow("pig",
+                           { tNum(tNow), tNum(ps.x), tNum(ps.v),
+                             tNum(ps.holdupFront), tNum(ps.outVol),
+                             tBool(ps.arrived) });
                 const std::vector<TwoFluidPigEvent>& evs = s.pigEvents();
                 for (; pigCursor < evs.size(); ++pigCursor)
                 {
@@ -1441,13 +2367,20 @@ int main(int argc, char** argv)
                               " v ", num(e.v), " holdupFront ",
                               num(e.holdupFront), " outVol ", num(e.outVol),
                               " event ARRIVE");
+                    doc.addRow("pigArrivals",
+                               { tNum(e.t), tNum(e.x), tNum(e.v),
+                                 tNum(e.holdupFront), tNum(e.outVol) });
                 }
             }
             if (c.terrainOn)
             {
                 const std::vector<TwoFluidTerrainDip> dips = s.terrainDips();
                 log::info("terrain count ", dips.size());
+                doc.addRow("terrainCount",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(dips.size())) });
                 for (std::size_t k = 0; k < dips.size(); ++k)
+                {
                     log::info("terrain dip ", k, " s ",
                               num(dips[k].position), " depth ",
                               num(dips[k].depth), " len ",
@@ -1457,11 +2390,23 @@ int main(int argc, char** argv)
                               num(dips[k].fill), " head ",
                               num(dips[k].head),
                               dips[k].slugReady ? " SLUG-READY" : " POOLING");
+                    doc.addRow("terrainDip",
+                               { tNum(tNow), tNum(static_cast<double>(k)),
+                                 tNum(dips[k].position), tNum(dips[k].depth),
+                                 tNum(dips[k].basinLength),
+                                 tNum(dips[k].inventory),
+                                 tNum(dips[k].capacity), tNum(dips[k].fill),
+                                 tNum(dips[k].head),
+                                 tBool(dips[k].slugReady) });
+                }
             }
             if (c.terrainOn && c.terrain.slugVelocity > 0)
             {
                 const std::vector<TwoFluidTerrainSlug> slugs = s.terrainSlugs();
                 log::info("terrain deposits ", s.terrainDeposits());
+                doc.addRow("terrainDeposits",
+                           { tNum(tNow),
+                             tNum(static_cast<double>(s.terrainDeposits())) });
                 for (std::size_t k = 0; k < slugs.size(); ++k)
                 {
                     // the pre-5.455 byte order stands: the dynamicUs tail is
@@ -1477,7 +2422,7 @@ int main(int argc, char** argv)
                              + " c0uM " + num17(slugs[k].advective)
                              + " uj " + num17(slugs[k].drift)
                              + " xv " + num17(slugs[k].xViscosity)
-                             + " cfront " + num17(slugs[k].calcFront);
+                             + " cfront " + num(slugs[k].calcFront);
                     if (c.terrain.exchange)
                         tail += " pick " + num17(slugs[k].picked)
                               + " dep " + num17(slugs[k].deposited)
@@ -1490,29 +2435,81 @@ int main(int argc, char** argv)
                               num(slugs[k].volume), " from ",
                               num(slugs[k].capturedFrom), tail,
                               slugs[k].active ? " ACTIVE" : " IDLE");
+                    std::vector<TransientCell> row;
+                    row.push_back(tNum(tNow));
+                    row.push_back(tNum(static_cast<double>(k)));
+                    row.push_back(tNum(slugs[k].front));
+                    row.push_back(tNum(slugs[k].volume));
+                    row.push_back(tNum(slugs[k].capturedFrom));
+                    if (c.terrain.dynamicUs)
+                    {
+                        row.push_back(tNum(slugs[k].velocity));
+                        row.push_back(tNum(slugs[k].capPressure));
+                        row.push_back(tNum(slugs[k].calcFront));
+                    }
+                    else if (c.terrain.migrate == 1)
+                    {
+                        row.push_back(tNum(slugs[k].velocity));
+                        row.push_back(tNum(slugs[k].advective));
+                        row.push_back(tNum(slugs[k].drift));
+                        row.push_back(tNum(slugs[k].xViscosity));
+                        row.push_back(tNum(slugs[k].calcFront));
+                    }
+                    if (c.terrain.exchange)
+                    {
+                        row.push_back(tNum(slugs[k].picked));
+                        row.push_back(tNum(slugs[k].deposited));
+                        row.push_back(tNum(slugs[k].sweepAlpha));
+                        row.push_back(tNum(slugs[k].sweepVelocity));
+                        row.push_back(tNum(slugs[k].pickSum));
+                        row.push_back(tNum(slugs[k].depSum));
+                    }
+                    row.push_back(tBool(slugs[k].active));
+                    doc.addRow("terrainSlug", row);
                 }
             }
             if (!T.empty())
+            {
                 log::info("thermal: qWall ", num(s.wallHeatRate()),
                           " qInlet ", num(s.inletHeatRate()));
+                doc.addRow("thermal",
+                           { tNum(tNow), tNum(s.wallHeatRate()),
+                             tNum(s.inletHeatRate()) });
+            }
             if (c.thermalOn && c.thermal.phaseThermalOn)
+            {
                 log::info("phaseThermal: qPhase ",
                           num17(s.phaseHeatRate()));
+                doc.addRow("phaseThermal",
+                           { tNum(tNow), tNum(s.phaseHeatRate()) });
+            }
             if (c.formationOn)
             {
                 log::info("formation: qFar ", num(s.formationHeatRate()),
                           " qIntake ", num(s.formationIntakeRate()),
                           " qStore ", num(s.formationStorageRate()),
                           " farRise ", num(s.formationFarRise()));
+                doc.addRow("formation",
+                           { tNum(tNow), tNum(s.formationHeatRate()),
+                             tNum(s.formationIntakeRate()),
+                             tNum(s.formationStorageRate()),
+                             tNum(s.formationFarRise()) });
                 if (c.formation.semiInfinite)
                 {
                     // probes of the E1 implementation itself; the checker
                     // weighs these against an independent quadrature.
+                    const double e0p1 = exponentialIntegralE1(0.1);
+                    const double e1 = exponentialIntegralE1(1.0);
+                    const double e10 = exponentialIntegralE1(10.0);
+                    const double e50 = exponentialIntegralE1(50.0);
                     log::info("formation e1: 0.1 ",
-                              num(exponentialIntegralE1(0.1)),
-                              " 1 ", num(exponentialIntegralE1(1.0)),
-                              " 10 ", num(exponentialIntegralE1(10.0)),
-                              " 50 ", num(exponentialIntegralE1(50.0)));
+                              num(e0p1),
+                              " 1 ", num(e1),
+                              " 10 ", num(e10),
+                              " 50 ", num(e50));
+                    doc.addRow("formationE1",
+                               { tNum(tNow), tNum(e0p1), tNum(e1),
+                                 tNum(e10), tNum(e50) });
                 }
                 for (int i = 0; i < s.sections(); ++i)
                 {
@@ -1521,6 +2518,12 @@ int main(int argc, char** argv)
                     for (std::size_t j = 0; j < fp.size(); ++j)
                         line += " " + num(fp[j]);
                     log::info(line);
+                    for (std::size_t j = 0; j < fp.size(); ++j)
+                        doc.addRow("form",
+                                   { tNum(tNow),
+                                     tNum(static_cast<double>(i)),
+                                     tNum(static_cast<double>(j)),
+                                     tNum(fp[j]) });
                 }
             }
         };
@@ -1534,6 +2537,10 @@ int main(int argc, char** argv)
                 if (i % report == 0 || i == nSteps) emit(sim);
             }
             log::info("twoFluid solved: steps=", nSteps);
+            doc.status.steps = nSteps;
+            doc.status.finalTime = sim.time();
+            doc.status.completed = true;
+            if (!jsonPath.empty()) doc.write(jsonPath);
             return 0;
         }
         {
@@ -1561,6 +2568,10 @@ int main(int argc, char** argv)
                 tNext = sim.cflTimeStep(cflTarget, dtMin, dtMax);
             }
             log::info("twoFluid solved: steps=", stepNo);
+            doc.status.steps = stepNo;
+            doc.status.finalTime = sim.time();
+            doc.status.completed = true;
+            if (!jsonPath.empty()) doc.write(jsonPath);
             return 0;
         }
     }

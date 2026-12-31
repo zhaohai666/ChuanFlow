@@ -1,0 +1,46 @@
+// 5.733 (TFJSON) checker arm: the 5.689 CFL-adaptive serial march
+// (meta.adaptive true), derived from tests/cases/twoFluidPressureYield/
+// case.dict with the adaptive time block; the held column also keeps
+// the serial staticHold row.
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.1;
+    muG  1e-5;
+    yieldStress 1;
+}
+
+pipe
+{
+    length 2;
+    diameter 0.02;
+    roughness 0;
+    angleDeg 0;
+    sections 4;
+}
+
+closure
+{
+    // 5.415: this case was written against the pre-5.415 default closure
+    // (zero slip on a horizontal pipe). The layer closure is now the default
+    // on near-horizontal sections, so the case opts out explicitly to keep
+    // every registered reading in its checker meaning exactly what it did.
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+
+initial
+{
+    alpha 1;
+    water 0;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 300; alpha 1; waterFraction 0; }
+    outlet { type fixedPressure; p 0; }
+}
+
+time { dt 0.01; endTime 0.05; reportEvery 1; cfl 0.5; dtMin 1e-5; dtMax 0.01; }

@@ -106,6 +106,26 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **两流体结构化结果文档（§5.733）**：`chflow-1d-twofluid` 的 `output { json <path>; }` 由内核写出
+  `kind: chuanflow-twofluid-result` v1——从与逐帧打印同一批 readout 访问器记录：`meta`（kernel、SI、
+  mode network|serial、pipes、sections、junctions、dt、endTime、reportEvery、adaptive）、`status`（frames、
+  steps、finalTime、completed）与长表 `series`（首列 `t` 帧时钟，沿用 5.730 的 `chuanflow-results-table`
+  信封）。常驻表：`frames` 与网络核心 `junction`/`pipe`/`pnode`/`pcell`，或串行核心 `node` 与 69 列
+  `cell`（67 个门控列：slip、zone、pA/pT/rhoA/aA、水合/蜡/冻结/堵塞/塞子、沥青质/结垢、夹带/抑制剂/
+  平衡、乳液流变、砂/床、壁温、六方程速度、沉积层、水相/水动量/三相位持液率与相热列；未打印的门控列为
+  null）。单元伴随表 `cellComposition`/`pcellComposition`（comp、三相位 bO..bcl、z*、eos rG/rL/y*、
+  gasComposition gY*）、`cellBlackOil`/`pcellBlackOil`、`cellTabPvt`；可选流动保障族（`staticHold`、
+  `waterMom`、`gasLift`、`plug`、`zoneTracking`、`zoneTrackingZone`、`threePhase`、`plugTravel`、
+  `plugLump`、`stratified`、`htcMap`、`satFlash`、`fcp`、`aunode`、`face`、`fcpface`、`face3`、
+  `sandclamp`、`titration`、`slugstat`、`sandprod`、`sandprodP`、`riskErosion`、`riskHydrate`、
+  `riskCorrosion`、`slugCount`、`slugbody`、`slugtrackCount`、`slugtrack`、`slugStats`、`slugcap`、
+  `slugcapStats`、`purge`、`pig`、`terrainCount`、`terrainDip`、`terrainDeposits`、`terrainSlug`、
+  `thermal`、`phaseThermal`、`formation`、`formationE1`、`form`）；事件日志（`slugtrackEvent`、
+  `slugcapEvent`、`purgeEvent`、`pigArrivals`）仅在日志有记录时组成 `events` 对象。只写文件：stdout 与
+  无块运行逐字节相同；未知键、打不开路径均响亮拒收。`verify.twoFluidResultJson`（1664 条）在 47 臂
+  （网络/串行核心、组分/黑油/真实 EOS/气相组分、三相位、全耦合、声学、风险、分区 PVT、水动量、自适应、
+  塞子传播、段塞跟踪/捕获、purge、清管、地形、地层与沉积/流变/砂族）上逐行逐值对打印行，并钉住门控与
+  确定性契约。
 - **瞬态结构化结果文档（§5.732）**：`chflow-1d-transient` 的 `output { json <path>; }` 由内核写出
   `kind: chuanflow-transient-result` v1——从与逐帧打印同一批 readout 结构体记录：`meta`（kernel、SI、
   节点/管数、dt、endTime、startTime、reportEvery、adaptive、energy）、`status`（frames、steps、finalTime、

@@ -1,0 +1,47 @@
+// 5.733 (TFJSON) checker arm: the semi-infinite formation arm of
+// tests/cases/twoFluidFormationRadial/case.dict (semiInfinite yes), so the
+// report and document carry the formationE1 probe table.
+fluid
+{
+    rhoL 1000; rhoG 20; muL 0.01; muG 1e-5;
+    cL 4180; cG 2150;
+}
+
+pipe
+{
+    length 2; diameter 0.02; roughness 0; angleDeg 0; sections 20;
+}
+
+closure
+{
+    model wallis; slipVelocity 0;
+}
+
+initial
+{
+    alpha 1; temperature 300;
+}
+
+boundaries
+{
+    inlet { type phaseRates; vsl 0.02; vsg 0; temperature 330; }
+    outlet { type fixedPressure; p 0; temperature 330; }
+}
+
+thermal
+{
+    wallHeatTransfer 20;
+    wallModel constant;
+    wallTemperature 280;
+}
+
+formation
+{
+    conductivity 2;
+    outerRadius 0.2;
+    rhoC 10000;
+    shells 10;
+    semiInfinite yes;
+}
+
+time { dt 1; endTime 10; reportEvery 5; }

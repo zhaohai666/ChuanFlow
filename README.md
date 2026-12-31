@@ -146,6 +146,33 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Two-fluid structured result document (§5.733)** — `output { json <path>; }` in
+  `chflow-1d-twofluid` writes one JSON document (`kind: chuanflow-twofluid-result`, version 1)
+  recorded from the same readout accessors the per-frame lines print from: `meta` (kernel, SI,
+  mode network|serial, pipes, sections, junctions, dt, endTime, reportEvery, adaptive), `status`
+  (frames, steps, finalTime, completed) and long-format `series` tables (first column `t`, the
+  frame clock; the 5.730 `chuanflow-results-table` envelope). Always present: `frames` and the
+  network core `junction` / `pipe` / `pnode` / `pcell`, or the serial core `node` / 69-column
+  `cell` (67 gated columns: slip, zone, pA/pT/rhoA/aA, hydrate/wax/freezeout/blockage/plug,
+  asphaltene/scale, entrainment/inhibitor/equilibrium, emulsion rheology, sand/bed, wallT,
+  six-equation velocities, deposition layers, water-phase/momentum/three-phase holdups and
+  phase-thermal columns; a gated column the line did not print is null). Cell companions
+  `cellComposition` / `pcellComposition` (comp, three-phase bO..bcl, z*, eos rG/rL/y*,
+  gasComposition gY*), `cellBlackOil` / `pcellBlackOil`, `cellTabPvt`; optional flow-assurance
+  families (`staticHold`, `waterMom`, `gasLift`, `plug`, `zoneTracking`, `zoneTrackingZone`,
+  `threePhase`, `plugTravel`, `plugLump`, `stratified`, `htcMap`, `satFlash`, `fcp`, `aunode`,
+  `face`, `fcpface`, `face3`, `sandclamp`, `titration`, `slugstat`, `sandprod`, `sandprodP`,
+  `riskErosion`, `riskHydrate`, `riskCorrosion`, `slugCount`, `slugbody`, `slugtrackCount`,
+  `slugtrack`, `slugStats`, `slugcap`, `slugcapStats`, `purge`, `pig`, `terrainCount`,
+  `terrainDip`, `terrainDeposits`, `terrainSlug`, `thermal`, `phaseThermal`, `formation`,
+  `formationE1`, `form`); event journals (`slugtrackEvent`, `slugcapEvent`, `purgeEvent`,
+  `pigArrivals`) in an `events` object only when a journal printed. File-only: stdout stays
+  byte-identical to a run without the block; unknown keys and an unopenable path are refused
+  loud. `verify.twoFluidResultJson` (1664 criteria) holds every table row against the printed
+  lines on 47 arms (network + serial cores, composition / black-oil / real-EOS / gas-composition,
+  three-phase, fully-coupled, acoustics, risk, zone PVT, water momentum, adaptive, plugs, slug
+  tracking/capture, purge, pigging, terrain, formation and the deposition / rheology / sand
+  families) plus the gating / determinism contract.
 - **Transient structured result document (§5.732)** — `output { json <path>; }` in
   `chflow-1d-transient` writes one JSON document (`kind: chuanflow-transient-result`, version 1)
   recorded from the same readout structs the per-frame lines print from: `meta` (kernel, SI, node/pipe

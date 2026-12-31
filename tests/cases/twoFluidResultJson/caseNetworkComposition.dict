@@ -1,0 +1,45 @@
+// 5.733 (TFJSON) checker arm: a two-pipe branch network with one junction,
+// a pressure drive across it and yield stress armed (so the network report
+// carries its `static hold <pipe> <0|1>` rows). composition{} is declared, so the report (and the
+// document's pcellComposition table) carries the `comp z0 z1 z2` block.
+// Two sections per pipe at dt 5e-3 keeps the CFL margin (dx 0.1 m) clear.
+
+fluid
+{
+    rhoL 1000;
+    rhoG 20;
+    muL  0.01;
+    muG  1e-5;
+    cL   4180;
+    cG   2150;
+    gasR 500;
+    yieldStress 2;
+}
+closure
+{
+    stratified off;
+    model wallis;
+    slipVelocity 0;
+}
+initial { alpha 0.5; water 0.2; temperature 320; }
+composition { methane 0.5; propane 0.3; nHexane 0.2; }
+network
+{
+    pipes
+    {
+        pA { length 0.4; diameter 0.05; roughness 0; angleDeg 0; sections 4; }
+        pB { length 0.4; diameter 0.05; roughness 0; angleDeg 0; sections 4; }
+    }
+    junctions
+    {
+        J1 { ends ( pA.outlet pB.inlet ); }
+    }
+    boundaries
+    {
+        pA.inlet  { type fixedPressure; p 200000; alpha 0.5;
+                    waterFraction 0.2; temperature 320; }
+        pB.outlet { type fixedPressure; p 100000; alpha 0.5;
+                    waterFraction 0.2; temperature 320; }
+    }
+}
+time { dt 0.005; endTime 0.02; reportEvery 2; }

@@ -199,6 +199,48 @@ struct TransientTable
     std::vector<std::vector<TransientCell>> rows;
 };
 
+/// Write one table envelope (5.730's `chuanflow-results-table` shape) at the
+/// series/events indent. Shared by the 5.732 transient document and the 5.733
+/// two-fluid document, whose table shape is the same contract.
+inline void writeResultTable(std::ostringstream& os, const TransientTable& t)
+{
+    os << "    " << jsonString(t.name) << ": {\n";
+    os << "      \"kind\": \"chuanflow-results-table\",\n";
+    os << "      \"version\": 1,\n";
+    os << "      \"columns\": [\n";
+    for (std::size_t c = 0; c < t.columns.size(); ++c)
+    {
+        os << "        { \"key\": " << jsonString(t.columns[c].key)
+           << ", \"label\": " << jsonString(t.columns[c].label)
+           << ", \"unit\": " << jsonString(t.columns[c].unit) << " }"
+           << (c + 1 < t.columns.size() ? "," : "") << "\n";
+    }
+    os << "      ],\n";
+    os << "      \"rows\": [";
+    for (std::size_t r = 0; r < t.rows.size(); ++r)
+    {
+        const std::vector<TransientCell>& row = t.rows[r];
+        os << (r == 0 ? "\n" : ",\n");
+        os << "        { ";
+        for (std::size_t c = 0; c < row.size(); ++c)
+        {
+            if (c > 0) os << ", ";
+            os << jsonString(t.columns[c].key) << ": ";
+            const TransientCell& cell = row[c];
+            switch (cell.kind)
+            {
+            case TransientCell::Kind::Number: os << jsonNumber(cell.number); break;
+            case TransientCell::Kind::Text:   os << jsonString(cell.text); break;
+            case TransientCell::Kind::Bool:   os << jsonBool(cell.boolean); break;
+            default:                          os << "null"; break;
+            }
+        }
+        os << " }";
+    }
+    os << (t.rows.empty() ? "]\n" : "\n      ]\n");
+    os << "    }";
+}
+
 /// Accumulates the transient result document during the march and writes it
 /// once at the end. The app declares the column schema up front and records
 /// one row per reported readout; the writer keeps the declaration order, so a
@@ -331,41 +373,7 @@ private:
 
     static void writeTable(std::ostringstream& os, const TransientTable& t)
     {
-        os << "    " << jsonString(t.name) << ": {\n";
-        os << "      \"kind\": \"chuanflow-results-table\",\n";
-        os << "      \"version\": 1,\n";
-        os << "      \"columns\": [\n";
-        for (std::size_t c = 0; c < t.columns.size(); ++c)
-        {
-            os << "        { \"key\": " << jsonString(t.columns[c].key)
-               << ", \"label\": " << jsonString(t.columns[c].label)
-               << ", \"unit\": " << jsonString(t.columns[c].unit) << " }"
-               << (c + 1 < t.columns.size() ? "," : "") << "\n";
-        }
-        os << "      ],\n";
-        os << "      \"rows\": [";
-        for (std::size_t r = 0; r < t.rows.size(); ++r)
-        {
-            const std::vector<TransientCell>& row = t.rows[r];
-            os << (r == 0 ? "\n" : ",\n");
-            os << "        { ";
-            for (std::size_t c = 0; c < row.size(); ++c)
-            {
-                if (c > 0) os << ", ";
-                os << jsonString(t.columns[c].key) << ": ";
-                const TransientCell& cell = row[c];
-                switch (cell.kind)
-                {
-                case TransientCell::Kind::Number: os << jsonNumber(cell.number); break;
-                case TransientCell::Kind::Text:   os << jsonString(cell.text); break;
-                case TransientCell::Kind::Bool:   os << jsonBool(cell.boolean); break;
-                default:                          os << "null"; break;
-                }
-            }
-            os << " }";
-        }
-        os << (t.rows.empty() ? "]\n" : "\n      ]\n");
-        os << "    }";
+        writeResultTable(os, t);
     }
 };
 } // namespace cf::resultjson

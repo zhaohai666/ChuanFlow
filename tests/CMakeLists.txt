@@ -1286,6 +1286,23 @@ add_test(
         $<TARGET_FILE:chflow-1d-transient>)
 set_tests_properties(verify.transientResultJson PROPERTIES TIMEOUT 300)
 
+# 5.733 (TFJSON) two-fluid structured result document: `output { json <path>; }`
+# in chflow-1d-twofluid writes kind chuanflow-twofluid-result from the same
+# readout accessors the per-frame lines print from. The checker holds the
+# network core (frames / junction / pipe / pnode / pcell), the serial core
+# (frames / node / 69-column cell), the composition / black-oil / tabulated
+# PVT companions and every optional flow-assurance family plus the event
+# journals (slugtrackEvent / slugcapEvent / purgeEvent / pigArrivals) against
+# the printed token lines on 47 arms (55 series + 4 event tables), plus the contract: stdout
+# byte-identical, deterministic JSON, no file without the block, loud refusal
+# of bad path / unknown key, strict JSON. 1664 checks.
+add_test(
+    NAME verify.twoFluidResultJson
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_result_json.py
+        $<TARGET_FILE:chflow-1d-twofluid>)
+set_tests_properties(verify.twoFluidResultJson PROPERTIES TIMEOUT 300)
+
 # inline equipment on laminar single-phase pipes: the pipe law reduces to an
 # explicit quadratic (valve loss K, quadratic pump curve), so the checker
 # never iterates; the network mode is also a pump-head sign test

@@ -146,6 +146,20 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Phase-thermal two-temperature inside the six-row coupled block (§5.734)** —
+  `thermal { phaseThermal {...} }` combined with `sixEquation { implicitPV true; fullyCoupled true; }`
+  widens the block Newton to six unknowns `[uG, uL, alpha, gasMass, Tl, Tg]` (the W=5 path is
+  byte-identical): R4/R5 phase-energy rows with own capacities, holdup-weighted wall conductances
+  `a·kw / (1−a)·kw`, implicit interphase exchange and receive-capacity phase-enthalpy advection
+  (no latent source — the wall phase change rides the holdup/gas-mass rows through the frozen
+  linearisation `gam = g0 + g1·alpha` priced at the step-start cell EOS pressures), the pressure
+  law rides the capacity-weighted mixture temperature with split `dpdTl/dpdTg` columns, and
+  `formation {}` combines on both the block and split paths with an exactly closing ledger
+  (`intake = storage + far + latent`, `qWall = −intake`). Loud refusals for composition /
+  blackOil / massTransfer / hydrate / wax / freezeout / momentum / volumeSource on the block arm.
+  `verify.twoFluidPhaseCoupled` (64 checks) replays the Tm identity, `qpc = L·gam·A`, the frozen
+  gam, the exact one-step mass-row map, the full LF holdup conservation, per-step phase-energy
+  residuals and the formation ledger from the printed cells alone.
 - **Two-fluid structured result document (§5.733)** — `output { json <path>; }` in
   `chflow-1d-twofluid` writes one JSON document (`kind: chuanflow-twofluid-result`, version 1)
   recorded from the same readout accessors the per-frame lines print from: `meta` (kernel, SI,

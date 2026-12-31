@@ -106,6 +106,16 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **相热双温度并入六排全耦合块（§5.734）**：`thermal { phaseThermal {...} }` 与
+  `sixEquation { implicitPV true; fullyCoupled true; }` 组合时块 Newton 扩成六排未知
+  `[uG, uL, alpha, gasMass, Tl, Tg]`（W=5 路径逐字节不变）：R4/R5 分相能量行带各自容量、
+  持液率加权壁导 `a·kw / (1−a)·kw`、隐式相间交换与面焓 receive-capacity 输运（能量行不带
+  潜热源——壁面相变经冻结线性化 `gam = g0 + g1·alpha` 骑 holdup/气相质量两行，tsat 从步首
+  格心 EOS 压力冻结），压强律骑容量加权混合温度并拆 `dpdTl/dpdTg` 两列，`formation {}` 在
+  块/分裂两路径组合且 ledger 精确闭合（`intake = storage + far + latent`、`qWall = −intake`）。
+  块臂对 composition / blackOil / massTransfer / hydrate / wax / freezeout / momentum /
+  volumeSource 响亮拒收。`verify.twoFluidPhaseCoupled`（64 条）从打印单元独立重放 Tm 恒等式、
+  `qpc = L·gam·A`、冻结 gam、精确单步质量行映射、LF 持液率全量守恒、逐步相能量残差与 ledger。
 - **两流体结构化结果文档（§5.733）**：`chflow-1d-twofluid` 的 `output { json <path>; }` 由内核写出
   `kind: chuanflow-twofluid-result` v1——从与逐帧打印同一批 readout 访问器记录：`meta`（kernel、SI、
   mode network|serial、pipes、sections、junctions、dt、endTime、reportEvery、adaptive）、`status`（frames、

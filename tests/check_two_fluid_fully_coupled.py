@@ -1392,7 +1392,12 @@ def main():
         "enable false": "fullyCoupled needs the six-equation rows",
         "no implicitPV": "fullyCoupled needs implicitPV true",
         "no thermal": "fullyCoupled needs thermal{}",
-        "phaseThermal": "conflicts with thermal phaseThermal",
+        # 5.734: phaseThermal joins the six-row block; the deck below still
+        # refuses because baseA carries massTransfer{} (the block arm needs
+        # the ideal-gas closure) - the legal combination is verified by
+        # check_two_fluid_phase_coupled.py
+        "phaseThermal": "needs the ideal-gas closure (no composition,"
+                        " blackOil or massTransfer)",
         "unknown key": "declares unknown key 'bogusKey'",
     }
     for tag, txt in rej.items():

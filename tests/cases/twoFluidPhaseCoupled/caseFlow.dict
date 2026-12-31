@@ -1,0 +1,48 @@
+// 5.734 (PTCPL): the six-row block on a flowing line. Both ends fixedPressure
+// at 3 MPa, both phase velocities initialised at 6 m/s, wall 400 K > tsat:
+// boiling + wall cooling + advection make the state genuinely non-uniform, so
+// the checker keeps the per-cell identities only (Tm capacity-weighted mean,
+// qpc = L gam A, the frozen-linearisation gam replay at the constant tsat)
+// and the per-frame wall-heat report replay qWall = sum(a kw (tw-Tl)
+// + (1-a) kw (tw-Tg)) + qPhase from the printed 17-digit cells.
+fluid { cL 4180; cG 2150; rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 350;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 3.0e6; alpha 0.5; temperature 320; }
+    outlet { type fixedPressure; p 3.0e6; alpha 0.5; temperature 320; }
+}
+
+thermal
+{
+    wallHeatTransfer 120;
+    wallModel constant;
+    wallTemperature 400;
+    phaseThermal
+    {
+        enable true;
+        saturationTemperature 373.15;
+        latentHeat 2260000;
+        boilingHtc 5000;
+        condensationHtc 3000;
+        interphaseHtc 200;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 350;
+        initialGasTemperature 350;
+    }
+}
+
+sixEquation { enable true; implicitPV true; fullyCoupled true; uG0 6.0; uL0 6.0; newtonTol 1e-11; newtonMaxIter 30; }
+
+time { dt 0.01; endTime 0.1; reportEvery 1; }

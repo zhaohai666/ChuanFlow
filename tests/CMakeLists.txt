@@ -6483,6 +6483,23 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidPhaseThermal/caseCond.dict)
 set_tests_properties(verify.twoFluidPhaseThermal PROPERTIES TIMEOUT 240)
 
+# 5.734 (PTCPL): the six-row fullyCoupled block's phaseThermal arm. The
+# checker never trusts the kernel: it replays the capacity-weighted Tm
+# identity (the block's own m-carrier gas density), qpc = L gam A, the
+# frozen-linearisation gam (constant and curve-driven tsat priced at the
+# step-start cell pressures), the exact one-step holdup/gas-mass source map
+# on uniform lines, the FULL holdup-row LF drift-flux conservation, the
+# per-step phase-energy residuals with the split wall conductances and the
+# implicit interphase exchange, the wall-heat report, the formation ledger
+# on BOTH paths, block-vs-split physics agreement, three-run byte
+# determinism and five loud refusals.
+add_test(
+    NAME verify.twoFluidPhaseCoupled
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_phase_coupled.py
+        $<TARGET_FILE:chflow-1d-twofluid>)
+set_tests_properties(verify.twoFluidPhaseCoupled PROPERTIES TIMEOUT 240)
+
 # 5.404 (P3-external): the first comparison against measurements nobody here
 # took. The data are the WASP loop (Imperial College, 37 m x 0.07792 m,
 # horizontal, 10 bar(g) air-water), five runs transcribed line by line from the

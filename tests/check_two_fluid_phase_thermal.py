@@ -569,10 +569,23 @@ refuses("unknown_key", variant([("interphaseHtc 200;",
                                  "interphaseHtc 200; bogus 1;")], "g11"),
         "thermal phaseThermal declares unknown key 'bogus'")
 # combination gates in the constructor
+# 5.734: formation{} now combines with phaseThermal - at tw == tsat the
+# wall phase change is idle and the steady state is the exact uniform
+# 373.15 K the rock march keeps (intake = storage + far, all zero flux).
 formation = ("\nformation\n{\n    conductivity 2;\n"
              "    outerRadius 1;\n    rhoC 2e6;\n    shells 4;\n}\n")
-refuses("formation", srcN + formation,
-        "thermal phaseThermal cannot be combined with formation{}")
+rc, out = run_text(srcN + formation, "g_form")
+form_lines = [ln for ln in out.splitlines() if ln.startswith("[chflow] form")]
+steady = True
+if form_lines:
+    toks = form_lines[-1].split()
+    try:
+        steady = all(abs(float(v) - 373.15) < 1e-9 for v in toks[3:])
+    except ValueError:
+        steady = False
+check("formation combines (rc=0, rock stays at tsat)",
+      rc == 0 and len(form_lines) > 0 and steady,
+      "rc=%d" % rc)
 sixeq = ("\nsixEquation\n{\n    enable true;\n    uG0 1.0; uL0 1.0;\n"
          "    implicitPV true;\n    newtonTol 1e-10;\n"
          "    newtonMaxIter 40;\n}\n")
@@ -588,8 +601,27 @@ v = mk(srcN, [
      "    outlet { type fixedPressure; p 5e6; alpha 0.5;"
      " temperature 300; }\n}" + sixeq),
 ], "g12")
-refuses("sixeq", v, "thermal phaseThermal cannot be combined with"
-        " sixEquation{}")
+refuses("sixeq", v, "thermal phaseThermal requires sixEquation"
+        " implicitPV with fullyCoupled (the four-row block has no"
+        " phase-energy rows)")
+# 5.734: the six-row block arm refuses a non-positive gasR (the block
+# momentum rows price the live ideal-gas pressure)
+v = mk(srcN, [
+    ("closure { model wallis; slipVelocity 0; }",
+     "closure { model dynamic; interfacialDrag 2.0; }"),
+    ("boundaries\n{\n    inlet { type sealed; }\n"
+     "    outlet { type sealed; }\n}",
+     "boundaries\n{\n    inlet { type fixedPressure; p 5e6;"
+     " alpha 0.5; temperature 300; }\n"
+     "    outlet { type fixedPressure; p 5e6; alpha 0.5;"
+     " temperature 300; }\n}" + sixeq.replace("    implicitPV true;",
+                                              "    implicitPV true;\n"
+                                              "    fullyCoupled true;")),
+], "g12b")
+# 5.734: the six-row block arm needs gasR > 0 - the sixEquation arm's own
+# EOS gate fires first (the block momentum rows price the live gas pressure)
+refuses("sixeq_fcp_nogasr", v, "sixEquation needs the gas EOS"
+        " (fluid gasR > 0)")
 v = mk(srcN, [("fluid { rhoL 1000; rhoG 20;", "fluid { rhoL 1000; rhoG 20;"
                " gasR 300;")], "g13")
 refuses("eos", v, "phaseThermal needs the incompressible two-fluid closure")

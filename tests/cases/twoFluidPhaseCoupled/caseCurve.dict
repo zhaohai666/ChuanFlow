@@ -1,0 +1,50 @@
+// 5.734 (PTCPL): the six-row block with saturationCurve (5.563 TSATPRES) -
+// the frozen step-start saturation pair. Uniform sealed horizontal line at
+// p = 3.5 MPa (rhoG 20 = p/(gasR T) with gasR 500, T 350), both ends sealed
+// so the state stays uniform: the node pressure equals the cell pressure the
+// frame prints, and the freeze prices tsat at the PREVIOUS frame's pressure.
+// Wall 400 K: boiling gam = c1 (tw - tsat(p_prev)) alpha, so the checker
+// replays the tsat interpolation from the curve table at the previous frame's
+// printed p and then the exact holdup/gas-mass update identities.
+fluid { cL 4180; cG 2150; rhoL 800; rhoG 20; muL 0.005; muG 1e-5; gasR 500; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 350;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 3.5e6; alpha 0.5; temperature 350; }
+    outlet { type fixedPressure; p 3.5e6; alpha 0.5; temperature 350; }
+}
+
+thermal
+{
+    wallHeatTransfer 120;
+    wallModel constant;
+    wallTemperature 400;
+    phaseThermal
+    {
+        enable true;
+        saturationCurve { pressure (2.5e6 3.0e6 3.5e6 4.0e6 4.5e6 5.0e6);
+                          temperature (362.0 370.0 373.15 380.0 385.0 390.0); }
+        latentHeat 2260000;
+        boilingHtc 5000;
+        condensationHtc 3000;
+        interphaseHtc 200;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 350;
+        initialGasTemperature 350;
+    }
+}
+
+sixEquation { enable true; implicitPV true; fullyCoupled true; uG0 0.0; uL0 0.0; newtonTol 1e-11; newtonMaxIter 30; }
+
+time { dt 0.02; endTime 0.4; reportEvery 1; }

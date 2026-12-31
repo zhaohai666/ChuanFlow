@@ -1,0 +1,54 @@
+// 5.734 (PTCPL): phaseThermal + formation{} on the SPLIT path (no sixEquation
+// block): phaseThermalStep now marches the rock at its tail with the same
+// holdup-weighted effective fluid temperature and latent-aware rock node 0,
+// so the formation ledger intake = storage + far (+ latent) and the
+// wall-heat report qWall = -qIntake close exactly here too. This is the
+// split twin of caseFormation.dict (incompressible closure: no gasR - the
+// split path still refuses an EOS).
+fluid { cL 4180; cG 2150; rhoL 800; rhoG 20; muL 0.005; muG 1e-5; }
+
+pipe { length 10; diameter 0.2; roughness 1e-4; angleDeg 0; sections 10; }
+
+closure { stratified off; model dynamic; interfacialDrag 2.0; }
+
+initial
+{
+    alpha 0.5;
+    water 0;
+    temperature 350;
+}
+
+boundaries
+{
+    inlet  { type sealed; }
+    outlet { type sealed; }
+}
+
+thermal
+{
+    wallHeatTransfer 120;
+    wallModel constant;
+    wallTemperature 310;
+    phaseThermal
+    {
+        enable true;
+        saturationTemperature 373.15;
+        latentHeat 2260000;
+        boilingHtc 5000;
+        condensationHtc 3000;
+        interphaseHtc 200;
+        interfacialDiameter 0.001;
+        initialLiquidTemperature 350;
+        initialGasTemperature 350;
+    }
+}
+
+formation
+{
+    conductivity 2;
+    outerRadius 0.2;
+    rhoC 2e6;
+    shells 4;
+}
+
+time { dt 0.05; endTime 1.0; reportEvery 1; }

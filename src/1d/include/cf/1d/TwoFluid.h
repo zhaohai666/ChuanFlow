@@ -3763,12 +3763,28 @@ private:
     /// the step's face fluxes (recomputeImplicitFaceFluxes), the transfer
     /// delta for the latent rider and the wall-heat report, and the
     /// ambient-schedule wall temperature stamp.
+    /// 5.734 (PTCPL): with thermal phaseThermal the block widens to SIX
+    /// unknowns [uG, uL, alpha, gasMass, Tl, Tg] - the two phase-energy rows
+    /// replace the mixture row, the wall phase change rides the holdup /
+    /// gas-mass rows through the frozen gam (freezePhaseChangeSources), and
+    /// TlOld/TgOld carry the old-time phase temperatures (unused on W = 5).
     void sixEquationFullyCoupledCorrect(double dt,
                                         const std::vector<double>& aOld,
                                         const std::vector<double>& mOld,
                                         const std::vector<double>& uGOld,
                                         const std::vector<double>& uLOld,
-                                        const std::vector<double>& TOld);
+                                        const std::vector<double>& TOld,
+                                        const std::vector<double>& TlOld,
+                                        const std::vector<double>& TgOld);
+    /// 5.734 (PTCPL): freeze the wall boiling/condensation linearisation for
+    /// the six-row phaseThermal block: the step-start saturation pair per
+    /// cell (curve / eos / constant; the flash route is a composition arm
+    /// the block rejects), then gam = g0 + g1 * alpha per cell with the dt
+    /// capacity-cap branches priced at the frozen state - the comparisons
+    /// are holdup-independent, so the branch cannot flip inside the Newton
+    /// loop. The assembler reads fcpGam0_/fcpGam1_; the driver's post-commit
+    /// phase report replays the same linearisation on the committed alpha.
+    void freezePhaseChangeSources(double dt);
     /// 5.433 (T35): recompute liquidFaceFlux_/gasFaceFlux_ as the LF drift-
     /// flux the implicit solve actually transported the state with - the
     /// frozen face slip (slipOld = uGOld - uLOld, the qaF the residual froze)
@@ -4401,6 +4417,11 @@ private:
     // 5.696: lagged reaction increments frozen at the old committed state for
     // the fullyCoupled five-row block (hydrate/wax/freezeout sources).
     std::vector<double> fcpHydrateDh_, fcpWaxDw_, fcpFreezeDw_;
+    // 5.734 (PTCPL): the frozen wall phase-change linearisation for the
+    // six-row phaseThermal block - gam = fcpGam0_ + fcpGam1_ * alpha per
+    // cell (0/0 when the cell sees no phase change), frozen at the step's
+    // start state by freezePhaseChangeSources.
+    std::vector<double> fcpGam0_, fcpGam1_;
     std::vector<double> freezeSat_;   // last x_sat(T) per section (report)
     std::vector<double> freezeSup_;   // last supersaturation S = z/x_sat
     std::vector<double> asph_;     // 5.99: deposited asphaltene fraction

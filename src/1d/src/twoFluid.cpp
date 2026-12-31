@@ -230,6 +230,11 @@ double calcitePwpNetRate(const TwoFluidScale& sc, double T, double& si)
 
 } // namespace
 
+// 5.734 (PTCPL): forward declaration - defined below, next to the
+// phaseThermal saturation helpers.
+double prSaturationTemperature(double p, double Tc, double Pc, double omega,
+                               int cell);
+
 double exponentialIntegralE1(double x)
 {
     return expIntegralE1(x);
@@ -627,22 +632,61 @@ TwoFluidPipe::TwoFluidPipe(const TwoFluidCase& c)
         // consistent from t = 0.
         if (th.phaseThermalOn)
         {
-            if (cfg_.formationOn)
-                cfFatal("twoFluid: thermal phaseThermal cannot be combined"
-                        " with formation{}");
-            if (cfg_.sixEquationOn)
-                cfFatal("twoFluid: thermal phaseThermal cannot be combined"
-                        " with sixEquation{}");
-            // 5.568 (PHASEFLASH): the composition flash saturation route is
-            // the one opt-in exception to the incompressible-only gate.
-            const bool flashSat = th.phaseThermalSaturationFlash
-                                  && cfg_.compositionOn;
-            if ((cfg_.fluid.gasR > 0 && !flashSat)
-                || (cfg_.compositionOn && !th.phaseThermalSaturationFlash)
-                || cfg_.blackOilOn || cfg_.massTransferOn)
-                cfFatal("twoFluid: thermal phaseThermal needs the"
-                        " incompressible two-fluid closure (no EOS,"
-                        " composition, blackOil or massTransfer)");
+            // 5.734 (PTCPL): the fully-coupled six-row block owns
+            // phaseThermal when sixEquation{implicitPV; fullyCoupled;} is
+            // declared - Tl/Tg join X as the 5th/6th unknowns and the split
+            // thermalStep is skipped. The block momentum rows price the live
+            // ideal-gas pressure, so the arm needs gasR > 0 and the plain
+            // fluid closure; the reaction / momentum / acoustics opt-ins
+            // stay on their own paths.
+            const bool blockPhase = cfg_.sixEquationOn
+                                    && cfg_.sixEquation.implicitPV
+                                    && cfg_.sixEquation.fullyCoupled;
+            if (blockPhase)
+            {
+                if (!(cfg_.fluid.gasR > 0))
+                    cfFatal("twoFluid: thermal phaseThermal with sixEquation"
+                            " fullyCoupled needs gasR > 0: the block"
+                            " momentum rows price the live ideal-gas"
+                            " pressure");
+                if (cfg_.compositionOn || cfg_.blackOilOn
+                    || cfg_.massTransferOn)
+                    cfFatal("twoFluid: thermal phaseThermal with sixEquation"
+                            " fullyCoupled needs the ideal-gas closure (no"
+                            " composition, blackOil or massTransfer)");
+                if (cfg_.hydrateOn || cfg_.waxOn || cfg_.freezeoutOn)
+                    cfFatal("twoFluid: thermal phaseThermal with sixEquation"
+                            " fullyCoupled does not support hydrate, wax or"
+                            " freezeout reactions");
+                if (th.phaseThermalMomentum || th.phaseThermalVolumeSource)
+                    cfFatal("twoFluid: thermal phaseThermal with sixEquation"
+                            " fullyCoupled does not support the phaseThermal"
+                            " momentum/volumeSource opt-ins");
+            }
+            else
+            {
+                if (cfg_.sixEquationOn)
+                    cfFatal("twoFluid: thermal phaseThermal requires"
+                            " sixEquation implicitPV with fullyCoupled (the"
+                            " four-row block has no phase-energy rows)");
+                // 5.568 (PHASEFLASH): the composition flash saturation route
+                // is the one opt-in exception to the incompressible-only
+                // gate on the split path.
+                const bool flashSat = th.phaseThermalSaturationFlash
+                                      && cfg_.compositionOn;
+                if ((cfg_.fluid.gasR > 0 && !flashSat)
+                    || (cfg_.compositionOn
+                        && !th.phaseThermalSaturationFlash)
+                    || cfg_.blackOilOn || cfg_.massTransferOn)
+                    cfFatal("twoFluid: thermal phaseThermal needs the"
+                            " incompressible two-fluid closure (no EOS,"
+                            " composition, blackOil or massTransfer)");
+            }
+            // 5.734: formation{} now combines with phaseThermal on both
+            // paths - the rock march runs after the phase solve with the
+            // holdup-weighted effective fluid temperature and the wall
+            // phase change's latent flux (formationStep books both, so the
+            // intake = storage + far + latent ledger closes).
             if (th.saturationCurveOn
                 && cfg_.inlet.type != TwoFluidBoundary::Type::fixedPressure
                 && cfg_.outlet.type != TwoFluidBoundary::Type::fixedPressure)
@@ -4879,6 +4923,26 @@ void TwoFluidPipe::sixEquationImplicitCorrect(double dt,
 // (through Gamma(alpha, mG)) feeds back on T in the same Newton system.
 // The mixture velocity vM stays the global chain average: it enters as the
 // exact rank-one update (dvR/dvX sized 5n; T does not enter vM).
+// 5.734 (PTCPL): with thermal phaseThermal the block widens to W = 6
+// unknowns [uG, uL, alpha, gasMass, Tl, Tg] per cell - the mixture energy
+// row R5 splits into the two phase rows
+//   R4_i = clCap (Tl - Tl0)/dt + a kw (Tl - tw) + kid (Tl - Tg)
+//          + sum_faces k_liquid (Tl_dn - Tl_up)      (receive capacity)
+//   R5_i = cgCap (Tg - Tg0)/dt + (1-a) kw (Tg - tw) + kid (Tg - Tl)
+//          + sum_faces k_gas (Tg_dn - Tg_up)         (receive capacity)
+// with clCap = area dx a rhoL cL, cgCap = area dx ag rhoGcap cG (rhoGcap =
+// m/(ag dx), the block's own gas-density carrier - cgCap = area m cG for
+// ag > floor, so the gas capacity is holdup-independent), kid = h_i
+// 6a(1-a)/d_i area dx the implicit interphase exchange and kw the wall
+// conductance split a kw / (1-a) kw - the same closures the split 2n solve
+// prices, now implicit. No latent term: the split 2n solve books none
+// either - the wall phase change rides the holdup/gas-mass rows through
+// the frozen gam (freezePhaseChangeSources, entering R2/R3 exactly like
+// the mass-transfer source) and is reported through phaseHeat_ after the
+// commit. The pressure law rides the capacity-weighted mixture temperature
+// Tm = wL Tl + wG Tg with the weights frozen at Xc, so the momentum rows'
+// dp/dT column splits into the dp/dTl / dp/dTg columns through the same
+// face stencil.
 void TwoFluidPipe::assembleFullyCoupled(double dt,
                                         const std::vector<double>& X,
                                         const std::vector<double>& Xold,
@@ -4891,8 +4955,12 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
 {
     const TwoFluidFluid& f = cfg_.fluid;
     const int n = n_;
-    R.assign(5 * n, 0.0);
-    J = BlockTridiagonal(n, 5);
+    // 5.734 (PTCPL): W = 6 on the phaseThermal arm, 5 otherwise - the
+    // single-temperature block stays byte-identical.
+    const bool phBlock = cfg_.thermalOn && cfg_.thermal.phaseThermalOn;
+    const int W = phBlock ? 6 : 5;
+    R.assign(W * n, 0.0);
+    J = BlockTridiagonal(n, W);
     J.setZero();
 
     static constexpr double kAgFloor = 1e-8;   // implicit-path gas-share floor
@@ -4900,13 +4968,41 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     const double mFloor = 1e-12 * f.rhoG;      // per-unit-area inertia floor
     const double area = M_PI * diameter_ * diameter_ / 4.0;
 
+    // 5.734: the frozen capacity weights the mixture temperature riding the
+    // pressure law uses (the same averaging the split 2n solve reports
+    // through T_, evaluated at the frozen Xc state).
+    std::vector<double> wLX(n, 0.5), wGX(n, 0.5);
+    if (phBlock)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double aC = Xc[W * i + 2];
+            const double mC = Xc[W * i + 3];
+            const double agC = std::max(1.0 - aC, kAgFloor);
+            const double clW = area * dxs_[i] * aC * f.rhoL * f.cL;
+            const double rhoGC = mC > 0.0 ? mC / (agC * dxs_[i]) : f.rhoG;
+            const double cgW = area * dxs_[i] * agC * rhoGC * f.cG;
+            const double den = clW + cgW;
+            wLX[i] = den > 0.0 ? clW / den : 0.5;
+            wGX[i] = 1.0 - wLX[i];
+        }
+    }
+
     // ---- per-cell state at the new iterate X (regularised) ----
     std::vector<double> aX(n), agX(n), mX(n), rhoX(n), TX(n);
+    std::vector<double> TlX(n), TgX(n);
     for (int i = 0; i < n; ++i)
     {
-        aX[i] = X[5 * i + 2];
-        mX[i] = X[5 * i + 3];
-        TX[i] = X[5 * i + 4];
+        aX[i] = X[W * i + 2];
+        mX[i] = X[W * i + 3];
+        if (phBlock)
+        {
+            TlX[i] = X[W * i + 4];
+            TgX[i] = X[W * i + 5];
+            TX[i] = wLX[i] * TlX[i] + wGX[i] * TgX[i];
+        }
+        else
+            TX[i] = X[W * i + 4];
         agX[i] = std::max(1.0 - aX[i], kAgFloor);
         rhoX[i] = mX[i] / (agX[i] * dxs_[i]);
     }
@@ -4925,9 +5021,9 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         recA.resize(n);
         for (int i = 0; i < n; ++i)
         {
-            recG[i] = Xrec[5 * i + 0];
-            recL[i] = Xrec[5 * i + 1];
-            recA[i] = Xrec[5 * i + 2];
+            recG[i] = Xrec[W * i + 0];
+            recL[i] = Xrec[W * i + 1];
+            recA[i] = Xrec[W * i + 2];
         }
         auto slopesOf = [&](const std::vector<double>& q)
         {
@@ -4953,10 +5049,10 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         std::vector<double> xg(n), xl(n), cg(n), cl(n);
         for (int i = 0; i < n; ++i)
         {
-            xg[i] = X[5 * i + 0];
-            xl[i] = X[5 * i + 1];
-            cg[i] = Xc[5 * i + 0];
-            cl[i] = Xc[5 * i + 1];
+            xg[i] = X[W * i + 0];
+            xl[i] = X[W * i + 1];
+            cg[i] = Xc[W * i + 0];
+            cl[i] = Xc[W * i + 1];
         }
         auto buildConv = [&](const std::vector<double>& xv,
                              const std::vector<double>& xc,
@@ -5219,6 +5315,39 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     auto dpdxT = [&](int i, int k) -> double
     { return (dPfT(i + 1, k) - dPfT(i, k)) / dxs_[i]; };
 
+    // 5.734: the six-row arm splits the momentum rows' dp/dT column into
+    // the frozen-weight phase columns dp/dTl = wL dp/dTm and
+    // dp/dTg = wG dp/dTm through the same face stencil.
+    std::vector<double> dpdTl, dpdTg;
+    if (phBlock)
+    {
+        dpdTl.resize(n);
+        dpdTg.resize(n);
+        for (int i = 0; i < n; ++i)
+        {
+            dpdTl[i] = dpdT[i] * wLX[i];
+            dpdTg[i] = dpdT[i] * wGX[i];
+        }
+    }
+    auto dPfTl = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpdTl[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpdTl[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpdTl[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpdTl[j] : 0.0);
+    };
+    auto dPfTg = [&](int j, int k) -> double
+    {
+        if (j == 0) return k == 0 ? dpdTg[0] : 0.0;
+        if (j == n) return k == n - 1 ? dpdTg[n - 1] : 0.0;
+        return (k == j - 1 ? 0.5 * dpdTg[j - 1] : 0.0)
+             + (k == j ? 0.5 * dpdTg[j] : 0.0);
+    };
+    auto dpdxTl = [&](int i, int k) -> double
+    { return (dPfTl(i + 1, k) - dPfTl(i, k)) / dxs_[i]; };
+    auto dpdxTg = [&](int i, int k) -> double
+    { return (dPfTg(i + 1, k) - dPfTg(i, k)) / dxs_[i]; };
+
     // ---- frozen coefficients at Xc ----
     std::vector<double> aC(n), mC(n), uGC(n), uLC(n), TC(n), slipC(n);
     std::vector<bool> noLiq(n), noGas(n);
@@ -5231,9 +5360,9 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     {
         for (int i = 0; i < n; ++i)
         {
-            const double agC = 1.0 - Xc[5 * i + 2];
-            const double mC0 = Xc[5 * i + 3];
-            const double TC0 = Xc[5 * i + 4];
+            const double agC = 1.0 - Xc[W * i + 2];
+            const double mC0 = Xc[W * i + 3];
+            const double TC0 = Xc[W * i + 4];
             double pOld = 0.0;
             if (agC > 1e-12 && mC0 > 0.0)
             {
@@ -5265,11 +5394,11 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
     double mom = 0.0, mass = 0.0;
     for (int i = 0; i < n; ++i)
     {
-        uGC[i] = Xc[5 * i + 0];
-        uLC[i] = Xc[5 * i + 1];
-        aC[i] = Xc[5 * i + 2];
-        mC[i] = Xc[5 * i + 3];
-        TC[i] = Xc[5 * i + 4];
+        uGC[i] = Xc[W * i + 0];
+        uLC[i] = Xc[W * i + 1];
+        aC[i] = Xc[W * i + 2];
+        mC[i] = Xc[W * i + 3];
+        TC[i] = Xc[W * i + 4];
         slipC[i] = uGC[i] - uLC[i];
         noLiq[i] = aC[i] <= kDegFloor;
         noGas[i] = 1.0 - aC[i] <= kDegFloor;
@@ -5289,7 +5418,7 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         const double rg = ag > kDegFloor ? mX[i] / (ag * dxs_[i]) : f.rhoG;
         const double rlX = cfg_.blackOilOn ? boRhoL[i]
                                             : compositionLiquidDensity(i);
-        momX += (ag * rg * X[5 * i + 0] + aX[i] * rlX * X[5 * i + 1])
+        momX += (ag * rg * X[W * i + 0] + aX[i] * rlX * X[W * i + 1])
               * dxs_[i];
         massX += (ag * rg + aX[i] * rlX) * dxs_[i];
     }
@@ -5525,18 +5654,24 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         kG_dvM[j] = area * cGE * rhoUp * sgnGf[j] * (1.0 - dFdvM[j]);
     }
     std::vector<double> dvR5(n, 0.0);
+    std::vector<double> dvR6(n, 0.0); // 5.734: gas-row rank-one carrier
 
     // ---- assemble the five rows per cell ----
     for (int i = 0; i < n; ++i)
     {
-        const double uG = X[5 * i + 0], uL = X[5 * i + 1];
+        const double uG = X[W * i + 0], uL = X[W * i + 1];
         const double a = aX[i], m = mX[i], T = TX[i];
+        // 5.734: the six-row arm's phase temperatures at the iterate
+        const double Tl = phBlock ? TlX[i] : 0.0;
+        const double Tg = phBlock ? TgX[i] : 0.0;
         const double ag = agX[i], dx = dxs_[i];
         const double rhoL = cfg_.blackOilOn ? boRhoL[i]
                                             : compositionLiquidDensity(i);
-        const double uG0 = Xold[5 * i + 0], uL0 = Xold[5 * i + 1];
-        const double a0 = Xold[5 * i + 2], m0 = Xold[5 * i + 3];
-        const double T0 = Xold[5 * i + 4];
+        const double uG0 = Xold[W * i + 0], uL0 = Xold[W * i + 1];
+        const double a0 = Xold[W * i + 2], m0 = Xold[W * i + 3];
+        const double T0 = Xold[W * i + 4];
+        const double Tl0 = phBlock ? Xold[W * i + 4] : 0.0;
+        const double Tg0 = phBlock ? Xold[W * i + 5] : 0.0;
         const double dag = (1.0 - a > kAgFloor) ? -1.0 : 0.0;
         const double grav = kGravity * sinT_[i];
         const double mEff = std::max(m, mFloor * dx);
@@ -5606,13 +5741,13 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
 
         if (noGas[i])
         {
-            R[5 * i + 0] = uG - uL;
+            R[W * i + 0] = uG - uL;
             J.D(i, 0, 0) = 1.0; J.D(i, 0, 1) = -1.0;
         }
         else if (live)
         {
             const double s = uG - uL;
-            R[5 * i + 0] = mEff / dx * (uG - uG0)
+            R[W * i + 0] = mEff / dx * (uG - uG0)
                          + dt * (ag * dpdx[i] + mEff / dx * grav
                                  + ag * fgLive
                                  + cDrag * std::abs(s) * s);
@@ -5623,26 +5758,45 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 0, 3) = (uG - uG0) / dx
                          + dt * (grav / dx + ag * dfgdrho * dRhoDm + dDgdm);
             // the live-pressure columns: ag * d dpdx / d state through the
-            // same face stencil (5.548 adds the temperature column dpdT)
+            // same face stencil (5.548 adds the temperature column dpdT;
+            // 5.734 splits it into the phase columns on the six-row arm)
             J.D(i, 0, 2) += dt * ag * dpdxA(i, i);
             J.D(i, 0, 3) += dt * ag * dpdxM(i, i);
-            J.D(i, 0, 4) += dt * ag * dpdxT(i, i);
+            if (phBlock)
+            {
+                J.D(i, 0, 4) += dt * ag * dpdxTl(i, i);
+                J.D(i, 0, 5) += dt * ag * dpdxTg(i, i);
+            }
+            else
+                J.D(i, 0, 4) += dt * ag * dpdxT(i, i);
             if (i > 0)
             {
                 J.L(i, 0, 2) = dt * ag * dpdxA(i, i - 1);
                 J.L(i, 0, 3) = dt * ag * dpdxM(i, i - 1);
-                J.L(i, 0, 4) = dt * ag * dpdxT(i, i - 1);
+                if (phBlock)
+                {
+                    J.L(i, 0, 4) = dt * ag * dpdxTl(i, i - 1);
+                    J.L(i, 0, 5) = dt * ag * dpdxTg(i, i - 1);
+                }
+                else
+                    J.L(i, 0, 4) = dt * ag * dpdxT(i, i - 1);
             }
             if (i + 1 < n)
             {
                 J.U(i, 0, 2) = dt * ag * dpdxA(i, i + 1);
                 J.U(i, 0, 3) = dt * ag * dpdxM(i, i + 1);
-                J.U(i, 0, 4) = dt * ag * dpdxT(i, i + 1);
+                if (phBlock)
+                {
+                    J.U(i, 0, 4) = dt * ag * dpdxTl(i, i + 1);
+                    J.U(i, 0, 5) = dt * ag * dpdxTg(i, i + 1);
+                }
+                else
+                    J.U(i, 0, 4) = dt * ag * dpdxT(i, i + 1);
             }
         }
         else
         {
-            R[5 * i + 0] = mEff / dx * (uG - uG0)
+            R[W * i + 0] = mEff / dx * (uG - uG0)
                          + dt * (ag * dpdx[i] + mEff / dx * grav
                                  + ag * cG[i] * uG + Kc[i] * (uG - uL));
             J.D(i, 0, 0) = mEff / dx + dt * (ag * cG[i] + Kc[i]);
@@ -5651,24 +5805,42 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 0, 3) = (uG - uG0) / dx + dt * grav / dx;
             J.D(i, 0, 2) += dt * ag * dpdxA(i, i);
             J.D(i, 0, 3) += dt * ag * dpdxM(i, i);
-            J.D(i, 0, 4) += dt * ag * dpdxT(i, i);
+            if (phBlock)
+            {
+                J.D(i, 0, 4) += dt * ag * dpdxTl(i, i);
+                J.D(i, 0, 5) += dt * ag * dpdxTg(i, i);
+            }
+            else
+                J.D(i, 0, 4) += dt * ag * dpdxT(i, i);
             if (i > 0)
             {
                 J.L(i, 0, 2) = dt * ag * dpdxA(i, i - 1);
                 J.L(i, 0, 3) = dt * ag * dpdxM(i, i - 1);
-                J.L(i, 0, 4) = dt * ag * dpdxT(i, i - 1);
+                if (phBlock)
+                {
+                    J.L(i, 0, 4) = dt * ag * dpdxTl(i, i - 1);
+                    J.L(i, 0, 5) = dt * ag * dpdxTg(i, i - 1);
+                }
+                else
+                    J.L(i, 0, 4) = dt * ag * dpdxT(i, i - 1);
             }
             if (i + 1 < n)
             {
                 J.U(i, 0, 2) = dt * ag * dpdxA(i, i + 1);
                 J.U(i, 0, 3) = dt * ag * dpdxM(i, i + 1);
-                J.U(i, 0, 4) = dt * ag * dpdxT(i, i + 1);
+                if (phBlock)
+                {
+                    J.U(i, 0, 4) = dt * ag * dpdxTl(i, i + 1);
+                    J.U(i, 0, 5) = dt * ag * dpdxTg(i, i + 1);
+                }
+                else
+                    J.U(i, 0, 4) = dt * ag * dpdxT(i, i + 1);
             }
         }
         if (convOn && !noGas[i])
         {
             const double mc = mEff / dx;
-            R[5 * i + 0] += dt * mc * cvG[i];
+            R[W * i + 0] += dt * mc * cvG[i];
             J.D(i, 0, 0) += dt * mc * cvGS[i];
             if (i > 0) J.L(i, 0, 0) += dt * mc * cvGL[i];
             if (i + 1 < n) J.U(i, 0, 0) += dt * mc * cvGR[i];
@@ -5682,7 +5854,7 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             const bool evap = mtGamma > 0.0;
             const double uD = evap ? uL : uG;
             const double sG = mtGamma * uD;
-            R[5 * i + 0] -= dt * sG;
+            R[W * i + 0] -= dt * sG;
             if (!evap) J.D(i, 0, 0) -= dt * mtGamma;
             if (evap) J.D(i, 0, 1) -= dt * mtGamma;
             J.D(i, 0, 2) -= dt * uD * mtDgda;
@@ -5690,13 +5862,13 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         }
         if (noLiq[i])
         {
-            R[5 * i + 1] = uL - uG;
+            R[W * i + 1] = uL - uG;
             J.D(i, 1, 0) = -1.0; J.D(i, 1, 1) = 1.0;
         }
         else if (live)
         {
             const double s = uG - uL;
-            R[5 * i + 1] = a * rhoL * (uL - uL0)
+            R[W * i + 1] = a * rhoL * (uL - uL0)
                          + dt * (a * dpdx[i] + a * rhoL * grav
                                  + a * flLive
                                  - cDrag * std::abs(s) * s);
@@ -5707,23 +5879,41 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 1, 3) = -dt * dDgdm;
             J.D(i, 1, 2) += dt * a * dpdxA(i, i);
             J.D(i, 1, 3) += dt * a * dpdxM(i, i);
-            J.D(i, 1, 4) += dt * a * dpdxT(i, i);
+            if (phBlock)
+            {
+                J.D(i, 1, 4) += dt * a * dpdxTl(i, i);
+                J.D(i, 1, 5) += dt * a * dpdxTg(i, i);
+            }
+            else
+                J.D(i, 1, 4) += dt * a * dpdxT(i, i);
             if (i > 0)
             {
                 J.L(i, 1, 2) = dt * a * dpdxA(i, i - 1);
                 J.L(i, 1, 3) = dt * a * dpdxM(i, i - 1);
-                J.L(i, 1, 4) = dt * a * dpdxT(i, i - 1);
+                if (phBlock)
+                {
+                    J.L(i, 1, 4) = dt * a * dpdxTl(i, i - 1);
+                    J.L(i, 1, 5) = dt * a * dpdxTg(i, i - 1);
+                }
+                else
+                    J.L(i, 1, 4) = dt * a * dpdxT(i, i - 1);
             }
             if (i + 1 < n)
             {
                 J.U(i, 1, 2) = dt * a * dpdxA(i, i + 1);
                 J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
-                J.U(i, 1, 4) = dt * a * dpdxT(i, i + 1);
+                if (phBlock)
+                {
+                    J.U(i, 1, 4) = dt * a * dpdxTl(i, i + 1);
+                    J.U(i, 1, 5) = dt * a * dpdxTg(i, i + 1);
+                }
+                else
+                    J.U(i, 1, 4) = dt * a * dpdxT(i, i + 1);
             }
         }
         else
         {
-            R[5 * i + 1] = a * rhoL * (uL - uL0)
+            R[W * i + 1] = a * rhoL * (uL - uL0)
                          + dt * (a * dpdx[i] + a * rhoL * grav
                                  + a * cL[i] * uL + Kc[i] * (uL - uG));
             J.D(i, 1, 0) = -dt * Kc[i];
@@ -5733,24 +5923,42 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             J.D(i, 1, 3) = 0.0;
             J.D(i, 1, 2) += dt * a * dpdxA(i, i);
             J.D(i, 1, 3) = dt * a * dpdxM(i, i);
-            J.D(i, 1, 4) += dt * a * dpdxT(i, i);
+            if (phBlock)
+            {
+                J.D(i, 1, 4) += dt * a * dpdxTl(i, i);
+                J.D(i, 1, 5) += dt * a * dpdxTg(i, i);
+            }
+            else
+                J.D(i, 1, 4) += dt * a * dpdxT(i, i);
             if (i > 0)
             {
                 J.L(i, 1, 2) = dt * a * dpdxA(i, i - 1);
                 J.L(i, 1, 3) = dt * a * dpdxM(i, i - 1);
-                J.L(i, 1, 4) = dt * a * dpdxT(i, i - 1);
+                if (phBlock)
+                {
+                    J.L(i, 1, 4) = dt * a * dpdxTl(i, i - 1);
+                    J.L(i, 1, 5) = dt * a * dpdxTg(i, i - 1);
+                }
+                else
+                    J.L(i, 1, 4) = dt * a * dpdxT(i, i - 1);
             }
             if (i + 1 < n)
             {
                 J.U(i, 1, 2) = dt * a * dpdxA(i, i + 1);
                 J.U(i, 1, 3) = dt * a * dpdxM(i, i + 1);
-                J.U(i, 1, 4) = dt * a * dpdxT(i, i + 1);
+                if (phBlock)
+                {
+                    J.U(i, 1, 4) = dt * a * dpdxTl(i, i + 1);
+                    J.U(i, 1, 5) = dt * a * dpdxTg(i, i + 1);
+                }
+                else
+                    J.U(i, 1, 4) = dt * a * dpdxT(i, i + 1);
             }
         }
         if (convOn && !noLiq[i])
         {
             const double mc = a * rhoL;
-            R[5 * i + 1] += dt * mc * cvL[i];
+            R[W * i + 1] += dt * mc * cvL[i];
             J.D(i, 1, 1) += dt * mc * cvLS[i];
             if (i > 0) J.L(i, 1, 1) += dt * mc * cvLL[i];
             if (i + 1 < n) J.U(i, 1, 1) += dt * mc * cvLR[i];
@@ -5761,7 +5969,7 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
             const bool evap = mtGamma > 0.0;
             const double uD = evap ? uL : uG;
             const double sG = mtGamma * uD;
-            R[5 * i + 1] += dt * sG;
+            R[W * i + 1] += dt * sG;
             if (!evap) J.D(i, 1, 0) += dt * mtGamma;
             if (evap) J.D(i, 1, 1) += dt * mtGamma;
             J.D(i, 1, 2) += dt * uD * mtDgda;
@@ -5769,13 +5977,13 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         }
 
         // R3 holdup row
-        R[5 * i + 2] = a - a0 + dt / dx * (Ff[i + 1] - Ff[i]);
+        R[W * i + 2] = a - a0 + dt / dx * (Ff[i + 1] - Ff[i]);
         J.D(i, 2, 2) = 1.0 + dt / dx * (dFL[i + 1] - dFR[i]);
         if (i > 0) J.L(i, 2, 2) = -dt / dx * dFL[i];
         if (i + 1 < n) J.U(i, 2, 2) = dt / dx * dFR[i + 1];
 
         // R4 gas-mass row
-        R[5 * i + 3] = noGas[i] ? m
+        R[W * i + 3] = noGas[i] ? m
                                  : m - m0 + dt * (gmFace(i + 1) - gmFace(i));
         if (noGas[i])
         {
@@ -5815,8 +6023,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         }
         if (mtOn)
         {
-            R[5 * i + 2] += dt * mtGamma / (rhoL * dx);
-            R[5 * i + 3] -= dt * mtGamma;
+            R[W * i + 2] += dt * mtGamma / (rhoL * dx);
+            R[W * i + 3] -= dt * mtGamma;
             J.D(i, 2, 2) += dt * mtDgda / (rhoL * dx);
             J.D(i, 2, 3) += dt * mtDgdm / (rhoL * dx);
             J.D(i, 3, 2) -= dt * mtDgda;
@@ -5824,8 +6032,8 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         }
         if (boOn)
         {
-            R[5 * i + 2] += dt * boGamma / (rhoL * dx);
-            R[5 * i + 3] -= dt * boGamma;
+            R[W * i + 2] += dt * boGamma / (rhoL * dx);
+            R[W * i + 3] -= dt * boGamma;
             J.D(i, 2, 2) += dt * boDgda / (rhoL * dx);
             J.D(i, 2, 3) += dt * boDgdm / (rhoL * dx);
             J.D(i, 3, 2) -= dt * boDgda;
@@ -5837,128 +6045,360 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
         {
             const double sink = cfg_.hydrate.gasContent * aC[i]
                               * fcpHydrateDh_[i] * dx;
-            R[5 * i + 3] += sink;
+            R[W * i + 3] += sink;
         }
 
-        // R5 energy row: capacity storage + wall exchange + latent heat
+        // 5.734 (PTCPL): the frozen wall phase-change gam on the six-row
+        // arm (the same linearisation freezePhaseChangeSources priced at
+        // the step's start state) enters the holdup row as the
+        // liquid-equivalent volume transfer and the gas-mass row as the
+        // vapour source - the split stage-1 update, now implicit in the
+        // block. Cells the freeze skipped (no gas share, no phase change)
+        // carry 0/0 and source nothing.
+        if (phBlock && (fcpGam0_[i] != 0.0 || fcpGam1_[i] != 0.0))
+        {
+            const double gam = fcpGam0_[i] + fcpGam1_[i] * a;
+            R[W * i + 2] += dt * gam / (rhoL * dx);
+            R[W * i + 3] -= dt * gam;
+            J.D(i, 2, 2) += dt * fcpGam1_[i] / (rhoL * dx);
+            J.D(i, 3, 2) -= dt * fcpGam1_[i];
+        }
+
         const double agRaw = 1.0 - a;
         const double rhoGcap = agRaw > kDegFloor ? m / (agRaw * dx) : f.rhoG;
-        const double cap = area * dx
-                         * (a * rhoL * f.cL + agRaw * rhoGcap * f.cG);
         const double tw = cfg_.formationOn ? formT_[i][0]
                                            : wallTemperatureAt(i, t_ + dt);
         const double kw = wallConductancePerLength(i) * dx;
-        R[5 * i + 4] = cap / dt * (T - T0) + kw * (T - tw);
-        J.D(i, 4, 4) = cap / dt + kw;
-        if (agRaw > kDegFloor)
+        if (phBlock)
         {
-            J.D(i, 4, 2) = area * dx * rhoL * f.cL / dt * (T - T0);
-            J.D(i, 4, 3) = area * f.cG / dt * (T - T0);
+            // ---- 5.734: the two phase-energy rows ----
+            // R4 liquid / R5 gas: own capacity storage, holdup-weighted
+            // wall conductance a kw / (1-a) kw, implicit interphase
+            // exchange kid, own receive-capacity phase-enthalpy advection
+            // on the two adjacent faces. No latent source: the split 2n
+            // solve books none either - the wall phase change is the gam
+            // above plus the post-commit phaseHeat_ report.
+            auto addPhaseFace = [&](int j, bool gas)
+            {
+                const bool left = gas ? sideGleft[j] : sideLleft[j];
+                const int up = left ? j - 1 : j;
+                const int dn = left ? j : j - 1;
+                if (dn != i) return;
+                const int row = gas ? 5 : 4;
+                const bool upIn = up >= 0 && up < n;
+                const double Tup = upIn
+                    ? (gas ? TgX[up] : TlX[up])
+                    : (up < 0 ? cfg_.inlet.temperature
+                              : cfg_.outlet.temperature);
+                const double dT = (gas ? Tg : Tl) - Tup;
+                const double k = gas ? kGf[j] : kLf[j];
+                R[W * i + row] += k * dT;
+                J.D(i, row, row) += k;
+                if (upIn && up != i)
+                {
+                    if (up == i - 1) J.L(i, row, row) -= k;
+                    else if (up == i + 1) J.U(i, row, row) -= k;
+                }
+                auto addCol = [&](int kc, int col, double val)
+                {
+                    if (val == 0.0 || kc < 0 || kc >= n) return;
+                    if (kc == i) J.D(i, row, col) += val;
+                    else if (kc == i - 1) J.L(i, row, col) += val;
+                    else if (kc == i + 1) J.U(i, row, col) += val;
+                };
+                if (gas)
+                {
+                    addCol(j - 1, 2, kGdal[j] * dT);
+                    addCol(j, 2, kGdar[j] * dT);
+                    addCol(j - 1, 3, kGdml[j] * dT);
+                    addCol(j, 3, kGdmr[j] * dT);
+                    dvR6[i] += kG_dvM[j] * dT;
+                }
+                else
+                {
+                    addCol(j - 1, 2, kLdal[j] * dT);
+                    addCol(j, 2, kLdar[j] * dT);
+                    dvR5[i] += kL_dvM[j] * dT;
+                }
+            };
+            const double kid = cfg_.thermal.interphaseHtc
+                             * (6.0 * a * agRaw
+                                / cfg_.thermal.interfacialDiameter)
+                             * area * dx;
+            const double dkidDa = cfg_.thermal.interphaseHtc
+                * (6.0 * (1.0 - 2.0 * a)
+                   / cfg_.thermal.interfacialDiameter) * area * dx;
+            const double clCap = area * dx * a * rhoL * f.cL;
+            if (clCap <= 0.0)
+            {
+                // capacity pin, the same convention the 2n solve's cl == 0
+                // arm uses (the phase temperature holds its old value)
+                R[W * i + 4] = Tl - Tl0;
+                J.D(i, 4, 4) = 1.0;
+            }
+            else
+            {
+                const double gwl = a * kw;
+                R[W * i + 4] = clCap / dt * (Tl - Tl0)
+                             + gwl * (Tl - tw) + kid * (Tl - Tg);
+                J.D(i, 4, 4) = clCap / dt + gwl + kid;
+                J.D(i, 4, 5) = -kid;
+                J.D(i, 4, 2) = area * dx * rhoL * f.cL / dt * (Tl - Tl0)
+                             + kw * (Tl - tw) + dkidDa * (Tl - Tg);
+                addPhaseFace(i, false);
+                addPhaseFace(i + 1, false);
+            }
+            const double cgCap = area * dx * agRaw * rhoGcap * f.cG;
+            if (cgCap <= 0.0)
+            {
+                // empty gas share: pin (mirrors the 2n solve's cg == 0 arm)
+                R[W * i + 5] = Tg - Tg0;
+                J.D(i, 5, 5) = 1.0;
+            }
+            else
+            {
+                const double gwg = agRaw * kw;
+                R[W * i + 5] = cgCap / dt * (Tg - Tg0)
+                             + gwg * (Tg - tw) + kid * (Tg - Tl);
+                J.D(i, 5, 5) = cgCap / dt + gwg + kid;
+                J.D(i, 5, 4) = -kid;
+                // cgCap = area m cG for agRaw > floor (the block's own
+                // gas-density carrier): no alpha column on the storage,
+                // the wall/interphase terms carry d/da; the degenerate
+                // fallback rhoGcap = rhoG keeps its alpha column.
+                J.D(i, 5, 2) = -kw * (Tg - tw) + dkidDa * (Tg - Tl);
+                if (agRaw <= kDegFloor)
+                    J.D(i, 5, 2) += -area * dx * f.rhoG * f.cG / dt
+                                  * (Tg - Tg0);
+                J.D(i, 5, 3) = area * f.cG / dt * (Tg - Tg0);
+                addPhaseFace(i, true);
+                addPhaseFace(i + 1, true);
+            }
         }
         else
         {
-            J.D(i, 4, 2)
-                = area * dx * (rhoL * f.cL - f.rhoG * f.cG) / dt * (T - T0);
-        }
-        if (mtOn && cfg_.massTransferLatentHeat > 0.0)
-        {
-            const double L = cfg_.massTransferLatentHeat;
-            R[5 * i + 4] += L * mtGamma * area;
-            J.D(i, 4, 2) += L * mtDgda * area;
-            J.D(i, 4, 3) += L * mtDgdm * area;
-        }
-        // 5.679 (K4 FEEDCPL): the distributed feed arrives at its declared
-        // temperature - the same conductance feedHeatK_ (W/K) to T_inj that
-        // thermalStep adds to the default energy row (5.551 FEEDSRC), now on
-        // the coupled energy residual with its exact T diagonal column.
-        if (cfg_.distFeedOn && !feedHeatK_.empty() && feedHeatK_[i] > 0.0)
-        {
-            R[5 * i + 4] += feedHeatK_[i] * T - feedHeatW_[i];
-            J.D(i, 4, 4) += feedHeatK_[i];
-        }
-        if (cfg_.hydrateOn
-            && static_cast<int>(fcpHydrateDh_.size()) == n_)
-            R[5 * i + 4] -= cfg_.hydrate.latentHeat * aC[i]
-                          * fcpHydrateDh_[i] * area * dx / dt;
-        if (cfg_.waxOn && static_cast<int>(fcpWaxDw_.size()) == n_)
-            R[5 * i + 4] -= cfg_.wax.latentHeat * aC[i]
-                          * fcpWaxDw_[i] * area * dx / dt;
-        if (cfg_.freezeoutOn
-            && static_cast<int>(fcpFreezeDw_.size()) == n_)
-            R[5 * i + 4] -= cfg_.freezeout.latentHeat * aC[i]
-                          * fcpFreezeDw_[i] * area * dx / dt;
-        // receiver-capacity phase enthalpy advection on the two adjacent
-        // faces (only the downstream cell receives; the donor's capacity
-        // loss is its own outflux)
-        auto addEnergyFace = [&](int j, bool gas, double k, double dLeft,
-                                 double dMLeft, double dRight,
-                                 double dMRight, double dvM)
-        {
-            const bool left = gas ? sideGleft[j] : sideLleft[j];
-            const int up = left ? j - 1 : j;
-            const int dn = left ? j : j - 1;
-            if (dn != i) return;
-            const bool upIn = up >= 0 && up < n;
-            const double Tup = upIn
-                ? TX[up]
-                : (up < 0 ? cfg_.inlet.temperature
-                          : cfg_.outlet.temperature);
-            const double dT = T - Tup;
-            R[5 * i + 4] += k * dT;
-            J.D(i, 4, 4) += k;
-            if (upIn && up != i)
+            // R5 energy row: capacity storage + wall exchange + latent heat
+            const double cap = area * dx
+                             * (a * rhoL * f.cL + agRaw * rhoGcap * f.cG);
+            R[W * i + 4] = cap / dt * (T - T0) + kw * (T - tw);
+            J.D(i, 4, 4) = cap / dt + kw;
+            if (agRaw > kDegFloor)
             {
-                if (up == i - 1) J.L(i, 4, 4) -= k;
-                else if (up == i + 1) J.U(i, 4, 4) -= k;
+                J.D(i, 4, 2) = area * dx * rhoL * f.cL / dt * (T - T0);
+                J.D(i, 4, 3) = area * f.cG / dt * (T - T0);
             }
-            auto addCol = [&](int kc, int col, double val)
+            else
             {
-                if (val == 0.0 || kc < 0 || kc >= n) return;
-                if (kc == i) J.D(i, 4, col) += val;
-                else if (kc == i - 1) J.L(i, 4, col) += val;
-                else if (kc == i + 1) J.U(i, 4, col) += val;
+                J.D(i, 4, 2)
+                    = area * dx * (rhoL * f.cL - f.rhoG * f.cG) / dt
+                    * (T - T0);
+            }
+            if (mtOn && cfg_.massTransferLatentHeat > 0.0)
+            {
+                const double L = cfg_.massTransferLatentHeat;
+                R[W * i + 4] += L * mtGamma * area;
+                J.D(i, 4, 2) += L * mtDgda * area;
+                J.D(i, 4, 3) += L * mtDgdm * area;
+            }
+            // 5.679 (K4 FEEDCPL): the distributed feed arrives at its
+            // declared temperature - the same conductance feedHeatK_ (W/K)
+            // to T_inj that thermalStep adds to the default energy row
+            // (5.551 FEEDSRC), now on the coupled energy residual with its
+            // exact T diagonal column.
+            if (cfg_.distFeedOn && !feedHeatK_.empty()
+                && feedHeatK_[i] > 0.0)
+            {
+                R[W * i + 4] += feedHeatK_[i] * T - feedHeatW_[i];
+                J.D(i, 4, 4) += feedHeatK_[i];
+            }
+            if (cfg_.hydrateOn
+                && static_cast<int>(fcpHydrateDh_.size()) == n_)
+                R[W * i + 4] -= cfg_.hydrate.latentHeat * aC[i]
+                              * fcpHydrateDh_[i] * area * dx / dt;
+            if (cfg_.waxOn && static_cast<int>(fcpWaxDw_.size()) == n_)
+                R[W * i + 4] -= cfg_.wax.latentHeat * aC[i]
+                              * fcpWaxDw_[i] * area * dx / dt;
+            if (cfg_.freezeoutOn
+                && static_cast<int>(fcpFreezeDw_.size()) == n_)
+                R[W * i + 4] -= cfg_.freezeout.latentHeat * aC[i]
+                              * fcpFreezeDw_[i] * area * dx / dt;
+            // receiver-capacity phase enthalpy advection on the two
+            // adjacent faces (only the downstream cell receives; the
+            // donor's capacity loss is its own outflux)
+            auto addEnergyFace = [&](int j, bool gas, double k,
+                                     double dLeft, double dMLeft,
+                                     double dRight, double dMRight,
+                                     double dvM)
+            {
+                const bool left = gas ? sideGleft[j] : sideLleft[j];
+                const int up = left ? j - 1 : j;
+                const int dn = left ? j : j - 1;
+                if (dn != i) return;
+                const bool upIn = up >= 0 && up < n;
+                const double Tup = upIn
+                    ? TX[up]
+                    : (up < 0 ? cfg_.inlet.temperature
+                              : cfg_.outlet.temperature);
+                const double dT = T - Tup;
+                R[W * i + 4] += k * dT;
+                J.D(i, 4, 4) += k;
+                if (upIn && up != i)
+                {
+                    if (up == i - 1) J.L(i, 4, 4) -= k;
+                    else if (up == i + 1) J.U(i, 4, 4) -= k;
+                }
+                auto addCol = [&](int kc, int col, double val)
+                {
+                    if (val == 0.0 || kc < 0 || kc >= n) return;
+                    if (kc == i) J.D(i, 4, col) += val;
+                    else if (kc == i - 1) J.L(i, 4, col) += val;
+                    else if (kc == i + 1) J.U(i, 4, col) += val;
+                };
+                addCol(j - 1, 2, dLeft * dT);
+                addCol(j - 1, 3, dMLeft * dT);
+                addCol(j, 2, dRight * dT);
+                addCol(j, 3, dMRight * dT);
+                dvR5[i] += dvM * dT;
             };
-            addCol(j - 1, 2, dLeft * dT);
-            addCol(j - 1, 3, dMLeft * dT);
-            addCol(j, 2, dRight * dT);
-            addCol(j, 3, dMRight * dT);
-            dvR5[i] += dvM * dT;
-        };
-        // left face j = i, right face j = i + 1
-        addEnergyFace(i, false, kLf[i], kLdal[i], 0.0, kLdar[i], 0.0,
-                      kL_dvM[i]);
-        addEnergyFace(i, true, kGf[i], kGdal[i], kGdml[i], kGdar[i],
-                      kGdmr[i], kG_dvM[i]);
-        addEnergyFace(i + 1, false, kLf[i + 1], kLdal[i + 1], 0.0,
-                      kLdar[i + 1], 0.0, kL_dvM[i + 1]);
-        addEnergyFace(i + 1, true, kGf[i + 1], kGdal[i + 1], kGdml[i + 1],
-                      kGdar[i + 1], kGdmr[i + 1], kG_dvM[i + 1]);
+            // left face j = i, right face j = i + 1
+            addEnergyFace(i, false, kLf[i], kLdal[i], 0.0, kLdar[i], 0.0,
+                          kL_dvM[i]);
+            addEnergyFace(i, true, kGf[i], kGdal[i], kGdml[i], kGdar[i],
+                          kGdmr[i], kG_dvM[i]);
+            addEnergyFace(i + 1, false, kLf[i + 1], kLdal[i + 1], 0.0,
+                          kLdar[i + 1], 0.0, kL_dvM[i + 1]);
+            addEnergyFace(i + 1, true, kGf[i + 1], kGdal[i + 1],
+                          kGdml[i + 1], kGdar[i + 1], kGdmr[i + 1],
+                          kG_dvM[i + 1]);
+        }
     }
 
     // ---- the rank-one mixture-velocity coupling ----
-    dvR.assign(5 * n, 0.0);
-    dvX.assign(5 * n, 0.0);
+    dvR.assign(W * n, 0.0);
+    dvX.assign(W * n, 0.0);
     for (int i = 0; i < n; ++i)
     {
         if (!noGas[i])
         {
-            dvR[5 * i + 2]
+            dvR[W * i + 2]
                 = dt / dxs_[i] * (dFdvM[i + 1] - dFdvM[i]);
-            dvR[5 * i + 3]
+            dvR[W * i + 3]
                 = dt * (rhoUpF[i + 1] * (1.0 - dFdvM[i + 1])
                        - rhoUpF[i] * (1.0 - dFdvM[i]));
         }
-        dvR[5 * i + 4] = dvR5[i];
+        dvR[W * i + 4] = dvR5[i];
+        if (phBlock) dvR[W * i + 5] = dvR6[i];
         if (massX > 0.0)
         {
             const double d = dxs_[i];
             const double rlD = cfg_.blackOilOn ? boRhoL[i]
                                                 : compositionLiquidDensity(i);
-            dvX[5 * i + 0] = mX[i] / massX;
-            dvX[5 * i + 1] = aX[i] * rlD * d / massX;
-            dvX[5 * i + 2] = rlD * d * (X[5 * i + 1] - vMtrue) / massX;
-            dvX[5 * i + 3] = (X[5 * i + 0] - vMtrue) / massX;
-            dvX[5 * i + 4] = 0.0; // vM does not depend on T
+            dvX[W * i + 0] = mX[i] / massX;
+            dvX[W * i + 1] = aX[i] * rlD * d / massX;
+            dvX[W * i + 2] = rlD * d * (X[W * i + 1] - vMtrue) / massX;
+            dvX[W * i + 3] = (X[W * i + 0] - vMtrue) / massX;
+            dvX[W * i + 4] = 0.0; // vM does not depend on T
+            if (phBlock) dvX[W * i + 5] = 0.0;
+        }
+    }
+}
+
+// 5.734 (PTCPL): freeze the wall boiling/condensation linearisation for the
+// six-row phaseThermal block. The saturation pair is read at the step's
+// start cell pressures - the block's own EOS state p(gasMass_, alpha_),
+// the same pressure the pressure law solves for (the split stage-1 keeps
+// the hydraulic nodePressure() reconstruction, which carries no EOS
+// compression and would freeze a stale tsat on the implicitPV arm); the
+// curve / eos / declared constant route prices it (the flash route is a
+// composition arm the block rejects), then per cell
+//   gam = fcpGam0_ + fcpGam1_ * alpha
+// with the dt capacity caps the split stage-1 prices - the comparisons
+// c1 (tw - tsatB) > rhoL dx/dt and c2 (tsatD - tw) > rhoG dx/dt are
+// holdup-independent, so the branch cannot flip inside the Newton loop, and
+// the cells without a gas share carry 0/0 (the gas-mass row is pinned
+// there). Called from step() at the old committed state - the same point
+// freezeFullyCoupledReactions prices its sources, so the frozen state is
+// the Xc the assembler freezes its other secants at. The assembler reads
+// fcpGam0_/fcpGam1_ in the holdup/gas-mass rows; the driver's post-commit
+// phase report replays the same linearisation on the committed alpha, so
+// the reported latent heat is exactly the source the block booked.
+void TwoFluidPipe::freezePhaseChangeSources(double dt)
+{
+    const TwoFluidThermal& th = cfg_.thermal;
+    const int n = n_;
+    std::vector<double> tsB(n, th.saturationTemperature);
+    std::vector<double> tsD(n, th.saturationTemperature);
+    if (th.saturationCurveOn)
+    {
+        const std::vector<double> pc = cellPressure();
+        const std::vector<double>& cp = th.saturationCurveP;
+        const std::vector<double>& ct = th.saturationCurveT;
+        for (int i = 0; i < n; ++i)
+        {
+            const double x = pc[i];
+            if (!(x > cp.front())) continue;
+            if (x >= cp.back())
+            {
+                tsB[i] = ct.back();
+                tsD[i] = ct.back();
+                continue;
+            }
+            std::size_t k = 1;
+            while (k + 1 < cp.size() && cp[k] < x) ++k;
+            const double w = (x - cp[k - 1]) / (cp[k] - cp[k - 1]);
+            tsB[i] = ct[k - 1] + w * (ct[k] - ct[k - 1]);
+            tsD[i] = tsB[i];
+        }
+    }
+    else if (th.saturationEosOn)
+    {
+        const std::vector<double> pc = cellPressure();
+        for (int i = 0; i < n; ++i)
+        {
+            const double x = pc[i];
+            tsB[i] = prSaturationTemperature(x, th.satEosTc, th.satEosPc,
+                                             th.satEosOmega, i);
+            tsD[i] = tsB[i];
+        }
+    }
+    fcpGam0_.assign(n, 0.0);
+    fcpGam1_.assign(n, 0.0);
+    const double area = M_PI * diameter_ * diameter_ / 4.0;
+    const double wallPerLen = M_PI * diameter_;
+    for (int i = 0; i < n; ++i)
+    {
+        const double tw = cfg_.formationOn ? formT_[i][0]
+                                           : wallTemperatureAt(i, t_ + dt);
+        const double a = alpha_[i];
+        if (tw > tsB[i] && a > 0.0)
+        {
+            // boiling: gam = c1 (tw - tsB) a, capped at rhoL dx / dt (the
+            // cap comparison is holdup-independent, so the frozen branch
+            // cannot flip inside the Newton loop)
+            const double c1 = th.boilingHtc * wallPerLen * dxs_[i]
+                            / (th.latentHeat * area);
+            const double capR = compositionLiquidDensity(i) * dxs_[i] / dt;
+            fcpGam1_[i] = c1 * (tw - tsB[i]) > capR
+                        ? capR : c1 * (tw - tsB[i]);
+        }
+        else if (tw < tsD[i] && a < 1.0 && 1.0 - a > 1e-12)
+        {
+            // condensation: gam = -c2 (tsatD - tw) (1 - a), capped at
+            // -rhoG dx / dt (holdup-independent, same argument)
+            const double c2 = th.condensationHtc * wallPerLen * dxs_[i]
+                            / (th.latentHeat * area);
+            const double capR = cellGasDensity(i) * dxs_[i] / dt;
+            const double k = c2 * (tsD[i] - tw);
+            if (k > capR)
+            {
+                fcpGam0_[i] = -capR;
+                fcpGam1_[i] = capR;
+            }
+            else
+            {
+                fcpGam0_[i] = -k;
+                fcpGam1_[i] = k;
+            }
         }
     }
 }
@@ -5973,13 +6413,22 @@ void TwoFluidPipe::assembleFullyCoupled(double dt,
 // uG_/uL_/alpha_/gasMass_/T_, the slip state, vM_, the step's face fluxes,
 // the transfer delta and the wall-heat report; the split thermalStep is
 // skipped for this deck (the energy row already advanced T).
+// 5.734 (PTCPL): with thermal phaseThermal the block is the six-row arm
+// (W = 6, unknowns [uG, uL, alpha, gasMass, Tl, Tg]): freezePhaseChangeSources
+// prices the wall boiling/condensation linearisation first, TlOld/TgOld carry
+// the old-time phase temperatures, both phase temperatures get the 1e-3 K
+// positivity guard, and the commit fills Tl_/Tg_/T_ (the capacity-weighted
+// mixture temperature the readers report), the phase gam report and the
+// split wall-heat report.
 void TwoFluidPipe::sixEquationFullyCoupledCorrect(
     double dt,
     const std::vector<double>& aOld,
     const std::vector<double>& mOld,
     const std::vector<double>& uGOld,
     const std::vector<double>& uLOld,
-    const std::vector<double>& TOld)
+    const std::vector<double>& TOld,
+    const std::vector<double>& TlOld,
+    const std::vector<double>& TgOld)
 {
     // 5.692: the five-row block prices the same wall conductance
     // wallConductancePerLength() thermalStep uses; refresh htc_ from the
@@ -5989,56 +6438,70 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
     const TwoFluidFluid& f = cfg_.fluid;
     const TwoFluidSixEquation& se = cfg_.sixEquation;
     const int n = n_;
+    const bool phBlock = cfg_.thermalOn && cfg_.thermal.phaseThermalOn;
+    const int W = phBlock ? 6 : 5;
 
-    std::vector<double> Xold(5 * n), X(5 * n);
+    std::vector<double> Xold(W * n), X(W * n);
     for (int i = 0; i < n; ++i)
     {
-        Xold[5 * i + 0] = uGOld[i];
-        Xold[5 * i + 1] = uLOld[i];
-        Xold[5 * i + 2] = aOld[i];
-        Xold[5 * i + 3] = mOld[i];
-        Xold[5 * i + 4] = TOld[i];
-        X[5 * i + 0] = uGOld[i];
-        X[5 * i + 1] = uLOld[i];
-        X[5 * i + 2] = aOld[i];
-        X[5 * i + 3] = mOld[i];
-        X[5 * i + 4] = TOld[i];
+        Xold[W * i + 0] = uGOld[i];
+        Xold[W * i + 1] = uLOld[i];
+        Xold[W * i + 2] = aOld[i];
+        Xold[W * i + 3] = mOld[i];
+        if (phBlock)
+        {
+            Xold[W * i + 4] = TlOld[i];
+            Xold[W * i + 5] = TgOld[i];
+        }
+        else
+            Xold[W * i + 4] = TOld[i];
     }
+    X = Xold;
 
-    double su = 1.0, sT = 1.0;
+    double su = 1.0, sT = 1.0, sTl = 1.0, sTg = 1.0;
     for (int i = 0; i < n; ++i)
     {
-        su = std::max(su, std::abs(X[5 * i + 0]));
-        su = std::max(su, std::abs(X[5 * i + 1]));
-        sT = std::max(sT, std::abs(X[5 * i + 4]));
+        su = std::max(su, std::abs(X[W * i + 0]));
+        su = std::max(su, std::abs(X[W * i + 1]));
+        if (phBlock)
+        {
+            sTl = std::max(sTl, std::abs(X[W * i + 4]));
+            sTg = std::max(sTg, std::abs(X[W * i + 5]));
+        }
+        else
+            sT = std::max(sT, std::abs(X[W * i + 4]));
     }
     const double dxMin = *std::min_element(dxs_.begin(), dxs_.end());
-    const double sc[5] = {su, su, 1.0, std::max(1e-30, f.rhoG * dxMin), sT};
+    std::vector<double> sc(W);
+    if (phBlock)
+        sc = {su, su, 1.0, std::max(1e-30, f.rhoG * dxMin), sTl, sTg};
+    else
+        sc = {su, su, 1.0, std::max(1e-30, f.rhoG * dxMin), sT};
 
     std::vector<double> R, Rt, dX, dvR, dvX, dvRt, dvXt, x0, y;
     BlockTridiagonal J, Jt;
     const std::vector<double> Xc = X;
     const bool live = se.liveClosures;
     assembleFullyCoupled(dt, X, Xold, Xc, R, J, dvR, dvX, live);
-    double S[5] = {1e-30, 1e-30, 1e-30, 1e-30, 1e-30};
+    std::vector<double> S(W, 1e-30);
     for (int i = 0; i < n; ++i)
-        for (int r = 0; r < 5; ++r)
-            for (int c = 0; c < 5; ++c)
+        for (int r = 0; r < W; ++r)
+            for (int c = 0; c < W; ++c)
                 S[r] = std::max(S[r], std::abs(J.D(i, r, c)) * sc[c]);
     auto normR = [&](const std::vector<double>& Rv)
     {
         double v = 0.0;
         for (int i = 0; i < n; ++i)
-            for (int r = 0; r < 5; ++r)
-                v = std::max(v, std::abs(Rv[5 * i + r]) / S[r]);
+            for (int r = 0; r < W; ++r)
+                v = std::max(v, std::abs(Rv[W * i + r]) / S[r]);
         return v;
     };
     bool conv = false;
     {
         for (int it = 0; it < se.newtonMaxIter; ++it)
         {
-            std::vector<double> negR(5 * n);
-            for (int k = 0; k < 5 * n; ++k) negR[k] = -R[k];
+            std::vector<double> negR(W * n);
+            for (int k = 0; k < W * n; ++k) negR[k] = -R[k];
             const SolverReport rep = solveBlockTridiagonal(J, negR, x0);
             if (!rep.converged)
                 cfFatal("twoFluid: fullyCoupled hit a singular pivot block - "
@@ -6051,7 +6514,7 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
                 cfFatal("twoFluid: fullyCoupled rank-one column hit a"
                         " singular pivot block - reduce dt");
             double cy = 0.0, cx = 0.0;
-            for (int k = 0; k < 5 * n; ++k)
+            for (int k = 0; k < W * n; ++k)
             {
                 cy += dvX[k] * y[k];
                 cx += dvX[k] * x0[k];
@@ -6060,25 +6523,29 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
             if (std::abs(denom) < 1e-14)
                 cfFatal("twoFluid: fullyCoupled rank-one update is singular -"
                         " reduce dt");
-            dX.resize(5 * n);
-            for (int k = 0; k < 5 * n; ++k)
+            dX.resize(W * n);
+            for (int k = 0; k < W * n; ++k)
                 dX[k] = x0[k] - y[k] * cx / denom;
 
             const double phi0 = normR(R);
             const double phiFloor = 10.0 * se.newtonTol;
             if (phi0 <= phiFloor) { conv = true; break; }
             double lam = 1.0;
-            std::vector<double> Xt(5 * n);
+            std::vector<double> Xt(W * n);
             for (int ls = 0; ls < 6; ++ls)
             {
                 for (int i = 0; i < n; ++i)
                 {
-                    for (int k = 0; k < 5; ++k)
-                        Xt[5 * i + k] = X[5 * i + k] + lam * dX[5 * i + k];
-                    Xt[5 * i + 2] = std::min(std::max(Xt[5 * i + 2], 1e-6),
+                    for (int k = 0; k < W; ++k)
+                        Xt[W * i + k] = X[W * i + k] + lam * dX[W * i + k];
+                    Xt[W * i + 2] = std::min(std::max(Xt[W * i + 2], 1e-6),
                                              1.0 - 1e-6);
-                    Xt[5 * i + 3] = std::max(Xt[5 * i + 3], 0.0);
-                    Xt[5 * i + 4] = std::max(Xt[5 * i + 4], 1e-3);
+                    Xt[W * i + 3] = std::max(Xt[W * i + 3], 0.0);
+                    Xt[W * i + 4] = std::max(Xt[W * i + 4], 1e-3);
+                    // 5.734: both phase temperatures get the positivity
+                    // guard on the six-row arm
+                    if (phBlock)
+                        Xt[W * i + 5] = std::max(Xt[W * i + 5], 1e-3);
                 }
                 assembleFullyCoupled(dt, Xt, Xold, Xc, Rt, Jt, dvRt, dvXt,
                                      live);
@@ -6092,8 +6559,8 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
                         " problem - reduce dt");
             double step = 0.0;
             for (int i = 0; i < n; ++i)
-                for (int k = 0; k < 5; ++k)
-                    step = std::max(step, std::abs(lam * dX[5 * i + k])
+                for (int k = 0; k < W; ++k)
+                    step = std::max(step, std::abs(lam * dX[W * i + k])
                                           / sc[k]);
             X.swap(Xt);
             assembleFullyCoupled(dt, X, Xold, Xc, R, J, dvR, dvX, live);
@@ -6110,11 +6577,28 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
 
     for (int i = 0; i < n; ++i)
     {
-        uG_[i] = X[5 * i + 0];
-        uL_[i] = X[5 * i + 1];
-        alpha_[i] = X[5 * i + 2];
-        gasMass_[i] = X[5 * i + 3];
-        T_[i] = X[5 * i + 4];
+        uG_[i] = X[W * i + 0];
+        uL_[i] = X[W * i + 1];
+        alpha_[i] = X[W * i + 2];
+        gasMass_[i] = X[W * i + 3];
+        if (phBlock)
+        {
+            // 5.734: the committed phase temperatures and the mixture
+            // temperature the readers report - the same capacity-weighted
+            // mean the split 2n solve fills (cellGasDensity convention).
+            Tl_[i] = X[W * i + 4];
+            Tg_[i] = X[W * i + 5];
+            const double areaC = M_PI * diameter_ * diameter_ / 4.0;
+            const double cl = areaC * dxs_[i] * alpha_[i] * f.rhoL * f.cL;
+            const double cg = areaC * dxs_[i] * (1.0 - alpha_[i])
+                            * cellGasDensity(i) * f.cG;
+            const double den = cl + cg;
+            T_[i] = den > 0.0
+                ? (cl * Tl_[i] + cg * Tg_[i]) / den
+                : 0.5 * (Tl_[i] + Tg_[i]);
+        }
+        else
+            T_[i] = X[W * i + 4];
         const double sNew = uG_[i] - uL_[i];
         sDotOld_[i] = (sNew - (uGOld[i] - uLOld[i])) / dt;
         slip_[i] = sNew;
@@ -6146,6 +6630,26 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
                 = (wV * (m + rhoL * a * dxs_[i]) - m) / tau;
             massTransferDelta_[i] = dt * gamma;
         }
+    // 5.734: the wall phase-change report on the committed state - the same
+    // frozen gam linearisation the holdup/gas-mass rows priced (branch and
+    // caps frozen at the step's start state), so the reported latent heat is
+    // exactly the source the block booked.
+    if (phBlock)
+    {
+        if (static_cast<int>(phaseGain_.size()) != n_)
+            phaseGain_.assign(n_, 0.0);
+        if (static_cast<int>(phaseHeat_.size()) != n_)
+            phaseHeat_.assign(n_, 0.0);
+        phaseHeatRate_ = 0.0;
+        const double areaR = M_PI * diameter_ * diameter_ / 4.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double gam = fcpGam0_[i] + fcpGam1_[i] * alpha_[i];
+            phaseGain_[i] = gam;
+            phaseHeat_[i] = cfg_.thermal.latentHeat * gam * areaR;
+            phaseHeatRate_ += phaseHeat_[i];
+        }
+    }
     // the wall-heat report thermalStep used to fill, and the ambient wall
     // temperature stamp (both computed from the committed state)
     wallHeatRate_ = 0.0;
@@ -6154,8 +6658,18 @@ void TwoFluidPipe::sixEquationFullyCoupledCorrect(
         const double tw = cfg_.formationOn ? formT_[i][0]
                                            : wallTemperatureAt(i, t_ + dt);
         if (cfg_.ambientScheduleOn) wallTUsed_[i] = tw;
-        wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
-                       * (tw - T_[i]);
+        if (phBlock)
+        {
+            // 5.734: the split sensible report the phaseThermalStep stage 3
+            // fills (plus the signed latent wall heat)
+            const double kw = wallConductancePerLength(i) * dxs_[i];
+            wallHeatRate_ += alpha_[i] * kw * (tw - Tl_[i])
+                           + (1.0 - alpha_[i]) * kw * (tw - Tg_[i])
+                           + phaseHeat_[i];
+        }
+        else
+            wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
+                           * (tw - T_[i]);
     }
 }
 
@@ -8872,6 +9386,7 @@ void TwoFluidPipe::step(double dt)
     const bool pv = cfg_.sixEquationOn && cfg_.sixEquation.implicitPV;
     const bool fcp = pv && cfg_.sixEquation.fullyCoupled;
     std::vector<double> pvAOld, pvMOld, pvGOld, pvLOld, pvTOld;
+    std::vector<double> pvTlOld, pvTgOld; // 5.734: six-row arm's old temps
     ContentRiders pvRiders;
     if (pv)
     {
@@ -8881,7 +9396,17 @@ void TwoFluidPipe::step(double dt)
         pvLOld = uL_;
         // 5.548 (FULLCPL): the energy unknown starts from the old section
         // temperature (the same old time level the other four unknowns use)
-        if (fcp) pvTOld = T_;
+        if (fcp)
+        {
+            pvTOld = T_;
+            // 5.734 (PTCPL): the six-row arm starts from the old phase
+            // temperatures
+            if (cfg_.thermalOn && cfg_.thermal.phaseThermalOn)
+            {
+                pvTlOld = Tl_;
+                pvTgOld = Tg_;
+            }
+        }
         // 5.433 (T35 increment C): the content riders restart their implicit
         // transport from the OLD-time content, not the warm-up's
         pvRiders.water = water_;
@@ -8894,6 +9419,12 @@ void TwoFluidPipe::step(double dt)
     }
     if (fcp && (cfg_.hydrateOn || cfg_.waxOn || cfg_.freezeoutOn))
         freezeFullyCoupledReactions(dt);
+    // 5.734 (PTCPL): freeze the wall phase-change linearisation at the old
+    // committed state - the same point freezeFullyCoupledReactions prices
+    // its sources, so the frozen state is the Xc the assembler freezes its
+    // other secants at.
+    if (fcp && cfg_.thermalOn && cfg_.thermal.phaseThermalOn)
+        freezePhaseChangeSources(dt);
     if (cfg_.sixEquationOn) sixEquationMomentumSolve(dt);
     else
     {
@@ -8910,7 +9441,8 @@ void TwoFluidPipe::step(double dt)
     {
         if (fcp)
             sixEquationFullyCoupledCorrect(dt, pvAOld, pvMOld, pvGOld,
-                                           pvLOld, pvTOld);
+                                           pvLOld, pvTOld, pvTlOld,
+                                           pvTgOld);
         else
             sixEquationImplicitCorrect(dt, pvAOld, pvMOld, pvGOld, pvLOld);
         implicitContentTransport(dt, pvAOld, pvRiders);
@@ -8956,9 +9488,24 @@ void TwoFluidPipe::step(double dt)
         // report the wall exchange at the new rock top node.
         formationStep(dt);
         wallHeatRate_ = 0.0;
+        // 5.734: the phaseThermal arm reports the split sensible exchange
+        // (plus the signed latent wall heat), which is the exact negative
+        // of the rock's latent-aware intake, so the formation ledger
+        // (intake = storage + far + latent) closes.
+        const bool phStep = cfg_.thermalOn && cfg_.thermal.phaseThermalOn;
         for (int i = 0; i < n_; ++i)
-            wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
-                           * (formT_[i][0] - T_[i]);
+        {
+            if (phStep)
+            {
+                const double kw = wallConductancePerLength(i) * dxs_[i];
+                wallHeatRate_ += alpha_[i] * kw * (formT_[i][0] - Tl_[i])
+                               + (1.0 - alpha_[i]) * kw
+                               * (formT_[i][0] - Tg_[i]) + phaseHeat_[i];
+            }
+            else
+                wallHeatRate_ += wallConductancePerLength(i) * dxs_[i]
+                               * (formT_[i][0] - T_[i]);
+        }
     }
     emulsionRheologyStep(dt); // 5.531: rides the new T and vM
     slugTrackStep(dt); // O2 (5.161): rides the step's final holdup field
@@ -9625,6 +10172,27 @@ void TwoFluidPipe::phaseThermalStep(double dt)
                        + (1.0 - a) * kw * (tw[i] - Tg_[i])
                        + phaseHeat_[i];
     }
+
+    // 5.734 (PTCPL): with formation{} the rock march runs after the split
+    // solve (the single-temperature thermalStep already pairs the two) -
+    // the rock node 0 sees the holdup-weighted effective fluid temperature
+    // and the wall phase change's latent flux (both booked inside
+    // formationStep), then the wall-heat report is restated at the new rock
+    // top so the formation ledger (intake = storage + far + latent) closes
+    // exactly.
+    if (cfg_.formationOn)
+    {
+        formationStep(dt);
+        wallHeatRate_ = 0.0;
+        for (int i = 0; i < n_; ++i)
+        {
+            const double kw = wallConductancePerLength(i) * dxs_[i];
+            const double a = alpha_[i];
+            wallHeatRate_ += a * kw * (formT_[i][0] - Tl_[i])
+                           + (1.0 - a) * kw * (formT_[i][0] - Tg_[i])
+                           + phaseHeat_[i];
+        }
+    }
 }
 
 // 5.692: refresh the opt-in flow-regime film coefficients from the current
@@ -9886,6 +10454,21 @@ void TwoFluidPipe::formationStep(double dt)
         const std::vector<double>& g = formG_[i];
         const std::vector<double>& c = formC_[i];
         std::vector<double>& tf = formT_[i];
+        // 5.734 (PTCPL): with phaseThermal the two phase temperatures meet
+        // the rock through their split wall conductances a kw / (1-a) kw;
+        // their exact total is kw (Teff - tf0) with the holdup-weighted
+        // effective fluid temperature, and the wall phase change books its
+        // latent flux on the rock node 0 as well, so the ledger
+        // intake = storage + far + latent closes.
+        double tfIn = T_[i];
+        double latentIn = 0.0;
+        if (cfg_.thermalOn && cfg_.thermal.phaseThermalOn
+            && static_cast<int>(Tl_.size()) == n_)
+        {
+            tfIn = alpha_[i] * Tl_[i] + (1.0 - alpha_[i]) * Tg_[i];
+            if (static_cast<int>(phaseHeat_.size()) == n_)
+                latentIn = phaseHeat_[i];
+        }
         // implicit Euler on the M unknown nodes; node M is the far field.
         // Node 0 is the wall: film exchange with the new fluid temperature
         // plus conduction to node 1. The last node conducts to the Dirichlet
@@ -9899,7 +10482,7 @@ void TwoFluidPipe::formationStep(double dt)
             if (j == 0)
             {
                 diag += kw + g[0];
-                rhs += kw * T_[i];
+                rhs += kw * tfIn - latentIn;
             }
             else
             {
@@ -9920,7 +10503,9 @@ void TwoFluidPipe::formationStep(double dt)
             tf[j] = b[j];
         }
         tf[M] = te;
-        formIntakeRate_ += kw * (T_[i] - tf[0]);
+        // 5.734: the latent-aware intake (the wall phase change's latent
+        // flux crosses the same wall - boiling draws it from the rock)
+        formIntakeRate_ += kw * (tfIn - tf[0]) - latentIn;
         formHeatRate_ += g[M - 1] * (tf[M - 1] - te);
     }
     if (semi)
@@ -15841,10 +16426,18 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         if (c.sixEquation.fullyCoupled && !c.thermalOn)
             cfFatal("twoFluid: sixEquation fullyCoupled needs thermal{}:"
                     " the energy row puts T in the block Newton");
-        if (c.sixEquation.fullyCoupled && c.thermal.phaseThermalOn)
+        // 5.734 (PTCPL): phaseThermal joins the six-row block (W = 6 with
+        // Tl/Tg as the 5th/6th unknowns) when the block arm is declared -
+        // the thermal{} constructor gate enforces the arm's closure
+        // requirements (gasR > 0, no composition/blackOil/massTransfer,
+        // no reaction or momentum opt-ins). A sixEquation deck without
+        // implicitPV still refuses below.
+        if (c.sixEquation.fullyCoupled && c.thermal.phaseThermalOn
+            && !c.sixEquation.implicitPV)
             cfFatal("twoFluid: sixEquation fullyCoupled conflicts with"
-                    " thermal phaseThermal: the two-temperature split owns"
-                    " Tl/Tg outside the block");
+                    " thermal phaseThermal on the four-row arm: the"
+                    " two-temperature split needs the six-row block"
+                    " (implicitPV with fullyCoupled)");
         // 5.692: htc{} is accepted on fullyCoupled: the film coefficient is
         // refreshed from the post-transport state and held as the step's wall
         // secant (wallConductancePerLength), the same series resistance

@@ -439,8 +439,9 @@ srcSix = mk(srcD, [
     ("time { dt 0.1; endTime 1.0; reportEvery 1; }",
      "sixEquation { enable true; uG0 0.6; uL0 0.4; }\n"
      "time { dt 0.1; endTime 1.0; reportEvery 1; }")], "sixeq")
-refuses("sixeq", srcSix, "thermal phaseThermal cannot be combined with"
-        " sixEquation{}")
+refuses("sixeq", srcSix, "thermal phaseThermal requires sixEquation"
+        " implicitPV with fullyCoupled (the four-row block has no"
+        " phase-energy rows)")
 
 print()
 if fails:

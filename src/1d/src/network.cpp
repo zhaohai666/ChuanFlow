@@ -11212,6 +11212,27 @@ OneDNetwork loadNetworkFromDict(const Dictionary& caseDict)
                     " datum would be read by nothing");
     }
 
+    // 5.729 (MODCOMPAT): the leak orifice is priced on the constant-property
+    // fluid only -- the lumped sink Q = Cd A sqrt(2 rho (p_to - p_atm)) is
+    // subtracted from the to-node balance with the single declared `rho`, and
+    // the black-oil / PVT marchers carry their own per-segment density. Before
+    // this gate a `leak{}` block on a marched network parsed clean and was then
+    // ignored by the solve (a declared hole that drained nothing); the model
+    // compatibility matrix marks that cell Refused, so the loader refuses it
+    // loud instead of dropping it silently.
+    if (net.hasPvtFluid || net.hasBlackOil)
+    {
+        for (const NetworkPipe& p : net.pipes)
+            if (p.leakOn)
+                cfFatal("steadyNetwork: pipe '" + p.name + "' declares a leak"
+                        " orifice on a "
+                        + std::string(net.hasBlackOil ? "black-oil"
+                                                      : "tabulated-PVT")
+                        + " network: the lumped orifice Q = Cd A sqrt(2 rho dp)"
+                          " is priced on the constant-property fluid only, so the"
+                          " declared hole would be ignored");
+    }
+
     return net;
 }
 

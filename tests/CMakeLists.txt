@@ -1242,6 +1242,20 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyConservationReport/case.dict)
 set_tests_properties(verify.steadyConservationReport PROPERTIES TIMEOUT 300)
 
+# 5.729 (MODCOMPAT): the steady-network model compatibility matrix. The matrix
+# lives as data in src/1d/include/cf/1d/ModelCompatibility.h and is queryable
+# with `chflow-1d-steady --compat-matrix` (4 modes x 10 features = 40 cells).
+# The checker holds the binary to the table: each Supported cell gets a
+# canonical probe deck that must solve, each Refused cell must fail with the
+# cell's own reason substring, and the opt-in `compatibilityReport{}` block is
+# checked on every probe (declared set, cell status, byte-identical gating).
+add_test(
+    NAME verify.modelCompatibility
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_model_compatibility.py
+        $<TARGET_FILE:chflow-1d-steady>)
+set_tests_properties(verify.modelCompatibility PROPERTIES TIMEOUT 900)
+
 # inline equipment on laminar single-phase pipes: the pipe law reduces to an
 # explicit quadratic (valve loss K, quadratic pump curve), so the checker
 # never iterates; the network mode is also a pump-head sign test

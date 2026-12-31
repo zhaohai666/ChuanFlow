@@ -11,6 +11,7 @@
 
 #include "cf/1d/BeggsBrill.h"
 #include "cf/1d/JetPump.h"
+#include "cf/1d/ModelCompatibility.h"
 #include "cf/1d/Network.h"
 #include "cf/1d/Nodal.h"
 #include "cf/1d/SlugCatcher.h"
@@ -1292,8 +1293,31 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::cerr << "usage: chflow-1d-steady <case.dict>\n";
+        std::cerr << "usage: chflow-1d-steady <case.dict>\n"
+                     "       chflow-1d-steady --compat-matrix\n";
         return 2;
+    }
+
+    // 5.729 (MODCOMPAT): the model compatibility matrix query. Needs no case:
+    // prints the single-source-of-truth grid from cf/1d/ModelCompatibility.h
+    // and exits 0. A case run is never affected by this branch.
+    if (std::string(argv[1]) == "--compat-matrix")
+    {
+        const auto& t = compat::matrix();
+        log::info("compat matrix modes ", compat::modeCount(), " features ",
+                  compat::featureCount(), " cells ",
+                  static_cast<int>(t.size()));
+        for (const compat::Cell& c : t)
+        {
+            if (c.status == compat::Status::Supported)
+                log::info("compat cell ", compat::modeName(c.mode), " ",
+                          compat::featureName(c.feature), " supported");
+            else
+                log::info("compat cell ", compat::modeName(c.mode), " ",
+                          compat::featureName(c.feature), " refused \"",
+                          c.reason ? c.reason : "", "\"");
+        }
+        return 0;
     }
 
     try
@@ -1355,6 +1379,45 @@ int main(int argc, char** argv)
             }
         }
         log::info("network: ", net.nNodes(), " nodes, ", net.pipes.size(), " pipes");
+
+        // 5.729 (MODCOMPAT): opt-in per-case compatibility report. Reads the
+        // single-source matrix (cf/1d/ModelCompatibility.h): the mode the case's
+        // thermalCoupling selects, then one row per model feature with whether
+        // the case declares it and whether that (mode, feature) cell is
+        // supported or refused. The block is read only when present; absent,
+        // not a byte changes. Printed before the solve so a cell that is
+        // refused at solve time (not load time) still shows in the report.
+        if (caseDict.has("compatibilityReport"))
+        {
+            const Dictionary& crd = caseDict.getDict("compatibilityReport");
+            for (const std::string& k : crd.keys())
+                if (k != "enable")
+                    cfFatal("compatibilityReport: unknown key '" + k
+                            + "' (only enable is read)");
+            const std::string en = crd.getWordOr("enable", "true");
+            if (en != "true" && en != "false")
+                cfFatal("compatibilityReport: enable must be true or false, got '"
+                        + en + "'");
+            if (en == "true")
+            {
+                const std::vector<compat::Row> rows = compat::compatibilityRows(net);
+                log::info("compatibility matrix mode ",
+                          compat::modeName(compat::modeOf(net)), " features ",
+                          static_cast<int>(rows.size()));
+                for (const compat::Row& r : rows)
+                {
+                    if (r.status == compat::Status::Supported)
+                        log::info("compatibility feature ",
+                                  compat::featureName(r.feature), " declared ",
+                                  r.declared ? "yes" : "no", " cell supported");
+                    else
+                        log::info("compatibility feature ",
+                                  compat::featureName(r.feature), " declared ",
+                                  r.declared ? "yes" : "no", " cell refused \"",
+                                  r.reason ? r.reason : "", "\"");
+                }
+            }
+        }
 
         // 5.400 (G6f): with the coupling block the steady answer is a fixed
         // point of the pressure and temperature fields; without it the solve is

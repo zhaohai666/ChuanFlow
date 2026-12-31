@@ -146,6 +146,23 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Model compatibility matrix (§5.729)** — the steady network's `mode x model-feature` verdicts are
+  one data table in `cf/1d/ModelCompatibility.h`: 4 solver modes (`steady`, `thermal-picard`,
+  `thermal-implicit`, `thermal-monolithic`) x 10 features (`constant-fluid`, `pvt-table`,
+  `live-flash`, `black-oil`, `tracer`, `stream-tracking`, `composition-tracking`,
+  `separator-row`, `leak-orifice`, `flow-assurance`), each cell Supported or Refused with the
+  canonical refusal substring. Query it without a case via `chflow-1d-steady --compat-matrix`
+  (`compat matrix modes 4 features 10 cells 40` + `compat cell <mode> <feature> supported|refused
+  "<reason>"`); or opt in per case with `compatibilityReport { enable true; }`, which prints
+  `compatibility matrix mode <mode> features 10` and one `compatibility feature <name> declared
+  yes|no cell supported|refused "<reason>"` row before the solve (absent / `enable false`: no
+  output, every other byte unchanged; unknown keys and non-boolean `enable` are refused loud).
+  `steady` supports all ten; the three thermal modes agree on these ten (constant-fluid,
+  stream-tracking, composition-tracking, leak-orifice and flow-assurance refused, the rest
+  supported).   A `leak{}` block on a black-oil/PVT network is now refused loud instead of being
+  silently ignored. `verify.modelCompatibility` (133 criteria): matrix data self-check, one
+  canonical probe deck per cell (Supported solves / Refused fails with its own reason), per-probe
+  `compatibilityReport` declared-set and cell agreement, byte-identical gating.
 - **Unified steady conservation report (§5.728)** — opt-in `conservationReport { enable true; }`
   prints one ledger for the converged steady network: a header line (`nodes / pipes /
   boundaryNodes / species / energy`) followed by like-shaped rows `inflow / source / outflow /

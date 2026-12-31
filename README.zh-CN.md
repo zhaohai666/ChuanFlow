@@ -106,6 +106,21 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **模型兼容矩阵（§5.729）**：稳态网络的「求解模式 × 模型特征」裁定收敛为单一真源数据表
+  `cf/1d/ModelCompatibility.h`：4 个模式（`steady`、`thermal-picard`、`thermal-implicit`、
+  `thermal-monolithic`）× 10 个特征（`constant-fluid`、`pvt-table`、`live-flash`、`black-oil`、
+  `tracer`、`stream-tracking`、`composition-tracking`、`separator-row`、`leak-orifice`、
+  `flow-assurance`），每格 Supported / Refused + 规范归因子串。可用 `chflow-1d-steady
+  --compat-matrix` 无算例查询（`compat matrix modes 4 features 10 cells 40` +
+  `compat cell <mode> <feature> supported|refused "<reason>"`）；或逐算例 opt-in
+  `compatibilityReport { enable true; }`，求解前打印 `compatibility matrix mode <mode>
+  features 10` 与每特征 `compatibility feature <name> declared yes|no cell
+  supported|refused "<reason>"`（缺省 / `enable false` 无输出且其余逐字节不变；未知键与非布尔
+  `enable` loud 拒收）。`steady` 十项全支持；三个 thermal 模式在这十项上同判（`constant-fluid`、
+  `stream-tracking`、`composition-tracking`、`leak-orifice`、`flow-assurance` 拒，其余支持）；
+  黑油/PVT 网络上的 `leak{}` 由静默忽略改为响亮拒收。新增 `verify.modelCompatibility`（133 条）：
+  矩阵数据自检、40 格逐格探针（Supported 收敛 / Refused 带自身归因）、每探针附
+  `compatibilityReport` 核对 declared 集合与 cell、门控逐字节。
 - **统一稳态守恒报告（§5.728）**：顶层 opt-in `conservationReport { enable true; }` 为收敛后的
   稳态网络打印一本统一收支台账：头行（`nodes / pipes / boundaryNodes / species / energy`）+ 同形行
   `inflow / source / outflow / residual / relative`（`residual = inflow + source - outflow`，

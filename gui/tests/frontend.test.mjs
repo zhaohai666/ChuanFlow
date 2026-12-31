@@ -135,6 +135,10 @@ import {
   profileBands,
 } from '../frontend/dist/contour.js';
 import {
+  parseSweepValues,
+  validateSweepValues,
+} from '../frontend/dist/sweepValues.js';
+import {
   mergeOverrides,
   findConflicts,
   paramSetsToJson,
@@ -3308,6 +3312,80 @@ test('F16 rasterizeSliceField: 均匀场栅格化一致、keep 过滤生效', ()
   for (const v of grid.field) assert.equal(v, 7);
   assert.equal(rasterizeSliceField(points, cells, [7], [false], [1, 0, 0], 5), null);
   assert.equal(rasterizeSliceField(points, cells, [7], null, [0, 0, 0], 5), null);
+});
+
+test('F16 rasterizeSliceField: 非矩形截面空白域保持 NaN（等值线不跨空白）', () => {
+  const pts = [];
+  const cells = [];
+  const N = 13;
+  for (let j = 0; j < N; j += 1) for (let i = 0; i < N; i += 1) pts.push({ x: i, y: j, z: 0 });
+  for (let j = 0; j + 1 < N; j += 1) {
+    for (let i = 0; i + 1 < N; i += 1) {
+      const cx = i + 0.5;
+      const cy = j + 0.5;
+      if (Math.hypot(cx - 6, cy - 6) <= 4.5) {
+        cells.push([j * N + i, j * N + i + 1, (j + 1) * N + i + 1, (j + 1) * N + i]);
+      }
+    }
+  }
+  const values = cells.map((c) => pts[c[0]].x);
+  const grid = rasterizeSliceField(pts, cells, values, null, [0, 0, 1], 25);
+  assert.ok(grid);
+  // bbox corners are blank: nearest-centroid fill must not paint them
+  assert.ok(Number.isNaN(grid.field[0]));
+  assert.ok(Number.isNaN(grid.field[grid.field.length - 1]));
+  const world = (gu, gv) => ({
+    x: grid.origin[0] + grid.u[0] * gu + grid.v[0] * gv,
+    y: grid.origin[1] + grid.u[1] * gu + grid.v[1] * gv,
+  });
+  let finite = 0;
+  for (let j = 0; j < grid.ny; j += 1) {
+    for (let i = 0; i < grid.nx; i += 1) {
+      const v = grid.field[j * grid.nx + i];
+      if (!Number.isFinite(v)) continue;
+      finite += 1;
+      const w = world(grid.x0 + i * grid.dx, grid.y0 + j * grid.dy);
+      assert.ok(Math.hypot(w.x - 6, w.y - 6) <= 4.5 + 0.75 + 1e-9, `bin outside disk: ${w.x},${w.y}`);
+    }
+  }
+  assert.ok(finite > 0);
+  const cs = marchingSquares(grid.field, grid.nx, grid.ny, [0.5, 2.5, 4.5], {
+    dx: grid.dx, dy: grid.dy, x0: grid.x0, y0: grid.y0,
+  });
+  let segs = 0;
+  for (const lv of cs) {
+    for (const [p, q] of lv.segments) {
+      segs += 1;
+      for (const pt of [p, q]) {
+        const w = world(pt[0], pt[1]);
+        assert.ok(Math.hypot(w.x - 6, w.y - 6) <= 4.5 + 0.75 + 1e-9);
+      }
+    }
+  }
+  assert.ok(segs > 0);
+});
+
+test('F19 parseSweepValues: 空 token 是分隔符不产生 0、非数值 token 不静默丢弃', () => {
+  const a = parseSweepValues('1e-6, , 2e-6,');
+  assert.deepEqual(a.values, [1e-6, 2e-6]);
+  assert.deepEqual(a.invalid, []);
+  const b = parseSweepValues('1e-6, abc, 2e-6');
+  assert.deepEqual(b.values, [1e-6, 2e-6]);
+  assert.deepEqual(b.invalid, ['abc']);
+  assert.deepEqual(parseSweepValues('').values, []);
+  assert.deepEqual(parseSweepValues('   ').invalid, []);
+});
+
+test('F19 validateSweepValues: 空表、正数域、非负域与正整数域', () => {
+  assert.match(validateSweepValues([], 'sourceRate'), /取值列表为空/);
+  assert.match(validateSweepValues([0, 1e-6], 'pipeDiameter'), /必须为正数/);
+  assert.equal(validateSweepValues([1e-6, 2e-6], 'pipeDiameter'), null);
+  assert.match(validateSweepValues([-1], 'pipeLength'), /必须为正数/);
+  assert.match(validateSweepValues([-0.1], 'dt'), /必须为正数/);
+  assert.equal(validateSweepValues([-1e-6, 0, 1e-6], 'sourceRate'), null);
+  assert.match(validateSweepValues([1.5, 2], 'reportEvery'), /正整数/);
+  assert.equal(validateSweepValues([1, 2], 'reportEvery'), null);
+  assert.match(validateSweepValues([-1], 'closedK'), /不能为负/);
 });
 
 test('F16 profileBands: 1D 沿程等值带连续段', () => {

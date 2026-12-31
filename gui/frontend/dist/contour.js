@@ -115,7 +115,10 @@ export function joinSegments(segments, eps = 1e-9) {
  * Rasterize a cell-centred 3-D field onto the plane through the KEPT cells
  * (pass the clip's `keep` mask so the grid lives on the cut face; `null`
  * keeps everything) with unit-ish `normal`, into a res x res
- * marching-squares grid. Bins take the nearest kept centroid's value.
+ * marching-squares grid. Bins take the nearest kept centroid's value inside
+ * the local sampling coverage (0.75 x the item's second-nearest distinct
+ * in-plane neighbour spacing); bins beyond it stay blank (NaN), so the
+ * contour layer never crosses the empty part of the bounding rectangle.
  * Returns { field, nx, ny, x0, y0, dx, dy, u, v } with u/v the in-plane
  * basis vectors, so a renderer maps grid coords back to world points:
  * world = (x, y) expressed in the basis, i.e. p = u*x + v*y (+ any fixed
@@ -168,18 +171,56 @@ export function rasterizeSliceField(points, cells, values, keep, normal, res = 3
   const R = Math.max(2, Math.round(res));
   const du = (uHi - uLo || 1) / (R - 1);
   const dv = (vHi - vLo || 1) / (R - 1);
+  // Coverage gate (F16 fix): nearest-centroid fill alone paints the whole
+  // bounding rectangle, so a slice through a non-rectangular section (or a
+  // clipped mesh) drew contours across the blank corners. Each item's local
+  // sampling spacing is the distance to its second-nearest DISTINCT in-plane
+  // neighbour (duplicates are layers stacked along the normal; the second
+  // neighbour keeps a graded mesh's spacing honest); a bin farther than 0.75
+  // of that spacing from its nearest kept centroid stays NaN and the cells
+  // touching it are skipped by marchingSquares. A single distinct position
+  // carries no spacing (Infinity) and keeps the old fill bit for bit.
+  const keyEps = 1e-9 * Math.max(1, uHi - uLo, vHi - vLo);
+  const ptKey = (it) => `${Math.round(it.pu / keyEps)},${Math.round(it.pv / keyEps)}`;
+  const distinct = [];
+  const seen = new Set();
+  for (const it of items) {
+    const k = ptKey(it);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    distinct.push(it);
+  }
+  const coverage2 = new Array(items.length).fill(Infinity);
+  if (distinct.length > 1) {
+    const spacing = new Map();
+    for (const a of distinct) {
+      let d1 = Infinity;
+      let d2 = Infinity;
+      for (const b of distinct) {
+        if (b === a) continue;
+        const d = (a.pu - b.pu) ** 2 + (a.pv - b.pv) ** 2;
+        if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+      }
+      spacing.set(ptKey(a), d2 === Infinity ? d1 : d2);
+    }
+    items.forEach((it, i) => {
+      coverage2[i] = 0.5625 * spacing.get(ptKey(it)); // (0.75 x spacing)^2
+    });
+  }
   const field = new Array(R * R).fill(NaN);
   for (let j = 0; j < R; j += 1) {
     for (let i = 0; i < R; i += 1) {
       const gu = uLo + i * du;
       const gv = vLo + j * dv;
-      let best = null;
+      let best = -1;
       let bestD = Infinity;
-      for (const it of items) {
+      for (let k = 0; k < items.length; k += 1) {
+        const it = items[k];
         const dd = (it.pu - gu) ** 2 + (it.pv - gv) ** 2;
-        if (dd < bestD) { bestD = dd; best = it; }
+        if (dd < bestD) { bestD = dd; best = k; }
       }
-      if (best && Number.isFinite(best.value)) field[j * R + i] = best.value;
+      if (best >= 0 && Number.isFinite(items[best].value)
+          && bestD <= coverage2[best]) field[j * R + i] = items[best].value;
     }
   }
   return { field, nx: R, ny: R, x0: uLo, y0: vLo, dx: du, dy: dv, origin, u, v };

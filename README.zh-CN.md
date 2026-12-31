@@ -106,6 +106,16 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **统一结构化结果数据（§5.730）**：`chflow-1d-steady` 的 `output { json <path>; }` 直接由内核写出
+  统一 JSON 文档（`kind: chuanflow-steady-result` v1），从与 stdout 文本行同一批结果结构体组装：
+  `meta`（kernel、SI、5.729 模式与流体类、计数）、`status`（converged、iterations、residual、
+  relativeResidual、newtonSolver、jacobianNnz）、`tables.nodes` / `tables.pipes`（统一表信封
+  `chuanflow-results-table`，columns 带 key/label/SI 单位，rows），以及只在对应结果存在时出现的
+  可选节：`thermal`（5.400）、`tracers`（5.424，边界节点 null）、`composition`（5.507，每组分
+  `mole:<component>` 列）、`conservation`（5.728 报告）、`compatibility`（5.729 报告）。非有限数→
+  JSON null，数字 17 位有效数字，不含时间戳（两次运行逐字节一致）。只写文件：stdout 与无块运行
+  逐字节相同；打不开路径响亮拒收。新增 `verify.steadyResultJson`（84 条）严格解析（拒 NaN token）
+  并把信封、表与每个可选节逐值与文本行对齐，同时钉住门控与确定性契约。
 - **模型兼容矩阵（§5.729）**：稳态网络的「求解模式 × 模型特征」裁定收敛为单一真源数据表
   `cf/1d/ModelCompatibility.h`：4 个模式（`steady`、`thermal-picard`、`thermal-implicit`、
   `thermal-monolithic`）× 10 个特征（`constant-fluid`、`pvt-table`、`live-flash`、`black-oil`、

@@ -13,6 +13,7 @@
 #include "cf/1d/JetPump.h"
 #include "cf/1d/ModelCompatibility.h"
 #include "cf/1d/Network.h"
+#include "cf/1d/ResultJson.h"
 #include "cf/1d/Nodal.h"
 #include "cf/1d/SlugCatcher.h"
 #include "cf/common/Dictionary.h"
@@ -1387,6 +1388,12 @@ int main(int argc, char** argv)
         // supported or refused. The block is read only when present; absent,
         // not a byte changes. Printed before the solve so a cell that is
         // refused at solve time (not load time) still shows in the report.
+        // 5.730 (STDRES): the optional result blocks keep their computed
+        // results alive past their own scopes so the `output { json ...; }`
+        // block at the end can write one structured document from the same
+        // in-memory structs the text lines printed from.
+        std::vector<compat::Row> compatRows;
+        bool compatComputed = false;
         if (caseDict.has("compatibilityReport"))
         {
             const Dictionary& crd = caseDict.getDict("compatibilityReport");
@@ -1400,7 +1407,9 @@ int main(int argc, char** argv)
                         + en + "'");
             if (en == "true")
             {
-                const std::vector<compat::Row> rows = compat::compatibilityRows(net);
+                compatRows = compat::compatibilityRows(net);
+                compatComputed = true;
+                const std::vector<compat::Row>& rows = compatRows;
                 log::info("compatibility matrix mode ",
                           compat::modeName(compat::modeOf(net)), " features ",
                           static_cast<int>(rows.size()));
@@ -2382,6 +2391,8 @@ int main(int argc, char** argv)
         // ignores unknown top-level keys), so an undeclared case prints not a
         // byte more than before. `enable false;` also prints nothing; any
         // other key or word is refused loudly.
+        SteadyConservationReport consRep;
+        bool consComputed = false;
         if (caseDict.has("conservationReport"))
         {
             const Dictionary& crd = caseDict.getDict("conservationReport");
@@ -2395,12 +2406,14 @@ int main(int argc, char** argv)
                         + en + "'");
             if (en == "true")
             {
-                const SteadyConservationReport cr = steadyConservationReport(
+                consRep = steadyConservationReport(
                     net, res,
                     net.thermalCoupling.on ? &coupleRep : nullptr,
                     (net.compositionTracking.on
                      && compRep.hydraulic.pipeFlows.size() == net.pipes.size())
                         ? &compRep : nullptr);
+                consComputed = true;
+                const SteadyConservationReport& cr = consRep;
                 log::info("conservation report nodes ", cr.nodes, " pipes ",
                           cr.pipes, " boundaryNodes ", cr.boundaryNodes,
                           " species ", static_cast<int>(cr.species.size()),
@@ -2427,9 +2440,13 @@ int main(int argc, char** argv)
         // 5.424 (T27): steady stream-property (tracer) transport. A post-solve,
         // flow-following readout: it reads the solved rates and writes nothing, so
         // a case that declares no tracers stays byte-identical to every existing run.
+        SteadyTracerField tracerField;
+        bool tracerComputed = false;
         if (net.tracerCount > 0)
         {
-            const SteadyTracerField tf = steadyTracerTransport(net, res);
+            tracerField = steadyTracerTransport(net, res);
+            tracerComputed = true;
+            const SteadyTracerField& tf = tracerField;
             for (const std::string& nm : net.tracerNames)
             {
                 const int slot = static_cast<int>(
@@ -2504,6 +2521,28 @@ int main(int argc, char** argv)
             const Dictionary& od = caseDict.getDict("output");
             const std::string vtk = od.getWordOr("vtk", "");
             if (!vtk.empty()) writeSteadyNetworkVtu(net, res, vtk);
+            // 5.730 (STDRES): `output { json <path>; }` writes the unified
+            // structured result document (ResultJson.h) from the same result
+            // structs the lines above printed from. Optional sections appear
+            // only when the matching result exists (thermal / tracers /
+            // conservationReport / compatibilityReport). File-only: stdout
+            // stays byte-identical to a run without the block.
+            const std::string jsonPath = od.getWordOr("json", "");
+            if (!jsonPath.empty())
+            {
+                resultjson::SteadyResultInput jin;
+                jin.net = &net;
+                jin.res = &res;
+                jin.thermal = net.thermalCoupling.on ? &coupleRep : nullptr;
+                jin.tracer = tracerComputed ? &tracerField : nullptr;
+                jin.composition = (net.compositionTracking.on
+                                   && compRep.hydraulic.pipeFlows.size()
+                                          == net.pipes.size())
+                                      ? &compRep : nullptr;
+                jin.conservation = consComputed ? &consRep : nullptr;
+                jin.compatibility = compatComputed ? &compatRows : nullptr;
+                resultjson::writeSteadyResultJson(jsonPath, jin);
+            }
         }
 
         return res.converged ? 0 : 1;

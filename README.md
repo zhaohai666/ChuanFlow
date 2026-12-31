@@ -146,6 +146,20 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Unified structured result document (§5.730)** — `output { json <path>; }` in
+  `chflow-1d-steady` writes one JSON document (`kind: chuanflow-steady-result`, version 1) built
+  from the same in-memory result structs the stdout lines print from: `meta` (kernel, SI,
+  5.729 mode and fluid class, counts), `status` (converged, iterations, residual,
+  relativeResidual, newtonSolver, jacobianNnz), `tables.nodes` / `tables.pipes` in one table
+  envelope (`kind: chuanflow-results-table`, columns with key/label/SI unit, rows) and optional
+  sections only when that result exists: `thermal` (5.400), `tracers` (5.424, boundary nodes
+  null), `composition` (5.507, one `mole:<component>` column per component), `conservation`
+  (5.728 report) and `compatibility` (5.729 report). Non-finite numbers become JSON null;
+  numbers carry 17 significant digits; no timestamp, so two runs write byte-identical files.
+  File-only: stdout stays byte-identical to a run without the block; an unopenable path is
+  refused loud. `verify.steadyResultJson` (84 criteria) parses strictly (no NaN tokens) and
+  holds envelope, tables and every optional section against the printed text lines, plus the
+  gating / determinism contract.
 - **Model compatibility matrix (§5.729)** — the steady network's `mode x model-feature` verdicts are
   one data table in `cf/1d/ModelCompatibility.h`: 4 solver modes (`steady`, `thermal-picard`,
   `thermal-implicit`, `thermal-monolithic`) x 10 features (`constant-fluid`, `pvt-table`,

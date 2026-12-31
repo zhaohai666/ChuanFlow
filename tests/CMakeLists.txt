@@ -1256,6 +1256,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>)
 set_tests_properties(verify.modelCompatibility PROPERTIES TIMEOUT 900)
 
+# 5.730 (STDRES): the unified structured result document written by
+# `output { json <path>; }` (ResultJson.h). The checker parses the document
+# with strict JSON (no NaN tokens) and holds envelope, status, node/pipe
+# tables and the optional thermal / tracer / conservation / compatibility
+# sections against the printed text lines; gating: stdout byte-identical,
+# deterministic files, no file without the block, loud refusal on an
+# unopenable path.
+add_test(
+    NAME verify.steadyResultJson
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_result_json.py
+        $<TARGET_FILE:chflow-1d-steady>)
+set_tests_properties(verify.steadyResultJson PROPERTIES TIMEOUT 300)
+
 # inline equipment on laminar single-phase pipes: the pipe law reduces to an
 # explicit quadratic (valve loss K, quadratic pump curve), so the checker
 # never iterates; the network mode is also a pump-head sign test

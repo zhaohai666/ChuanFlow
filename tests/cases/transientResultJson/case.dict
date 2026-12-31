@@ -1,0 +1,30 @@
+// 5.732 (TRJSON): a small transient deck that exercises the result
+// document's optional families the other arms do not: the J4 energy{}
+// temperature column (`node ... T`), the Increment 7 tracers{} set
+// (`tracerAge` / `tracerOut`) and the Increment 6 leak{} orifice
+// (`leakOut`). Verified by tests/check_transient_result_json.py: every row is
+// held against the printed lines and `meta.energy` is true.
+fluid { rho 850; mu 0.1; }
+
+tracers { count 2; names ( T1 T2 ); }
+
+nodes
+{
+    TANK { volume 1.0; bulkModulus 2.0e8; pressure 5.0e5; liquidFraction 1.0; temperature 320; }
+    OUT  { fixedPressure 0.0; temperature 300; }
+}
+
+pipes
+{
+    LINE
+    {
+        from TANK; to OUT;
+        length 1000; diameter 0.02; roughness 0; elevation 0;
+        leak { on 1; diameter 0.002; Cd 0.6; }
+        tracerInjection { T1 1.0; T2 0.25; }
+    }
+}
+
+energy { heatCapacity 2000; ambientTemperature 300; }
+
+time { dt 0.05; endTime 0.5; reportEvery 5; }

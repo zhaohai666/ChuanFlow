@@ -5,6 +5,7 @@
 #include <string>
 
 #include "cf/1d/Transient.h"
+#include "cf/1d/TransientResultJson.h"
 #include "cf/common/Dictionary.h"
 #include "cf/common/Log.h"
 
@@ -58,6 +59,20 @@ int runLoopDyn(const TransientCase& c, const TransientTimeControls& tc,
         log::error("loopDyn: checkpoint/restart is not supported by the"
                    " distributed loop solver");
         return 1;
+    }
+    // 5.732 (TRJSON): the unified transient result document is recorded by
+    // the lumped/adaptive march; the distributed loop solver has no schema of
+    // its own yet, so a declared json output is refused loud instead of being
+    // silently dropped.
+    if (caseDict.has("output"))
+    {
+        const Dictionary& od = caseDict.getDict("output");
+        if (!od.getWordOr("json", "").empty())
+        {
+            log::error("loopDyn: output json is not supported by the"
+                       " distributed loop solver");
+            return 1;
+        }
     }
     if (tc.startTime > 0)
     {
@@ -118,6 +133,213 @@ int runLoopDyn(const TransientCase& c, const TransientTimeControls& tc,
     log::info("loopDyn solved: steps=", nSteps);
     return 0;
 }
+// 5.732 (TRJSON): the 5.730 steady result document's transient sibling. The
+// schema is declared once: the five core per-frame series are always written,
+// and every optional readout family (the OLGA output groups the march emits
+// only when the case declares their device) is declared too -- the writer
+// omits an empty optional table, so the document carries exactly the families
+// the case reported. Column keys mirror the printed token names; every cell is
+// read from the same readout struct the line is printed from.
+void declareTransientDoc(resultjson::TransientResultDoc& doc,
+                         const TransientCase& c,
+                         const TransientTimeControls& tc, bool adaptive)
+{
+    using namespace resultjson;
+    doc.meta.nodes = static_cast<int>(c.nodes.size());
+    doc.meta.pipes = static_cast<int>(c.pipes.size());
+    doc.meta.dt = tc.dt;
+    doc.meta.endTime = tc.endTime;
+    doc.meta.startTime = tc.startTime;
+    doc.meta.reportEvery = tc.reportEvery > 0 ? tc.reportEvery : 1;
+    doc.meta.adaptive = adaptive;
+    doc.meta.energy = c.energyOn;
+
+    const auto series = [&](const char* name, bool always,
+                            const std::vector<TransientColumn>& cols)
+    { doc.declare(name, always, false, cols); };
+    const auto events = [&](const char* name,
+                            const std::vector<TransientColumn>& cols)
+    { doc.declare(name, false, true, cols); };
+
+    // ---- always present per-frame core ------------------------------------
+    series("nodes", true,
+        { tCol("t", "time", "s"), tCol("node", "node", ""),
+          tCol("p", "pressure", "Pa"), tCol("alpha", "liquidFraction", ""),
+          tCol("hydrate", "hydrateFraction", ""),
+          tCol("T", "temperature", "K") });
+    series("pipes", true,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("q", "flowRate", "m3/s"),
+          tCol("dpConv", "convectiveDrop", "Pa"),
+          tCol("staticHold", "staticHold", ""),
+          tCol("sssvK", "sssvLossCoefficient", ""),
+          tCol("sssvSealed", "sssvSealed", ""),
+          tCol("chokeK", "chokeLossCoefficient", ""),
+          tCol("espSpeed", "espSpeedRatio", ""),
+          tCol("espHead", "espHead", "m") });
+    series("volumes", true,
+        { tCol("t", "time", "s"), tCol("node", "node", ""),
+          tCol("volume", "volume", "m3"), tCol("hol", "liquidHoldup", ""),
+          tCol("behyd", "hydrateFraction", ""),
+          tCol("al", "voidFraction", "") });
+    series("branches", true,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("dpbr", "branchDrop", "Pa"),
+          tCol("dpfbr", "frictionDrop", "Pa"),
+          tCol("dpgbr", "gravityDrop", "Pa"),
+          tCol("dpabr", "additionalDrop", "Pa"),
+          tCol("meanptbrct", "meanPressure", "Pa"),
+          tCol("totrho", "mixtureDensity", "kg/m3"),
+          tCol("totmass", "mass", "kg") });
+    series("global", true,
+        { tCol("t", "time", "s"), tCol("rmlgt", "totalMass", "kg"),
+          tCol("rmtot0", "initialMass", "kg"),
+          tCol("rmdel", "relativeMassChange", ""),
+          tCol("absMassErr", "absoluteMassError", "kg"),
+          tCol("relMassErr", "relativeMassError", ""),
+          tCol("nintgr", "stepsCommitted", ""),
+          tCol("volgbl", "volumeBalanceError", ""),
+          tCol("ht", "stepSize", "s") });
+
+    // ---- optional readout families (printed only when declared) -----------
+    series("reservoir", false,
+        { tCol("t", "time", "s"), tCol("name", "reservoir", ""),
+          tCol("node", "node", ""), tCol("q", "influx", "m3/s"),
+          tCol("gasq", "gasInflux", "m3/s"),
+          tCol("vol", "cumulativeVolume", "m3"),
+          tCol("gasvol", "cumulativeGasVolume", "m3"),
+          tCol("ub", "underbalanced", ""), tCol("dp", "underbalance", "Pa"),
+          tCol("killmud", "killMudWeight", "kg/m3"),
+          tCol("sidpp", "sidpp", "Pa") });
+    series("reservoirDep", false,
+        { tCol("t", "time", "s"), tCol("name", "reservoir", ""),
+          tCol("pressure", "porePressure", "Pa"),
+          tCol("storage", "storage", "m3/Pa"),
+          tCol("produced", "producedVolume", "m3") });
+    series("station", false,
+        { tCol("t", "time", "s"), tCol("name", "station", ""),
+          tCol("node", "node", ""), tCol("level", "level", "m"),
+          tCol("vliq", "liquidVolume", "m3"),
+          tCol("vgas", "gasVolume", "m3"),
+          tCol("qliq", "liquidOfftake", "m3/s"),
+          tCol("qgas", "gasVent", "m3/s"),
+          tCol("qcarry", "carryOverRate", "m3/s"),
+          tCol("cumliq", "cumulativeLiquid", "m3"),
+          tCol("cumgas", "cumulativeGas", "m3"),
+          tCol("cumcarry", "cumulativeCarryOver", "m3"),
+          tCol("trip", "tripped", ""), tCol("alarm", "alarm", "") });
+    series("stationMach", false,
+        { tCol("t", "time", "s"), tCol("name", "stationMach", ""),
+          tCol("pipe", "pipe", ""), tCol("kind", "kind", ""),
+          tCol("units", "runningUnits", ""),
+          tCol("speed", "speedRatio", ""), tCol("rise", "rise", "Pa"),
+          tCol("recycle", "recycleFlow", "m3/s"),
+          tCol("surge", "surge", ""), tCol("sealed", "sealed", "") });
+    series("annulus", false,
+        { tCol("t", "time", "s"), tCol("name", "annulus", ""),
+          tCol("seg", "segment", ""), tCol("z", "depth", "m"),
+          tCol("alphaG", "gasHoldup", ""), tCol("vM", "mixtureVelocity", "m/s"),
+          tCol("p", "pressure", "Pa"), tCol("T", "temperature", "K"),
+          tCol("dpf", "frictionDrop", "Pa") });
+    series("bop", false,
+        { tCol("t", "time", "s"), tCol("name", "bop", ""),
+          tCol("pos", "ramPosition", ""), tCol("kv", "flowCoefficient", ""),
+          tCol("q", "flowRate", "m3/s"), tCol("pTop", "topPressure", "Pa") });
+    series("pig", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("x", "arcPosition", "m"), tCol("v", "velocity", "m/s"),
+          tCol("front", "front", "m"), tCol("out", "outVolume", "m"),
+          tCol("arrived", "arrived", "") });
+    series("pigOut", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("zpig", "arcPosition", "m"),
+          tCol("zzpig", "travelledDistance", "m"),
+          tCol("upig", "velocity", "m/s"),
+          tCol("upigavrg", "averageVelocity", "m/s"),
+          tCol("remdist", "remainingDistance", "m"),
+          tCol("remtime", "remainingTime", "s"),
+          tCol("tlaunched", "timeSinceLaunch", "s"),
+          tCol("status", "status", ""), tCol("mass", "mass", "kg"),
+          tCol("dp", "pipeDrop", "Pa"), tCol("dyn", "dynamic", "") });
+    series("tracerAge", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("slot", "slot", ""), tCol("age", "age", "s") });
+    series("tracerOut", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("slot", "slot", ""), tCol("species", "species", ""),
+          tCol("conc", "concentration", ""), tCol("age", "age", "s"),
+          tCol("mass", "mass", "kg"), tCol("rate", "massRate", "kg/s") });
+    series("ctrl", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("opening", "opening", ""), tCol("tripped", "tripped", ""),
+          tCol("sent", "setpointOut", ""), tCol("selected", "selected", "") });
+    series("ctrlOut", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("measvar", "measuredVariable", ""),
+          tCol("pmcas", "pmcas", ""), tCol("setpvar", "setpointVariable", ""),
+          tCol("errvar", "errorVariable", ""),
+          tCol("intgvar", "integralVariable", ""),
+          tCol("saturated", "saturated", ""),
+          tCol("ratelimited", "rateLimited", ""),
+          tCol("activated", "activated", ""), tCol("mode", "mode", "") });
+    series("valveOut", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("kv", "lossCoefficient", ""), tCol("gvalve", "massFlow", "kg/s"),
+          tCol("valvdp", "valveDrop", "Pa"),
+          tCol("uvalve", "valveVelocity", "m/s"),
+          tCol("pvalve", "valvePressure", "Pa"),
+          tCol("arch", "boreArea", "m2") });
+    series("leakOut", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("lmlkg", "cumulativeLeakMass", "kg"),
+          tCol("gtleak", "leakMassRate", "kg/s"),
+          tCol("qtleak", "leakVolumeRate", "m3/s"),
+          tCol("ptleak", "leakPressure", "Pa"),
+          tCol("wlleak", "leakMassFlux", "kg/(s m2)") });
+    series("pumpOut", false,
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("pumpspeed", "speedRatio", ""),
+          tCol("pumphead", "head", "m"), tCol("pumpdp", "pressureRise", "Pa"),
+          tCol("pumpqt", "flowRate", "m3/s"),
+          tCol("pumpgt", "massRate", "kg/s"),
+          tCol("pumphp", "hydraulicPower", "W") });
+    series("wellOut", false,
+        { tCol("t", "time", "s"), tCol("name", "reservoir", ""),
+          tCol("node", "node", ""), tCol("ptres", "porePressure", "Pa"),
+          tCol("gtwell", "totalMassRate", "kg/s"),
+          tCol("cggwell", "gasMassRate", "kg/s"),
+          tCol("glwell", "liquidMassRate", "kg/s") });
+    series("nodeOut", false,
+        { tCol("t", "time", "s"), tCol("name", "reservoir", ""),
+          tCol("node", "node", ""), tCol("ptbou", "boundaryPressure", "Pa"),
+          tCol("gtbou", "totalMassRate", "kg/s"),
+          tCol("ggbou", "gasMassRate", "kg/s"),
+          tCol("glthlbou", "liquidMassRate", "kg/s"),
+          tCol("dggdpb", "dGasMassRateDp", "kg/(s Pa)"),
+          tCol("dglthldpb", "dLiquidMassRateDp", "kg/(s Pa)"),
+          tCol("dpbdgg", "dpDGasMassRate", "Pa s/kg"),
+          tCol("dpbdglthl", "dpDLiquidMassRate", "Pa s/kg") });
+    series("sourceOut", false,
+        { tCol("t", "time", "s"), tCol("src", "source", ""),
+          tCol("node", "node", ""), tCol("q", "rate", "m3/s"),
+          tCol("gtsour", "totalMassRate", "kg/s"),
+          tCol("glsour", "liquidMassRate", "kg/s"),
+          tCol("cggsour", "gasMassRate", "kg/s"),
+          tCol("ptsour", "pressure", "Pa") });
+    series("netControl", false,
+        { tCol("t", "time", "s"), tCol("name", "netControl", ""),
+          tCol("meas", "measured", ""), tCol("setpoint", "setpoint", ""),
+          tCol("error", "error", ""), tCol("opening", "opening", "") });
+
+    events("pigArrivals",
+        { tCol("t", "time", "s"), tCol("pipe", "pipe", ""),
+          tCol("x", "arcPosition", "m"), tCol("v", "velocity", "m/s"),
+          tCol("front", "front", "m"), tCol("out", "outVolume", "m") });
+    events("shutIn",
+        { tCol("t", "time", "s"), tCol("kind", "kind", ""),
+          tCol("name", "name", ""), tCol("phase", "phase", ""),
+          tCol("value", "value", "") });
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -133,6 +355,22 @@ int main(int argc, char** argv)
         const Dictionary caseDict = Dictionary::parseFile(argv[1]);
         const TransientCase c = loadTransientFromDict(caseDict);
         const TransientTimeControls tc = loadTransientControls(caseDict);
+
+        // 5.732 (TRJSON): `output { json <path>; }` writes the unified
+        // transient result document (TransientResultJson.h) from the same
+        // readout structs the per-frame lines print from. File-only: stdout
+        // stays byte-identical to a run without the block. Any other key in
+        // the output block is refused loud rather than silently ignored.
+        std::string jsonPath;
+        if (caseDict.has("output"))
+        {
+            const Dictionary& od = caseDict.getDict("output");
+            for (const std::string& k : od.keys())
+                if (k != "json")
+                    cfFatal("transient output: unknown key '" + k
+                            + "' (supported: json)");
+            jsonPath = od.getWordOr("json", "");
+        }
 
         // 5.538 (LOOPDYN): opt-in general-loop fully-distributed transient
         // solver; absent, the lumped march below is untouched.
@@ -345,9 +583,17 @@ int main(int argc, char** argv)
         // own bookkeeping; the kernel journals each arrival exactly once).
         std::size_t pigEvPrinted = 0;
         std::size_t shutInPrinted = 0; // 5.405 (T5): the shut-in journal cursor
+        // 5.732 (TRJSON): the result document recorder. Declared before the
+        // emit lambda so every reported frame records the same readout structs
+        // it prints; the writer omits an empty optional family, so the
+        // document carries exactly the families the case reported.
+        resultjson::TransientResultDoc doc;
+        declareTransientDoc(doc, c, tc, adaptive);
         auto emit = [&](const TransientNetwork& s)
         {
             log::info("t ", num(s.time()));
+            const double tNow = s.time();
+            ++doc.status.frames;
             const std::vector<double> a = s.liquidFractions();
             const std::vector<double> h = s.hydrateFractions();
             // J4 (5.452): the node temperature column, only under energy{}
@@ -362,6 +608,15 @@ int main(int argc, char** argv)
                     log::info("node ", s.nodeNames()[i], " p ",
                               num(s.pressure()[i]), " alpha ", num(a[i]),
                               " hydrate ", num(h[i]), " T ", num(tE[i]));
+                // 5.732: T is null when the energy{} block is absent (the
+                // readout vector is empty, never a made-up temperature).
+                doc.addRow("nodes",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(s.nodeNames()[i]),
+                             resultjson::tNum(s.pressure()[i]),
+                             resultjson::tNum(a[i]),
+                             resultjson::tNum(h[i]),
+                             resultjson::tNum(tE.empty() ? NAN : tE[i]) });
             }
             // 5.185: the well-control readout, one line per declared reservoir
             // (absent when the case declares none, so untouched traces print
@@ -375,6 +630,18 @@ int main(int argc, char** argv)
                           " dp ", num(r.underbalance),
                           " killmud ", num(r.killMudWeight),
                           " sidpp ", num(r.sidpp));
+                doc.addRow("reservoir",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.name),
+                             resultjson::tText(r.nodeName),
+                             resultjson::tNum(r.influx),
+                             resultjson::tNum(r.gasInflux),
+                             resultjson::tNum(r.volume),
+                             resultjson::tNum(r.gasVolume),
+                             resultjson::tBool(r.underbalanced),
+                             resultjson::tNum(r.underbalance),
+                             resultjson::tNum(r.killMudWeight),
+                             resultjson::tNum(r.sidpp) });
             }
             // 5.536 (WELLCOUP): the depleting reservoir's 17-digit state line
             // (only a reservoir that declares the material-balance keys
@@ -386,6 +653,12 @@ int main(int argc, char** argv)
                 log::info("reservoirDep ", r.name, " pressure ",
                           num17(r.pressure), " storage ", num17(r.storage),
                           " produced ", num17(r.volume));
+                doc.addRow("reservoirDep",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.name),
+                             resultjson::tNum(r.pressure),
+                             resultjson::tNum(r.storage),
+                             resultjson::tNum(r.volume) });
             }
             // 5.535 (STATIONVES): the station-vessel readout, one line per
             // declared station{} vessel (absent when the case declares none,
@@ -404,6 +677,21 @@ int main(int argc, char** argv)
                           " cumcarry ", num17(sv.cumCarry), " trip ",
                           sv.tripped ? 1 : 0, " alarm ",
                           sv.alarm ? 1 : 0);
+                doc.addRow("station",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(sv.name),
+                             resultjson::tText(sv.nodeName),
+                             resultjson::tNum(sv.level),
+                             resultjson::tNum(sv.liquidVolume),
+                             resultjson::tNum(sv.gasVolume),
+                             resultjson::tNum(sv.qLiq),
+                             resultjson::tNum(sv.qGas),
+                             resultjson::tNum(sv.qCarry),
+                             resultjson::tNum(sv.cumLiq),
+                             resultjson::tNum(sv.cumGas),
+                             resultjson::tNum(sv.cumCarry),
+                             resultjson::tBool(sv.tripped),
+                             resultjson::tBool(sv.alarm) });
             }
             // 5.537 (STMACH): the station fluid-machinery readout, one line
             // per declared stationMach{} element (absent when the case
@@ -422,6 +710,18 @@ int main(int argc, char** argv)
                           " recycle ", num17(mm.recycle), " surge ",
                           mm.surge ? 1 : 0, " sealed ",
                           mm.sealed ? 1 : 0);
+                doc.addRow("stationMach",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(mm.name),
+                             resultjson::tText(mm.pipeName),
+                             resultjson::tText(mm.kind == 0 ? "pump"
+                                                            : "compressor"),
+                             resultjson::tNum(mm.units),
+                             resultjson::tNum(mm.speed),
+                             resultjson::tNum(mm.rise),
+                             resultjson::tNum(mm.recycle),
+                             resultjson::tBool(mm.surge),
+                             resultjson::tBool(mm.sealed) });
             }
             // 5.226: the distributed well-control readout, one line per cell
             // of every declared annulus and one per declared BOP (absent when
@@ -433,12 +733,29 @@ int main(int argc, char** argv)
                           num(sg.z), " alphaG ", num(sg.alphaG), " vM ",
                           num(sg.vM), " p ", num(sg.p), " T ", num(sg.T),
                           " dpf ", num(sg.dpf));
+                doc.addRow("annulus",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(sg.name),
+                             resultjson::tNum(sg.seg),
+                             resultjson::tNum(sg.z),
+                             resultjson::tNum(sg.alphaG),
+                             resultjson::tNum(sg.vM),
+                             resultjson::tNum(sg.p),
+                             resultjson::tNum(sg.T),
+                             resultjson::tNum(sg.dpf) });
             }
             for (const BopReadout& b : s.bopReadouts())
             {
                 log::info("bop ", b.name, " t ", num(b.t), " pos ", num(b.pos),
                           " kv ", num(b.kv), " q ", num(b.q),
                           " pTop ", num(b.pTop));
+                doc.addRow("bop",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(b.name),
+                             resultjson::tNum(b.pos),
+                             resultjson::tNum(b.kv),
+                             resultjson::tNum(b.q),
+                             resultjson::tNum(b.pTop) });
             }
             const std::vector<double> q = s.pipeFlows();            for (std::size_t k = 0; k < q.size(); ++k)
             {
@@ -456,6 +773,14 @@ int main(int argc, char** argv)
                               " front ", num(pg.front), " out ",
                               num(pg.outVol), " event ",
                               pg.arrived ? "ARRIVE" : "RUN");
+                    doc.addRow("pig",
+                               { resultjson::tNum(tNow),
+                                 resultjson::tText(pg.pipeName),
+                                 resultjson::tNum(pg.x),
+                                 resultjson::tNum(pg.v),
+                                 resultjson::tNum(pg.front),
+                                 resultjson::tNum(pg.outVol),
+                                 resultjson::tBool(pg.arrived) });
                 }
                 const int wb = s.pipeWellboreKind(static_cast<label>(k));
                 if (wb == 1)
@@ -498,6 +823,35 @@ int main(int argc, char** argv)
                     log::info("pipe ", s.pipeNames()[k], " static hold ",
                               s.pipeHeld(static_cast<label>(k)) ? 1 : 0);
                 }
+                // 5.732: the pipe row of the result document -- q plus the
+                // optional annotations the lines above carry, read from the
+                // same accessors (null where the pipe carries none).
+                {
+                    const label kk = static_cast<label>(k);
+                    const bool convOn =
+                        s.pipeBetaInOf(kk) != s.pipeBetaOutOf(kk);
+                    const bool holdOn = s.pipeYieldThreshold(kk) > 0;
+                    doc.addRow(
+                        "pipes",
+                        { resultjson::tNum(tNow),
+                          resultjson::tText(s.pipeNames()[k]),
+                          resultjson::tNum(q[k]),
+                          resultjson::tNum(convOn
+                              ? s.pipeConvectiveOf(kk) * q[k] * std::abs(q[k])
+                              : NAN),
+                          holdOn ? resultjson::tBool(s.pipeHeld(kk))
+                                 : resultjson::tNull(),
+                          wb == 1 ? resultjson::tNum(s.pipeWellboreK(kk))
+                                  : resultjson::tNull(),
+                          wb == 1 ? resultjson::tBool(s.pipeWellboreSealed(kk))
+                                  : resultjson::tNull(),
+                          wb == 2 ? resultjson::tNum(s.pipeWellboreK(kk))
+                                  : resultjson::tNull(),
+                          wb == 3 ? resultjson::tNum(s.pipeEspSpeed(kk))
+                                  : resultjson::tNull(),
+                          wb == 3 ? resultjson::tNum(s.pipeEspHead(kk))
+                                  : resultjson::tNull() });
+                }
                 // Increment 5 (OLGA extension): the controller's committed
                 // opening and ESD trip latch, on its own line so the pipe row
                 // stays byte-identical. Printed only for a modern controller
@@ -516,14 +870,40 @@ int main(int argc, char** argv)
                     // ctrl line stays byte-identical.
                     const int kind = s.pipeControllerKind(
                         static_cast<label>(k));
+                    bool hasSent = false;
+                    bool hasSelected = false;
+                    double sentValue = 0;
+                    std::string selectedValue;
                     if (kind == 4)
+                    {
+                        sentValue = s.pipeControllerSetpointOut(
+                            static_cast<label>(k));
+                        hasSent = true;
                         log::info("ctrl ", s.pipeNames()[k], " sent ",
-                                  num(s.pipeControllerSetpointOut(
-                                      static_cast<label>(k))));
+                                  num(sentValue));
+                    }
                     if (kind == 5)
+                    {
+                        const bool high = s.pipeControllerSelectedHigh(
+                            static_cast<label>(k));
+                        selectedValue = high ? "high" : "low";
+                        hasSelected = true;
                         log::info("ctrl ", s.pipeNames()[k], " selected ",
-                                  s.pipeControllerSelectedHigh(
-                                      static_cast<label>(k)) ? "high" : "low");
+                                  selectedValue);
+                    }
+                    // 5.732: the ctrl row (one per modern controller).
+                    doc.addRow(
+                        "ctrl",
+                        { resultjson::tNum(tNow),
+                          resultjson::tText(s.pipeNames()[k]),
+                          resultjson::tNum(s.pipeControllerOpening(
+                              static_cast<label>(k))),
+                          resultjson::tBool(s.pipeControllerTripped(
+                              static_cast<label>(k))),
+                          hasSent ? resultjson::tNum(sentValue)
+                                  : resultjson::tNull(),
+                          hasSelected ? resultjson::tText(selectedValue)
+                                      : resultjson::tNull() });
                     // Increment 5c-2 (ctrlout): the OLGA Controller group's
                     // output surface -- MEASVAR/PMCAS/SETPVAR/ERRVAR/INTGVAR/
                     // SATURATED/RATELIMITED/ACTIVATED/MODE on its own line.
@@ -558,6 +938,29 @@ int main(int argc, char** argv)
                               " mode ",
                               s.pipeControllerModeOf(
                                   static_cast<label>(k)));
+                    // 5.732: the ctrlOut row (one per modern controller).
+                    doc.addRow(
+                        "ctrlOut",
+                        { resultjson::tNum(tNow),
+                          resultjson::tText(s.pipeNames()[k]),
+                          resultjson::tNum(s.pipeControllerMeasvar(
+                              static_cast<label>(k))),
+                          resultjson::tNum(s.pipeControllerPmcas(
+                              static_cast<label>(k))),
+                          resultjson::tNum(s.pipeControllerSetpvar(
+                              static_cast<label>(k))),
+                          resultjson::tNum(s.pipeControllerErrvar(
+                              static_cast<label>(k))),
+                          resultjson::tNum(s.pipeControllerIntgvar(
+                              static_cast<label>(k))),
+                          resultjson::tBool(s.pipeControllerSaturated(
+                              static_cast<label>(k))),
+                          resultjson::tBool(s.pipeControllerRateLimited(
+                              static_cast<label>(k))),
+                          resultjson::tBool(s.pipeControllerActivated(
+                              static_cast<label>(k))),
+                          resultjson::tNum(s.pipeControllerModeOf(
+                              static_cast<label>(k))) });
                 }
                 // Increment 7 (age): one line per species slot per pipe, the
                 // OLGA AGE/TRACER readout in seconds. Absent a tracers{} block
@@ -565,8 +968,15 @@ int main(int argc, char** argv)
                 const std::vector<double>& ages =
                     s.pipeTracerAges(static_cast<label>(k));
                 for (std::size_t t = 0; t < ages.size(); ++t)
+                {
                     log::info("tracerAge ", s.pipeNames()[k], " ", t, " ",
                               num(ages[t]));
+                    doc.addRow("tracerAge",
+                               { resultjson::tNum(tNow),
+                                 resultjson::tText(s.pipeNames()[k]),
+                                 resultjson::tNum(static_cast<double>(t)),
+                                 resultjson::tNum(ages[t]) });
+                }
             }
             // Increment 5c-4 (tracerout): the OLGA Tracer age group's output
             // surface -- CONCTRACER/AGETRACER/MTRACER/GTTRACER on their own
@@ -579,6 +989,15 @@ int main(int argc, char** argv)
                           r.species, " conc ", num(r.conc), " age ",
                           num(r.age), " mass ", num(r.mass), " rate ",
                           num(r.rate));
+                doc.addRow("tracerOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.pipeName),
+                             resultjson::tNum(static_cast<double>(r.slot)),
+                             resultjson::tText(r.species),
+                             resultjson::tNum(r.conc),
+                             resultjson::tNum(r.age),
+                             resultjson::tNum(r.mass),
+                             resultjson::tNum(r.rate) });
             }
             // 5.190: the ARRIVE journal, printed once per event (the kernel
             // journals each arrival exactly once; the cursor is the app's own).
@@ -588,6 +1007,13 @@ int main(int argc, char** argv)
                 log::info("pigEvent ", e.pipeName, " ARRIVE t ", num(e.t),
                           " x ", num(e.x), " v ", num(e.v),
                           " front ", num(e.front), " out ", num(e.outVol));
+                doc.addRow("pigArrivals",
+                           { resultjson::tNum(e.t),
+                             resultjson::tText(e.pipeName),
+                             resultjson::tNum(e.x),
+                             resultjson::tNum(e.v),
+                             resultjson::tNum(e.front),
+                             resultjson::tNum(e.outVol) });
             }
             // Increment 5c-3 (pigout): the OLGA Pig group's output surface --
             // ZPIG/ZZPIG/UPIG/UPIG_AVRG/REMDIST/REMTIME_AVRG/TSINCELAUNCH/
@@ -603,6 +1029,20 @@ int main(int argc, char** argv)
                           " tlaunched ", num(r.tsinceLaunch), " status ",
                           r.pigsta, " mass ", num(r.pigm), " dp ",
                           num(r.dppig), " dyn ", r.dynamic ? 1 : 0);
+                doc.addRow("pigOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.pipeName),
+                             resultjson::tNum(r.zpig),
+                             resultjson::tNum(r.zzpig),
+                             resultjson::tNum(r.upig),
+                             resultjson::tNum(r.upigAvrg),
+                             resultjson::tNum(r.remdist),
+                             resultjson::tNum(r.remtimeAvrg),
+                             resultjson::tNum(r.tsinceLaunch),
+                             resultjson::tNum(static_cast<double>(r.pigsta)),
+                             resultjson::tNum(r.pigm),
+                             resultjson::tNum(r.dppig),
+                             resultjson::tBool(r.dynamic) });
             }
             // Increment 5.405 (T5): the shut-in / start-up journal, printed
             // once per state transition (the kernel appends exactly once) on
@@ -615,6 +1055,12 @@ int main(int argc, char** argv)
                     const ShutInRecord& r = ev[shutInPrinted];
                     log::info("event ", r.kind, " ", r.name, " ", r.phase,
                               " t ", num(r.t), " value ", num(r.value));
+                    doc.addRow("shutIn",
+                               { resultjson::tNum(r.t),
+                                 resultjson::tText(r.kind),
+                                 resultjson::tText(r.name),
+                                 resultjson::tText(r.phase),
+                                 resultjson::tNum(r.value) });
                 }
             }
             // Increment 5c-5 (valveout): the OLGA Valve group's output
@@ -628,6 +1074,15 @@ int main(int argc, char** argv)
                           " gvalve ", num(r.gvalve), " valvdp ",
                           num(r.valvdp), " uvalve ", num(r.uvalve),
                           " pvalve ", num(r.pvalve), " arch ", num(r.arch));
+                doc.addRow("valveOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.pipeName),
+                             resultjson::tNum(r.kv),
+                             resultjson::tNum(r.gvalve),
+                             resultjson::tNum(r.valvdp),
+                             resultjson::tNum(r.uvalve),
+                             resultjson::tNum(r.pvalve),
+                             resultjson::tNum(r.arch) });
             }
             // Increment 5c-6 (leakout): the OLGA Leak group's output
             // surface -- LMLEAK/GTLEAK/QTLKEX/PTLEAK/WLLEAK on their own
@@ -640,6 +1095,14 @@ int main(int argc, char** argv)
                           " gtleak ", num(r.gtleak), " qtleak ",
                           num(r.qtleak), " ptleak ", num(r.ptleak),
                           " wlleak ", num(r.wlleak));
+                doc.addRow("leakOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.pipeName),
+                             resultjson::tNum(r.lmlkg),
+                             resultjson::tNum(r.gtleak),
+                             resultjson::tNum(r.qtleak),
+                             resultjson::tNum(r.ptleak),
+                             resultjson::tNum(r.wlleak) });
             }
             // Increment 5c-7 (pumpout): the OLGA Pump group's output
             // surface -- PUMPSPEED/PUMPHEAD/PUMPDP/PUMPQT/PUMPGT/PUMPHP on
@@ -653,6 +1116,15 @@ int main(int argc, char** argv)
                           " pumpdp ", num(r.pumpdp), " pumpqt ",
                           num(r.pumpqt), " pumpgt ", num(r.pumpgt),
                           " pumphp ", num(r.pumphp));
+                doc.addRow("pumpOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.pipeName),
+                             resultjson::tNum(r.pumpspeed),
+                             resultjson::tNum(r.pumphead),
+                             resultjson::tNum(r.pumpdp),
+                             resultjson::tNum(r.pumpqt),
+                             resultjson::tNum(r.pumpgt),
+                             resultjson::tNum(r.pumphp) });
             }
             // Increment 5c-8 (wellout): the OLGA Well group's output
             // surface -- PTRES/GTWELL/CGGWELL/GLWELL on their own lines,
@@ -665,6 +1137,14 @@ int main(int argc, char** argv)
                           " ptres ", num(r.ptres), " gtwell ",
                           num(r.gtwell), " cggwell ", num(r.cggwell),
                           " glwell ", num(r.glwell));
+                doc.addRow("wellOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.name),
+                             resultjson::tText(r.nodeName),
+                             resultjson::tNum(r.ptres),
+                             resultjson::tNum(r.gtwell),
+                             resultjson::tNum(r.cggwell),
+                             resultjson::tNum(r.glwell) });
             }
             // Increment 5c-9 (nodeout): the OLGA Node group's output
             // surface -- PTBOU/GTBOU/GGBOU/GLTHLBOU plus the PI law's own
@@ -680,6 +1160,18 @@ int main(int argc, char** argv)
                           num(r.glthlbou), " dggdpb ", num(r.dggdpb),
                           " dglthldpb ", num(r.dglthldpb), " dpbdgg ",
                           num(r.dpbdgg), " dpbdglthl ", num(r.dpbdglthl));
+                doc.addRow("nodeOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.name),
+                             resultjson::tText(r.nodeName),
+                             resultjson::tNum(r.ptbou),
+                             resultjson::tNum(r.gtbou),
+                             resultjson::tNum(r.ggbou),
+                             resultjson::tNum(r.glthlbou),
+                             resultjson::tNum(r.dggdpb),
+                             resultjson::tNum(r.dglthldpb),
+                             resultjson::tNum(r.dpbdgg),
+                             resultjson::tNum(r.dpbdglthl) });
             }
             // Increment 5c-10 (branchout): the OLGA Branch group's output
             // surface -- the committed momentum row's own terms re-read at
@@ -692,6 +1184,16 @@ int main(int argc, char** argv)
                           " dpabr ", num(r.dpabr), " meanptbrct ",
                           num(r.meanptbrct), " totrho ", num(r.totrho),
                           " totmass ", num(r.totmass));
+                doc.addRow("branches",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.pipeName),
+                             resultjson::tNum(r.dpbr),
+                             resultjson::tNum(r.dpfbr),
+                             resultjson::tNum(r.dpgbr),
+                             resultjson::tNum(r.dpabr),
+                             resultjson::tNum(r.meanptbrct),
+                             resultjson::tNum(r.totrho),
+                             resultjson::tNum(r.totmass) });
             }
             // Increment 5c-11 (volumeout): the OLGA Volume group's output
             // surface -- VOLUME/HOL/BEHYD/AL per node, read off the committed
@@ -702,6 +1204,13 @@ int main(int argc, char** argv)
                 log::info("volumeOut ", r.nodeName, " volume ", num(r.volume),
                           " hol ", num(r.hol), " behyd ", num(r.behyd),
                           " al ", num(r.al));
+                doc.addRow("volumes",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.nodeName),
+                             resultjson::tNum(r.volume),
+                             resultjson::tNum(r.hol),
+                             resultjson::tNum(r.behyd),
+                             resultjson::tNum(r.al) });
             }
             // 5.475 (G2): the OLGA Global group's honest single-phase subset,
             // one `globalOut` line per frame -- a distinct first word so every
@@ -714,6 +1223,17 @@ int main(int argc, char** argv)
                           " RELMASSERR ", num(g.relMassErr),
                           " NINTGR ", g.nintgr, " VOLGBL ", num(g.volgbl),
                           " HT ", num(g.ht));
+                doc.addRow("global",
+                           { resultjson::tNum(tNow),
+                             resultjson::tNum(g.rmlgt),
+                             resultjson::tNum(g.rmtot0),
+                             resultjson::tNum(g.rmdel),
+                             resultjson::tNum(g.absMassErr),
+                             resultjson::tNum(g.relMassErr),
+                             resultjson::tNum(
+                                 static_cast<double>(g.nintgr)),
+                             resultjson::tNum(g.volgbl),
+                             resultjson::tNum(g.ht) });
             }
             // Increment 5c-12 (sourceout): the OLGA Source group's output
             // surface -- the committed schedule re-read at the report clock,
@@ -725,6 +1245,15 @@ int main(int argc, char** argv)
                           " q ", num(r.q), " gtsour ", num(r.gtsour),
                           " glsour ", num(r.glsour), " cggsour ",
                           num(r.cggsour), " ptsour ", num(r.ptsour));
+                doc.addRow("sourceOut",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.srcName),
+                             resultjson::tText(r.nodeName),
+                             resultjson::tNum(r.q),
+                             resultjson::tNum(r.gtsour),
+                             resultjson::tNum(r.glsour),
+                             resultjson::tNum(r.cggsour),
+                             resultjson::tNum(r.ptsour) });
             }
             // 5.474 (F2): the network-level control loops' readout, one line
             // per declared netControl{} loop (absent when none declared, so
@@ -735,10 +1264,29 @@ int main(int argc, char** argv)
                           " meas ", num17(r.measured), " setpoint ",
                           num17(r.setpoint), " error ", num17(r.error),
                           " opening ", num17(r.opening));
+                doc.addRow("netControl",
+                           { resultjson::tNum(tNow),
+                             resultjson::tText(r.name),
+                             resultjson::tNum(r.measured),
+                             resultjson::tNum(r.setpoint),
+                             resultjson::tNum(r.error),
+                             resultjson::tNum(r.opening) });
             }
         };
 
         emit(sim);
+        // 5.732 (TRJSON): the result document is written when the march
+        // reaches its normal end (an aborted march -- non-finite residual --
+        // returns before this and writes no file). File-only: the stdout trace
+        // above is untouched.
+        auto writeResultJson = [&](long long steps)
+        {
+            if (jsonPath.empty()) return;
+            doc.status.steps = steps;
+            doc.status.finalTime = sim.time();
+            doc.status.completed = true;
+            doc.write(jsonPath);
+        };
         if (adaptive)
         {
             // 5.68 / D5: the adaptive march. t accumulates -- with varying dt
@@ -824,6 +1372,7 @@ int main(int argc, char** argv)
             // before.
             if (tc.stepAgain)
                 log::info("transient recompute: recomputes=", recomputeTotal);
+            writeResultJson(i);
             return 0;
         }
         long long stepsDone = cpBase;
@@ -857,6 +1406,7 @@ int main(int argc, char** argv)
             }
         }
         log::info("transient solved: steps=", stepsDone);
+        writeResultJson(stepsDone);
         return 0;
     }
     catch (const std::exception& e)

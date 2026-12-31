@@ -106,6 +106,18 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **瞬态结构化结果文档（§5.732）**：`chflow-1d-transient` 的 `output { json <path>; }` 由内核写出
+  `kind: chuanflow-transient-result` v1——从与逐帧打印同一批 readout 结构体记录：`meta`（kernel、SI、
+  节点/管数、dt、endTime、startTime、reportEvery、adaptive、energy）、`status`（frames、steps、finalTime、
+  completed）与长表 `series`（首列 `t` 帧时钟、一行一条实体记录，沿用 5.730 的
+  `chuanflow-results-table` 信封）：常驻五表 `nodes`（p/alpha/hydrate/T，无 `energy{}` 时 T 为 null）、
+  `pipes`（q 及可选 dpConv/staticHold/sssvK/sssvSealed/chokeK/espSpeed/espHead，缺失为 null）、
+  `volumes`、`branches`、`global`；仅当算例声明时出现的 `reservoir`、`reservoirDep`、`station`、
+  `stationMach`、`annulus`、`bop`、`pig`、`pigOut`、`tracerAge`、`tracerOut`、`ctrl`、`ctrlOut`、
+  `valveOut`、`leakOut`、`pumpOut`、`wellOut`、`nodeOut`、`sourceOut`、`netControl`；以及仅当日志有记录时
+  出现的 `events`（`pigArrivals`、`shutIn`）。只写文件：stdout 与无块运行逐字节相同；未知键、打不开路径、
+  `loopDyn{}` 声明 json 均响亮拒收。`verify.transientResultJson`（534 条）在 13 臂（核心、自适应、能量/
+  示踪/泄漏与十个设备族）上逐行逐值对打印行，并钉住门控与确定性契约。
 - **耦合多物理断点续算（§5.731）**：1D↔3D 瞬态耦合块 checkpoint 不再拒收湍流 / 能量 / 相 / 可压四类物理——
   `DetailBlock::saveState` 写物理声明 meta（`Turbulence`、`Energy`、`Phases`、`Compressible`）、湍流场
   `k` / `diss` / `nut` 与模型创建时的两个 inlet Dirichlet 值、能量温度 `T` 与输运液相份额 `alpha`；

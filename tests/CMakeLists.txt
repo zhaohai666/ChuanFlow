@@ -1270,6 +1270,22 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>)
 set_tests_properties(verify.steadyResultJson PROPERTIES TIMEOUT 300)
 
+# 5.732 (TRJSON) transient structured result document: `output { json <path>; }`
+# in chflow-1d-transient writes kind chuanflow-transient-result from the same
+# readout structs the per-frame lines print from. The checker holds the five
+# always-present series (nodes / pipes / volumes / branches / global) and every
+# optional readout family (reservoir, station, stationMach, annulus, bop, pig,
+# pigOut, tracers, ctrl, valveOut, leakOut, pumpOut, wellOut, nodeOut,
+# sourceOut, netControl, events) against the printed lines on 13 arms, plus the
+# contract: stdout byte-identical, deterministic JSON, no file without the
+# block, loud refusal of bad path / unknown key / loopDyn json. 534 checks.
+add_test(
+    NAME verify.transientResultJson
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_result_json.py
+        $<TARGET_FILE:chflow-1d-transient>)
+set_tests_properties(verify.transientResultJson PROPERTIES TIMEOUT 300)
+
 # inline equipment on laminar single-phase pipes: the pipe law reduces to an
 # explicit quadratic (valve loss K, quadratic pump curve), so the checker
 # never iterates; the network mode is also a pump-head sign test

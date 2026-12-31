@@ -146,6 +146,23 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Transient structured result document (§5.732)** — `output { json <path>; }` in
+  `chflow-1d-transient` writes one JSON document (`kind: chuanflow-transient-result`, version 1)
+  recorded from the same readout structs the per-frame lines print from: `meta` (kernel, SI, node/pipe
+  counts, dt, endTime, startTime, reportEvery, adaptive, energy), `status` (frames, steps,
+  finalTime, completed) and long-format `series` tables (first column `t`, the frame clock, then one
+  row per entity; the 5.730 `chuanflow-results-table` envelope): always-present `nodes` (p, alpha,
+  hydrate, T — null without `energy{}`), `pipes` (q plus optional dpConv / staticHold / sssvK /
+  sssvSealed / chokeK / espSpeed / espHead, null when the pipe carries none), `volumes`,
+  `branches`, `global`; optional families only when the case declares them: `reservoir`,
+  `reservoirDep`, `station`, `stationMach`, `annulus`, `bop`, `pig`, `pigOut`, `tracerAge`,
+  `tracerOut`, `ctrl`, `ctrlOut`, `valveOut`, `leakOut`, `pumpOut`, `wellOut`, `nodeOut`,
+  `sourceOut`, `netControl`; and an `events` object (`pigArrivals`, `shutIn`) only when a journal
+  recorded something. File-only: stdout stays byte-identical to a run without the block; unknown
+  keys, an unopenable path and a `loopDyn{}` case declaring json are refused loud.
+  `verify.transientResultJson` (534 criteria) holds every table row against the printed lines on 13
+  arms (core, adaptive, energy/tracers/leak and ten device families) plus the gating / determinism
+  contract.
 - **Coupled multi-physics checkpoint (§5.731)** — the 1D↔3D transient coupled block checkpoint no
   longer refuses turbulence / energy / phases / compressible blocks: `DetailBlock::saveState` writes
   the physics declaration meta (`Turbulence`, `Energy`, `Phases`, `Compressible`), the turbulence

@@ -116,6 +116,13 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   块臂对 composition / blackOil / massTransfer / hydrate / wax / freezeout / momentum /
   volumeSource 响亮拒收。`verify.twoFluidPhaseCoupled`（64 条）从打印单元独立重放 Tm 恒等式、
   `qpc = L·gam·A`、冻结 gam、精确单步质量行映射、LF 持液率全量守恒、逐步相能量残差与 ledger。
+- **Fluent legacy ASCII `.cas` 网格读取骨架（§5.735）**：`chflow-3d-fluent-cas` 解析 Fluent 传统
+  ASCII 算例文件（格式三方核实：ANSYS Appendix B legacy 格式、TGrid Appendix B、STAR-CCM+ 导入器）：
+  引号感知括号树扫描、段内索引十六进制（仅 `ND` 维度是十进制）、三大计数声明、逐 zone 区间无缝
+  覆盖、face body 宽度（tri/quad/mixed 逐面前缀）、bc-type 白名单，`(45)` zone 名在 cell/face
+  两个独立 id 空间下双键回填；二进制段、2D 网格、越界连接与顶层垃圾响亮拒收，未知段 skip+record
+  （向前兼容）。报告节点/单元/面计数、bbox、逐 zone first/last/bc/面类型/名字与周期对。边界：
+  连接性校验后即弃——polyMesh 构建与求解器侧网格转换未做。
 - **两流体结构化结果文档（§5.733）**：`chflow-1d-twofluid` 的 `output { json <path>; }` 由内核写出
   `kind: chuanflow-twofluid-result` v1——从与逐帧打印同一批 readout 访问器记录：`meta`（kernel、SI、
   mode network|serial、pipes、sections、junctions、dt、endTime、reportEvery、adaptive）、`status`（frames、
@@ -597,7 +604,9 @@ Python/`Fraction` 实现、离散守恒恒等式如 `f·Re = 64`、`Σα·dx` �
   （`tests/data/amg_speedup_ledger.tsv`、`verify.amgSpeedup`：61k–128k 单元 PISO 槽道 1.05–1.13×，迭代数约 0.11–0.17×）。
 - 前处理断链：Gmsh ASCII / OpenFOAM ASCII 之外新增**平面面片 STEP B-rep 子集**导入
   （`chflow-3d-brep-import`：PLANE+LINE 的 `MANIFOLD_SOLID_BREP` → 耳切三角化 ASCII STL；
-  曲面、孔、非直线边响亮拒收）；非共形界面只支持平面 1:2 单界面（Schur 补）；棱柱需三角面片输入。
+  曲面、孔、非直线边响亮拒收）；Fluent legacy ASCII `.cas` 已有校验型读取骨架
+  （§5.735 `chflow-3d-fluent-cas` 报告网格摘要）但求解器侧网格转换未做；
+  非共形界面只支持平面 1:2 单界面（Schur 补）；棱柱需三角面片输入。
 - 未随包提供工业规模算例：`tests/meshes` 最大网格文件 7.5 KB，GUI 实测均在 100–1000 单元上。
 
 **一维 vs Pipesim / OLGA**

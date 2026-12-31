@@ -160,6 +160,16 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `verify.twoFluidPhaseCoupled` (64 checks) replays the Tm identity, `qpc = L·gam·A`, the frozen
   gam, the exact one-step mass-row map, the full LF holdup conservation, per-step phase-energy
   residuals and the formation ledger from the printed cells alone.
+- **Fluent legacy ASCII `.cas` grid reader skeleton (§5.735)** — `chflow-3d-fluent-cas` parses
+  Fluent legacy ASCII case files (format audited against three sources: ANSYS Appendix B legacy
+  formats, TGrid Appendix B, STAR-CCM+ importer): a quote-aware bracket-tree scanner, hexadecimal
+  section indices (only the `ND` dimension is decimal), the three count declarations, per-zone
+  seamless interval coverage, face-body widths (tri/quad/mixed per-face prefixes), the bc-type
+  whitelist, and `(45)` zone names backfilled on the separate cell/face zone-id namespaces;
+  binary sections, 2D grids, out-of-range connectivity and top-level garbage are refused loudly,
+  while unknown sections skip+record (forward compatibility). The report carries nodes/cells/faces,
+  bbox, per-zone first/last/bc/face-type/name and periodic pairs. Boundary: connectivity is
+  validated then discarded — no polyMesh construction or solver-side mesh conversion yet.
 - **Two-fluid structured result document (§5.733)** — `output { json <path>; }` in
   `chflow-1d-twofluid` writes one JSON document (`kind: chuanflow-twofluid-result`, version 1)
   recorded from the same readout accessors the per-frame lines print from: `meta` (kernel, SI,
@@ -836,7 +846,9 @@ Verified against the code on 2026-12-28 (`grep` over `src/`), not copied from a 
 - About 29 % of the 1D kernel's declarative keys (81 of 284 sampled) have no panel and are
   editable only in the dictionary view — among them `slugCatcher`, `monolithic`, `sachdeva`,
   `checkpoint`, `demisters`, `heaters`, `expanders`, `vessel`, `multiCase`.
-- No import of Pipesim / OLGA / Fluent cases (Fluent support is export-only); no batch /
+- No import of Pipesim / OLGA cases; Fluent legacy ASCII `.cas` has a validated reader skeleton
+  (§5.735 `chflow-3d-fluent-cas` reports the grid summary) but no solver-side mesh conversion yet;
+  no batch /
   sensitivity UI; packaging is macOS-only and ad-hoc signed (not notarised), with no
   Windows/Linux installer.
 - Documentation in English is limited to this README; the kernel notes and the whole §5.x log are

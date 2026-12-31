@@ -5,6 +5,7 @@
  */
 
 import { fmtDisplay } from './units.js';
+import { PIPE_DEST } from './modelSchema.js';
 import { ALL_DEVICE_FIELDS, TRACER_FIELDS, CONTROLLER_WORD_TYPES,
   CONTROLLER_STRING_FIELDS, PUMP_MAP_LIST_FIELDS, PUMP_MAP_LIST_KERNEL_KEYS,
   normalizeNumList, WORD_TO_CHOKE_PHASE, WORD_TO_API_CHOKE_THEORY,
@@ -1332,13 +1333,16 @@ export function extractCaseDetails(text) {
     details.pipes[m[1]] = rec;
   }
   // §5.281 点元油嘴 / 多相泵图回填：顶层块（块条目名 = 管名）映回管记录
-  // 平铺键。GUI 序列化同时发管条目平铺键与顶层块（两者一致，此处以块为准
-  // 覆盖亦恒等）；内核原生字典只有顶层块，这一趟是其唯一回填来源。缺键
-  // 取内核 getScalarOr 同位缺省（apiChoke compressibility 1 / kappa 1.3）。
+  // 平铺键。§5.726 (MSCHEMA) 起点元字段只写在顶层块里（序列化不再把平铺
+  // 键漏进管条目），本趟是唯一回填来源。缺键取内核 getScalarOr 同位缺省
+  // （apiChoke compressibility 1 / kappa 1.3）。
   {
     const numOr = (v, d) => (v !== undefined && Number.isFinite(Number(v))
       ? Number(v) : d);
-    const entriesOf = (blockName) => {
+    // §5.726 (MSCHEMA): return each entry's raw body so a backfill can find a
+    // nested sub-block (separators -> fluid -> blackoil) the flat grabKv pass
+    // would swallow.
+    const entryBodiesOf = (blockName) => {
       const out = {};
       const m = new RegExp(`^\\s*${blockName}\\s*\\{`, 'm').exec(text);
       if (!m) return out;
@@ -1360,7 +1364,14 @@ export function extractCaseDetails(text) {
           j++;
         }
         if (d2 !== 0) continue;
-        out[em[1]] = grabKv(body.slice(em.index + em[0].length, j - 1));
+        out[em[1]] = body.slice(em.index + em[0].length, j - 1);
+      }
+      return out;
+    };
+    const entriesOf = (blockName) => {
+      const out = {};
+      for (const [name, body] of Object.entries(entryBodiesOf(blockName))) {
+        out[name] = grabKv(body);
       }
       return out;
     };
@@ -1371,6 +1382,36 @@ export function extractCaseDetails(text) {
         Object.assign(rec, map(kv));
       }
     };
+    // §5.726 (MSCHEMA): the four numeric point-element blocks are backfilled
+    // straight from the unified schema (PIPE_DEST): destination block + key ->
+    // model field. No hand-copied key table can drift from the serializer.
+    const backfillSchemaBlock = (blockName) => {
+      for (const [name, kv] of Object.entries(entriesOf(blockName))) {
+        const rec = details.pipes[name];
+        if (!rec) continue;
+        for (const [field, dest] of Object.entries(PIPE_DEST)) {
+          if (dest.block === blockName) rec[field] = numOr(kv[dest.key], 0);
+        }
+      }
+    };
+    backfillSchemaBlock('jetPumps');
+    backfillSchemaBlock('pcpPumps');
+    backfillSchemaBlock('plungerGasLifts');
+    // separators carry their fluid triple inside fluid { blackoil { ... } }.
+    for (const [name, body] of Object.entries(entryBodiesOf('separators'))) {
+      const rec = details.pipes[name];
+      if (!rec) continue;
+      const inner = /blackoil\s*\{([^{}]*)\}/.exec(body);
+      const flatBody = body.replace(/fluid\s*\{\s*blackoil\s*\{[^{}]*\}\s*\}/, ' ');
+      const kv = grabKv(flatBody);
+      const bo = inner ? grabKv(inner[1]) : {};
+      for (const [field, dest] of Object.entries(PIPE_DEST)) {
+        if (dest.block === 'separators') rec[field] = numOr(kv[dest.key], 0);
+        else if (dest.block === 'separators.fluid.blackoil') {
+          rec[field] = numOr(bo[dest.key], 0);
+        }
+      }
+    }
     backfill('chokes', (kv) => ({
       chokePhase: WORD_TO_CHOKE_PHASE[String(kv.phase || '').trim()] ?? 0,
       chokeArea: numOr(kv.area, 0),

@@ -3654,6 +3654,17 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.726（MSCHEMA）GUI 与内核统一模型 Schema
+
+- **目的**：GUI 编辑模型是扁平字段（`jetNozzleArea` / `controllerKp` / …），内核字典是嵌套块 + 自己的键拼写；此前两套词汇只靠注释和手抄测试维持一致，且 `networkToCaseText` 把 `DEVICE_FIELDS` 整表平铺进管条目，把只存在于顶层点元块里的 `jetNozzleArea` / `pcpCavityVolume` / `sepFeedRate` 等 88 个字段写成了内核从不读取的管平铺键（`extractCaseDetails` 对 jet/pcp/pgl/separator 的回读也只能靠这些假平铺键，形成自洽的漂移闭环）。
+- **实现**：
+  - 新增纯模块 `gui/frontend/dist/modelSchema.js`：`PIPE_DEST` 一张表声明每个模型字段的内核目的地 `{ block, key, kind }`——`block: null` 表示管条目平铺键，`block: 'x'` 表示嵌在块 `x`（`separators.fluid.blackoil` 为嵌套路径），`key: '<name>'` 表示字段值本身是键名（`tracerInjection`）；另含 `NODE_DEST`/`SOURCE_DEST`/`FLUID_DEST`/`TIME_DEST` 四个 case 级小节、`STEADY_TOP_BLOCKS`/`TRANSIENT_TOP_BLOCKS`/`SERIALIZER_ONLY_TOP_BLOCKS`（`solver{}` 是 GUI 选引擎标记，内核不读）与 `FLAT_PIPE_FIELDS`/`isFlatPipeField`/`destinationOf`。
+  - `editor.js` 的 `DEVICE_FIELDS` 平铺循环加 `isFlatPipeField` 门控：只有 schema 判定为平铺的内核管键才写进 `pipes{}`；点元字段只经 `deviceBlocksFromModel` 出现在各自顶层块（`jetPumps`/`pcpPumps`/`plungerGasLifts`/`separators`/`chokes`/`apiChokes`/`twoPhaseChokes`/`multiphasePumpMaps`）。平管与纯平铺设备模型输出逐字节不变。
+  - `workspace.js` 的 `extractCaseDetails` 补上 jet/pcp/pgl/separator 四块回填，且按 `PIPE_DEST` 驱动（目的地块 + 键 → 模型字段，`separators` 的 `fluid.blackoil` 嵌套单独剥层）——不再依赖不存在的假平铺键；`entriesOf` 重构出 `entryBodiesOf` 供嵌套块读取。
+- **checker**：`tests/check_gui_model_schema.py`（`verify.guiModelSchema`，12 条）——A 每个 `block: null` 目的键必须是 `network.cpp` 里 `pd.<getter>("K")` 真读的键；B 每个块路径段是内核真打开的块（`getDict`/`section(caseDict, ...)`），块内键在内核对应文件有读取；C 覆盖：`ALL_DEVICE_FIELDS` + 20 个序列化器读取的几何/相关式/热学标志字段全部有 schema 条目且无孤儿条目；D 用真序列化器（node 驱动）生成平管/全设备族/热学等 14 份 case 文本，核验管条目里的平铺键全部是内核管键、无点元字段泄漏、所有顶层与嵌套块内核都认得；E 8 条变异拒收（内核键改名、未知块、未知块内键、缺覆盖、孤儿字段、发射文本注入 `jetNozzleArea`、未知顶层块、未知小节键）。`gui.frontend` 新增 §5.726 schema 单元测试（247 条全绿）。
+- **验收**：`verify.guiModelSchema` 12/12；`gui.frontend` 247/247；`gui.dictCoverage` 绿；真内核冒烟：新序列化的射流泵 case（管条目已无 `jetNozzleArea` 平铺键、`jetPumps` 块在）`chflow-1d-steady` 收敛 `iterations=0 residual=0`。在册 ctest 645→646。
+- **边界**：schema 覆盖编辑模型到字典的映射（管/节点/源/流体/时间小节与所有序列化器读取字段）；`flowAssurance`/`pipeSubBlocks`/`dictBlocks` 等**字典块文本编辑器**的字段表不在本表内（它们直接编辑 case 文本块，已有各自 node 测试）；本次未改内核解析器与 `Dictionary.h`。
+
 ## §5.725（F19）参数扫描空值 / 非法值处理
 
 - **目的**：修复 GUI 参数扫描的两个静默吞错。旧解析 `split(',').map(Number).filter(Number.isFinite)` 里，`Number('') === 0` 让空 token 被当成 0 扫进参数、`abc` 这类非数值 token 被静默丢弃，用户看不到哪个值被忽略，扫出来的曲线还可能带一个假的零点。

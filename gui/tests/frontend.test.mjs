@@ -138,6 +138,7 @@ import {
   parseSweepValues,
   validateSweepValues,
 } from '../frontend/dist/sweepValues.js';
+import { PIPE_DEST, FLAT_PIPE_FIELDS, destinationOf, isFlatPipeField } from '../frontend/dist/modelSchema.js';
 import {
   mergeOverrides,
   findConflicts,
@@ -1418,6 +1419,16 @@ for (const fam of DEVICE_ROUND_TRIP) {
             `${fam.id}.${k} 顶层块缺列表键`);
           continue;
         }
+        // §5.726 (MSCHEMA): point-element fields go ONLY inside their kernel
+        // block (the key inside the block is the schema destination key, not
+        // the flattened GUI field name). Emitting `jetNozzleArea` flat in the
+        // pipe entry was the drift the unified schema removed.
+        const dest = PIPE_DEST[k];
+        if (dest && dest.block !== null) {
+          assert.equal(text.includes(`${k} `), false,
+            `${fam.id}.${k} 不得再平铺进管条目（只进 ${dest.block} 块）`);
+          continue;
+        }
         // 0 = absent 是既定语义：零值键不发出，非零键必须出现
         assert.equal(text.includes(`${k} `), Boolean(fam.defaults[k]),
           `${fam.id}.${k} 序列化与 0=absent 语义不一致`);
@@ -1887,6 +1898,33 @@ test('热学：负值与越界 wallModel 被拒', () => {
     wallTemperature: 278, heatCapacity: 2100 }), /为负/);
   assert.match(thermalError({ wallHeatTransfer: 12, wallModel: 7,
     wallTemperature: 278, heatCapacity: 2100 }), /wallModel/);
+});
+
+test('§5.726 modelSchema: 统一模型 Schema 覆盖全部模型字段', () => {
+  // 每个 GUI 设备字段都有唯一内核目的地
+  for (const k of ALL_DEVICE_FIELDS) assert.ok(destinationOf(k), `缺 schema: ${k}`);
+  assert.equal(destinationOf('noSuchField'), null);
+  // 平铺键：目的地键即字段名（jouleThomson 的两个 eos 词变体共用内核键）
+  for (const k of FLAT_PIPE_FIELDS) {
+    const d = destinationOf(k);
+    if (k === 'jouleThomsonEos' || k === 'jouleThomsonEosSrk') {
+      assert.equal(d.key, 'jouleThomson');
+    } else {
+      assert.equal(d.key, k, `平铺字段 ${k} 的内核键必须同名`);
+    }
+  }
+  // 点元字段只走顶层块，不是管条目平铺键
+  for (const k of ['jetNozzleArea', 'pcpCavityVolume', 'pglDomePressure',
+    'sepFeedRate', 'sepGasGravity', 'chokeArea', 'apiChokeDiameter',
+    'tpChokeDiameter', 'mpGvfGrid', 'mpOperatingGvf']) {
+    assert.equal(isFlatPipeField(k), false, `${k} 不得视为平铺键`);
+    assert.ok(destinationOf(k).block, `${k} 需要块目的地`);
+  }
+  // controller / leak / tracer / valveClose 也走嵌套块
+  for (const k of ['controllerType', 'controllerKp', 'leakOn', 'leakDiameter',
+    'tracerInjection', 'valveCloseStart']) {
+    assert.equal(isFlatPipeField(k), false, `${k} 走嵌套块`);
+  }
 });
 
 test('E4 平管不泄漏任何设备键或点元块', () => {

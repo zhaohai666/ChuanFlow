@@ -146,6 +146,12 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Unified GUI/kernel model schema (§5.726)** — `gui/frontend/dist/modelSchema.js` is the single
+  table mapping every editor-model field to its kernel dictionary destination (flat pipe key,
+  nested block + key, or name-valued `tracerInjection`), and `verify.guiModelSchema` checks every
+  destination against `network.cpp` / `transient.cpp` / `pointElementsApp.cpp` plus the real
+  serializer output (point-element fields no longer leak into `pipes{}` as unknown flat keys;
+  extraction backfills the point-element blocks from the same schema).
 - **External validation database & GUI robustness (§5.722–§5.725)** — `tests/external/manifest.tsv`
   registers each public experimental / field truth dataset in 10 tab columns (id, kind, path, rows,
   columns, delim, checker, sha256, source, license); `verify.externalDatabase` guards manifest syntax,

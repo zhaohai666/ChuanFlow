@@ -5211,6 +5211,21 @@ if(Python3_EXECUTABLE)
             ${PROJECT_SOURCE_DIR} --check)
 endif()
 
+# 5.726 (MSCHEMA): GUI model <-> kernel dictionary unified schema guard.
+# modelSchema.js is the single mapping from editor model fields to kernel
+# destinations; the checker drives the real serializer (node) and verifies
+# every destination key/block against network.cpp / transient.cpp /
+# pointElementsApp.cpp, plus mutation refusals.
+if(Python3_EXECUTABLE AND CHFLOW_GUI_NODE)
+    add_test(
+        NAME verify.guiModelSchema
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_gui_model_schema.py
+            ${CHFLOW_GUI_NODE}
+            ${PROJECT_SOURCE_DIR})
+    set_tests_properties(verify.guiModelSchema PROPERTIES TIMEOUT 120)
+endif()
+
 # 5.231 (H3): the separator AS a network row. The row clamps both outlet node
 # pressures to the inlet minus dP (derived unknowns, exact), the lines take
 # their demand there, and the arriving feed is flashed by the Separator.h

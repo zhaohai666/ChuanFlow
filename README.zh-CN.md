@@ -106,6 +106,10 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **GUI 与内核统一模型 Schema（§5.726）**：`gui/frontend/dist/modelSchema.js` 用一张表声明每个
+  编辑模型字段的内核字典目的地（管平铺键 / 嵌套块+键 / 名值 `tracerInjection`），
+  `verify.guiModelSchema` 逐项对照 `network.cpp` / `transient.cpp` / `pointElementsApp.cpp` 与
+  真序列化器输出（点元字段只进各自顶层块、不再漏进 `pipes{}`；回填按同一 schema 驱动）。
 - **独立实验验证数据库与 GUI 健壮性（§5.722–§5.725）**：`tests/external/manifest.tsv` 以 10 列
   制表符（id/kind/path/rows/columns/delim/checker/sha256/source/license）逐条登记公开实验/现场
   真值数据集，`verify.externalDatabase` 守住清单语法、数据集 sha256/行数/列名完整性、带获取途径

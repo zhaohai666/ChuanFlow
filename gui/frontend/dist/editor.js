@@ -8,6 +8,11 @@
  * here mutates its input — every operation returns a new model.
  */
 
+// §5.726 (MSCHEMA): the unified model schema is the single mapping from editor
+// model fields to kernel dictionary destinations (flat pipe key vs nested
+// block). The serializer consults it before writing any flat device key.
+import { isFlatPipeField } from './modelSchema.js';
+
 let uid = 0;
 function nextId(prefix) {
   uid += 1;
@@ -1203,6 +1208,11 @@ export function networkToCaseText(model) {
     if (p.pumpStages) fields += ` pumpStages ${fmt(p.pumpStages)};`;
     if (p.pumpSpeed) fields += ` pumpSpeed ${fmt(p.pumpSpeed)};`;
     for (const key of DEVICE_FIELDS) {
+      // §5.726 (MSCHEMA): only schema-flat fields are kernel pipe keys. E4
+      // point-element fields (jet*/pcp*/pgl*/sep*/choke*/apiChoke*/tpChoke*/
+      // mp*) live ONLY inside their top-level block (deviceBlocksFromModel)
+      // and must not leak into the pipe entry as unknown flat keys.
+      if (!isFlatPipeField(key)) continue;
       if (p[key]) fields += ` ${key} ${fmt(p[key])};`;
     }
     // Increments 5/6/7: controller / leak / tracer as NESTED kernel blocks

@@ -1,0 +1,5 @@
+fluid { rho 850; mu 0.001; }
+nodes { IN { fixedPressure 1.0001e5; } OUT { fixedPressure 1.0e5; } }
+pipes { MAIN { from IN; to OUT; length 10; diameter 0.05; } }
+loopDyn { bulkModulus 1e14; twoFluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; rhoX 3; } }
+time { dt 0.5; endTime 1; }

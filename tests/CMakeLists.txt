@@ -7310,6 +7310,23 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientLoopDyn/case.dict)
 set_tests_properties(verify.transientLoopDyn PROPERTIES TIMEOUT 300)
 
+# 5.737 (LOOP2P): the declarative two-phase mixture on the distributed loop
+# (loopDyn { twoFluid { rhoL rhoG muL muG alpha0 } } with node alpha / pipe
+# alpha0 overrides). The checker replays every printed frame from stdout
+# alone: the closed laminar face-flow recursion (bulkModulus 1e14 pins the
+# pipe's face flows together; Re < 660 keeps Churchill at 64/Re) and the
+# implicit-upwind holdup shift, on a single pipe and on a fixed-pressure
+# split series, plus determinism, the moving-front sanity checks and the
+# loader refusals (whitelist, positive properties, holdup range, holdup keys
+# outside loopDyn twoFluid).
+add_test(
+    NAME verify.transientLoopTwoPhase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_transient_loop_two_phase.py
+        $<TARGET_FILE:chflow-1d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientLoopTwoPhase)
+set_tests_properties(verify.transientLoopTwoPhase PROPERTIES TIMEOUT 300)
+
 # 5.539 (LOOPDRV): distributed-loop steady hydraulic pre-heat plus scheduled
 # boundary pressure on fixed nodes and signed injection on free nodes.
 # `loopDyn { steadyInit true; pressureSchedule {...} injectionSchedule {...} }`

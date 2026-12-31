@@ -4541,6 +4541,102 @@ double loopFrictionSlope(const FluidProperties& fl, double area, double l,
 
 } // namespace
 
+// 5.737 (LOOP2P): the mixture properties one face is priced on -- the linear
+// mix on the face's upwind cell's committed holdup (face 0 -> cell 0, face k
+// -> cell k-1, face N -> cell N-1). The holdup enters the hydraulic rows
+// frozen at the step's committed value (operator splitting: the alpha field
+// never enters the Newton Jacobian); single-phase cases return fluid_ bit
+// for bit.
+FluidProperties DistributedLoop::loopFaceProps(std::size_t e, int k) const
+{
+    if (!twoFluid_) return fluid_;
+    const LoopPipe& p = pipes_[e];
+    // face 0 -> cell 0; face k (0 < k <= N) -> cell k-1, so face N reads the
+    // pipe's last cell.
+    const int j = (k == 0) ? 0 : k - 1;
+    const double a = p.alpha[static_cast<std::size_t>(j)];
+    FluidProperties fl;
+    fl.rho = a * rhoL_ + (1.0 - a) * rhoG_;
+    fl.mu = a * muL_ + (1.0 - a) * muG_;
+    return fl;
+}
+
+// 5.737 (LOOP2P): the holdup transport half of the split. The hydraulics
+// above priced alpha frozen at the old step's committed cells; this half
+// marches every cell's holdup by an implicit Euler upwind balance on the
+// newly committed face flows:
+//   V/dt (a_j - a_j_old) = qIn aUpIn - qOut aUpOut
+// with the upwind concentration read off the flow direction: a face flowing
+// forward carries its upwind cell's new alpha (face 0 carries the from
+// node's declared holdup), a face flowing backward carries the other side's.
+// One dense N x N solve per pipe (sections are small; the same dense solver
+// the hydraulic Newton uses). Closed form per pipe, so a checker replays the
+// transport exactly from the printed face flows.
+void DistributedLoop::transportAlpha(double dt)
+{
+    if (!twoFluid_) return;
+    for (std::size_t e = 0; e < pipes_.size(); ++e)
+    {
+        LoopPipe& p = pipes_[e];
+        const int N = p.sections;
+        const double V = p.area * p.dx;
+        const std::vector<double> prevA = p.alpha;
+        std::vector<double> a(N, 0.0);
+        std::vector<std::vector<double>> J(N, std::vector<double>(N, 0.0));
+        std::vector<double> rhs(N, 0.0);
+        for (int j = 0; j < N; ++j)
+        {
+            const std::size_t ju = static_cast<std::size_t>(j);
+            const double qIn = p.q[static_cast<std::size_t>(j)];
+            const double qOut = p.q[static_cast<std::size_t>(j) + 1];
+            double diag = V / dt;
+            double known = V / dt * prevA[ju];
+            // inflow through face j
+            if (qIn > 0.0)
+            {
+                if (j == 0)
+                    known += qIn * nodeAlpha_[p.from];
+                else
+                    J[ju][ju - 1] -= qIn; // carries cell j-1's new alpha
+            }
+            else
+                diag -= qIn; // reverse flow: the face carries a_j itself
+            // outflow through face j+1
+            if (j + 1 < N)
+            {
+                if (qOut > 0.0)
+                    diag += qOut; // carries a_j itself
+                else
+                    J[ju][ju + 1] += qOut; // reverse inflow from cell j+1
+            }
+            else // j == N-1, the far face
+            {
+                if (qOut > 0.0)
+                    diag += qOut;
+                else
+                    known -= qOut * nodeAlpha_[p.to];
+            }
+            J[ju][ju] = diag;
+            rhs[ju] = known;
+        }
+        detail::solveDenseLinear(J, rhs);
+        for (int j = 0; j < N; ++j)
+        {
+            if (!std::isfinite(rhs[static_cast<std::size_t>(j)]))
+                cfFatal("loopDyn: non-finite alpha transport iterate");
+            a[static_cast<std::size_t>(j)] = rhs[static_cast<std::size_t>(j)];
+        }
+        // Clamp round-off so the holdup stays a holdup (the implicit upwind
+        // scheme is monotone; the solve only wiggles at the 1e-16 level).
+        for (int j = 0; j < N; ++j)
+        {
+            double& aj = a[static_cast<std::size_t>(j)];
+            aj = std::min(1.0, std::max(0.0, aj));
+        }
+        p.alpha = a;
+    }
+}
+
 DistributedLoop::DistributedLoop(const TransientCase& c)
 {
     if (!c.loopDyn.on)
@@ -4548,6 +4644,16 @@ DistributedLoop::DistributedLoop(const TransientCase& c)
     fluid_ = c.fluid;
     if (!(fluid_.rho > 0.0) || !(fluid_.mu > 0.0))
         cfFatal("loopDyn: fluid rho and mu must be positive");
+    // 5.737 (LOOP2P): the declarative two-phase mixture (values already
+    // validated by the loader); absent keeps the single-phase solver.
+    twoFluid_ = c.loopDyn.twoFluidOn;
+    if (twoFluid_)
+    {
+        rhoL_ = c.loopDyn.rhoL;
+        rhoG_ = c.loopDyn.rhoG;
+        muL_ = c.loopDyn.muL;
+        muG_ = c.loopDyn.muG;
+    }
     if (c.nodes.empty())
         cfFatal("loopDyn: the case declares no nodes");
     if (c.pipes.empty())
@@ -4575,6 +4681,12 @@ DistributedLoop::DistributedLoop(const TransientCase& c)
         nodeNames_.push_back(n.name);
         nodes_.push_back(nd);
         initP.push_back(n.pressure);
+        // 5.737 (LOOP2P): the static declared holdup the node supplies to
+        // pipes that draw from it (inherit the twoFluid alpha0 when absent).
+        nodeAlpha_.push_back(twoFluid_
+                                 ? (n.loopAlpha >= 0.0 ? n.loopAlpha
+                                                       : c.loopDyn.alpha0)
+                                 : 0.0);
     }
     // 5.539 (LOOPDRV): attach the per-node boundary pressure / injection
     // schedules and fold the boundary pressure at t = 0 into the initial
@@ -4657,6 +4769,12 @@ DistributedLoop::DistributedLoop(const TransientCase& c)
         nCells_ += static_cast<std::size_t>(p.sections);
         p.q.assign(static_cast<std::size_t>(p.sections) + 1, p.initialFlow);
         p.pc.resize(static_cast<std::size_t>(p.sections));
+        // 5.737 (LOOP2P): the pipe's initial per-cell holdup (inherit the
+        // twoFluid alpha0 when the pipe does not override it).
+        const double pipeA0 =
+            twoFluid_ ? (pc.alpha0 >= 0.0 ? pc.alpha0 : c.loopDyn.alpha0)
+                      : 0.0;
+        p.alpha.assign(static_cast<std::size_t>(p.sections), pipeA0);
         const double pa = initP[p.from];
         const double pb = initP[p.to];
         for (int j = 0; j < p.sections; ++j)
@@ -4775,11 +4893,13 @@ void DistributedLoop::solveSteady()
                     pDown = x[static_cast<std::size_t>(colDown)];
                 }
                 const double grav =
-                    fluid_.rho * kGravity * p.elevation * (l / p.length);
-                const double fr = loopFrictionPa(fluid_, p.area, l,
+                    loopFaceProps(e, k).rho * kGravity * p.elevation
+                    * (l / p.length);
+                const FluidProperties ffl = loopFaceProps(e, k);
+                const double fr = loopFrictionPa(ffl, p.area, l,
                                                  p.diameter, p.roughness, q);
                 const double slope = loopFrictionSlope(
-                    fluid_, p.area, l, p.diameter, p.roughness, q);
+                    ffl, p.area, l, p.diameter, p.roughness, q);
                 r[row] = -(pUp - pDown) + grav + fr;
                 J[row][row] = slope;
                 if (colUp >= 0)
@@ -4966,7 +5086,11 @@ double DistributedLoop::step(double dt)
                     p.faceOff + static_cast<std::size_t>(k);
                 const bool boundary = (k == 0 || k == N);
                 const double l = boundary ? 0.5 * p.dx : p.dx;
-                const double inertia = fluid_.rho * l / p.area;
+                // 5.737 (LOOP2P): the face's inertia, gravity and friction
+                // price the frozen upwind-cell mixture (single-phase cases
+                // get fluid_ unchanged).
+                const FluidProperties ffl = loopFaceProps(e, k);
+                const double inertia = ffl.rho * l / p.area;
                 const double q = x[row];
                 const double qPrev = prevQ[e][static_cast<std::size_t>(k)];
                 double pUp = 0.0, pDown = 0.0;
@@ -4997,11 +5121,11 @@ double DistributedLoop::step(double dt)
                     pDown = x[static_cast<std::size_t>(colDown)];
                 }
                 const double grav =
-                    fluid_.rho * kGravity * p.elevation * (l / p.length);
-                const double fr = loopFrictionPa(fluid_, p.area, l,
+                    ffl.rho * kGravity * p.elevation * (l / p.length);
+                const double fr = loopFrictionPa(ffl, p.area, l,
                                                  p.diameter, p.roughness, q);
                 const double slope = loopFrictionSlope(
-                    fluid_, p.area, l, p.diameter, p.roughness, q);
+                    ffl, p.area, l, p.diameter, p.roughness, q);
                 r[row] = inertia / dt * (q - qPrev) - (pUp - pDown)
                        + grav + fr;
                 J[row][row] = inertia / dt + slope;
@@ -5113,6 +5237,9 @@ double DistributedLoop::step(double dt)
         else
             p_[i] = x[nodeBase + static_cast<std::size_t>(nodes_[i].unk)];
     }
+    // 5.737 (LOOP2P): the split's second half -- march the per-cell holdups
+    // on the face flows this step just committed.
+    transportAlpha(dt);
     t_ += dt;
     return maxRel;
 }
@@ -5142,6 +5269,9 @@ std::vector<LoopPipeReadout> DistributedLoop::pipeReadouts() const
         r.sections = p.sections;
         r.faceFlow = p.q;
         r.cellPressure = p.pc;
+        // 5.737 (LOOP2P): twoFluid cases also expose the per-cell holdups;
+        // single-phase cases leave it empty (the printed rows are unchanged).
+        if (twoFluid_) r.cellAlpha = p.alpha;
         out.push_back(r);
     }
     return out;
@@ -5246,6 +5376,14 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
         // J4 (5.452): the node's thermal state, read only under energy{}
         n.temperature = nd.getScalarOr("temperature", -1.0);
         n.heatInput = nd.getScalarOr("heatInput", 0.0);
+        // 5.737 (LOOP2P): the holdup the node supplies to drawing pipes;
+        // only legal under loopDyn{ twoFluid{} } (checked after the loopDyn
+        // block is parsed). -1 = inherit the twoFluid alpha0.
+        n.loopAlpha = nd.getScalarOr("alpha", -1.0);
+        if (n.loopAlpha >= 0.0
+            && (!(n.loopAlpha <= 1.0) || !std::isfinite(n.loopAlpha)))
+            cfFatal("transient: node '" + name
+                    + "' alpha must be a holdup in [0, 1]");
         if (nd.has("fixedPressure"))
         {
             n.pressureFixed = true;
@@ -5360,6 +5498,14 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
         p.roughness = pd.getScalarOr("roughness", 0.0);
         p.elevation = pd.getScalarOr("elevation", 0.0);
         p.initialFlow = pd.getScalarOr("initialFlow", 0.0);
+        // 5.737 (LOOP2P): the pipe's initial per-cell holdup; only legal
+        // under loopDyn{ twoFluid{} } (checked after the loopDyn block is
+        // parsed). -1 = inherit the twoFluid alpha0.
+        p.alpha0 = pd.getScalarOr("alpha0", -1.0);
+        if (p.alpha0 >= 0.0
+            && (!(p.alpha0 <= 1.0) || !std::isfinite(p.alpha0)))
+            cfFatal("transient: pipe '" + name
+                    + "' alpha0 must be a holdup in [0, 1]");
         // 5.538 (LOOPDYN): per-pipe distributed discretisation; only read
         // when the case declares a top-level loopDyn{} block (refused
         // without it below, so an undeclared case cannot silently ignore one).
@@ -6920,10 +7066,11 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
         const Dictionary& ld = caseDict.getDict("loopDyn");
         for (const std::string& k : ld.keys())
             if (k != "bulkModulus" && k != "sections" && k != "steadyInit"
-                && k != "pressureSchedule" && k != "injectionSchedule")
+                && k != "pressureSchedule" && k != "injectionSchedule"
+                && k != "twoFluid")
                 cfFatal("transient: loopDyn declares unknown key '" + k
                         + "': loopDyn takes bulkModulus, sections, steadyInit,"
-                          " pressureSchedule and injectionSchedule");
+                          " pressureSchedule, injectionSchedule and twoFluid");
         if (!ld.has("bulkModulus"))
             cfFatal("transient: loopDyn needs bulkModulus (Pa, the pipe-cell"
                     " fluid bulk modulus)");
@@ -7026,6 +7173,37 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
         };
         loadLoopSched("pressureSchedule", true);
         loadLoopSched("injectionSchedule", false);
+        // 5.737 (LOOP2P): the opt-in declarative two-phase mixture. Every
+        // key is read loudly; absent keeps the single-phase 5.538 solver bit
+        // for bit.
+        if (ld.has("twoFluid"))
+        {
+            const Dictionary& tf = ld.getDict("twoFluid");
+            for (const std::string& k : tf.keys())
+                if (k != "rhoL" && k != "rhoG" && k != "muL" && k != "muG"
+                    && k != "alpha0")
+                    cfFatal("transient: loopDyn twoFluid declares unknown"
+                            " key '" + k + "': twoFluid takes rhoL, rhoG,"
+                              " muL, muG and alpha0");
+            if (!tf.has("rhoL") || !tf.has("rhoG") || !tf.has("muL")
+                || !tf.has("muG"))
+                cfFatal("transient: loopDyn twoFluid needs rhoL, rhoG, muL"
+                        " and muG (the liquid/gas densities and viscosities"
+                        " the linear mixture mixes)");
+            c.loopDyn.twoFluidOn = true;
+            c.loopDyn.rhoL = tf.getScalar("rhoL");
+            c.loopDyn.rhoG = tf.getScalar("rhoG");
+            c.loopDyn.muL = tf.getScalar("muL");
+            c.loopDyn.muG = tf.getScalar("muG");
+            c.loopDyn.alpha0 = tf.getScalarOr("alpha0", 1.0);
+            if (!(c.loopDyn.rhoL > 0.0) || !(c.loopDyn.rhoG > 0.0)
+                || !(c.loopDyn.muL > 0.0) || !(c.loopDyn.muG > 0.0))
+                cfFatal("transient: loopDyn twoFluid rhoL/rhoG/muL/muG must"
+                        " all be positive");
+            if (!(c.loopDyn.alpha0 >= 0.0) || !(c.loopDyn.alpha0 <= 1.0))
+                cfFatal("transient: loopDyn twoFluid alpha0 must be a holdup"
+                        " in [0, 1]");
+        }
         if (c.loopDyn.steadyInit)
         {
             bool anyFixed = false;
@@ -7074,6 +7252,20 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                         " takes plain geometry pipes (from/to/length/diameter/"
                         "roughness/elevation/initialFlow/sections/"
                         "bulkModulus)");
+        // 5.737 (LOOP2P): the holdup keys are legal only under twoFluid{}.
+        if (!c.loopDyn.twoFluidOn)
+        {
+            for (const TransientNodeConfig& n : c.nodes)
+                if (n.loopAlpha >= 0.0)
+                    cfFatal("transient: loopDyn: node '" + n.name + "'"
+                            " declares alpha without loopDyn{ twoFluid{} }:"
+                            " the node holdup key is a twoFluid opt-in");
+            for (const TransientPipeConfig& pc : c.pipes)
+                if (pc.alpha0 >= 0.0)
+                    cfFatal("transient: loopDyn: pipe '" + pc.name + "'"
+                            " declares alpha0 without loopDyn{ twoFluid{} }:"
+                            " the pipe holdup key is a twoFluid opt-in");
+        }
     }
     else
     {
@@ -7083,6 +7275,17 @@ TransientCase loadTransientFromDict(const Dictionary& caseDict)
                         + (pc.sections != 0 ? "sections" : "bulkModulus")
                         + " without a top-level loopDyn{} block: the"
                           " distributed-loop keys are opt-in");
+        // 5.737 (LOOP2P): the holdup keys are loopDyn-only declarations.
+        for (const TransientNodeConfig& n : c.nodes)
+            if (n.loopAlpha >= 0.0)
+                cfFatal("transient: node '" + n.name + "' declares alpha"
+                        " without a top-level loopDyn{ twoFluid{} } block:"
+                        " the node holdup key is a loopDyn twoFluid opt-in");
+        for (const TransientPipeConfig& pc : c.pipes)
+            if (pc.alpha0 >= 0.0)
+                cfFatal("transient: pipe '" + pc.name + "' declares alpha0"
+                        " without a top-level loopDyn{ twoFluid{} } block:"
+                        " the pipe holdup key is a loopDyn twoFluid opt-in");
     }
     return c;
 }

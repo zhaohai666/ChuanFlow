@@ -85,6 +85,13 @@ int runLoopDyn(const TransientCase& c, const TransientTimeControls& tc,
     }
     DistributedLoop sim(c);
     sim.setStartTime(tc.startTime);
+    // 5.737 (LOOP2P): announce the opt-in two-phase mixture (its rhoL/rhoG/
+    // muL/muG and the alpha0 every inheriting node/pipe starts from).
+    if (sim.twoFluidOn())
+        log::info("loopDyn twoFluid: rhoL ", num17(c.loopDyn.rhoL),
+                  " rhoG ", num17(c.loopDyn.rhoG), " muL ",
+                  num17(c.loopDyn.muL), " muG ", num17(c.loopDyn.muG),
+                  " alpha0 ", num17(c.loopDyn.alpha0));
     if (sim.steadyInitRan())
         log::info("loopSteady residual ", num17(sim.steadyResidual()),
                   " iterations ", sim.steadyIterations());
@@ -108,6 +115,17 @@ int runLoopDyn(const TransientCase& c, const TransientTimeControls& tc,
             os << " p";
             for (double v : r.cellPressure) os << ' ' << v;
             log::info(os.str());
+            // 5.737 (LOOP2P): the per-cell holdups, only on twoFluid cases
+            // (cellAlpha is empty otherwise, so single-phase rows are byte
+            // for byte).
+            if (!r.cellAlpha.empty())
+            {
+                std::ostringstream as;
+                as << std::setprecision(17);
+                as << "loopAlpha " << r.name;
+                for (double v : r.cellAlpha) as << ' ' << v;
+                log::info(as.str());
+            }
         }
     };
 

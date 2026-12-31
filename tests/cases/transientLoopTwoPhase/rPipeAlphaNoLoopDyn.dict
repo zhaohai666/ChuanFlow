@@ -1,0 +1,4 @@
+fluid { rho 850; mu 0.001; }
+nodes { IN { fixedPressure 1.0001e5; } OUT { fixedPressure 1.0e5; } }
+pipes { MAIN { from IN; to OUT; length 10; diameter 0.05; alpha0 0.9; } }
+time { dt 0.5; endTime 1; }

@@ -44,6 +44,11 @@ struct TransientNodeConfig
     // when the case declares energy{}.
     double temperature = -1;
     double heatInput = 0;
+    // 5.737 (LOOP2P): the holdup the node supplies to every pipe that draws
+    // from it, read only when the case declares loopDyn{ twoFluid{} }. A
+    // static declared value for this increment (the node does not mix its
+    // inflows yet -- recorded boundary); -1 = inherit the twoFluid alpha0.
+    double loopAlpha = -1;
 };
 
 struct TransientPipeConfig
@@ -61,6 +66,9 @@ struct TransientPipeConfig
     // loopDyn default sections; bulkModulus < 0 = inherit its default.
     int sections = 0;
     double bulkModulus = -1;
+    // 5.737 (LOOP2P): the pipe's initial per-cell holdup, read only when the
+    // case declares loopDyn{ twoFluid{} }; -1 = inherit the twoFluid alpha0.
+    double alpha0 = -1;
     double valveK = 0;           // open-valve loss coefficient dp = K rho v^2/2
     // linear schedule: K ramps valveK -> valveKClosed over
     // [valveCloseStart, valveCloseEnd], holds closed, then ramps back over
@@ -1066,6 +1074,22 @@ struct TransientLoopDynConfig
     // and signed node injection on free nodes.
     std::vector<TransientLoopSchedule> pressureSchedules;
     std::vector<TransientLoopSchedule> injectionSchedules;
+    // 5.737 (LOOP2P): opt-in declarative two-phase mixture on the distributed
+    // loop. The hydraulics keep the same fully-implicit Newton rows but price
+    // every face on the linear mixture rho_m = a*rhoL + (1-a)*rhoG and
+    // mu_m = a*muL + (1-a)*muG, with a frozen at the face's upwind cell's
+    // committed holdup (operator splitting -- the alpha field does not enter
+    // the Jacobian). After each hydraulic commit the per-cell holdups march by
+    // an implicit upwind transport on the newly committed face flows (closed
+    // form per pipe, boundary influx takes the from-node's declared alpha).
+    // Absent (default) the loop stays the single-phase 5.538 solver bit for
+    // bit.
+    bool twoFluidOn = false;
+    double rhoL = 0;     // kg/m3, liquid density (> 0 when opted in)
+    double rhoG = 0;     // kg/m3, gas density (> 0 when opted in)
+    double muL = 0;      // Pa.s, liquid viscosity (> 0 when opted in)
+    double muG = 0;      // Pa.s, gas viscosity (> 0 when opted in)
+    double alpha0 = 1.0; // default holdup for nodes/pipes that do not override
 };
 
 /// One node of the distributed loop at the last committed step.
@@ -1077,13 +1101,16 @@ struct LoopNodeReadout
 
 /// One pipe of the distributed loop at the last committed step: N+1 face
 /// flows (face 0 enters from the `from` node, face N leaves into the `to`
-/// node) and N cell-centre pressures.
+/// node) and N cell-centre pressures. 5.737 (LOOP2P): when the case declares
+/// loopDyn{ twoFluid{} }, cellAlpha carries the N committed per-cell holdups
+/// (empty on every single-phase case, so the printed rows are unchanged).
 struct LoopPipeReadout
 {
     std::string name;
     int sections = 0;
     std::vector<double> faceFlow;
     std::vector<double> cellPressure;
+    std::vector<double> cellAlpha;
 };
 
 struct TransientCase
@@ -1933,6 +1960,10 @@ public:
     double steadyResidual() const { return steadyResidual_; }
     int steadyIterations() const { return steadyIterations_; }
 
+    /// 5.737 (LOOP2P): whether the loop carries the declarative two-phase
+    /// mixture (the app prints per-cell alpha rows only then).
+    bool twoFluidOn() const { return twoFluid_; }
+
 private:
     struct LoopNode
     {
@@ -1962,6 +1993,8 @@ private:
         std::size_t faceOff = 0, cellOff = 0;
         std::vector<double> q;  // N+1 committed face flows
         std::vector<double> pc; // N committed cell pressures
+        // 5.737 (LOOP2P): N committed per-cell holdups (twoFluid cases only).
+        std::vector<double> alpha;
     };
 
     FluidProperties fluid_;
@@ -1977,6 +2010,24 @@ private:
     bool steadyInitRan_ = false;
     double steadyResidual_ = 0;
     int steadyIterations_ = 0;
+    // 5.737 (LOOP2P): the declarative two-phase mixture. The per-face
+    // properties freeze the face's upwind cell holdup at the step's committed
+    // value (splitting); nodeAlpha_ is the static declared holdup each node
+    // supplies to pipes that draw from it.
+    bool twoFluid_ = false;
+    double rhoL_ = 0, rhoG_ = 0, muL_ = 0, muG_ = 0;
+    std::vector<double> nodeAlpha_;
+
+    /// Mixture properties at one face of pipe e (k in [0, N]): the linear
+    /// mix on the face's upwind cell holdup (face 0 -> cell 0, face k ->
+    /// cell k-1, face N -> cell N-1). Single-phase cases return fluid_.
+    FluidProperties loopFaceProps(std::size_t e, int k) const;
+
+    /// 5.737 (LOOP2P): one implicit upwind transport step of the per-cell
+    /// holdups on the newly committed face flows (one dense N x N solve per
+    /// pipe; boundary influx takes the from-node's declared holdup, reverse
+    /// inflow at the far face the to-node's).
+    void transportAlpha(double dt);
 };
 
 /// 5.538 (LOOPDYN): one distributed-pipe readout row accessor is the same

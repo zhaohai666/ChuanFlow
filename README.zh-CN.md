@@ -88,6 +88,11 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   含抑制剂投加、变频泵频率、死区/限速语义，以及 OLGA 风格的
   `MODE / SETPOINT / SATURATED / RATELIMITED / ACTIVATED` 输出面）、泄漏检测与定位、
   关井—复启—凝液膜状态。
+- **两流体管道阀门（§5.736）**：集中式局部损失 `K(t)·ρ·|q|q/(2A²)` 骑在 serial 与分支网络
+  Newton 共用的混合动量行上，由共享日程求值器定价（`valveClose/valveOpen` 线性 ramp、
+  多段 `valveSchedule` 事件表、与原始键逐字节等价的 `shutIn/startup` 别名、`valveJournal`
+  相位事件行 + 每帧 `valveOut kv/valvdp`）；rate 边界、sealed 线与六方程路线响亮拒收阀门。
+  层流锚逐帧闭式重放（`verify.twoFluidValve`，35 条）。
 - **风险读数**：逐帧 `riskReport{}`（冲蚀速度比、水合物过冷度分级、CO₂/H₂S 酸性分级），只读、
   绝不改动解。
 

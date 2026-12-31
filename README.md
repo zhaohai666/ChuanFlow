@@ -125,6 +125,13 @@ Distributed two-fluid dynamics for start-up, shut-in and slugging studies.
   semantics and the OLGA-style `MODE / SETPOINT / SATURATED / RATELIMITED / ACTIVATED` output
   surface), leak detection and location, shut-in / slush / condensate-film states,
   **shut-in → restart** cycles.
+- **Pipe valves on the two-fluid row (§5.736)** — a concentrated form loss
+  `K(t)·ρ·|q|q/(2A²)` riding the same mixture momentum row the serial and the branch-network
+  Newton solve, priced by the shared schedule evaluators (`valveClose/valveOpen` ramps, the
+  multi-segment `valveSchedule` event table, `shutIn/startup` aliases byte-identical to the
+  raw keys, `valveJournal` phase events + per-frame `valveOut kv/valvdp`); rate-boundaries,
+  sealed lines and the six-equation route refuse a valve loudly. The laminar anchor replays
+  every frame in closed form (`verify.twoFluidValve`, 35 checks).
 - **Risk readouts** — per-frame `riskReport{}`: erosion velocity ratio, hydrate sub-cooling
   grading, CO₂/H₂S acidity grading — strictly read-only, never mutates the solution.
 

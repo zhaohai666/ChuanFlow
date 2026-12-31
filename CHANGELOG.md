@@ -3654,6 +3654,17 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.736（TFVALVE）两流体管道关阀/启停边界（`chflow-1d-twofluid`，#21）
+
+- **目的**：任务 #21「完善瞬态密封、关阀、启停边界」。§5.405（T5）已在管网瞬态（`transient.cpp`）交付 shut-in/startup 显式原语与阀门日程，但 OLGA 主路径 `chflow-1d-twofluid` 只有气举阀（5.527）——管道上没有任何关阀/开阀/多段日程能力。本轮把**同一套日程语义**带进两流体管道动量行：集中式局部损失 `dp_valve = K(t)·ρ_m·|q|·q/(2A²)`（q = A·vM，与 transient 的 `dpabr` 同一公式），serial 压力驱动 Newton 与分支网络 Newton（`solveNetwork` 的自由管行）调**同一个 `TwoFluidPipe::momentumResidual`**，单点接入两路同时生效。
+- **共享求值器**：`valveKAt` / `eventTableAt` 从 transient.cpp 提为 inline 共享头 `src/1d/include/cf/1d/ValveSchedule.h`（逐字搬移不改语义，transient 算例逐字节不变）；单周期 close/open ramp 与多段事件表（相邻等时刻=阶跃、步进瞬时取后值）由两内核共用。
+- **声明**（管道块内，serial `pipe{}`/`pipes{}` 与 network `pipes{}` 逐管道）：`valveClose { start; end; closedK; }`、`valveOpen { start; end; }`、`valveSchedule { events { <name> { t; k; } } }`（与单周期键互斥）、`valveJournal true;`；§5.405 同款别名 `shutIn { at; ramp; closedK; }` / `startup { at; ramp; }`（写同一批字段，别名算例与手写孪生**逐字节相同**；shutIn closedK 必须 > 0——不收紧行的不是关阀是旋钮）。K(t) 于步区间中点冻结（与 `applySchedule` 的 inlet 速率点同规则），K = 0 段外 → 未声明算例残差逐字节不变。
+- **journal**：相位 `open/rampClose/closed/rampOpen`（schedule 臂为 `hold/rampClose/rampOpen` 按段斜率）变化才追加 `TwoFluidValveRecord`，app 侧 cursor 一次性打印 `event valve <pipe> <phase> t <t> value <kv>`；每帧 opt-in `valveOut <pipe> kv <kv> valvdp <Pa>`（冻结 K × 步末 vM × 平均混合密度）。stdout-only——JSON 文档尚无 valve 表（记边界）。
+- **拒收**：`valveSchedule` 与单周期键同报、空/非升序/负 K 事件表、`valveOpen` 无 `valveClose`、`valveOpen` 先于 `valveClose` 结束、`closedK ≤ 0`、坏 ramp 序、shutIn/startup 与原始键同报（13 条）；运行门——rate 边界（边界强加速率，阀无可节流）、双端 sealed（通量已恒零）、sixEquation（分布式相动量行无集中 K 账）、网络分支 sealed dead leg / rate far end 带阀（构造期拒收）。
+- **checker**：新增 `tests/check_two_fluid_valve.py`（`verify.twoFluidValve`，35 条，TIMEOUT 120）+ 算例组 `tests/cases/twoFluidValve/`（基例/糖/有限 K/schedule/重开/无阀对照/网络 + 13 拒收 dict）。checker 从不信任内核：层流 Wallis-slip-0 锚上管道动量行恰为 `I·du/dt + K·u + kv·ρ_m·|u|·u/2 = dp`（I = ρ_m·L、K = 32·μ_m·L/D²），**每帧闭式重放**（隐式 Euler 二次方程正根，含 1e12 关阀臂的 2e-6 m/s 数值静止与有限 closedK 臂的 17 位全程重放）、valveOut 的 kv/valvdp 逐帧重放、journal 相位序列与时刻、糖臂逐字节孪生、重开臂终帧对无阀稳态（endTime 200 s，~20τ 弛豫后 Δ < 1e-9）、网络臂关阀后全压差落阀（valvdp = 200 Pa ± 壁面份额）与 vM < 1.5e-6、三跑逐字节确定性。
+- **验收**：`verify.twoFluidValve` 35/35；窄回归 `verify.twoFluid*` 98/98 + `verify.transientResultJson` 全绿（`verify.shutInPrimitives` 失败为上轮已定性的沙箱 rmdir 环境伪失败，与本批无关）；在册 ctest 655→656。
+- **边界（如实）**：阀门是集中式 K 损失（不建阀门几何/不打印逐阀剖面）；压力剖面 readout 不含集中压降（cellPressureLosses 只报壁面份额，阀门压降经 valveOut 行报告）；JSON 面无 valveOut/journal 表；network 分支的 `perPipe` 共享块不带阀（阀逐管道声明于 `pipes{}` 子块）；声学/六方程/组合管与阀互斥（响亮拒收）。
+
 ## §5.735（CASREAD）Fluent legacy ASCII .cas 网格读取骨架（`chflow-3d-fluent-cas`，点元交付）
 
 - **目的**：P1-14 Fluent 网格导入子项的第一步。Fluent legacy ASCII `.cas` 是工业算例最通用的交换格式之一；本轮先完成**格式盘点（二源以上核实）+ 解析器骨架 + 独立 app 报告**，把格式契约全部落进校验与文档，polyMesh 构建与求解器接线留下一增量（对标 §5.639 POLYVOL 的点元交付模式）。格式事实三方核实一致：ANSYS 官方文档 Appendix B「Legacy Case and Data File Formats」、TGrid Appendix B PDF、STAR-CCM+ 导入器段类型清单。

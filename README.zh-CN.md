@@ -124,6 +124,7 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
 - **多相**：**VOF + PLIC** 重构、界面锐化、接触角、薄液膜与液滴撞击；相变（蒸发/冷凝、熔化、
   Marangoni）；**Euler–Euler** 双流体 + 双峰粒径群、阻力/升力/虚质量/历史力、湍流扩散、界面压缩；
   **DPM** 单向与动量双向 + TAB 破碎、聚并、软球 DEM；QMOM / PBM 群平衡；可压 VOF 声速闭合；
+  VOF surfaceTension 动量分支经与 pisoFoam 同一 PisoSolver 接入 makeTurbulence 湍流全族（§5.721，均匀 alpha 档与 piso 逐位孪生）；
   Zwart–Gerber–Bernard 输运型空化。
 - **热/燃烧/辐射**：共轭传热 CHT、壳导热、组分与焓输运、单步/详细化学/**EDC**/**flamelet**
   燃烧（含着火熄火极限；污染物目前为点元后处理）、P1 / 离散坐标 DO / 面辐射 SEPGRADE、
@@ -192,7 +193,7 @@ tests/          561 份 case 字典、verify.* checker、单元测试、基准�
 `dd45808` 规模：**≈15.5 万行 C++**（cf1d 6.6 万 / cf3d 6.1 万 / cf_pvt 1.4 万 / coupling 0.63 万 /
 bindings 0.48 万 / common 0.34 万）、**Rust 3.9 k 行**（CLI 426 行 + GUI 宿主 3.5 k 行）、
 前端 **3.83 万行** JS/HTML/CSS、
-**103** 个求解器/工具可执行文件、**563** 份 case 字典、**530** 个 `tests/check_*.py`、**643** 项在册回归（MPI 可用配置）。
+**103** 个求解器/工具可执行文件、**563** 份 case 字典、**530** 个 `tests/check_*.py`、**644** 项在册回归（MPI 可用配置）。
 
 ---
 
@@ -383,7 +384,7 @@ bash gui/package_app.sh          # 打包 macOS .app
 | `<module>.unit` | 21 | 库级单元测试（kernel / linear / network / transient / twoFluid / nodal / pvt / piso / mrf / cyclic / aleSolver / realGas / gmshMesh / turbulence / gradient / vof / plic / coupling …） |
 | `cli.*` | 4 | 分发、输出透传、缺内核报错 |
 | `gui.*` | 5 | Rust 单测与构建、前端逻辑、DOM 冒烟、真内核 GUI |
-| **合计** | **643** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
+| **合计** | **644** | 本机实测配置：MPI 可用、GUI 测试启用、`CHFLOW_WITH_PYTHON=OFF` |
 
 无 MPI 的机器上四个分布式套件（`verify.mpiLinearSolver`、`verify.mpiFlowSolver`、
 `verify.mpiPisoSolver`、`verify.mpiScalingSmoke`）不注册，同一棵树跑 **599/599**；

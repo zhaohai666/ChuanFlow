@@ -3654,6 +3654,19 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.721（P1-1）VOF 动量分支接入 makeTurbulence 全族
+
+- **目的**：兑现对标缺口"VOF/可压场级 app 未接入 makeTurbulence 全族"。本包先做 VOF（与 pisoFoamApp 完全同路径、低风险）：`vofApp` 表面张力动量分支（`surfaceTension{}` + `patches{}`）opt-in `turbulence{}` 后与 `chflow-piso-foam` 走**同一个** `solveTransientIncompressiblePiso(mesh, U, p, phi, nu, schemes, ctl, turb)`——每步 `turb->correctTurbulence(dt)` 定价 `nuEffFace()` 进动量扩散，CN 动量 + 湍流在 solver 层响亮拒收。缺省（无 `turbulence{}`）与既有 VOF 全族输出逐字节不变。
+- **物性接线语义（§5.721 的正道）**：vofApp 的 `properties{}` 是**离线 flash** 物性源（装载时一次算 `nuL`/`sigma`，不走 piso 在线 `ctl.props` 路径），与湍流 `nut` 无双计——因此 **`properties{} + turbulence{}` 是合法组合**，正是 cf3d_pvt 单一层流物性来源 + 湍流附加的本意（区别于 piso 在线变物性与湍流同供面黏性的互斥语义）。层流 ν 来自 surfaceTension 的 `nu`（或 properties flash），湍流 νt 是附加项，一条链一个来源。
+- **checkpoint 湍流模式**（与 pisoFoamApp §5.718 模板逐字段对齐）：meta `"turbulence"` = `turb ? (transportsK() ? dissipationName() : "noK") : "off"`；`if (turb)` 存 `k/dissipation/nut` 三个标量场；restore 校验 `metaStringOr("turbulence","off")` 不匹配即 cfFatal（缺 meta 的旧文件/换模型的文件都拒绝静默重启进另一条涡黏历史）；RSM（`auxField`/`extraAuxFields` 非空）无条件拒收——checkpoint 只存标量场。
+- **随批修复一（接线正确性）**：vofApp 动量分支缺 `phi.correctBoundaryFlux(U)`——pisoFoamApp 在主循环前把 patch 通量初始化为 `U·Sf`（L501，且湍流模型在初始通量存在后才创建，因为模型输运用 phi）。vof 的 phi 全零起步使首步 inlet 邻列动量方程缺对流入口贡献。修复后湍流模型创建顺序也对齐（flux 先于 makeTurbulence）。
+- **随批修复二（守卫语义）**：vofApp 的 non-finite 守卫读 `pIn − pOut`（`phasePressures`：alpha>0.99 / alpha<0.01 两相各自的平均压力）。alpha 场**均匀**（无界面）时无第二相，空侧报 NaN，合法的单相均匀 case 被误判发散。修复：dp 检查以 `hasInterface`（`alpha.max()−alpha.min() > 0.01`）门控，损失的压力发散信号由 `continuityError` 的 finite 检查补位（PISO 内 p 失效必污染 phi）。报告文本不变。
+- **孪生锚（决定性验收）**：alpha≡1（plane 在域外）⇒ ∇α=0 ⇒ CSF 力恒 0 ⇒ vofApp 与 pisoFoamApp 走同一 PisoSolver。checker 从 vof case 文本**程序化生成** piso 孪生 deck（surfaceTension/alpha/solverTol 块换成 piso 块、alpha patch 键剥除、nu 提到顶层），两臂各跑 10 步，checkpoint 的 **U/p/phi/k/dissipation/nut 六个数组按文本逐位一致**（checkpoint 写全精度，同文本即同比特）。诊断过程抓出一个 piso 端固有语义：主循环 `dt = min(adaptiveDt, endTime−t)` 的 endTime−t 在 t 浮点累加 10 次 1e-4 后带 1 ulp 偏差，最后一步 dt 与 vof 的整数步循环差 1 ulp → p 差 6e-13；case 用**二进制精确** dt（2^−13 = 1.220703125e−4）使累加与裁剪都无浮点误差，10 步全长逐位孪生成立。steps 1–9 在十进制 dt 下已逐位一致（分叉只在末步 clamp），差异是 piso 的时间记账性质而非方程差异——如实记录。
+- **checker**（`tests/check_vof_turbulence.py`，`verify.vofTurbulence`，33 条）：A 湍流孪生逐位 + 两臂 meta 均带模型名；B 层流孪生逐位（无 turbulence 块两臂均无 k/eps/nut 数组）；C 静止全 no-slip 盒 uRef=0 ⇒ k0=0 平凡解（U/p 恒零，k/nut ≤ 1e-10 的除零保护噪声地板，如实记录）；D split/continuous 重启逐位（report 行 + 全数组含 alpha）+ meta 换模型拒收 + meta 剥除拒收；E 拒收集：`velocity{}` 输运 + turbulence（"turbulence{} prices the momentum diffusion"）、film + turbulence、RSM + checkpoint（unstored stress/aux）、CN 动量 + turbulence（solver 层）。算例 `tests/cases/vofTurbulence/case.dict`（60×20×1 槽道，inlet U(1 0 0)，kEpsilon intensity 0.05）。
+- **可压 app 边界（如实，留待专门小包）**：`compressibleApp` 是密度基显式 HLLC，动量扩散为常量 μ 的 `compressible::viscousStressDivergence`；kinematic RansModel（"Everything is kinematic (density 1)"）直接接入物理上不对——密度加权 RANS 变体（ρk 方程、可压耗散、 FACE 可压缩通量）需要专门设计与验收，本包不做、不假装接了。
+- **验收**：ctest 在册 643→644；VOF 全族（oscillating/droplet/dropletPlic/film/filmEvap/phaseChange/checkpoint/turbulence）+ turbulentChannel/pisoCrankNicolson 窄回归全绿。**边界（如实）**：VOF 湍流是单流体 kinematic 动量上的 RANS（VOF 界面存在时混合物的湍流封闭是建模问题，本包只在无界面/均匀 alpha 路径与 pisoFoamApp 严格孪生）；checkpoint 湍流臂不支持 SA 之外的 transportsK=false 模型存档差异（k 字段对 SA 是模型内部态，与 pisoFoamApp 同口径存取）；MPI VOF 未涉及。
+
+
 ## §5.720（P0-3）外部真值入库（Nikuradse 1933）与 3D 流场冻结伴随/UQ 推广
 
 - **目的**：兑现 P0-3 两半——①建 `tests/external` 录入可逐行溯源的公开实验真值（禁合成数据）；②把 §5.680 只接 scalarTransportApp 的离散伴随/UQ 推广到主 3D 流场求解器 `chflow-simple-foam`。缺省（无 `objective`/`adjoint`/`uq` 块）与既有 SIMPLE 输出逐字节不变。

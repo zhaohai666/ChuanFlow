@@ -170,7 +170,9 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   Marangoni); **Euler–Euler** two-fluid with bimodal size groups, drag / lift / virtual-mass /
   history closures, turbulent dispersion, interface compression; **DPM** one-way and momentum
   two-way with TAB breakup, coalescence and soft-sphere DEM; QMOM / PBM population balances;
-  compressible-VOF speed-of-sound closure; Zwart–Gerber–Bernard transport cavitation.
+  compressible-VOF speed-of-sound closure; Zwart–Gerber–Bernard transport cavitation; the VOF
+  surface-tension momentum branch carries the full `makeTurbulence` RANS family through the same
+  PisoSolver as pisoFoam (§5.721, byte-level twin on a uniform-alpha deck).
 - **Heat, combustion, radiation** — conjugate heat transfer, shell conduction, species /
   enthalpy transport, single-step, detailed-chemistry, **EDC** and **flamelet** combustion with
   ignition/extinction limits and pollutants as post-processing point models, P1 / discrete
@@ -257,7 +259,7 @@ ChuanFlow/
 **Scale at `dd45808`:** ≈155 k lines of C++ (`cf1d` 66 k, `cf3d` 61 k, `cf_pvt` 14 k,
 `cf_coupling` 6.3 k, bindings 4.8 k, `cf_common` 3.4 k), 3.9 k lines of Rust (CLI 0.43 k +
 GUI host 3.5 k), 38.25 k lines of JS/HTML/CSS in the frontend, **103** solver/tool executables, **563** case decks, **530**
-`tests/check_*.py` checker scripts, **643** registered tests (MPI-enabled configuration).
+`tests/check_*.py` checker scripts, **644** registered tests (MPI-enabled configuration).
 
 ---
 
@@ -486,13 +488,13 @@ Single entry point: `ctest --test-dir build`.
 | `<module>.unit` | 21 | Library-level unit tests (`kernel`, `linear`, `network`, `transient`, `twoFluid`, `nodal`, `pvt`, `piso`, `mrf`, `cyclic`, `aleSolver`, `realGas`, `gmshMesh`, `turbulence`, `gradient`, `vof`, `plic`, `coupling`, …) |
 | `cli.*` | 4 | Dispatch, output pass-through, missing-kernel errors |
 | `gui.*` | 5 | Rust unit/build, frontend logic, DOM smoke, real-kernel GUI tests |
-| **total** | **643** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
+| **total** | **644** | as registered by this configuration: MPI found, GUI tests enabled, `CHFLOW_WITH_PYTHON=OFF` |
 
 On a machine without MPI the four distributed suites (`verify.mpiLinearSolver`,
 `verify.mpiFlowSolver`, `verify.mpiPisoSolver`, `verify.mpiScalingSmoke`) do not register and
 the same tree runs **599/599**; `verify.p1StructurePolyAmr` keeps its serial legs in both.
 
-With Python bindings enabled the `python.*` family is registered on top of the 643 (it is not
+With Python bindings enabled the `python.*` family is registered on top of the 644 (it is not
 part of the number quoted in the badge above), so always quote the configure flags together
 with a test count.
 

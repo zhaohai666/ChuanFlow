@@ -8094,6 +8094,23 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofCheckpoint/case.dict)
 set_tests_properties(verify.vofCheckpoint PROPERTIES TIMEOUT 300)
 
+# 5.721 (VOFTURB): makeTurbulence on the VOF surface-tension momentum branch.
+# The case's alpha plane sits outside the domain so the CSF force is exactly
+# zero and the vofApp momentum branch is the same solveTransientIncompressible
+# Piso pisoFoamApp drives: turbulent and laminar twins must be byte-identical
+# on U/p/phi/k/dissipation/nut, the still box gives the uRef = 0 trivial
+# solution, split/continuous restarts agree byte-for-byte behind the
+# turbulence meta guard, and transport/film/RSM-aux/CrankNicolson decks are
+# refused loudly.
+add_test(
+    NAME verify.vofTurbulence
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_vof_turbulence.py
+        $<TARGET_FILE:chflow-vof>
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/vofTurbulence/case.dict)
+set_tests_properties(verify.vofTurbulence PROPERTIES TIMEOUT 300)
+
 # 5.683 (K4): Peng-Robinson pressure in the five-row fully-coupled block
 # Newton (independent Python PR replay, heated PR temperature feedback,
 # default/split/ideal twins, blackOil/coupledFlash/fluidZones refusals).

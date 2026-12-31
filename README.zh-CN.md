@@ -129,6 +129,20 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   块臂对 composition / blackOil / massTransfer / hydrate / wax / freezeout / momentum /
   volumeSource 响亮拒收。`verify.twoFluidPhaseCoupled`（64 条）从打印单元独立重放 Tm 恒等式、
   `qpc = L·gam·A`、冻结 gam、精确单步质量行映射、LF 持液率全量守恒、逐步相能量残差与 ledger。
+- **AMG 容差复用（§5.738）**：`simple { linearSolver amg; amgReuseTol <tol>; }` / `piso` 同键——
+  稀疏结构逐位相同且数值漂移 ≤ `tol` 相对（inf 范数）的压力方程复用唯一聚合层级，由 `refreshValues`
+  从**当前**矩阵重推平滑对角、Galerkin 值与最粗层因子（绝不用陈旧算子）；台账行
+  `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
+  §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
+  并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **Fluent `.cas` → polyMesh 构建（§5.739）**：`chflow-3d-fluent-cas` 把保留的连接性升格为求解器级
+  `polyMesh`（`FluentCasMesh::toPolyMesh`）：internal faces 保持文件顺序在前、boundary faces 按 zone
+  分组随后；interior face 写成 c0 > c1 的交换 cell 并反转顶点环（owner→neighbour 法向由环携带）；
+  patch per boundary zone（名从 `(45)` 回填或 `zone_<id>`，type 用 `patches{}` 覆盖优先，否则 bc 映射
+  4/10/20/9→inlet、5/36→outlet、7→symmetry、其余→wall），cellZones 变 cell regions。
+  `mesh { format fluent-cas; }` 与 gmsh 并列成为求解器侧网格格式。periodic-shadow 对与
+  interface/porous-jump/parent bc 响亮拒收（AMI 语义与周期平移向量未定价），无 owner/neighbour 契约
+  的 face 同样拒收。§5.735 报告行逐行不变——polyMesh 块是 additive（`verify.fluentCasMesh`，18 条）。
 - **Fluent legacy ASCII `.cas` 网格读取骨架（§5.735）**：`chflow-3d-fluent-cas` 解析 Fluent 传统
   ASCII 算例文件（格式三方核实：ANSYS Appendix B legacy 格式、TGrid Appendix B、STAR-CCM+ 导入器）：
   引号感知括号树扫描、段内索引十六进制（仅 `ND` 维度是十进制）、三大计数声明、逐 zone 区间无缝

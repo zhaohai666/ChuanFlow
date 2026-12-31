@@ -3654,6 +3654,14 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.739（CASMESH）Fluent .cas → polyMesh 求解器级网格构建（`chflow-3d-fluent-cas`，`mesh { format fluent-cas; }`，#13 子项①）
+
+- **目的**：§5.735 的读取骨架把连接性「校验后即弃」，本轮把它升格为 polyMesh——`FluentCasMesh::toPolyMesh(path, patchTypes)`：internal faces 保持文件顺序在前、boundary faces 按 zone 文件顺序随后；interior face 若 c0 > c1（Fluent 只承诺两个邻居，不承诺 polyMesh 顺序）则交换 cell 并反转顶点环，owner→neighbour 法向由环携带；patch per boundary zone（名从 `(45)` 回填或缺省 `zone_<id>`；type 用 `patches{}` 覆盖优先，否则 bc 映射 4/10/20/9→inlet、5/36→outlet、7→symmetry、其余→wall）；cellZones → `setCellRegions`（zone 名或缺省 fluid/solid 族名）。app 摘要末尾追加 additive polyMesh 块（`polyMesh: points/faces/cells/internal/boundary`、`volume`（cellVolumes 求和）、逐 patch `name type start size`、`cellRegion name cells N`），§5.735 的 stdout 契约逐行不变。
+- **新格式入口**：`mesh { format fluent-cas; file …; patches { … } }` 与 gmsh 并列，patchTypes 覆盖逻辑共用。
+- **拒收**：`(18)` periodic-shadow 对（polyMesh 的 periodic 契约需要 legacy 格式不携带的平移向量）；bc 24/14/31（interface/porous-jump/parent——非共形 AMI / zone-pair 语义未定价）；interior face 无 neighbour、boundary face 带 neighbour、face 无 owner cell。
+- **验收**：新增 `verify.fluentCasMesh`（18 条，纯 stdlib 从 stdout 独立重推）：生成器自带角账（环 owner→neighbour、边界外向），逐行重放 polyMesh 摘要（计数、精确体积、patch 名/型/起止、cellRegion）；interior 全体 c0>c1 + 环反转写出的翻转网格 stdout 与 canonical 逐字节相同（swap+reverse 契约）；退化板（3×1×2）与单 cell（0 internal faces）网格；提交夹具 `hex2cells.cas`（2×1×1 共形、6 patch）重放；三跑字节确定；7 条拒收。既有 `verify.fluentCasReader` 40/40 全绿：其生成器与提交夹具 `hex2.cas` 从「每侧一个大 quad + 单一代表 cell」的非共形风格改为逐 cell 共形外向环（polyMesh 为连接性定价后，非共形粗边界 face 无法归属 owner），periodic 臂从接受改为 polyMesh 构建处响亮拒收。ctest 在册 657→659。
+- **边界**：非共形网格（粗边界面、AMI/interface）响亮拒收而非插值；周期网格不支持；2D 网格仍在维度段拒收（§5.735 契约延续）。
+
 ## §5.738（AMGREUSE）串行 SIMPLE/PISO 的 AMG 容差复用 + 数值刷新（`chflow-simple-foam`/`chflow-piso-foam`，移植 parked wip-amg）
 
 - **目的**：把停放分支 `wip-amg`（FL2/W4，自 batch-gap-audit 停放）的工作合并进 main。main 已有三块 AMG 复用拼图中的两块——§5.418 的 `AmgSetupCache`（跨压力方程实例的 **bit-exact** 复用）与 §5.684 的 `AmgPreconditioner::refreshValues`（同稀疏模式数值刷新，MPI 侧已用）——但串行 solver 循环缺把两者连起来的**容差门**：上风对角 `aDiag` 每 sweep 都动，bit-exact 比较永不命中（§5.418 登记的复用率为 0），而聚合依赖的结构不变。本轮补上第三块并吸收 wip-amg 的快路径优化。

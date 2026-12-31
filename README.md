@@ -179,6 +179,25 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `verify.twoFluidPhaseCoupled` (64 checks) replays the Tm identity, `qpc = L·gam·A`, the frozen
   gam, the exact one-step mass-row map, the full LF holdup conservation, per-step phase-energy
   residuals and the formation ledger from the printed cells alone.
+- **AMG setup reuse with a tolerance (§5.738)** — `simple { linearSolver amg; amgReuseTol <tol>; }` /
+  `piso` same key keeps one aggregation hierarchy across pressure solves whose sparse pattern is
+  bit-identical and whose numeric drift stays within `tol` (relative inf-norm), re-deriving smoothing
+  diagonals, Galerkin values and the coarsest factor from the current matrix via `refreshValues`
+  (never a stale operator); the ledger line `amg: refreshes N tol T setupWall S solveWall C cgSolves K`
+  appears only when `tol` is declared, and the default 0 keeps the §5.418 bit-exact reuse
+  byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
+  primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
+  Galerkin build).
+- **Fluent `.cas` → polyMesh build (§5.739)** — `chflow-3d-fluent-cas` now constructs a solver-grade
+  `polyMesh` from the retained connectivity (`FluentCasMesh::toPolyMesh`): internal faces first in
+  file order, boundary faces grouped per zone; interior faces written with `c0 > c1` are swapped with
+  their vertex ring reversed (the owner→neighbour normal stays with the ring); patches come from the
+  boundary zones (name from `(45)` or `zone_<id>`, type from a `patches{}` override else the bc map
+  4/10/20/9→inlet, 5/36→outlet, 7→symmetry, else wall) and cell zones become cell regions.
+  `mesh { format fluent-cas; }` joins gmsh as a solver-side mesh format. Periodic-shadow pairs and
+  interface/porous-jump/parent bc types are refused loudly (AMI semantics and periodic translation
+  vectors are not priced), as are faces without the owner/neighbour contract. The 5.735 report lines
+  are unchanged — the polyMesh block is additive (`verify.fluentCasMesh`, 18 checks).
 - **Fluent legacy ASCII `.cas` grid reader skeleton (§5.735)** — `chflow-3d-fluent-cas` parses
   Fluent legacy ASCII case files (format audited against three sources: ANSYS Appendix B legacy
   formats, TGrid Appendix B, STAR-CCM+ importer): a quote-aware bracket-tree scanner, hexadecimal

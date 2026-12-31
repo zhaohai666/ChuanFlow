@@ -93,6 +93,14 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   多段 `valveSchedule` 事件表、与原始键逐字节等价的 `shutIn/startup` 别名、`valveJournal`
   相位事件行 + 每帧 `valveOut kv/valvdp`）；rate 边界、sealed 线与六方程路线响亮拒收阀门。
   层流锚逐帧闭式重放（`verify.twoFluidValve`，35 条）。
+- **分布式环路承载两相物理（§5.737）**：`loopDyn` 一般环路分布式瞬态（面流量/cell 压力/
+  节点压力的全隐式 Newton）新增声明式两相混合 opt-in：`loopDyn{ twoFluid{ rhoL; rhoG;
+  muL; muG; alpha0; } }` 与 node `alpha`/pipe `alpha0` 持液率键（∈[0,1]，缺省继承）。
+  Newton 方程组一行未改——每个 face 定价其上游 cell 冻结 alpha 的线性混合 `rho_m/mu_m`
+  （分裂式），每步水力提交后逐 cell 持液率按新提交面流量做隐式迎风输运（边界流入取节点
+  declared alpha）。twoFluid 算例每帧追加 17 位 `loopAlpha` 行、单相算例逐字节不变。
+  checker 从 stdout 独立闭式重放整条 march（层流串联递推 + 迎风平移，单管与定压分割双管；
+  `verify.transientLoopTwoPhase`，28 条）。
 - **风险读数**：逐帧 `riskReport{}`（冲蚀速度比、水合物过冷度分级、CO₂/H₂S 酸性分级），只读、
   绝不改动解。
 

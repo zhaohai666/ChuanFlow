@@ -132,6 +132,18 @@ Distributed two-fluid dynamics for start-up, shut-in and slugging studies.
   raw keys, `valveJournal` phase events + per-frame `valveOut kv/valvdp`); rate-boundaries,
   sealed lines and the six-equation route refuse a valve loudly. The laminar anchor replays
   every frame in closed form (`verify.twoFluidValve`, 35 checks).
+- **Two-phase physics on the distributed loop (§5.737)** — the `loopDyn` general-loop
+  distributed transient (one fully-implicit Newton over per-face flows, cell pressures and
+  node pressures) now carries a declarative two-phase mixture opt-in:
+  `loopDyn{ twoFluid{ rhoL; rhoG; muL; muG; alpha0; } }` with node `alpha` / pipe `alpha0`
+  holdup keys (∈ [0, 1], default inherit). The Newton rows are untouched; every face prices
+  the linear mixture `rho_m/mu_m` frozen at its upwind cell's committed holdup (operator
+  splitting), and after each hydraulic commit the per-cell holdups march by an implicit
+  upwind transport on the newly committed face flows (boundary influx takes the node's
+  declared alpha). Two-fluid cases print a per-frame 17-digit `loopAlpha` row; single-phase
+  cases are byte-for-byte. The checker replays the whole march independently in closed form
+  (laminar series recursion + upwind shift, single pipe and a fixed-pressure split series;
+  `verify.transientLoopTwoPhase`, 28 checks).
 - **Risk readouts** — per-frame `riskReport{}`: erosion velocity ratio, hydrate sub-cooling
   grading, CO₂/H₂S acidity grading — strictly read-only, never mutates the solution.
 

@@ -3654,7 +3654,18 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
-## §5.736（TFVALVE）两流体管道关阀/启停边界（`chflow-1d-twofluid`，#21）
+## §5.737（LOOP2P）loopDyn 分布式环路承载两相物理（`chflow-1d-transient`，#11）
+
+- **目的**：任务 #11「loopDyn 统一」的第一增量。§5.538/5.539（LOOPDYN/LOOPDRV）把 `nodes{}/pipes{}` 图变成**单相**全分布式 1D 瞬态网络（每管 N 个控制体、N+1 面流量、N cell 压力，全隐式 Euler 稠密 Newton），其拒收清单明确「无两相/多组分」；对照路径 `TwoFluidNetwork`（§5.513+）有全两相物理但水力是 junction 级集中（无 cell 压缩性动态）。本轮把**声明式两相混合物性 + 逐 cell 持液率输运**引入 loopDyn 的分布式水力路径——两条路径统一的第一步。
+- **声明**（全部 opt-in，缺省 loopDyn 保持 §5.538 逐字节不变）：`loopDyn { twoFluid { rhoL; rhoG; muL; muG; [alpha0;] } }`（rhoL/rhoG/muL/muG 必填且 > 0，alpha0 可选缺省 1.0）；node 块可选键 `alpha <a>`（该节点供给取流管道的持液率）、pipe 块可选键 `alpha0 <a>`（管道初始逐 cell 持液率），均 ∈ [0,1]，缺省继承 twoFluid 的 alpha0。持液率键在 `loopDyn{ twoFluid{} }` 之外声明（含无 loopDyn 块）大声拒收。
+- **水力（分裂式）**：Newton 方程组一行未改，只把每个 face 的物性换成**线性混合** `rho_m = a·rhoL + (1−a)·rhoG`、`mu_m = a·muL + (1−a)·muG`——face k 读它**上游 cell** 的 committed 持液率（face 0 → cell 0、face k → cell k−1、face N → cell N−1，`DistributedLoop::loopFaceProps` 单点实现），alpha 冻结于步初（operator splitting：持液率场不进 Newton Jacobian，惯性/重力/摩阻三处同源换物性，solveSteady 与 step 共用）。
+- **输运（第二步半分裂）**：每步水力提交后，逐 cell 持液率按**隐式迎风**输运推进（`DistributedLoop::transportAlpha`）：`V/dt·(a_j − a_j_old) = qIn·aUpIn − qOut·aUpOut`，迎风浓度按新提交面流量方向取（顺流取上游 cell 新值、逆流取下游 cell 新值、管首流入取 from 节点 declared alpha、管末逆流取 to 节点 declared alpha），每管一个 N×N 稠密解（与水力 Newton 共用 `detail::solveDenseLinear`）闭式可重放；round-off 钳位 [0,1]。
+- **打印**：twoFluid 算例在每帧 `loopPipe` 行后追加一行 17 位 `loopAlpha <pipe> a_0 … a_{N−1}`；`loopPipe`/`loopNode` 行逐字节不变；开头新增声明行 `loopDyn twoFluid: rhoL … rhoG … muL … muG … alpha0 …`。单相算例无任何新行。边界：JSON 输出 loopDyn 本就拒收、`loopAlpha` 只在 stdout。
+- **拒收**：twoFluid 键白名单（未知键拒收）、rhoL/rhoG/muL/muG 必须 > 0、alpha0/alpha/alpha0(node) ∈ [0,1]、node `alpha`/pipe `alpha0` 无 twoFluid 拒收（loopDyn 块内与无 loopDyn 块两条消息）。与既有 loopDyn 拒收清单（sssv/choke/esp/…/liquidFraction）正交共存。
+- **验收**：`tests/check_transient_loop_two_phase.py` 28 条：bulkModulus 1e14 把 cell 存储压到 ~1e-17 使每管面流量钉成同一个 q，checker 从 stdout **独立闭式重放**整条 march——层流区（Re < 660，Churchill 在此为 64/Re 至 ~1e-13 相对）串联递推 `q_n = (I/dt·q_{n−1} + dp)/(I/dt + R)`（I/R 逐帧由上一步 alpha 剖面重算，face 物性同 loopFaceProps 规则）+ 隐式迎风平移 `a_j = (a_old + C·a_up)/(1+C)` 逐 cell 递推——单管全帧（q 1e-9 相对、alpha 1e-9、面流量 span < 1e-9）与定压分割双管串联（各自独立重放，B 管入口锚定 J 节点 alpha 0.4 而非自身 alpha0 0.5）全绿；三跑字节确定；前沿推进健全性（cell0 降、1300 s 后末 cell 0.636 → 0.6）；8 条拒收。CTest 新增 `verify.transientLoopTwoPhase`（在册 656→657），既有 `verify.transientLoopDyn`/`LoopDrive` 全绿证明缺省路径回归干净。
+- **边界（如实声明）**：这是统一的第一增量——node 持液率是**静态 declared**（节点不随流入混合演化，多管汇流节点的动态混合留后续增量）；水力内 alpha 冻结于旧步（分裂式，非全耦合 Newton）；相间无滑移（单一混合速度场，与 loopDyn 的单相动量行同构）；TwoFluidNetwork 侧获得分布式 cell 水力的完整统一留后续增量。
+
+
 
 - **目的**：任务 #21「完善瞬态密封、关阀、启停边界」。§5.405（T5）已在管网瞬态（`transient.cpp`）交付 shut-in/startup 显式原语与阀门日程，但 OLGA 主路径 `chflow-1d-twofluid` 只有气举阀（5.527）——管道上没有任何关阀/开阀/多段日程能力。本轮把**同一套日程语义**带进两流体管道动量行：集中式局部损失 `dp_valve = K(t)·ρ_m·|q|·q/(2A²)`（q = A·vM，与 transient 的 `dpabr` 同一公式），serial 压力驱动 Newton 与分支网络 Newton（`solveNetwork` 的自由管行）调**同一个 `TwoFluidPipe::momentumResidual`**，单点接入两路同时生效。
 - **共享求值器**：`valveKAt` / `eventTableAt` 从 transient.cpp 提为 inline 共享头 `src/1d/include/cf/1d/ValveSchedule.h`（逐字搬移不改语义，transient 算例逐字节不变）；单周期 close/open ramp 与多段事件表（相邻等时刻=阶跃、步进瞬时取后值）由两内核共用。

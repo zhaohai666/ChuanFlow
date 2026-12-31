@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -32,6 +33,7 @@
 
 #include "MultiphaseProperties.h"
 #include "PrPhaseArm.h"
+#include "caseTurbulence.h"
 #include "cf/fvm/VofCompressible.h"
 
 using namespace cf;
@@ -1036,9 +1038,9 @@ int main(int argc, char** argv)
             if (caseDict.has("checkpoint"))
                 cfFatal("vof checkpoint: film{} does not support checkpoint");
             if (caseDict.has("velocity") || caseDict.has("surfaceTension") ||
-                caseDict.has("properties"))
+                caseDict.has("properties") || caseDict.has("turbulence"))
                 cfFatal("vof: film{} is a standalone mode; drop velocity{},"
-                        " surfaceTension{} and properties{}");
+                        " surfaceTension{}, properties{} and turbulence{}");
             return runFilmCase(mesh, caseDict);
         }
 
@@ -1064,6 +1066,16 @@ int main(int argc, char** argv)
             cfFatal("vof: case needs velocity{} to drive the transport or surfaceTension{} to drive the momentum");
         if (transport && st.enabled)
             cfFatal("vof: a case drives either the transport or the momentum, not both");
+        // 5.721 (VOFTURB): the turbulence family prices the momentum diffusion
+        // of the surface-tension branch. The prescribed-velocity transport has
+        // no momentum to carry nut, so a turbulence{} block beside velocity{}
+        // is refused instead of being silently ignored.
+        const bool hasTurbulence = caseDict.has("turbulence");
+        if (hasTurbulence && transport)
+            cfFatal("vof: turbulence{} prices the momentum diffusion, but this"
+                    " case is driven by velocity{} transport; drop turbulence{}"
+                    " (the prescribed-velocity transport has no turbulent stress"
+                    " to price)");
         MultiphaseState mp;
         if (hasProperties)
         {
@@ -1413,6 +1425,37 @@ int main(int argc, char** argv)
             surfaceScalarField phi(mesh, "phi", 0.0);
             loadMomentumPatches(caseDict, mesh, U, p);
 
+            // 5.721 (VOFTURB): the boundary flux the piso-foam momentum
+            // twin starts from -- an inlet carrying U prescribes the face
+            // flux from the patch value, and a restart from zero flux
+            // would solve the first step's momentum without the convective
+            // inlet contribution the piso-foam arm has. Same ordering as
+            // pisoFoamApp: the flux exists before the turbulence model is
+            // created, because the model transports k with phi.
+            phi.correctBoundaryFlux(U);
+
+            // 5.721 (VOFTURB): opt-in makeTurbulence full family on the
+            // surface-tension momentum branch. The one-fluid kinematic
+            // momentum is the exact per-unit-mass form the RansModel family
+            // is written for (matching chflow-piso-foam on the same
+            // PisoSolver), which prices nuEffFace from the model every step
+            // and refuses the CrankNicolson momentum that cannot carry it.
+            // The laminar nu is the one fluid number the surface-tension mode
+            // (or the properties{} flash) already owns and nut is the
+            // additional viscosity, so properties{} + turbulence{} is the
+            // cf3d_pvt wiring -- one laminar source, one eddy source, no
+            // double supply.
+            const std::unique_ptr<RansModel> turb =
+                app::makeTurbulence(caseDict, mesh, U, phi, st.nu, schemes);
+            const std::string cpTurbName =
+                turb ? (turb->transportsK() ? turb->dissipationName() : "noK")
+                     : "off";
+            if (turb && (turb->auxField() != nullptr
+                         || !turb->extraAuxFields().empty()))
+                cfFatal("vof checkpoint: turbulence model '" + turb->name()
+                        + "' carries stress/aux fields the checkpoint does not"
+                          " store; drop turbulence{} or checkpoint{}");
+
             // 5.682 (K6): restore the momentum-branch state before any
             // derived field (normal/kappa/force/betaK) is built from alpha.
             Checkpoint cpData;
@@ -1459,6 +1502,18 @@ int main(int argc, char** argv)
                 if (ph.size() != nFCp)
                     cfFatal("vof checkpoint: array 'phi' size mismatch");
                 phi.values() = Field<scalar>(ph.begin(), ph.end());
+                // 5.721 (VOFTURB): the turbulence meta guards the restart the
+                // same way the ddt meta does -- a file written without the
+                // model (or with another one) must not silently restart into
+                // a different eddy-viscosity history.
+                if (cpData.metaStringOr("turbulence", "off") != cpTurbName)
+                    cfFatal("vof checkpoint: turbulence mismatch (file '"
+                            + cpData.metaStringOr("turbulence", "off")
+                            + "', case '" + cpTurbName + "')");
+                if (turb)
+                    turb->restoreTransportedFields(
+                        scalarFromCp("k"), scalarFromCp("dissipation"),
+                        scalarFromCp("nut"));
                 alpha.internalField() = scalarFromCp("alpha");
                 if (pc.enabled)
                 {
@@ -1667,10 +1722,18 @@ int main(int argc, char** argv)
                 cp.setNumber("time", stepTime);
                 cp.setMeta("ddt", schemes.ddt);
                 cp.setNumber("mass0", mass0);
+                cp.setMeta("turbulence", cpTurbName);
                 cp.addScalar("alpha", alpha.internalField());
                 cp.addVector("U", U.internalField());
                 cp.addScalar("p", p.internalField());
                 cp.addScalar("phi", phi.values());
+                if (turb)
+                {
+                    cp.addScalar("k", turb->kField().internalField());
+                    cp.addScalar("dissipation",
+                                 turb->dissipationField().internalField());
+                    cp.addScalar("nut", turb->nutField());
+                }
                 if (!alphaOldOld.empty())
                     cp.addScalar("alphaOldOld", alphaOldOld);
                 cp.setNumber("dtAlpha", dtAlpha);
@@ -1741,7 +1804,9 @@ int main(int argc, char** argv)
                 {
                     ctl.cellForce = &force;
                 }
-                last = solveTransientIncompressiblePiso(mesh, U, p, phi, st.nu, schemes, ctl);
+                last = solveTransientIncompressiblePiso(mesh, U, p, phi, st.nu,
+                                                        schemes, ctl,
+                                                        turb.get());
                 if (st.advect)
                 {
                     const Field<scalar> alphaLevel = alpha.internalField();
@@ -1798,8 +1863,19 @@ int main(int argc, char** argv)
                 log::info("vof alpha history: three-level steps ", alphaBdf2,
                           " of ", alphaSteps, " (a transport counts three-level"
                           " steps only when it really runs backward)");
-                if (!std::isfinite(pIn - pOut) || !std::isfinite(uMax) ||
-                    !std::isfinite(alpha.min()) || !std::isfinite(alpha.max()))
+                // 5.721: a uniform alpha field has no second phase, so the
+                // cross-phase pressure read pIn - pOut is undefined there
+                // (phasePressures reports NaN for the empty side). That is a
+                // legal single-phase configuration, not divergence: gate the
+                // dp check on an interface actually existing, and cover the
+                // lost pressure-divergence signal for the single-phase case
+                // with the continuity error instead (phi goes non-finite
+                // together with p inside PISO).
+                const bool hasInterface = alpha.max() - alpha.min() > 0.01;
+                if (!std::isfinite(uMax) || !std::isfinite(alpha.min()) ||
+                    !std::isfinite(alpha.max()) ||
+                    (hasInterface && !std::isfinite(pIn - pOut)) ||
+                    !std::isfinite(last.continuityError))
                 {
                     log::error("vof: non-finite field at step ", step);
                     ok = false;

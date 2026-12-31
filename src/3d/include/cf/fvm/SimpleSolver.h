@@ -50,6 +50,17 @@ struct SimpleControls
     /// the non-symmetric momentum equation. Unknown words are refused at
     /// parse time.
     std::string linearSolver;
+    /// FL2 (W4): the AMG setup-reuse ceiling, in relative CSR-entry terms. Zero
+    /// -- every case that has ever declared `linearSolver amg` -- keeps 5.418's
+    /// rule exactly: reuse only when the assembled matrix is bit-identical,
+    /// which for an upwind run it never is (registered reuse rate 0). With a
+    /// positive value, a matrix whose SPARSITY is identical and whose entries
+    /// moved by no more than this fraction refreshes the existing hierarchy
+    /// (aggregates and coarse patterns frozen, Galerkin values, smoother
+    /// diagonals and the coarsest factor re-derived from the CURRENT matrix).
+    /// Only consulted when linearSolver is `amg`; declaring it any other way is
+    /// refused, because a key that silently changes nothing is worse than none.
+    scalar amgReuseTol = 0;
     scalar relaxU = 0.7;
     scalar relaxP = 0.3;
     scalar pRelaxStart = 0; // startup pressure-relaxation floor: the coupling

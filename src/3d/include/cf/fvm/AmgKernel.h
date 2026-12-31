@@ -43,6 +43,72 @@ inline std::vector<double> csrInvDiag(const SparseMatrix& A)
     return invD;
 }
 
+/// FL2 (parked wip-amg, merged): the CSR position of each row's diagonal
+/// entry, or -1. Recording it once turns the per-refresh diagonal walk from a
+/// scan of the row into one read.
+inline std::vector<label> csrDiagSlot(const SparseMatrix& A)
+{
+    const label n = A.size();
+    const auto& rs = A.rowStart();
+    const auto& cs = A.cols();
+    std::vector<label> slot(static_cast<std::size_t>(n), -1);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        for (label k = rs[u]; k < rs[u + 1]; ++k)
+        {
+            if (cs[static_cast<std::size_t>(k)] == i)
+            {
+                slot[u] = k;
+                break;
+            }
+        }
+    }
+    return slot;
+}
+
+/// FL2 (parked wip-amg, merged): fold[k] = the position in the coarse matrix's
+/// value array that the fine entry k (of a row in aggregate `agg`) contributes
+/// to. The coarse rows are sorted by column, so the coarse column agg(j) is
+/// found by binary search. A refresh scatters new values through this map
+/// instead of re-running the Galerkin build: the accumulation order over the
+/// fine entries is the same row-major order the builder merges in, so the
+/// refreshed coarse values are the fresh build's bit for bit.
+inline std::vector<label> csrFold(const SparseMatrix& A,
+                                  const std::vector<label>& agg,
+                                  const SparseMatrix& Ac)
+{
+    const label n = A.size();
+    const auto& rs = A.rowStart();
+    const auto& cs = A.cols();
+    const auto& crs = Ac.rowStart();
+    const auto& ccs = Ac.cols();
+    std::vector<label> fold(A.vals().size(), -1);
+    for (label i = 0; i < n; ++i)
+    {
+        const std::size_t u = static_cast<std::size_t>(i);
+        const label ai = agg[u];
+        const std::size_t au = static_cast<std::size_t>(ai);
+        const label c0 = crs[au], c1 = crs[au + 1];
+        for (label k = rs[u]; k < rs[u + 1]; ++k)
+        {
+            const label aj =
+                agg[static_cast<std::size_t>(cs[static_cast<std::size_t>(k)])];
+            // std::lower_bound over the coarse row's column range.
+            label lo = c0, hi = c1;
+            while (lo < hi)
+            {
+                const label mid = lo + (hi - lo) / 2;
+                if (ccs[static_cast<std::size_t>(mid)] < aj) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < c1 && ccs[static_cast<std::size_t>(lo)] == aj)
+                fold[static_cast<std::size_t>(k)] = lo;
+        }
+    }
+    return fold;
+}
+
 /// Classical strength of connection on the negative off-diagonals,
 /// symmetrised (i and j are candidates for one aggregate when either
 /// strongly depends on the other). Rows without negative off-diagonals

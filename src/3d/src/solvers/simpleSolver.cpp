@@ -71,6 +71,9 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
     // sweep, so the hierarchy is built once and reused; any operator change
     // fails the entry-for-entry comparison and pays a fresh setup.
     AmgSetupCache amgCache;
+    // FL2 (W4): the declared reuse ceiling reaches the cache here; zero (every
+    // case up to and including every 5.418 anchor) leaves the bit-exact rule.
+    amgCache.reuseTol = ctl.amgReuseTol;
 
     // 5.446 (A1): the ALE relative flux. The mesh does not move inside a steady
     // solve, so the face velocity is built once; the closures that read it
@@ -572,8 +575,18 @@ SimpleResult solveIncompressibleSimple(polyMesh& mesh,
     }
 
     if (ctl.linearSolver == "amg")
+    {
         log::info("amg: setups total ", amgCache.setups,
                   " reuses ", amgCache.reuses);
+        // FL2 (W4): the refresh count and the wall-clock split are what the
+        // acceleration statement is made of, so the run reports them instead of
+        // leaving them to an external stopwatch. Printed only when the reuse
+        // ceiling was declared: every 5.418 anchor keeps its exact line set.
+        if (amgCache.reuseTol > 0)
+            log::info("amg: refreshes ", amgCache.refreshes, " tol ", amgCache.reuseTol,
+                      " setupWall ", amgCache.setupSeconds, " solveWall ",
+                      amgCache.cycleSeconds, " cgSolves ", amgCache.solves);
+    }
 
     return result;
 }

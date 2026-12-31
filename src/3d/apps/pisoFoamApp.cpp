@@ -383,7 +383,15 @@ int main(int argc, char** argv)
             if (!(ctl.cnTheta >= 0.5 && ctl.cnTheta <= 1.0))
                 cfFatal("piso: cnTheta must lie in [0.5, 1.0] (0.5 is pure"
                         " Crank-Nicolson, 1.0 is backward Euler)");
-            if (ctl.linearSolver == "amg") ctl.amgCache = &amgCache;
+            // FL2 (parked wip-amg, merged): see simpleFoamApp; same rule,
+            // same refusals.
+            ctl.amgReuseTol = sd.getScalarOr("amgReuseTol", ctl.amgReuseTol);
+            checkAmgReuseTol(ctl.amgReuseTol, ctl.linearSolver, "piso");
+            if (ctl.linearSolver == "amg")
+            {
+                ctl.amgCache = &amgCache;
+                amgCache.reuseTol = ctl.amgReuseTol;
+            }
             loadDualTime(sd, ctl);   // 5.413 (T9): absent block -> the plain step
             reportEvery = static_cast<int>(sd.getScalarOr("reportEvery", reportEvery));
             pRgh = sd.getWordOr("pRgh", "false") == "true";
@@ -823,8 +831,15 @@ int main(int argc, char** argv)
         }
 
         if (ctl.linearSolver == "amg")
+        {
             log::info("amg: setups total ", amgCache.setups,
                       " reuses ", amgCache.reuses);
+            // FL2 (W4): see simpleSolver -- reported, not asserted from outside.
+            if (amgCache.reuseTol > 0)
+                log::info("amg: refreshes ", amgCache.refreshes, " tol ", amgCache.reuseTol,
+                          " setupWall ", amgCache.setupSeconds, " solveWall ",
+                          amgCache.cycleSeconds, " cgSolves ", amgCache.solves);
+        }
 
         // final profile on the first x-column: the checker compares it against
         // the analytic parabola

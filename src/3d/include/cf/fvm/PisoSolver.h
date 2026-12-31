@@ -77,6 +77,10 @@ struct PisoControls
     /// only; empty keeps every existing step bit for bit. See SimpleControls.
     /// 5.490 (NATGM): `gmres` / `gmresIlu` also cover the momentum solve.
     std::string linearSolver;
+    /// FL2 (W4): AMG setup-reuse ceiling, exactly as in SimpleControls (see the
+    /// comment there). Zero -- every existing case -- keeps the 5.418 bit-exact
+    /// reuse rule; only consulted when linearSolver is `amg`.
+    scalar amgReuseTol = 0;
     /// 5.418 (W4): optional cross-step AMG setup cache owned by the caller
     /// (the app). Null -- every existing caller -- leaves the step function
     /// with a cache local to the step, still reused across its pressure

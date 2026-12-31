@@ -3654,6 +3654,14 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.738（AMGREUSE）串行 SIMPLE/PISO 的 AMG 容差复用 + 数值刷新（`chflow-simple-foam`/`chflow-piso-foam`，移植 parked wip-amg）
+
+- **目的**：把停放分支 `wip-amg`（FL2/W4，自 batch-gap-audit 停放）的工作合并进 main。main 已有三块 AMG 复用拼图中的两块——§5.418 的 `AmgSetupCache`（跨压力方程实例的 **bit-exact** 复用）与 §5.684 的 `AmgPreconditioner::refreshValues`（同稀疏模式数值刷新，MPI 侧已用）——但串行 solver 循环缺把两者连起来的**容差门**：上风对角 `aDiag` 每 sweep 都动，bit-exact 比较永不命中（§5.418 登记的复用率为 0），而聚合依赖的结构不变。本轮补上第三块并吸收 wip-amg 的快路径优化。
+- **键与语义**：`simple { linearSolver amg; amgReuseTol <tol>; }` / `piso` 同键——tol ∈ (0,1)，声明但 `linearSolver` 非 amg 响亮拒收（`checkAmgReuseTol`，装配前死）；tol 缺省 0 = §5.418 规则逐字节不变（无容差分支、无新打印行）。tol > 0 时：矩阵**稀疏结构逐位相同**且数值漂移 ≤ tol 相对（逐元素差 inf 范数 / 缓存矩阵 inf 范数，`AmgSetupCache::drift`）→ 保留唯一层级并从**当前**矩阵重推数值（`refreshValues`，绝不复用陈旧算子），`refreshes` 计数；结构不同或漂移超限 → 照旧整建。运行追加台账行 `amg: refreshes N tol T setupWall S solveWall C cgSolves K`（仅声明 tol 时打印，锚算例行集不变）。
+- **快路径**（wip-amg 的优化原语并入共享头 `AmgKernel.h`）：`csrDiagSlot`（对角槽位一次记录，刷新时每行一次索引读）与 `csrFold`（fine→coarse 值槽位映射，二查找列）——`refreshValues` 升级为 fold 散射路径：聚合、粗层稀疏模式、层数与最粗层模式完全不动，重推平滑对角 + Galerkin 值 + 最粗层因子。**数值逐位安全论证**：散射的累加顺序与新鲜 `galerkin` 构建合并的行主序完全一致，刷新值 = 重建值逐位；V-cycle 改用 per-level 复用 scratch（`ax/rc/xc`，表达与求值顺序不变），不刷新臂对 5.418 逐位。
+- **验收**：AMG 全族 23/23 ctest 全绿——既有 `verify.linearAmg`（98 s 大锚）、`verify.amgSpeedup`、`verify.mpiPisoAmg`（MPI 侧 refreshValues 数值等价）、`verify.linearDirect/Gmg/Gmres` 不回归；新增 `amgReuse.unit`（`tests/unit/amgReuseTests.cpp`：2 的幂重缩放不能动聚合 → 刷新层级须逐位复现排序重建、闭式 1D Poisson 剖面、2D 算子数值漂移下对自己的稠密消元、R2–R6 拒收与接受语义）与升级版 `verify.linearAmg` 臂（tolerance 复用臂）。`simple { amgReuseTol }`/`piso { amgReuseTol }` 拒收与缺省孪生在 checker 内。
+- **边界**：容差复用只接串行 `AmgSetupCache` 通道（MPI 全局 AMG 的刷新语义仍是 §5.715 的逐步刷新）；`reuseTol` 不改收敛判据（CG 对任意 SPD 预条件收敛到所给系统的解，刷新预条件子由当前矩阵构成）；单线程登记边界不变。
+
 ## §5.737（LOOP2P）loopDyn 分布式环路承载两相物理（`chflow-1d-transient`，#11）
 
 - **目的**：任务 #11「loopDyn 统一」的第一增量。§5.538/5.539（LOOPDYN/LOOPDRV）把 `nodes{}/pipes{}` 图变成**单相**全分布式 1D 瞬态网络（每管 N 个控制体、N+1 面流量、N cell 压力，全隐式 Euler 稠密 Newton），其拒收清单明确「无两相/多组分」；对照路径 `TwoFluidNetwork`（§5.513+）有全两相物理但水力是 junction 级集中（无 cell 压缩性动态）。本轮把**声明式两相混合物性 + 逐 cell 持液率输运**引入 loopDyn 的分布式水力路径——两条路径统一的第一步。

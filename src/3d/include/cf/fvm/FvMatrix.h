@@ -75,6 +75,23 @@ inline void checkLinearSolverWord(const std::string& w, const std::string& where
                 " (expected amg|diagonal|gmres|gmresIlu|direct|gmg)");
 }
 
+/// FL2 (W4): the AMG reuse ceiling is a fraction of the current matrix scale,
+/// so a non-positive value means "reuse nothing new" (which is what leaving the
+/// key out already does) and a value >= 1 would accept a matrix with nothing in
+/// common with the cached one except its shape. Both are refused, and so is
+/// declaring the key without `linearSolver amg`: it would change nothing, and a
+/// control that silently does nothing is the failure mode this project has been
+/// burned by before.
+inline void checkAmgReuseTol(double tol, const std::string& solver, const std::string& where)
+{
+    if (tol == 0) return; // absent: the 5.418 bit-exact rule
+    if (solver != "amg")
+        cfFatal(where + ": amgReuseTol needs linearSolver amg (got '" +
+                (solver.empty() ? "default" : solver) + "')");
+    if (!(tol > 0) || tol >= 1)
+        cfFatal(where + ": amgReuseTol must be in (0, 1), got " + std::to_string(tol));
+}
+
 /// 5.418 (W4): defined in AmgPreconditioner.h; a solver loop may hand one
 /// to the pressure solves so an unchanged CSR reuses its AMG hierarchy.
 struct AmgSetupCache;

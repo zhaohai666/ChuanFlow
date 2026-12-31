@@ -1,0 +1,93 @@
+# transientCoupledPhaseTransport: the transientCoupled1d3d network with a
+# transported (VOF-style) liquid-fraction partner block.
+#
+# detail{ phases{ transport yes; alphaInlet 0.7; gravity ( -2 0 0 ); } } makes
+# the block solve a steady advection pass for alpha inside every SIMPLE sweep:
+# the momentum advects alpha and alpha prices the mixed-density body force
+# back (5.661). The initial alpha0 0.2 is deliberately different from the
+# inlet 0.7 so the solved field is unmistakably the transported one, and the
+# gravity head makes alpha feed the 1D side's rate through the block's drop.
+#
+# Verified by tests/check_coupled_checkpoint_physics.py: the alpha field is
+# part of the block checkpoint state (block0alpha), a whole/save/restart run
+# must land on bit-identical VTU fields, and a restart whose saved alpha is
+# perturbed must produce a different trajectory (the state is really consumed).
+fluid { rho 800; mu 0.1; }
+
+nodes {
+    Src  { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    J1   { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    J2   { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    Snk  { fixedPressure 1.0e6; }
+}
+
+sources {
+    feed { node Src; rate 2.4e-4; }
+}
+
+pipes {
+    A  { from Src; to J1; length 5.0;  diameter 0.1; }
+    X  { from J1; to J2; length 0.5;   diameter 0.02;
+         coupledResistance 3.75e6; }
+    By { from J1; to J2; length 1.5;   diameter 0.03; }
+    B  { from J2; to Snk; length 5.0;  diameter 0.1; }
+}
+
+// dt 0.02 over 6 steps: long enough for the split and alpha field to move
+// away from their starting values, short enough for the checkpoint checker.
+time { dt 0.02; endTime 0.12; reportEvery 1; }
+
+couple {
+    edge X;
+    seeds ( 3.75e6 );
+    relax 1.0;
+    tolerance 1e-4;
+    maxSubIterations 8;
+}
+
+detail {
+    block {
+        min   (0 0 0);
+        max   (0.5 0.02 0.02);
+        cells (50 20 1);
+
+        xmin  { name inlet;   type inlet;    }
+        xmax  { name outlet;  type outlet;   }
+        ymin  { name bottom;  type wall;     }
+        ymax  { name top;     type wall;     }
+        zmin  { name front;   type symmetry; }
+        zmax  { name back;    type symmetry; }
+    }
+
+    probe { min 0.12; max 0.49; }
+
+    schemes {
+        ddt       steady;
+        div       upwind;
+        laplacian corrected;
+        grad      corrected;
+    }
+
+    simple {
+        maxIterations 300;
+        continuityTol 1e-6;
+        pcorrTol      1e-5;
+        momentumTol   1e-5;
+        relaxU        0.9;
+        relaxP        0.03;
+        pRelaxStart   0.02;
+    }
+
+    phases {
+        rhoL 1200;
+        rhoG 200;
+        alpha0 0.2;
+        transport yes;
+        alphaInlet 0.7;
+        gravity ( -2 0 0 );
+    }
+}
+
+output {
+    vtk out_transient_coupled_block.vtu;
+}

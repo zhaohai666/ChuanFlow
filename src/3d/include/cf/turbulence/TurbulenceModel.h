@@ -182,6 +182,13 @@ public:
         // nut_, so it is state that must travel with the checkpoint.
         nut_ = nutIn;
     }
+    /// §5.731 (MULTICKPT): install the inlet-patch Dirichlet values of the two
+    /// transported fields alongside restoreTransportedFields(). initializeFields()
+    /// seeds those values from the inlet speed the block carried when the model
+    /// was created; a coupled restart creates the model at a later rate, so the
+    /// checkpoint carries the values instead of re-deriving them from the rate
+    /// the restart happens to see first.
+    void restoreInletValues(scalar kInlet, scalar dissInlet);
     const Field<scalar>& nutField() const { return nut_; }
     /// |S| = sqrt(2 S:S) per cell, from the current velocity gradient
     const Field<scalar>& strainRate() const { return strain_; }

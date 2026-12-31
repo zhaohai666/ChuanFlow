@@ -342,6 +342,19 @@ void RansModel::initializeUniform(scalar k0, scalar diss0)
     refreshFaceNut();
 }
 
+void RansModel::restoreInletValues(scalar kInlet, scalar dissInlet)
+{
+    kInlet = std::max(kInlet, turb::kFloor);
+    dissInlet = std::max(dissInlet, turb::dissFloor);
+    for (const polyMesh::Patch& p : mesh_.patches())
+    {
+        if (!isInletPatch(p)) continue;
+        const label patch = mesh_.patchIdByName(p.name);
+        k_.setPatchValue(patch, "fixedValue", kInlet);
+        diss_.setPatchValue(patch, "fixedValue", dissInlet);
+    }
+}
+
 Field<scalar> RansModel::diffusionFace(const Field<scalar>& gammaCell,
                                       const Field<scalar>& sigmaCell) const
 {

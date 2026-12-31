@@ -7361,6 +7361,25 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupled1d3d/case.dict)
 set_tests_properties(verify.checkpointSplit PROPERTIES TIMEOUT 900)
 
+# 5.731 (MULTICKPT) coupled multi-physics checkpoint: turbulence (k/diss/nut
+# plus the inlet values), steady energy (T), transported phases (alpha) and
+# the stateless compressible duct are carried by the block checkpoint. Whole /
+# save / restart runs must land on bit-identical fields; the stored field must
+# equal the printed VTU (within print precision); poisoned k/alpha must move
+# the restarted trajectory; truncated T and physics meta mismatches must
+# refuse loudly, as must an auxiliary-field turbulence model (v2f).
+add_test(
+    NAME verify.coupledCheckpointPhysics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_coupled_checkpoint_physics.py
+        $<TARGET_FILE:chflow-coupled-1d3d-transient>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupled1d3d/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledTurbulent/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/coupledThermal1d3d/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledPhaseTransport/case.dict
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/transientCoupledCompressible/case.dict)
+set_tests_properties(verify.coupledCheckpointPhysics PROPERTIES TIMEOUT 900)
+
 # 5.559 (FWH): stationary-surface Ffowcs Williams-Hawkings acoustics
 # (Farassat Formulation 1A, M = 0) in `chflow-3d-fwh`: a declared sphere
 # carries normal-velocity (`radialVelocity`) and pressure (`pressure`) time

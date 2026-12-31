@@ -44,6 +44,20 @@ std::vector<double> checkpointScalars(const Checkpoint& cp, const std::string& n
     return v;
 }
 
+/// §5.731 (MULTICKPT): the turbulence models whose entire evolving block state
+/// is the pair of transported fields (k and the dissipation variable) plus nut
+/// and the inlet Dirichlet values, which the block checkpoint carries. Models
+/// with auxiliary transported / stress fields (transition gamma & Re_theta,
+/// RSM stresses, DES/IDDES length banks, SAS, v2f, dynamic Smagorinsky /
+/// WMLES closures) are refused loudly by checkpointUnsupportedPhysics().
+bool turbulenceCheckpointCarried(const std::string& model)
+{
+    return model == "laminar" || model == "kEpsilon"
+        || model == "kEpsilonRealizable" || model == "kEpsilonRNG"
+        || model == "kOmegaSST" || model == "kOmega"
+        || model == "kOmegaBSL" || model == "spalartAllmaras";
+}
+
 Vector patchAreaVector(const polyMesh& mesh, label patch)
 {
     const auto& patches = mesh.patches();
@@ -529,6 +543,20 @@ void PhaseField::rebuildMixing()
     const scalar spanMeasure = cMax - cMin;
     const scalar gFlow = dot(gravity_, unitAxis(axis_) * scalar(flowSign_));
     bodyDropPa_ = -rhoMean_ * gFlow * spanMeasure;
+}
+
+void PhaseField::restoreAlpha(const Field<scalar>& alpha)
+{
+    if (alpha.size() != alpha_.size())
+        cfFatal("detailBlock: restored phase field has "
+                + std::to_string(alpha.size()) + " cells, expected "
+                + std::to_string(alpha_.size()));
+    alpha_ = alpha;
+    if (alphaField_) alphaField_->internalField() = alpha;
+    // The first sweep of a restart asks buoyancyForce() (and viscosityMix's
+    // nuFace) before correctEnergy() runs, so the derived state follows the
+    // restored field at once instead of resting on the constructor's alpha0.
+    rebuildMixing();
 }
 
 void PhaseField::initTransport(const volVectorField& U, const surfaceScalarField& phi,
@@ -1088,18 +1116,24 @@ ThermalLedger DetailBlock::thermalLedger() const
     return ledger;
 }
 
-// §5.717 (P1-5): the warm-start state the next `lossAt` accelerates from.
-// Velocity, pressure and face fluxes cover every laminar steady block; an
-// unsteady block adds the level history its du/dt row is assembled against.
-// Turbulence / energy / phase / compressible blocks are refused instead:
-// their model states also warm-start, and a checkpoint that restored half
-// the state would print numbers for physics it did not restore.
+// §5.731 (MULTICKPT): the warm-start state the next `lossAt` accelerates
+// from. Velocity, pressure and face fluxes cover every block; an unsteady
+// block adds the level history its du/dt row is assembled against. Each
+// physics adds its own field: turbulence carries k, the dissipation variable
+// and nut plus the inlet values those fields were seeded with (the model is
+// created lazily from a rate the restart does not re-see), energy carries T
+// (steady, so no time-level history), phases carry the liquid fraction, and
+// the compressible duct is a stateless algebraic march whose answer depends on
+// the rate alone. Only turbulence models with auxiliary transported/stress
+// fields are refused: restoring half of those would print numbers for physics
+// the checkpoint did not restore.
 std::string DetailBlock::checkpointUnsupportedPhysics() const
 {
-    if (turbModel_ || turb_.model != "laminar") return "turbulence";
-    if (energy_) return "energy";
-    if (phase_) return "phases";
-    if (compressCfg_.enabled) return "compressibility";
+    if (!turbulenceCheckpointCarried(turb_.model))
+        return "declares turbulence model '" + turb_.model + "', whose"
+               " auxiliary transported/stress fields the block checkpoint does"
+               " not carry (supported models: kEpsilon, kEpsilonRealizable,"
+               " kEpsilonRNG, kOmegaSST, kOmega, kOmegaBSL, spalartAllmaras)";
     return {};
 }
 
@@ -1119,10 +1153,59 @@ void DetailBlock::saveState(Checkpoint& cp, const std::string& tag) const
         cp.addScalar(tag + "levelDt", std::vector<double>{levelDt_});
         cp.addScalar(tag + "levelQPrev", std::vector<double>{levelQPrev_});
     }
+    // §5.731: the physics declaration guards the restart the same way the ddt
+    // meta does -- a file written for a different model configuration must not
+    // silently restart into a different state history.
+    cp.setMeta(tag + "Turbulence", turb_.model);
+    cp.setMeta(tag + "Energy", energy_ ? "on" : "off");
+    cp.setMeta(tag + "Phases",
+               !phase_ ? "off"
+                       : (phase_->transported() ? "transported" : "frozen"));
+    cp.setMeta(tag + "Compressible", compressCfg_.enabled ? "on" : "off");
+    if (turb_.model != "laminar")
+    {
+        if (!turbModel_)
+            cfFatal("coupling checkpoint: block '" + tag + "' declares"
+                    " turbulence model '" + turb_.model + "' but no model was"
+                    " created before the checkpoint was written");
+        const Field<scalar>& k = turbModel_->kField().internalField();
+        const Field<scalar>& diss =
+            turbModel_->dissipationField().internalField();
+        const Field<scalar>& nut = turbModel_->nutField();
+        cp.addScalar(tag + "k", std::vector<double>(k.begin(), k.end()));
+        cp.addScalar(tag + "diss", std::vector<double>(diss.begin(), diss.end()));
+        cp.addScalar(tag + "nut", std::vector<double>(nut.begin(), nut.end()));
+        cp.addScalar(tag + "turbInlet",
+                     std::vector<double>{
+                         turbModel_->kField().patchValue(inletPatch_),
+                         turbModel_->dissipationField().patchValue(inletPatch_)});
+    }
+    if (energy_)
+    {
+        const Field<scalar>& t = energy_->temperature().internalField();
+        cp.addScalar(tag + "T", std::vector<double>(t.begin(), t.end()));
+    }
+    if (phase_)
+    {
+        const Field<scalar>& a = phase_->alphaCell();
+        cp.addScalar(tag + "alpha", std::vector<double>(a.begin(), a.end()));
+    }
 }
 
 void DetailBlock::restoreState(const Checkpoint& cp, const std::string& tag)
 {
+    const auto expectMeta = [&](const char* suffix, const std::string& want)
+    {
+        const std::string got = cp.metaStringOr(tag + suffix, "(missing)");
+        if (got != want)
+            cfFatal("coupling checkpoint: block '" + tag + "' " + suffix
+                    + " mismatch (file '" + got + "', case '" + want + "')");
+    };
+    expectMeta("Turbulence", turb_.model);
+    expectMeta("Energy", energy_ ? "on" : "off");
+    expectMeta("Phases", !phase_ ? "off"
+                     : (phase_->transported() ? "transported" : "frozen"));
+    expectMeta("Compressible", compressCfg_.enabled ? "on" : "off");
     const auto get = [&](const char* suffix, std::size_t expected)
     {
         std::vector<double> v = cp.scalarArray(tag + suffix);
@@ -1165,6 +1248,41 @@ void DetailBlock::restoreState(const Checkpoint& cp, const std::string& tag)
             UOldLevel_[static_cast<label>(c)] = uOld[c];
         levelDt_ = get("levelDt", 1)[0];
         levelQPrev_ = get("levelQPrev", 1)[0];
+    }
+    if (turb_.model != "laminar")
+    {
+        const std::vector<double> k = get("k", n);
+        const std::vector<double> diss = get("diss", n);
+        const std::vector<double> nut = get("nut", n);
+        const std::vector<double> inlet = get("turbInlet", 2);
+        turbK_.assign(k.begin(), k.end());
+        turbDiss_.assign(diss.begin(), diss.end());
+        turbNut_.assign(nut.begin(), nut.end());
+        turbInletK_ = inlet[0];
+        turbInletDiss_ = inlet[1];
+        if (turbModel_)
+        {
+            turbModel_->restoreTransportedFields(turbK_, turbDiss_, turbNut_);
+            turbModel_->restoreInletValues(turbInletK_, turbInletDiss_);
+            turbPending_ = false;
+        }
+        else
+        {
+            turbPending_ = true;
+        }
+    }
+    if (energy_)
+    {
+        const std::vector<double> t = get("T", n);
+        Field<scalar>& tf = energy_->temperature().internalField();
+        for (std::size_t c = 0; c < n; ++c)
+            tf[static_cast<label>(c)] = t[c];
+        energy_->refreshAfterRestore();
+    }
+    if (phase_)
+    {
+        const std::vector<double> a = get("alpha", n);
+        phase_->restoreAlpha(Field<scalar>(a.begin(), a.end()));
     }
 }
 
@@ -1644,7 +1762,18 @@ scalar DetailBlock::lossAt(scalar qMag)
     // Later passes keep the inlet k/omega at that scale and warm-start the rest
     // of the field, which is what the wall layer is solved for anyway.
     if (!turbModel_ && turb_.model != "laminar")
+    {
         turbModel_ = RansModel::create(mesh_, U_, phi_, nu_, schemes_, turb_);
+        // §5.731: a restart's turbulence state waited for the model create()
+        // (whose inlet seeding reads the rate this call carries); install the
+        // checkpointed fields and inlet values before the first sweep uses them.
+        if (turbPending_)
+        {
+            turbModel_->restoreTransportedFields(turbK_, turbDiss_, turbNut_);
+            turbModel_->restoreInletValues(turbInletK_, turbInletDiss_);
+            turbPending_ = false;
+        }
+    }
 
     // One hook, two possible owners. A block that declares a fluid assembles
     // its viscosity from the local shear rate instead of from nu + nut; a
@@ -2217,9 +2346,8 @@ TransientCoupledResult solveTransientCoupled1d3d(TransientNetwork& net,
             const std::string why = blocks[i]->checkpointUnsupportedPhysics();
             if (!why.empty())
                 cfFatal("coupling checkpoint: block " + std::to_string(i)
-                        + " solves " + why + ", whose warm-start state the"
-                          " checkpoint does not carry; use a laminar, steady,"
-                          " single-phase Newtonian block or drop the checkpoint");
+                        + " " + why + "; drop the checkpoint or use a model"
+                          " whose state it carries");
         }
     if (!ctl.checkpointRestartFrom.empty())
     {

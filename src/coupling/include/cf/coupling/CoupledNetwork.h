@@ -137,6 +137,12 @@ public:
     /// -sum_cells V_c rho_m,c (g . flowDir) / A, i.e. -L <rho_m> g_flow.
     scalar bodyDropPa() const { return bodyDropPa_; }
     const Field<scalar>& alphaCell() const { return alpha_; }
+    /// §5.731 (MULTICKPT): install a checkpointed liquid-fraction field into
+    /// the transported alpha path and rebuild the mixture state it prices
+    /// (buoyancy, face viscosity, volume means, body drop). The first sweep of
+    /// a restarted block asks buoyancyForce() before correctEnergy() runs, so
+    /// the derived state has to follow the restored field at once.
+    void restoreAlpha(const Field<scalar>& alpha);
 
     /// 5.661 (P0): the transported-field ledger. All zero / false for a frozen
     /// field. `alphaOutlet` is the flux-weighted liquid fraction leaving the
@@ -432,9 +438,12 @@ public:
     /// The inverse of `saveState`: a size or flag mismatch refuses loudly,
     /// never silently defaults.
     virtual void restoreState(const Checkpoint& /*cp*/, const std::string& /*tag*/) {}
-    /// Physics the checkpoint does not carry (turbulence, energy, phases,
-    /// compressibility). Non-empty refuses checkpoint/restart loudly instead of
-    /// restoring a state the next solve would drift away from.
+    /// Physics whose warm-start state the checkpoint cannot carry. §5.731:
+    /// turbulence (only the models whose transported state is k, the
+    /// dissipation variable and nut), energy (T), phases (alpha) and the
+    /// stateless compressible march are all carried; models with auxiliary
+    /// transported/stress fields are refused loudly instead of restoring half
+    /// a state the next solve would drift away from.
     virtual std::string checkpointUnsupportedPhysics() const { return {}; }
 };
 
@@ -828,11 +837,25 @@ private:
     scalar levelQPrev_ = 0;
     Field<Vector> UOldLevel_;
 
-    /// §5.717 (P1-5): the block's warm-start state (velocity, pressure, face
-    /// fluxes, unsteady history) rides the interface checkpoint under `tag`.
+    /// §5.717 (P1-5) + §5.731: the block's warm-start state (velocity,
+    /// pressure, face fluxes, unsteady history, turbulence k/dissipation/nut
+    /// and their inlet values, energy temperature, phase fraction) rides the
+    /// interface checkpoint under `tag`. Physics meta keys guard the restart
+    /// against a file written for a different model configuration.
     void saveState(Checkpoint& cp, const std::string& tag) const override;
     void restoreState(const Checkpoint& cp, const std::string& tag) override;
     std::string checkpointUnsupportedPhysics() const override;
+
+    /// §5.731: the turbulence model is created lazily on the first lossAt()
+    /// (it reads the inlet speed applyBoundary() has just written), so a
+    /// restored turbulence state is held here until the model exists and then
+    /// installed before the first sweep solves anything.
+    bool turbPending_ = false;
+    Field<scalar> turbK_;
+    Field<scalar> turbDiss_;
+    Field<scalar> turbNut_;
+    scalar turbInletK_ = 0;
+    scalar turbInletDiss_ = 0;
 
     /// A non-Newtonian declaration replaces the constant `nu` the SIMPLE
     /// solver assembles with a per-face apparent viscosity. Both viscosity

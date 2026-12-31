@@ -1,0 +1,85 @@
+# transientCoupledCompressible: the transientCoupled1d3d network with a
+# compressible isothermal-duct partner block (5.79).
+#
+# detail{ compressible{ pRef 10000; RsT 300000; } } replaces the SIMPLE block
+# with the station-by-station duct march: rho = p/(RsT), mDot conserved, plane
+# Poiseuille friction, so the outlet volume rate exceeds the inlet rate. The
+# march is algebraic and stateless -- its answer is a function of the rate
+# alone -- so the block has no physics token beyond the baseline fields.
+#
+# Verified by tests/check_coupled_checkpoint_physics.py: the checkpoint gate
+# no longer refuses a compressible partner, the meta key block0Compressible
+# records "on", and a whole/save/restart run lands on bit-identical fields.
+fluid { rho 800; mu 0.1; }
+
+nodes {
+    Src  { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    J1   { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    J2   { volume 1.0; liquidFraction 0.5; pressure 1.0e6; }
+    Snk  { fixedPressure 1.0e6; }
+}
+
+sources {
+    feed { node Src; rate 2.4e-4; }
+}
+
+pipes {
+    A  { from Src; to J1; length 5.0;  diameter 0.1; }
+    X  { from J1; to J2; length 0.5;   diameter 0.02;
+         coupledResistance 3.75e6; }
+    By { from J1; to J2; length 1.5;   diameter 0.03; }
+    B  { from J2; to Snk; length 5.0;  diameter 0.1; }
+}
+
+time { dt 0.02; endTime 0.12; reportEvery 1; }
+
+couple {
+    edge X;
+    seeds ( 3.75e6 );
+    relax 1.0;
+    tolerance 1e-4;
+    maxSubIterations 8;
+}
+
+detail {
+    block {
+        min   (0 0 0);
+        max   (0.5 0.02 0.02);
+        cells (50 20 1);
+
+        xmin  { name inlet;   type inlet;    }
+        xmax  { name outlet;  type outlet;   }
+        ymin  { name bottom;  type wall;     }
+        ymax  { name top;     type wall;     }
+        zmin  { name front;   type symmetry; }
+        zmax  { name back;    type symmetry; }
+    }
+
+    probe { min 0.12; max 0.49; }
+
+    schemes {
+        ddt       steady;
+        div       upwind;
+        laplacian corrected;
+        grad      corrected;
+    }
+
+    simple {
+        maxIterations 300;
+        continuityTol 1e-6;
+        pcorrTol      1e-5;
+        momentumTol   1e-5;
+        relaxU        0.9;
+        relaxP        0.03;
+        pRelaxStart   0.02;
+    }
+
+    compressible {
+        pRef 10000;
+        RsT  300000;
+    }
+}
+
+output {
+    vtk out_transient_coupled_block.vtu;
+}

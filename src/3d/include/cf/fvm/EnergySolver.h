@@ -227,6 +227,17 @@ public:
     /// which is what makes a decay case analytically checkable.
     void initialize();
 
+    /// §5.731 (MULTICKPT): rebuild the state derived from the temperature field
+    /// (buoyancy/head and the liquid fraction) after a checkpoint restored
+    /// `t_`, without assembling or solving the equation. A restarted block's
+    /// first momentum sweep asks `buoyancyForce()` before `correctEnergy()` can
+    /// run, so the force has to be the one the restored field implies.
+    void refreshAfterRestore()
+    {
+        refreshBuoyancy();
+        refreshLiquidFraction();
+    }
+
     void correctEnergy(scalar dt) override;
     const Field<Vector>* buoyancyForce() const override;
     /// 5.669: hydrostatic head field [m2/s2] of the energy.pRgh formulation

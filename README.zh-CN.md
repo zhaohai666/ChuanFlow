@@ -106,6 +106,16 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **耦合多物理断点续算（§5.731）**：1D↔3D 瞬态耦合块 checkpoint 不再拒收湍流 / 能量 / 相 / 可压四类物理——
+  `DetailBlock::saveState` 写物理声明 meta（`Turbulence`、`Energy`、`Phases`、`Compressible`）、湍流场
+  `k` / `diss` / `nut` 与模型创建时的两个 inlet Dirichlet 值、能量温度 `T` 与输运液相份额 `alpha`；
+  `restoreState` 先精确比对 meta 再恢复各场（湍流等到首个 `lossAt()` 懒建 `RansModel` 后经
+  `restoreTransportedFields` + `restoreInletValues` 装填；能量恢复后调 `refreshAfterRestore()` 重建浮力/液体
+  分数；相走 `PhaseField::restoreAlpha`）。仅带辅助输运/应力场的湍流模型（transition、RSM、DES/IDDES、SAS、
+  v2f、dynamic Smagorinsky/WMLES）仍响亮拒收；可压 duct 为无状态代数推进，只由 meta 守卫。
+  `verify.coupledCheckpointPhysics`（88 条）在四臂（k-Omega SST、稳态热耦合、输运 alpha、可压）上要求
+  whole / save / restart 的 VTU 场与步骤日志逐字节相同，验证毒化 `k` / `alpha` 会改变续算轨迹，并断言截断
+  `T`、meta 失配与 `v2f` checkpoint 响亮拒收。
 - **统一结构化结果数据（§5.730）**：`chflow-1d-steady` 的 `output { json <path>; }` 直接由内核写出
   统一 JSON 文档（`kind: chuanflow-steady-result` v1），从与 stdout 文本行同一批结果结构体组装：
   `meta`（kernel、SI、5.729 模式与流体类、计数）、`status`（converged、iterations、residual、

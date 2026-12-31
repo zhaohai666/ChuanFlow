@@ -146,6 +146,21 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Coupled multi-physics checkpoint (§5.731)** — the 1D↔3D transient coupled block checkpoint no
+  longer refuses turbulence / energy / phases / compressible blocks: `DetailBlock::saveState` writes
+  the physics declaration meta (`Turbulence`, `Energy`, `Phases`, `Compressible`), the turbulence
+  fields `k` / `diss` / `nut` plus the two inlet Dirichlet values the model was seeded with, the
+  energy temperature `T` and the transported liquid fraction `alpha`; `restoreState` checks the meta
+  exactly first, then restores the fields (turbulence waits for the lazily created `RansModel` and is
+  installed through `restoreTransportedFields` + `restoreInletValues`; energy calls
+  `refreshAfterRestore()` to rebuild buoyancy/liquid fraction; phases go through
+  `PhaseField::restoreAlpha`). Only turbulence models with auxiliary transported/stress fields
+  (transition, RSM, DES/IDDES, SAS, v2f, dynamic Smagorinsky/WMLES) stay refused loud; the
+  compressible duct is a stateless algebraic march guarded by meta only. `verify.coupledCheckpointPhysics`
+  (88 criteria) holds whole / save / restart runs to byte-identical VTU fields and step logs on four
+  arms (k-Omega SST, steady thermal, transported alpha, compressible), shows perturbed `k` / `alpha`
+  move the restarted trajectory, and asserts loud refusal for truncated `T`, meta mismatches and a
+  `v2f` checkpoint.
 - **Unified structured result document (§5.730)** — `output { json <path>; }` in
   `chflow-1d-steady` writes one JSON document (`kind: chuanflow-steady-result`, version 1) built
   from the same in-memory result structs the stdout lines print from: `meta` (kernel, SI,

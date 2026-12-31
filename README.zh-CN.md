@@ -106,6 +106,19 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **统一稳态守恒报告（§5.728）**：顶层 opt-in `conservationReport { enable true; }` 为收敛后的
+  稳态网络打印一本统一收支台账：头行（`nodes / pipes / boundaryNodes / species / energy`）+ 同形行
+  `inflow / source / outflow / residual / relative`（`residual = inflow + source - outflow`，
+  `relative = |residual| / max(inflow + outflow + |source|, tiny)`）。控制体：定压节点为边界，自由节点
+  与声明的注入（`nodeExternalRate`、`pressureSources`、`sources{}`）为内部。质量取各管自己定律的通量
+  （黑油 `fr.massRate`、PVT 进口密度×`|q|`、单相 `rho*q`）；示踪剂每 slot 一行 `tracer:<name>`，组分每
+  组分一行 `component:<name>`（摩尔通量×摩尔分数，节点注入/抽采经 `buildCompositionZoneFluid` 折算）；
+  能量行仅在热耦合开启时给出，由耦合报告的 `pipeMassRate / pipeHeatCapacity / pipeInlet / pipeOutlet`
+  重推。块缺席或 `enable false` 不打印任何行、其余输出逐字节不变。响亮拒收：定压节点带外部源或
+  PGL 表、分离器行、泄漏孔、非布尔 `enable`、未知键。`verify.steadyConservationReport`（98 条 + 5
+  拒收）：从打印流量独立重推质量/示踪剂行、开关逐字节、边界供给孪生、黑油热耦合（质量 2.08e-16；
+  混合 cp 能量残差 −9796.9887 W、relative 0.0051286910454173395，严格等于 `T_MIX*(W_in−W_out)`，
+  均匀 cp 孪生闭合到 1.82e-16）、组分三行同口径相对残差 0.0050640265。
 - **黑油 / 闪蒸 / 分离器热水力联立（§5.727）**：稳态单体 (p, T) Newton 的认证解析域
   （单相表、无 live flash / 分离器 / EOS-JT）逐位不变（仍 15 次单遍评估、(p+T)^2 审计、无新台账行）；
   其余域（黑油网络、live-flash 流体、分离器行、EOS 焦耳-汤姆逊行）改走**实测交叉块**：`J_pp`

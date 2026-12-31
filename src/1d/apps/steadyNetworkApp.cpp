@@ -2314,6 +2314,53 @@ int main(int argc, char** argv)
             log::info("steady newton solver=", res.newtonSolver,
                       " jacobianNnz=", res.jacobianNnz);
 
+        // §5.728 (CONSREP): the opt-in unified mass / species / energy
+        // conservation ledger. The block is read here (the library parser
+        // ignores unknown top-level keys), so an undeclared case prints not a
+        // byte more than before. `enable false;` also prints nothing; any
+        // other key or word is refused loudly.
+        if (caseDict.has("conservationReport"))
+        {
+            const Dictionary& crd = caseDict.getDict("conservationReport");
+            for (const std::string& k : crd.keys())
+                if (k != "enable")
+                    cfFatal("conservationReport: unknown key '" + k
+                            + "' (only enable is read)");
+            const std::string en = crd.getWordOr("enable", "true");
+            if (en != "true" && en != "false")
+                cfFatal("conservationReport: enable must be true or false, got '"
+                        + en + "'");
+            if (en == "true")
+            {
+                const SteadyConservationReport cr = steadyConservationReport(
+                    net, res,
+                    net.thermalCoupling.on ? &coupleRep : nullptr,
+                    (net.compositionTracking.on
+                     && compRep.hydraulic.pipeFlows.size() == net.pipes.size())
+                        ? &compRep : nullptr);
+                log::info("conservation report nodes ", cr.nodes, " pipes ",
+                          cr.pipes, " boundaryNodes ", cr.boundaryNodes,
+                          " species ", static_cast<int>(cr.species.size()),
+                          " energy ", cr.energyAvailable ? "yes" : "no");
+                auto ledgerLine = [](const std::string& law, const std::string& nm,
+                                     const SteadyConservationBalance& b)
+                {
+                    std::string ln = "conservation " + law;
+                    if (!nm.empty()) ln += " " + nm;
+                    ln += " inflow " + num17(b.inflow) + " outflow "
+                        + num17(b.outflow) + " source " + num17(b.source)
+                        + " residual " + num17(b.residual) + " relative "
+                        + num17(b.relative);
+                    return ln;
+                };
+                log::info(ledgerLine("mass", "", cr.mass));
+                for (const SteadyConservationSpeciesRow& s : cr.species)
+                    log::info(ledgerLine("species", s.name, s.balance));
+                if (cr.energyAvailable)
+                    log::info(ledgerLine("energy", "", cr.energy));
+            }
+        }
+
         // 5.424 (T27): steady stream-property (tracer) transport. A post-solve,
         // flow-following readout: it reads the solved rates and writes nothing, so
         // a case that declares no tracers stays byte-identical to every existing run.

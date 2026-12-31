@@ -1227,6 +1227,21 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyTracerTrack/case.dict
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyNetwork/case.dict)
 
+# 5.728 (CONSREP): unified steady mass / species / energy conservation report.
+# Opt-in `conservationReport { enable true; }` block; absent or disabled prints
+# nothing and moves no other byte. The checker independently re-derives the mass
+# and tracer rows from the printed pipe rates, checks the boundary-supply twin,
+# the black-oil thermal coupling (energy closes to machine precision with a
+# uniform cp, and the mixed-cp model gap is measured not hidden), the component
+# rows through compositionRow, and five loud refusals.
+add_test(
+    NAME verify.steadyConservationReport
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_steady_conservation_report.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/steadyConservationReport/case.dict)
+set_tests_properties(verify.steadyConservationReport PROPERTIES TIMEOUT 300)
+
 # inline equipment on laminar single-phase pipes: the pipe law reduces to an
 # explicit quadratic (valve loss K, quadratic pump curve), so the checker
 # never iterates; the network mode is also a pump-head sign test

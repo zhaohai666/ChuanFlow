@@ -146,6 +146,24 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Unified steady conservation report (§5.728)** — opt-in `conservationReport { enable true; }`
+  prints one ledger for the converged steady network: a header line (`nodes / pipes /
+  boundaryNodes / species / energy`) followed by like-shaped rows `inflow / source / outflow /
+  residual / relative` with `residual = inflow + source - outflow` and `relative = |residual| /
+  max(inflow + outflow + |source|, tiny)`. Control volume: fixed-pressure nodes are the boundary;
+  free nodes plus declared injections (`nodeExternalRate`, `pressureSources`, `sources{}`) are the
+  interior. Mass takes each pipe's own law flux (black-oil `fr.massRate`, PVT inlet density times
+  `|q|`, single-phase `rho*q`); species are one row per tracer (`tracer:<name>`) and per component
+  (`component:<name>`, molar rate times mole fraction, node injection/withdrawal priced through
+  `buildCompositionZoneFluid`); energy is printed only with thermal coupling on and is re-derived
+  from the coupling report's `pipeMassRate / pipeHeatCapacity / pipeInlet / pipeOutlet`. Absent or
+  `enable false` prints nothing and moves no other byte. Loud refusals: fixed-pressure node with an
+  external rate or PGL source, separator rows, leak orifices, non-boolean `enable`, unknown keys.
+  `verify.steadyConservationReport` (98 criteria + 5 refusals): mass and tracer rows re-derived
+  from printed pipe rates, byte-identical gating, boundary-supply twin, black-oil thermal coupling
+  (mass 2.08e-16; mixed-cp energy residual −9796.9887 W, relative 0.0051286910454173395, exactly
+  `T_MIX*(W_in−W_out)`, uniform-cp twin closes to 1.82e-16), component rows sharing one relative gap
+  0.0050640265.
 - **Black-oil / live-flash / separator thermal-hydraulic coupling (§5.727)** — the monolithic
   steady (p, T) Newton keeps its certified analytic domain bit for bit (single-phase table, no
   live flash / separator / EOS-JT; same 15 evaluations and (p+T)^2 audit, no new ledger line) and

@@ -11879,4 +11879,312 @@ SteadyCompositionReport solveSteadyNetworkCompositions(const OneDNetwork& net,
     return rep;
 }
 
+// ---- 5.728 (CONSREP): the unified steady conservation ledger ---------------
+
+namespace
+{
+
+double conservationRelative(double residual, double inflow, double outflow,
+                            double source)
+{
+    const double a = std::abs(residual);
+    if (!(a > 0.0)) return 0.0;
+    const double scale = inflow + outflow + std::abs(source);
+    return a / (scale > 0.0 ? scale : 1e-300);
+}
+
+} // namespace
+
+SteadyConservationReport
+steadyConservationReport(const OneDNetwork& net,
+                         const SteadyNetworkResult& res,
+                         const SteadyThermalCoupledReport* thermal,
+                         const SteadyCompositionReport* composition)
+{
+    SteadyConservationReport rep;
+    const std::size_t nN = net.nodeNames.size();
+    const std::size_t nP = net.pipes.size();
+    rep.nodes = static_cast<int>(nN);
+    rep.pipes = static_cast<int>(nP);
+    if (res.pipeFlows.size() != nP)
+        cfFatal("conservationReport: the solve result has no flow for every pipe");
+
+    // The control volume's boundary is the fixed-pressure nodes; the interior
+    // is every other node with its declared injection. Anything the node
+    // balance does not book is refused instead of silently dropped.
+    std::vector<char> isFixed(nN, 0);
+    for (std::size_t i = 0; i < nN; ++i)
+    {
+        isFixed[i] = !std::isnan(net.nodePressureFixed[i]) ? 1 : 0;
+        if (!isFixed[i]) continue;
+        ++rep.boundaryNodes;
+        if (net.nodeExternalRate[i] != 0.0)
+            cfFatal("conservationReport: node '" + net.nodeNames[i]
+                    + "' is a fixed-pressure boundary and also declares an"
+                      " external rate: the node balance does not book it");
+    }
+    for (const auto& ps : net.pressureSources)
+    {
+        if (ps.node < 0 || static_cast<std::size_t>(ps.node) >= nN) continue;
+        if (isFixed[static_cast<std::size_t>(ps.node)])
+            cfFatal("conservationReport: pressure source on fixed-pressure"
+                    " node '" + net.nodeNames[static_cast<std::size_t>(ps.node)]
+                    + "': the node balance does not book it");
+    }
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        const NetworkPipe& pipe = net.pipes[k];
+        if (pipe.separatorOn)
+            cfFatal("conservationReport: pipe '" + pipe.name
+                    + "' is a separator row: its two flashed outlets are priced"
+                      " on one fluid, so a per-stream ledger does not exist");
+        if (pipe.leakOn)
+            cfFatal("conservationReport: pipe '" + pipe.name
+                    + "' declares a leak orifice: the sink is outside the"
+                      " stream ledger");
+    }
+
+    // ---- mass (kg/s) --------------------------------------------------------
+    // Each pipe contributes the mass flux its own law books: the march's mass
+    // rate where it publishes one (black oil, machines), the entry-state
+    // density times the volumetric rate on a tabulated / live-flash row, and
+    // rho * Q on a constant-property line.
+    const double blackOilMps =
+        net.hasBlackOil ? pvt::blackOilMassPerOilSm3(net.blackOil) : 0.0;
+    std::vector<double> mdot(nP, 0.0);
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        const NetworkPipe& pipe = net.pipes[k];
+        const PipeFlowResult& fr = res.pipeFlows[k];
+        const double q = fr.flowRate;
+        if (fr.massRate > 0.0)
+        {
+            mdot[k] = (q >= 0.0 ? 1.0 : -1.0) * fr.massRate;
+        }
+        else if (net.hasPvtFluid)
+        {
+            const bool forward = q >= 0.0;
+            const label up = forward ? pipe.from : pipe.to;
+            const PvtFluid& f = net.effectivePvtFluid(pipe);
+            double tIn = 0.0;
+            if (pipe.pvtTemperatureFeedback && thermal != nullptr
+                && k < thermal->pipeInlet.size())
+                tIn = thermal->pipeInlet[k];
+            double rho = 0.0, mu = 0.0, sg = 0.0;
+            f.evaluateAt(res.nodePressure[static_cast<std::size_t>(up)],
+                         rho, mu, sg, tIn);
+            mdot[k] = (forward ? 1.0 : -1.0) * rho * std::abs(q);
+        }
+        else
+        {
+            mdot[k] = net.fluid.rho * q;
+        }
+    }
+    auto nodeDensity = [&](std::size_t i) -> double
+    {
+        if (net.hasBlackOil) return blackOilMps;
+        if (net.hasPvtFluid)
+        {
+            double rho = 0.0, mu = 0.0, sg = 0.0;
+            net.pvtFluid.evaluateAt(res.nodePressure[i], rho, mu, sg);
+            return rho;
+        }
+        return net.fluid.rho;
+    };
+    std::vector<double> sourceMass(nN, 0.0);
+    for (std::size_t i = 0; i < nN; ++i)
+    {
+        double q = net.nodeExternalRate[i];
+        for (const auto& ps : net.pressureSources)
+            if (ps.node >= 0 && static_cast<std::size_t>(ps.node) == i)
+                q += net.pressureSourceRate(ps, res.nodePressure[i]);
+        if (q == 0.0) continue;
+        sourceMass[i] = nodeDensity(i) * q;
+    }
+    std::vector<double> netIn(nN, 0.0);
+    for (std::size_t k = 0; k < nP; ++k)
+    {
+        const NetworkPipe& pipe = net.pipes[k];
+        netIn[static_cast<std::size_t>(pipe.to)] += mdot[k];
+        netIn[static_cast<std::size_t>(pipe.from)] -= mdot[k];
+    }
+    double mIn = 0.0, mOut = 0.0, mSrc = 0.0;
+    for (std::size_t i = 0; i < nN; ++i)
+    {
+        if (isFixed[i])
+        {
+            if (netIn[i] < 0.0) mIn += -netIn[i];
+            else mOut += netIn[i];
+        }
+        if (sourceMass[i] > 0.0) mSrc += sourceMass[i];
+        else if (sourceMass[i] < 0.0) mOut += -sourceMass[i];
+    }
+    rep.mass.inflow = mIn;
+    rep.mass.outflow = mOut;
+    rep.mass.source = mSrc;
+    rep.mass.residual = mIn + mSrc - mOut;
+    rep.mass.relative = conservationRelative(rep.mass.residual, mIn, mOut, mSrc);
+
+    // ---- species: tracers (5.424) ------------------------------------------
+    if (net.tracerCount > 0)
+    {
+        const SteadyTracerField tf = steadyTracerTransport(net, res);
+        for (int t = 0; t < net.tracerCount; ++t)
+        {
+            const std::size_t ts = static_cast<std::size_t>(t);
+            SteadyConservationSpeciesRow row;
+            row.name = "tracer:" + net.tracerNames[ts];
+            double in = 0.0, out = 0.0, src = 0.0;
+            for (std::size_t k = 0; k < nP; ++k)
+            {
+                const NetworkPipe& pipe = net.pipes[k];
+                const double q = res.pipeFlows[k].flowRate;
+                if (q == 0.0) continue;
+                const bool forward = q > 0.0;
+                const label up = forward ? pipe.from : pipe.to;
+                const label dn = forward ? pipe.to : pipe.from;
+                const double c = (ts < tf.pipeTracer[k].size())
+                                   ? tf.pipeTracer[k][ts] : 0.0;
+                const double flux = std::abs(q) * c;
+                if (isFixed[static_cast<std::size_t>(up)]) in += flux;
+                else if (!pipe.tracerConc.empty()) src += flux;
+                if (isFixed[static_cast<std::size_t>(dn)]) out += flux;
+            }
+            for (std::size_t i = 0; i < nN; ++i)
+            {
+                if (net.nodeExternalRate[i] >= 0.0 || isFixed[i]) continue;
+                if (ts >= tf.nodeTracer[i].size()) continue;
+                const double c = tf.nodeTracer[i][ts];
+                if (std::isnan(c)) continue;
+                out += std::abs(net.nodeExternalRate[i]) * c;
+            }
+            row.balance.inflow = in;
+            row.balance.outflow = out;
+            row.balance.source = src;
+            row.balance.residual = in + src - out;
+            row.balance.relative =
+                conservationRelative(row.balance.residual, in, out, src);
+            rep.species.push_back(row);
+        }
+    }
+
+    // ---- species: composition components (5.507) ---------------------------
+    if (composition != nullptr && !composition->componentNames.empty()
+        && composition->pipeMole.size() == nP
+        && composition->pipeMolarRate.size() == nP)
+    {
+        const std::size_t nc = composition->componentNames.size();
+        std::vector<double> baseZ;
+        if (net.pvtFluid.composition)
+            baseZ = net.pvtFluid.composition->mix.fractions();
+        std::vector<std::vector<double>> injMole(nN, std::vector<double>(nc, 0.0));
+        std::vector<std::vector<double>> wdrMole(nN, std::vector<double>(nc, 0.0));
+        if (baseZ.size() == nc)
+        {
+            for (std::size_t i = 0; i < nN; ++i)
+            {
+                const double q = net.nodeExternalRate[i];
+                if (q == 0.0 || isFixed[i]) continue;
+                if (q > 0.0)
+                {
+                    // The 5.507 node book's own injection rule: the node's
+                    // declared feed composition, or the base mix.
+                    const bool hasFeed = !net.nodeCompositionFixed[i].empty();
+                    const std::vector<double>& xInj =
+                        hasFeed ? net.nodeCompositionFixed[i] : baseZ;
+                    if (xInj.size() != nc) continue;
+                    const PvtFluid fInj = buildCompositionZoneFluid(
+                        net.pvtFluid, net.compositionZoneEngine, xInj);
+                    const double mInj = fInj.composition
+                        ? fInj.composition->mix.molarMass() : 0.0;
+                    const double rhoInj = fInj.density(res.nodePressure[i]);
+                    const double nDot = (mInj > 0.0) ? q * rhoInj / mInj : 0.0;
+                    if (!(nDot > 0.0)) continue;
+                    for (std::size_t c = 0; c < nc; ++c)
+                        injMole[i][c] = nDot * xInj[c];
+                }
+                else
+                {
+                    const std::vector<double>& xN = composition->nodeMole[i];
+                    if (xN.size() != nc) continue;
+                    const PvtFluid fN = buildCompositionZoneFluid(
+                        net.pvtFluid, net.compositionZoneEngine, xN);
+                    const double mN = fN.composition
+                        ? fN.composition->mix.molarMass() : 0.0;
+                    const double rhoN = fN.density(res.nodePressure[i]);
+                    const double nDot = (mN > 0.0) ? (-q) * rhoN / mN : 0.0;
+                    if (!(nDot > 0.0)) continue;
+                    for (std::size_t c = 0; c < nc; ++c)
+                        wdrMole[i][c] = nDot * xN[c];
+                }
+            }
+        }
+        for (std::size_t c = 0; c < nc; ++c)
+        {
+            SteadyConservationSpeciesRow row;
+            row.name = "component:" + composition->componentNames[c];
+            double in = 0.0, out = 0.0, src = 0.0;
+            for (std::size_t i = 0; i < nN; ++i)
+            {
+                src += injMole[i][c];
+                out += wdrMole[i][c];
+            }
+            for (std::size_t k = 0; k < nP; ++k)
+            {
+                const NetworkPipe& pipe = net.pipes[k];
+                const double q = res.pipeFlows[k].flowRate;
+                if (q == 0.0) continue;
+                const double x = c < composition->pipeMole[k].size()
+                                   ? composition->pipeMole[k][c] : 0.0;
+                const double flux = composition->pipeMolarRate[k] * x;
+                const bool forward = q > 0.0;
+                const label up = forward ? pipe.from : pipe.to;
+                const label dn = forward ? pipe.to : pipe.from;
+                if (isFixed[static_cast<std::size_t>(up)]) in += flux;
+                if (isFixed[static_cast<std::size_t>(dn)]) out += flux;
+            }
+            row.balance.inflow = in;
+            row.balance.outflow = out;
+            row.balance.source = src;
+            row.balance.residual = in + src - out;
+            row.balance.relative =
+                conservationRelative(row.balance.residual, in, out, src);
+            rep.species.push_back(row);
+        }
+    }
+
+    // ---- energy (W): only when the 5.400 thermal coupling ran ---------------
+    if (thermal != nullptr
+        && thermal->pipeMassRate.size() == nP
+        && thermal->pipeHeatCapacity.size() == nP
+        && thermal->pipeInlet.size() == nP
+        && thermal->pipeOutlet.size() == nP)
+    {
+        double in = 0.0, out = 0.0, src = 0.0;
+        for (std::size_t k = 0; k < nP; ++k)
+        {
+            const NetworkPipe& pipe = net.pipes[k];
+            const double m = thermal->pipeMassRate[k];
+            if (m == 0.0) continue;
+            const double am = std::abs(m);
+            const double cp = thermal->pipeHeatCapacity[k];
+            const double tin = thermal->pipeInlet[k];
+            const double tout = thermal->pipeOutlet[k];
+            const bool forward = m > 0.0;
+            const label up = forward ? pipe.from : pipe.to;
+            const label dn = forward ? pipe.to : pipe.from;
+            if (isFixed[static_cast<std::size_t>(up)]) in += am * cp * tin;
+            if (isFixed[static_cast<std::size_t>(dn)]) out += am * cp * tout;
+            src += am * cp * (tout - tin);
+        }
+        rep.energyAvailable = true;
+        rep.energy.inflow = in;
+        rep.energy.outflow = out;
+        rep.energy.source = src;
+        rep.energy.residual = in + src - out;
+        rep.energy.relative = conservationRelative(in + src - out, in, out, src);
+    }
+    return rep;
+}
+
 } // namespace cf

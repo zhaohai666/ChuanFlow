@@ -3654,6 +3654,21 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.728（CONSREP）统一质量、组分及能量守恒报告
+
+- **目的**：稳态解的守恒核对此前散落在各算例的打印里（质量靠手算 `rho*Q`、示踪剂靠 `pipeTracer` 行、热耦合靠 `thermalEnd` 行、组分靠 `compositionRow`），没有一个统一口径、等价于「控制体收支表」的输出；任何守恒缺口的测量也没有单独的台账。本轮加一个 opt-in 的统一报告块，一次给出质量、示踪剂与组分、能量三本账，并把「模型口径导致的闭合缺口」作为测量值如实打印而不是掩盖。
+- **入口与开关**：顶层 `conservationReport { enable true; }`（`steadyNetworkApp.cpp` 读取，库解析器仍忽略未知顶层键）。缺省（块缺席）或 `enable false`：不打印任何行，其余输出逐字节不变；空块缺省为 true；`enable` 非 true/false 报 `enable must be true or false`；未知键报 `unknown key '<k>' (only enable is read)`。报告打印在 `steady solved` / `steady newton` 行之后、5.424 示踪剂报告之前，全部数值 17 位有效数字。
+- **控制体定义**：边界 = 固定压力节点（`nodePressureFixed` 非 NaN）；内部 = 自由节点 + 声明的注入（`nodeExternalRate`、`pressureSources` PGL 表）。内部节点 `sources{}` 中正值记为源、负值记为汇（入 outflow）。
+- **三本账**（行形状统一：`inflow / source / outflow / residual / relative`，`residual = inflow + source - outflow`，`relative = |residual| / max(inflow + outflow + |source|, tiny)`）：
+  - **mass（kg/s）**：每管质量通量取该管自己规律所记录的通量——黑油 marched/pvtfb 取 `fr.massRate` 的带符号值；`hasPvtFluid` 取进口节点压力（`pvtTemperatureFeedback` 且有热报告时取 `thermal->pipeInlet[k]`）处 `evaluateAt` 的密度乘 `|q|` 带符号；其余取 `net.fluid.rho * q`。节点源质量按黑油（`pvt::blackOilMassPerOilSm3`）/ pvt 密度 / 单相 `rho` 折算；节点净入 `netIn[i] = Σto mdot - Σfrom mdot`，固定节点净负记 inflow、净正记 outflow。
+  - **species（示踪剂，§5.424）**：每个 slot 一行 `tracer:<name>`；由 `steadyTracerTransport` 得 `pipeTracer` / `nodeTracer`；每管 `|q| * c`，上游为固定边界 → inflow，上游管本身声明 `tracerInjection` → source，下游为固定边界 → outflow；节点负外部率按 `|rate| * nodeTracer` 计 outflow（NaN 跳过）。
+  - **species（组分，§5.507）**：每个组分行 `component:<name>`；管摩尔通量 `composition->pipeMolarRate[k] * pipeMole[k][c]`；节点注入用 `buildCompositionZoneFluid`（`nodeCompositionFixed` 或 baseZ）的摩尔质量与密度折算 `Ndot = q*rho/M` 再乘注入组成入 source；负外部率（抽采）用 `composition->nodeMole[i]` 生成流体密度乘 `(-q)` 入 outflow。
+  - **energy（W）**：仅当热耦合开启且报告尺寸匹配（`thermal != nullptr`）时打印能量行并置 `energy yes`，否则 `energy no` 且无该行。从耦合报告的 `pipeMassRate / pipeHeatCapacity / pipeInlet / pipeOutlet` 重推：边界入口 `|m|*cp*Tin` 入 inflow，边界出口 `|m|*cp*Tout` 入 outflow，`source += |m|*cp*(Tout-Tin)`（壁面 / 焦耳-汤姆逊交换），`residual` 为实测缺口。
+- **响亮拒收**（不静默漏记）：固定压力节点同时带 `nodeExternalRate` 或落在 `pressureSources` 表（节点平衡不记这两项）；分离器行（`separatorOn`，两个出口按同一流体定价）；泄漏孔（`leakOn`，未入账的汇）；`enable` 非布尔；未知键。
+- **checker**：新增 `tests/check_steady_conservation_report.py`（`verify.steadyConservationReport`，98 条 + 5 拒收）与算例 `tests/cases/steadyConservationReport/case.dict`（复用两井→汇合 M→定压 Outlet 网络）：A 主算例从打印的管道流量独立重推质量行（inflow 0、outflow = `rho*Q(P3)`、source = `rho*(Q1+Q2)`、relative 0）与两条示踪剂行（T1 源 0.002 / 残差 4.34e-19，T2 源 0、闭合），并核对恒等式；B 开关（删块无 conservation 行、开启行去掉 conservation 行与无块输出逐字节相同、`enable false` 逐字节相同）；C 边界供给孪生（两定压节点一管，`inflow == outflow == rho*Q`、source 0）；D 黑油热耦合（`steadyThermalCoupledBo` 质量相对残差 2.08e-16；能量从 `thermalEnd` 独立重推 inflow/outflow/source；默认混合 cp（COLD 管 2000）残差 −9796.9887 W、relative 0.0051286910454173395，且按 `T_MIX*(W_in−W_out)` 精确复核到 3e-15——这是 m·cp 加权混合与出口单一 cp 的口径差，报告如实测量；均匀 cp 孪生（该管改 2400）能量闭合到 1.82e-16）；E 组分（`networkCompositionTracking` 三组分 outflow = `nDot(R3)*x(R3)`、inflow 0、source>0、0<relative<0.02 且三组分 relative 一致到 1e-12：0.0050640265，来自 volumetric 节点平衡与混合组成流体密度差）；F 5 条拒收文案到位。
+- **验收**：`verify.steadyConservationReport` 98/98 + 5/5 拒收；`verify.steady*`、`verify.compos*`、`verify.thermal*`、`verify.network*` 窄回归 86/86 全绿。在册 ctest 647→648。
+- **边界**：能量行只在热耦合存在时给出；无热耦合时 `energy no`；分离器与泄漏孔保持拒收而非近似记账；混合 cp 口径差是测量值不是待修 bug（要消除需改混合传焓口径，非本报告职责）；报告是稳态解的只读台账，不改变任何求解路径。
+
 ## §5.727（SEPTH）黑油 / 闪蒸 / 分离器热水力联立
 
 - **目的**：稳态热-水力耦合的适用域此前有三处硬拒收：单体耦合 Newton（`thermalCoupling { mode monolithic; }`）拒收黑油网络、live-flash 流体、分离器行与 EOS 焦耳-汤姆逊行；Picard 与隐式耦合拒收分离器行（「分离器把焓劈给两个出口，不是节点混合规则」）。本轮把这三类联立闭合。

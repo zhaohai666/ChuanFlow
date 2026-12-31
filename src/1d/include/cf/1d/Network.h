@@ -2368,6 +2368,82 @@ SteadyCompositionReport
 solveSteadyNetworkCompositions(const OneDNetwork& net,
                                const SteadyControls& ctl);
 
+/// §5.728 (CONSREP): the unified steady conservation ledger.
+///
+/// One report of the three budgets a converged steady network can state from
+/// its own solved stream field, with one common row shape and one common
+/// identity `residual = inflow + source - outflow`:
+///   * mass    (kg/s): the conserved mass flux each pipe law books -- the
+///             march's own mass rate where it publishes one (black oil,
+///             machines), the entry-state density times the volumetric rate
+///             the node balance carries on a tabulated / live-flash row, and
+///             rho * Q on a constant-property line -- taken across the control
+///             volume whose boundary is the fixed-pressure nodes and whose
+///             interior is every free node with its declared injections
+///             (a `sources{}` rate, a pressure-dependent PGL source; a
+///             negative rate is booked as an outflow).
+///   * species: one row per declared tracer, the flux `|Q| * c` of the 5.424
+///             transport (a pipe's own declared `tracerInjection` label is a
+///             source at its upstream end unless that end is a boundary), and
+///             one row per composition component, the molar flux
+///             `Ndot * x` of the 5.507 transport (a positive `sources{}`
+///             injection enters at the node's declared feed composition or the
+///             base mix, the same rule the composition book uses).
+///   * energy  (W): only when the 5.400 thermal coupling ran. Boundary
+///             enthalpy `m cp T` plus the sensible wall exchange
+///             `m cp (T_out - T_in)` every pipe's march booked, read off the
+///             coupled report's own mdot / cp / temperatures so the ledger is
+///             the same state the node temperatures were mixed from.
+///
+/// `relative = |residual| / max(inflow + outflow + |source|, tiny)`. A nonzero
+/// residual is a closure gap of the MODEL, measured rather than hidden: the
+/// node balance on a compressible row is volumetric, so a PVT junction whose
+/// arriving streams enter at different densities does not close in mass; and a
+/// junction whose streams carry different c_p weights its mixing by each
+/// stream's own c_p while the outgoing line prices one of them, so the
+/// enthalpy flux does not close either. The report states both numbers.
+///
+/// Refused loudly, because each would silently bias the ledger: a fixed-
+/// pressure node that also declares an external rate or a pressure source (the
+/// node balance does not book either), a separator row (its two flashed
+/// outlets are priced on one fluid), and a leak orifice (an unbooked sink).
+struct SteadyConservationBalance
+{
+    double inflow = 0;
+    double outflow = 0;
+    double source = 0;
+    double residual = 0;
+    double relative = 0;
+};
+
+struct SteadyConservationSpeciesRow
+{
+    std::string name;   // "tracer:<name>" or "component:<name>"
+    SteadyConservationBalance balance;
+};
+
+struct SteadyConservationReport
+{
+    int nodes = 0;
+    int pipes = 0;
+    int boundaryNodes = 0;   // fixed-pressure nodes
+    SteadyConservationBalance mass;   // kg/s
+    std::vector<SteadyConservationSpeciesRow> species;
+    bool energyAvailable = false;
+    SteadyConservationBalance energy; // W
+};
+
+/// Build the §5.728 ledger from a converged steady solution. `thermal` is the
+/// coupled report when the 5.400 thermal coupling ran (null otherwise) and
+/// `composition` the 5.507 report when composition tracking ran (null
+/// otherwise); the tracer field is transported internally when the case
+/// declares tracers. Pure readout: it reads the solved state and writes none.
+SteadyConservationReport
+steadyConservationReport(const OneDNetwork& net,
+                         const SteadyNetworkResult& res,
+                         const SteadyThermalCoupledReport* thermal,
+                         const SteadyCompositionReport* composition);
+
 /// The steady flow-assurance WAX profile of one pipe. Reads the pipe's
 /// declared wax{} block and the solved march's temperature profile from
 /// `flow.marchSegTemperature`; where the march carried no temperature, the

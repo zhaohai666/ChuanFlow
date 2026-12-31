@@ -1,0 +1,66 @@
+// 5.728 (CONSREP): the unified steady conservation ledger.
+//
+// The same two-well gathering network the 5.244 tracer case runs, now with
+// the opt-in `conservationReport{}` block enabled. The report states three
+// budgets from the solved stream field alone -- mass (kg/s), species (per
+// tracer or composition component) and energy (W, only when the 5.400
+// thermal coupling ran) -- under one row shape and one identity:
+//
+//     residual = inflow + source - outflow
+//     relative = |residual| / max(inflow + outflow + |source|, tiny)
+//
+// Here the control volume's boundary is the single fixed-pressure node
+// `Outlet`; `W1`, `W2` are free source nodes whose declared `sources{}`
+// rates are the ledger's sources, and `M` mixes the two arrivals. Nothing in
+// the report feeds the solve: remove the block and the output is byte-for-
+// byte the pre-5.728 run.
+//
+//   mass:    source  = rho*(rate W1 + rate W2)
+//            outflow = rho*Q(P3) = rho*Q(P3)             (closed loops cancel)
+//   species: T1 source  = |Q(P1)| * 1,  T2 source = |Q(P2)| * 1 (the declared
+//            tracerInjection labels, |Q|*c the 5.424 transport's own flux);
+//            outflow = |Q(P3)| * c(P3), c(P3) the flow-weighted mix at M.
+//
+// verified by tests/check_steady_conservation_report.py.
+fluid
+{
+    rho 850;
+    mu  0.1;
+}
+
+nodes
+{
+    W1 {};
+    W2 {};
+    M {};
+    Outlet { pressure 1.0e6; }
+}
+
+pipes
+{
+    P1 { from W1; to M;    length 1000; diameter 0.05; roughness 0; elevation 5;
+         tracerInjection { T1 1.0; T2 0.0; } }
+    P2 { from W2; to M;    length 1500; diameter 0.05; roughness 0; elevation 10;
+         tracerInjection { T1 0.0; T2 1.0; } }
+    P3 { from M;  to Outlet; length 800; diameter 0.05; roughness 0; elevation 0; }
+}
+
+sources
+{
+    well1 { node W1; rate 0.002; }
+    well2 { node W2; rate 0.001; }
+}
+
+tracers
+{
+    count 2;
+    names ( T1 T2 );
+}
+
+conservationReport { enable true; }
+
+solve
+{
+    maxIter 100;
+    tol     1e-12;
+}

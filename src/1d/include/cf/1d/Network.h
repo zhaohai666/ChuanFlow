@@ -2274,6 +2274,13 @@ struct SteadyThermalCoupledReport
     double monoPpSelfDiff = 0;      // max |J_pp - helper jpp| self-consistency
     double monoPpFdProbe = 0;       // pp block central-FD probe magnitude (reported)
     int monoAuditEntries = 0;      // augmented entries compared
+    // §5.727 (SEPTH): which augmented block the monolithic step used.
+    // "analytic": the certified 5.462/5.685 table domain (unchanged bit for bit).
+    // "measured": extended domain (black oil / live flash / separator row /
+    // EOS Joule-Thomson row) where J_pp is still the shared single-pass law and
+    // the cross blocks are central differences of the same residual.
+    std::string monolithicJacobian = "analytic";
+    int monoMeasuredColumns = 0;    // columns measured over the last Newton step
 };
 SteadyThermalCoupledReport
 solveSteadyNetworkCoupledThermal(const OneDNetwork& net,
@@ -2299,8 +2306,14 @@ solveSteadyNetworkThermalImplicit(const OneDNetwork& net,
 /// the energy rows together, and no inner pressure Newton is run. The energy
 /// row's analytic block carries the mass-rate / heat-capacity repricing
 /// derivatives the 5.461 matrix froze; the hydraulic rows' temperature
-/// derivative is an asserted-and-probed zero in the legal domain. `mode =
-/// monolithic` dispatches here.
+/// derivative is an asserted-and-probed zero in the certified analytic domain
+/// (5.462/5.685: single-phase pvt table, no live flash, no separator row, no
+/// EOS Joule-Thomson row). §5.727 (SEPTH): the extended domain (a black-oil
+/// network, a live-flash fluid, a separator row, an EOS Joule-Thomson row) is
+/// accepted on the measured cross-block path -- J_pp stays the shared
+/// single-pass law `jpp` verbatim and J_pt / J_tp / J_tt are central
+/// differences of the same combined residual, one column per unknown, reported
+/// as `monolithicJacobian measured`. `mode = monolithic` dispatches here.
 SteadyThermalCoupledReport
 solveSteadyNetworkMonolithic(const OneDNetwork& net,
                              const SteadyControls& ctl);

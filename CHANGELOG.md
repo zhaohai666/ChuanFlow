@@ -3654,6 +3654,16 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.727（SEPTH）黑油 / 闪蒸 / 分离器热水力联立
+
+- **目的**：稳态热-水力耦合的适用域此前有三处硬拒收：单体耦合 Newton（`thermalCoupling { mode monolithic; }`）拒收黑油网络、live-flash 流体、分离器行与 EOS 焦耳-汤姆逊行；Picard 与隐式耦合拒收分离器行（「分离器把焓劈给两个出口，不是节点混合规则」）。本轮把这三类联立闭合。
+- **实现**：
+  - **分离器焓劈（三条耦合路径共享）**：新增 `separatorEnthalpySplit`（`network.cpp`）——分离器行的进料焓在 stage 温度处劈给两个派生出口：液体到 `to` 节点、气体到 `sepGasNode`，各按闪蒸自己的液/气质量流（`sepLiquidMassRate`/`sepGasMassRate`）与 `pipe.heatCapacity`（缺省 `referenceHeatCapacity`）；stage 温度取声明的 `separator.temperature`，未声明时取到达进料节点的节点温度（耦合路径写入的 `thermalFromTemperature`，未耦合时仍为 0 → 流体 datum，逐位不变）。`separatorRowOf` 的闪蒸 stage 温度同步改读该温度，于是节点 T → 闪蒸 Rs/Bo/质量劈分 → 出口焓混合 → 节点 T 闭成一圈。Picard、隐式（fd）与单体三条路径同一公式。
+  - **单体耦合 Newton 的扩展域**：`solveSteadyNetworkMonolithic` 的认证解析域（5.462/5.685：单相表、无 live flash、无分离器、无 EOS-JT）逐位不变（仍是解析增广块 + 舍入审计、15 次单遍评估、`ptProbeMax 0`、无新输出行）；其余原先被拒收的输入改走**实测交叉块**：`J_pp` 仍逐字来自共享单遍水力定律 `jpp`，`J_pt`/`J_tp`/`J_tt` 由同一组合残差 `eval(p,T)` 的中心差分逐列实测（每列 2 次评估），即「踏入的矩阵就是有限差分参考」；`J_pt` 非零（黑油 `temperatureFeedback`、live flash）不再触发 probe 致命，而是被装进矩阵；报告新增 `monolithicJacobian measured` 行（`measuredColumns = p+T`、`ppSelfDiff` 为实测列与 jpp 的自洽差），认证解析域不打印该行。`eval` 补齐黑油（到达质量流 `|fr.massRate|`）与分离器分支，并按 5.231 (H3) 在单体压力映射里复制派生出口节点（`p(outlet)=p(feed)-dP`）。`dpMoved` 改用与两层扫掠相同的「与单温度孪生对比 + 流体能否读温度」门规则；黑油无反馈仍 `dpMoved no`，带 `temperatureFeedback` / live flash 为 yes。
+- **checker**：新增 `tests/check_thermal_coupled_domain.py`（`verify.thermalCoupledDomain`，32 条 + 3 拒收）——A 认证解析域台账逐项不变且无 measured 行；B 黑油单体与 Picard 同场（ΔT 7.1e-12 K、Δp 0；`temperatureFeedback` 版 ΔT 8.4e-8 K、`ptProbeMax` 1.69e-6 > 0、`dpMoved yes`）；C live flash 单体（自由压力未知量）`ptProbeMax` 1.17e-4 > 0、`dpMoved yes`、每步恰一次稠密增广解且嵌套压力 Newton 为 0、与 Picard ΔT 1.2e-7 K；D EOS-JT 行与 Picard ΔT 1.2e-11 K；E 分离器焓劈三模式同场（ΔT 3.3e-11 K），检查器用报告的分劈质量 + 混合冷流 + 报告 cp 独立重推气体出口混合温度（1e-6 K 内一致）、质量闭合（liquid+gas=feed、closure 0）、stage 未声明时取进料节点温度 380 K 而声明 `temperature 330` 时取 330 K、闪蒸 rs 随 stage 移动（4.724 vs 5.681）；F 保留拒收：恒物性单体（无 pvt）、分离器出口声明定压、分离器无任何热容。`tests/check_thermal_monolithic.py` 的黑油 / live flash / EOS-JT 三条拒收改为接受并与 Picard 对齐；`tests/check_steady_thermal_coupled.py` 的 `rf_separator` 拒收改为接受（12 拒收 + 分离器行接受）。
+- **验收**：`verify.thermalCoupledDomain` 32/32 + 3 拒收；`verify.thermalMonolithic` 31 条 + 5 拒收；`verify.steadyThermalCoupled`、`verify.thermalImplicit`、`verify.thermalJacobianAnalytic`、`verify.networkSeparatorRow`、`verify.blackOilTemperatureFeedback` 等窄回归全绿。在册 ctest 646→647。
+- **边界**：恒物性（无 PVT / 黑油）单体仍拒收（无可耦合热程）；EOS-JT 行只在实测路径接受（认证解析域不含它）；单体与两层的分离器闪蒸仍按黑油层定价；实测交叉块是中心差分而非闭式伴随（黑油带反馈 / live flash 时 `ptProbeMax` 非零，按列实测入矩阵）；分离器在耦合下只劈焓与质量劈分，stage 温度不由外部换热器重新定价。
+
 ## §5.726（MSCHEMA）GUI 与内核统一模型 Schema
 
 - **目的**：GUI 编辑模型是扁平字段（`jetNozzleArea` / `controllerKp` / …），内核字典是嵌套块 + 自己的键拼写；此前两套词汇只靠注释和手抄测试维持一致，且 `networkToCaseText` 把 `DEVICE_FIELDS` 整表平铺进管条目，把只存在于顶层点元块里的 `jetNozzleArea` / `pcpCavityVolume` / `sepFeedRate` 等 88 个字段写成了内核从不读取的管平铺键（`extractCaseDetails` 对 jet/pcp/pgl/separator 的回读也只能靠这些假平铺键，形成自洽的漂移闭环）。

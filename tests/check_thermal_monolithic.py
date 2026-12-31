@@ -25,12 +25,12 @@ from the report instead of repeating printed numbers:
      nested pressure Newtons; the two-layer 5.426/5.461 structure spends a whole
      network pressure Newton per outer step and per FD matrix column.
 
-  4. Refusals. A separator, a black-oil network, a constant-property line, a live-flash
-     fluid, an EOS-derived Joule-Thomson coefficient, a wall-relaxation row, a constant
-     JT row and a controlled-HX row are each refused out loud; the pressure-coupled
-     channels on the last three need the internal march-profile adjoint that is not in
-     this packet, so the monolithic Newton is declined rather than stepped on an
-     unproven matrix.
+  4. Domain (§5.727 / SEPTH). The analytic domain stays the single-phase table
+     domain; black oil, live flash, separator rows and EOS Joule-Thomson rows are
+     accepted on the measured cross-block path and must land on the default Picard
+     field. Refused out loud here: an unknown key/mode word, a constant-property
+     line (no march to couple), a pure-JT row and an over-cooling HX row. The wall
+     and controlled-HX rows are accepted (5.685) and match the default field.
 
 usage: check_thermal_monolithic.py [exe] [case.dict]
 """
@@ -425,14 +425,30 @@ refuse("unknown mode word 'dense'",
        TEXT.replace("mode monolithic;", "mode dense;"),
        "mode must be picard, implicit or monolithic")
 
-# 3. black-oil network
+# 3. black-oil network: §5.727 (SEPTH) opens the extended domain on the measured
+#    cross-block path; the monolithic step must accept the deck and land on the
+#    same field the default Picard run does (check_thermal_coupled_domain.py
+#    audits the ledger and the fixed-point agreement end to end).
 bo_path = os.path.join(CASE_DIR, "..", "steadyThermalCoupledBo", "case.dict")
 if os.path.exists(bo_path):
     BO = open(bo_path).read()
-    refuse("monolithic on a black-oil network",
-           BO.replace("thermalCoupling\n{",
-                      "thermalCoupling\n{\n    mode monolithic;"),
-           "monolithic on a black-oil network")
+    bo_mono = BO.replace("thermalCoupling\n{",
+                         "thermalCoupling\n{\n    mode monolithic;\n"
+                         "    newtonMaxIter 40;\n    newtonTol 1e-10;\n"
+                         "    tolerance 1e-10;")
+    rc, out_bm = run(bo_mono)
+    cbm = coupling(out_bm)
+    check("black-oil network accepted by monolithic (measured cross blocks)",
+          cbm is not None and cbm["converged"]
+          and "monolithicJacobian measured" in out_bm, f"rc={rc}")
+    rc, out_bp = run(BO)
+    cbp = coupling(out_bp)
+    check("black-oil monolithic matches the default Picard field",
+          cbp is not None and cbp["converged"] and all(
+              abs(nodesT(out_bm)[n] - nodesT(out_bp).get(n, 1e9)) < 1e-6
+              for n in nodesT(out_bm)),
+          " / ".join(f"{n}:{nodesT(out_bm)[n]:.6e}/{nodesT(out_bp).get(n):.6e}"
+                     for n in nodesT(out_bm)))
 
 # 4. constant-property line (no pvt fluid)
 REF_CONST = """fluid { rho 850; mu 0.1; }
@@ -448,16 +464,53 @@ solve { maxIter 100; tol 1e-11; }
 """
 refuse("monolithic with no pvt fluid", REF_CONST, "monolithic with no pvt fluid")
 
-# 5. live-flash fluid
-ti_path = os.path.join(CASE_DIR, "..", "thermalImplicit", "case.dict")
-if os.path.exists(ti_path):
-    TI = open(ti_path).read()
-    refuse("monolithic on a live-flash fluid",
-           TI.replace("thermalCoupling\n{",
-                      "thermalCoupling\n{\n    mode monolithic;"),
-           "monolithic on a live-flash fluid")
+# 5. live-flash fluid: accepted on the measured path (§5.727). The single-line
+#    deck keeps this audit cheap; the full coupled live-flash fixed point
+#    (free pressure unknown, dpMoved yes, J_pt nonzero) is audited in
+#    check_thermal_coupled_domain.py.
+REF_LIVE = """fluid
+{
+    pvt
+    {
+        pressure ( 0.5e6 1.0e6 2.0e6 3.0e6 );
+        temperature 330.0;
+        compositional
+        {
+            composition { methane 0.95; ethane 0.05; }
+            temperature 330.0;
+            liveFlash true;
+        }
+    }
+}
+thermalCoupling
+{
+    mode monolithic;
+    tolerance 1e-8;
+    referenceHeatCapacity 2100;
+    newtonTol 1e-9;
+    newtonMaxIter 12;
+}
+nodes { S { pressure 2.0e6; temperature 360.0; } T { pressure 1.0e6; } }
+pipes { L { from S; to T; length 400; diameter 0.05; heatCapacity 2200;
+            wallHeatTransfer 3; wallTemperature 270; jouleThomson 5.0e-7;
+            temperatureFeedback true; } }
+solve { maxIter 100; tol 1e-11; }
+"""
+rc, out_lm = run(REF_LIVE)
+clm = coupling(out_lm)
+check("live-flash fluid accepted by monolithic (measured cross blocks)",
+      clm is not None and clm["converged"]
+      and "monolithicJacobian measured" in out_lm, f"rc={rc}")
+rc, out_lp = run(REF_LIVE.replace("    mode monolithic;\n", ""))
+clp = coupling(out_lp)
+check("live-flash monolithic matches the default Picard field",
+      clp is not None and clp["converged"] and all(
+          abs(nodesT(out_lm)[n] - nodesT(out_lp).get(n, 1e9)) < 1e-6
+          for n in nodesT(out_lm)),
+      " / ".join(f"{n}:{nodesT(out_lm)[n]:.6e}/{nodesT(out_lp).get(n):.6e}"
+                 for n in nodesT(out_lm)))
 
-# 6. EOS-derived Joule-Thomson
+# 6. EOS-derived Joule-Thomson row: accepted on the measured path (§5.727).
 REF_EOS = """fluid
 {
     pvt
@@ -482,7 +535,19 @@ nodes { S { pressure 2.0e6; temperature 360; } T { pressure 1.0e6; } }
 pipes { L { from S; to T; length 400; diameter 0.05; heatCapacity 2200; jouleThomson eos; } }
 solve { maxIter 100; tol 1e-11; }
 """
-refuse("EOS joule-thomson coefficient", REF_EOS, "asking for a jouleThomson from the EOS")
+rc, out_em = run(REF_EOS)
+cem = coupling(out_em)
+check("EOS joule-thomson row accepted by monolithic (measured cross blocks)",
+      cem is not None and cem["converged"]
+      and "monolithicJacobian measured" in out_em, f"rc={rc}")
+rc, out_ep = run(REF_EOS.replace("    mode monolithic;\n", ""))
+cep = coupling(out_ep)
+check("EOS-JT monolithic matches the default Picard field",
+      cep is not None and cep["converged"] and all(
+          abs(nodesT(out_em)[n] - nodesT(out_ep).get(n, 1e9)) < 1e-6
+          for n in nodesT(out_em)),
+      " / ".join(f"{n}:{nodesT(out_em)[n]:.6e}/{nodesT(out_ep).get(n):.6e}"
+                 for n in nodesT(out_em)))
 
 # 7. wall-relaxation row: 5.685 closes the pressure->temperature channel with
 #    the deterministic march implicit derivative (pOut(q,pUp)); the monolithic

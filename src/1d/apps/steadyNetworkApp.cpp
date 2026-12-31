@@ -1636,6 +1636,15 @@ int main(int argc, char** argv)
                           " ppSelfDiff ", num17(coupleRep.monoPpSelfDiff),
                           " ppFdProbe ", num17(coupleRep.monoPpFdProbe),
                           " elapsedMs ", num17(coupleRep.monoElapsedMs));
+                // §5.727 (SEPTH): the extended domain (black oil / live flash /
+                // separator row / EOS Joule-Thomson row). Printed only when the
+                // measured cross-block path ran, so the certified analytic
+                // report stays line for line what it was.
+                if (coupleRep.monolithicJacobian != "analytic")
+                    log::info("monolithicJacobian ", coupleRep.monolithicJacobian,
+                              " measuredColumns ", coupleRep.monoMeasuredColumns,
+                              " ppSelfDiff ", num17(coupleRep.monoPpSelfDiff),
+                              " ppFdScale ", num17(coupleRep.monoPpFdProbe));
                 for (std::size_t k = 0; k < coupleRep.rowSlope.size(); ++k)
                     log::info("thermalRow ", net.pipes[k].name, " a ",
                               num17(coupleRep.rowSlope[k]), " b ",

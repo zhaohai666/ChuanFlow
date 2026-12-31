@@ -47,10 +47,10 @@ so no assertion depends on a hard-coded kernel value:
       one must report `converged no` instead of dressing the first propagation
       up as a solution.
 
-  P7. THE GRAMMAR IS REFUSED. Fifteen malformed declarations must fail loudly,
+  P7. THE GRAMMAR IS REFUSED. Twelve malformed declarations must fail loudly,
       including the two the old code would have swallowed: a node temperature
       with no block to honour it, and `enabled false` declared next to the
-      sweep budget it no longer reads.
+      sweep budget it no longer reads. A separator row is accepted (§5.727).
 
 usage: check_steady_thermal_coupled.py <exe> <coupled-live-flash.dict> <coupled-blackoil.dict>
 """
@@ -452,17 +452,25 @@ expect_refusal("rf_node_kelvin",
 expect_refusal("rf_node_without_block", BLOCK_RE.sub("", bo_src),
                "declares a temperature but the case has no thermalCoupling "
                "block")
-expect_refusal("rf_separator",
-               open(os.path.join(CASES, "networkSeparatorRow", "case.dict"),
-                    encoding="utf-8").read()
-               .replace("solve { maxIter 100; tol 1e-12; }",
-                        "thermalCoupling\n{\n    maxSweeps 20;\n"
-                        "    tolerance 1e-9;\n"
-                        "    referenceHeatCapacity 2400;\n}\n"
-                        "solve { maxIter 100; tol 1e-12; }")
-               .replace("TANK { pressure 1.0e5; }",
-                        "TANK { pressure 1.0e5; temperature 350.0; }"),
-               "a separator splits the enthalpy between its outlets")
+# §5.727 (SEPTH): a separator row is accepted by the sweep -- its feed enthalpy
+# splits between the derived outlets at the stage temperature instead of being
+# refused; the full audited contract lives in check_thermal_coupled_domain.py.
+sep_src = (open(os.path.join(CASES, "networkSeparatorRow", "case.dict"),
+                encoding="utf-8").read()
+           .replace("solve { maxIter 100; tol 1e-12; }",
+                    "thermalCoupling\n{\n    maxSweeps 20;\n"
+                    "    tolerance 1e-9;\n"
+                    "    referenceHeatCapacity 2400;\n}\n"
+                    "solve { maxIter 100; tol 1e-12; }")
+           .replace("TANK { pressure 1.0e5; }",
+                    "TANK { pressure 1.0e5; temperature 350.0; }"))
+sep_run = subprocess.run([EXE, variant("rf_separator", sep_src)],
+                         capture_output=True, text=True)
+sep_blob = (sep_run.stdout or "") + (sep_run.stderr or "")
+if sep_run.returncode != 0 or "mode picard outer" not in sep_blob \
+        or "converged yes" not in sep_blob:
+    fail("rf_separator: separator sweep did not converge: %s"
+         % " ".join(sep_blob.strip().splitlines()[-2:])[-220:])
 
 # No heat capacity anywhere: the mixing rule would have to invent one.
 nocp = bo_src
@@ -474,6 +482,7 @@ expect_refusal("rf_no_cp", nocp, "needs a heat capacity to mix the stream")
 shutil.rmtree(TMP, ignore_errors=True)
 print("OK  steady thermal coupling: field closes its balance (%s, %s), "
       "twin token-identical, live flash moves dp %.2f%%, black oil moves none,"
-      " 15 refusals honoured" % (" ".join(rep_live[:2] + rep_live[3:5]),
+      " 12 refusals honoured, separator row accepted" % (
+          " ".join(rep_live[:2] + rep_live[3:5]),
                                  " ".join(rep_bo[:2] + rep_bo[3:5]),
                                  100 * rel))

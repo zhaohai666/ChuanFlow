@@ -3692,7 +3692,8 @@ add_test(
 # while a black-oil network moves nothing and says dpMoved no with a
 # bit-identical pressure field under a non-trivial temperature field,
 # under-relaxation must land on the same field on a longer path, a one-sweep
-# budget must report converged no, and 15 malformed declarations must refuse.
+# budget must report converged no, 12 malformed declarations must refuse and a
+# separator row must converge (§5.727: its feed enthalpy splits at the stage).
 add_test(
     NAME verify.steadyThermalCoupled
     COMMAND ${Python3_EXECUTABLE}
@@ -3742,8 +3743,9 @@ set_tests_properties(verify.thermalJacobianAnalytic PROPERTIES TIMEOUT 300)
 # temperature unknowns are solved in one augmented dense system with zero nested
 # pressure Newtons; the checker re-derives the energy mixing rule and its own FD
 # Jacobian, pins the kernel's augmented audit to the floor, proves the same fixed
-# point as the Picard and fd paths, and exercises the loud refusals (black-oil,
-# no pvt, live flash, EOS JT, wall relaxation, pure JT, controlled HX).
+# point as the Picard and fd paths, and exercises the loud refusals (no pvt, pure
+# JT, controlled HX over-cooling); §5.727 black oil / live flash / EOS JT are
+# accepted on the measured path and match Picard.
 add_test(
     NAME verify.thermalMonolithic
     COMMAND ${Python3_EXECUTABLE}
@@ -3751,6 +3753,20 @@ add_test(
         $<TARGET_FILE:chflow-1d-steady>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/thermalMonolithic/case.dict)
 set_tests_properties(verify.thermalMonolithic PROPERTIES TIMEOUT 300)
+
+# 5.727 (SEPTH): the coupled thermal-hydraulic domain the solvers used to refuse.
+# Black-oil / live-flash / EOS Joule-Thomson rows run in the monolithic Newton on
+# the measured cross-block path; separator rows split the feed enthalpy across
+# their derived outlets in all three coupling modes. The checker pins the
+# untouched analytic ledger, cross-mode fixed-point agreement, the re-derived
+# outlet mixing balance and the refusals that stay loud.
+add_test(
+    NAME verify.thermalCoupledDomain
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_thermal_coupled_domain.py
+        $<TARGET_FILE:chflow-1d-steady>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/thermalMonolithic/case.dict)
+set_tests_properties(verify.thermalCoupledDomain PROPERTIES TIMEOUT 900)
 
 # E7c (5.183): linear along-the-line EOS acoustics - the depressurization
 # pressure-wave transient. The checker re-derives the wave speed

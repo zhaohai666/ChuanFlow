@@ -106,6 +106,17 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **黑油 / 闪蒸 / 分离器热水力联立（§5.727）**：稳态单体 (p, T) Newton 的认证解析域
+  （单相表、无 live flash / 分离器 / EOS-JT）逐位不变（仍 15 次单遍评估、(p+T)^2 审计、无新台账行）；
+  其余域（黑油网络、live-flash 流体、分离器行、EOS 焦耳-汤姆逊行）改走**实测交叉块**：`J_pp`
+  仍逐字取共享单遍水力定律，`J_pt/J_tp/J_tt` 由同一组合残差 `eval(p,T)` 中心差分逐列实测，报告
+  新增 `monolithicJacobian measured` 行；`J_pt` 非零（黑油 `temperatureFeedback`、live flash）
+  不再拒收而是入矩阵。三条耦合路径共享 `separatorEnthalpySplit`：进料焓在 stage 温度处按闪蒸
+  液/气质量分劈给 `to` 与 `sepGasNode` 两个派生出口（stage 取声明的 `separator.temperature`，
+  未声明取到达进料节点温度，闪蒸 stage 温度同步改读该节点温度，节点 T → 闪蒸 → 分劈 → 出口混合
+  → 节点 T 闭成一圈）。新增 `verify.thermalCoupledDomain`（32 条 + 3 拒收）钉住解析台账不变、
+  新类别与 Picard 同场（ΔT ≤ 1.2e-7 K）、dpMoved/`ptProbe` 与独立重推的出口混合温度；
+  `verify.thermalMonolithic`、`verify.steadyThermalCoupled` 同步更新。
 - **GUI 与内核统一模型 Schema（§5.726）**：`gui/frontend/dist/modelSchema.js` 用一张表声明每个
   编辑模型字段的内核字典目的地（管平铺键 / 嵌套块+键 / 名值 `tracerInjection`），
   `verify.guiModelSchema` 逐项对照 `network.cpp` / `transient.cpp` / `pointElementsApp.cpp` 与

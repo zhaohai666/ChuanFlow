@@ -146,6 +146,24 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **Black-oil / live-flash / separator thermal-hydraulic coupling (§5.727)** — the monolithic
+  steady (p, T) Newton keeps its certified analytic domain bit for bit (single-phase table, no
+  live flash / separator / EOS-JT; same 15 evaluations and (p+T)^2 audit, no new ledger line) and
+  now accepts the rest of the domain (black-oil networks, live-flash fluids, separator rows,
+  EOS-derived Joule-Thomson rows) on a measured cross-block path: `J_pp` stays the shared
+  single-pass law verbatim, while `J_pt` / `J_tp` / `J_tt` are central differences of the same
+  combined `eval(p,T)` residual, column by column, reported as `monolithicJacobian measured`
+  (`measuredColumns = p+T`, `ppSelfDiff`). A nonzero `J_pt` (black-oil `temperatureFeedback`,
+  live flash) is priced into the matrix instead of refusing. All three coupling modes share
+  `separatorEnthalpySplit`: a separator row splits the feed enthalpy between its liquid (`to`) and
+  gas (`sepGasNode`) derived outlets at the stage temperature (declared `separator.temperature`,
+  otherwise the arriving feed node's temperature), with the flash's own liquid/gas mass split;
+  the stage flash temperature reads the coupled feed temperature too, closing the node T → flash →
+  split → outlet mix → node T loop. `verify.thermalCoupledDomain` (32 criteria + 3 refusals) pins
+  the untouched analytic ledger, cross-mode fixed-point agreement (ΔT ≤ 1.2e-7 K on every new
+  class), dpMoved/`ptProbe` on the coupled classes and re-derives the mixed outlet temperature
+  from the reported split masses; `verify.thermalMonolithic` and `verify.steadyThermalCoupled`
+  updated accordingly.
 - **Unified GUI/kernel model schema (§5.726)** — `gui/frontend/dist/modelSchema.js` is the single
   table mapping every editor-model field to its kernel dictionary destination (flat pipe key,
   nested block + key, or name-valued `tracerInjection`), and `verify.guiModelSchema` checks every

@@ -64,6 +64,9 @@ import {
   marchingSquares, rasterizeSliceField, contourColor, profileBands,
 } from './contour.js';
 import {
+  parseSweepValues, validateSweepValues,
+} from './sweepValues.js';
+import {
   nextParamSetId, paramSetsToJson, parseParamSets, activateSet, findConflicts,
   applySetToModel, mergeOverrides,
 } from './paramsets.js';
@@ -4655,18 +4658,29 @@ async function runSweep() {
   const target = $('sweepTarget').value;
   const spec = engine === 'transient'
     ? TRANSIENT_WHAT_IF_PARAMS.find((p) => p.value === param) : null;
-  const values = $('sweepValues').value
-    .split(',')
-    .map((s) => Number(s.trim()))
-    .filter((v) => Number.isFinite(v));
+  // F19: empty tokens are separators, non-numeric tokens are reported
+  // instead of silently dropped (the old Number('') === 0 swept an empty
+  // entry as a zero), and the parameter's physical domain is checked before
+  // any engine process is launched.
+  const parsed = parseSweepValues($('sweepValues').value);
+  const values = parsed.values;
   if (!target && !(spec && spec.section === 'time')) {
     appendLog('[scan] 扫描作用对象为空：请先建好模型（源或管段），或选一个全局时间参数。');
     setStatus('扫描作用对象为空：请先建好模型（源或管段），或选一个全局时间参数。', 'error');
     return;
   }
-  if (!values.length) {
-    appendLog('[scan] 取值列表为空或非数值。');
-    setStatus('取值列表为空或非数值。', 'error');
+  if (parsed.invalid.length) {
+    const msg = `取值列表含非法值：${parsed.invalid.join(', ')}（请用逗号分隔的数值）`;
+    appendLog(`[scan] ${msg}`);
+    setStatus(msg, 'error');
+    $('sweepStatus').textContent = msg;
+    return;
+  }
+  const valueErr = validateSweepValues(values, param);
+  if (valueErr) {
+    appendLog(`[scan] ${valueErr}`);
+    setStatus(valueErr, 'error');
+    $('sweepStatus').textContent = valueErr;
     return;
   }
 

@@ -35,6 +35,9 @@ target_link_libraries(chflow-3d-stl-repair PRIVATE cf3d)
 add_executable(chflow-3d-brep-import brepImportApp.cpp)
 target_link_libraries(chflow-3d-brep-import PRIVATE cf3d)
 
+add_executable(chflow-3d-fluent-cas fluentCasApp.cpp)
+target_link_libraries(chflow-3d-fluent-cas PRIVATE cf3d)
+
 add_executable(chflow-3d-sparse-direct sparseDirectApp.cpp)
 target_link_libraries(chflow-3d-sparse-direct PRIVATE cf3d)
 

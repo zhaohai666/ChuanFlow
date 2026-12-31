@@ -540,6 +540,18 @@ add_test(
         $<TARGET_FILE:chflow-3d-brep-import>
         $<TARGET_FILE:chflow-3d-stl-repair>)
 
+# 5.735 (CASREAD): Fluent legacy ASCII .cas grid reader skeleton. Generated
+# structured hex grids replay every report line from the generator's own
+# corner bookkeeping; covers lower-case hex, multi-zone nodes, mixed
+# face-type zones, quoted/parenthesised comments, the forward-compatible
+# skip contract, three-run byte determinism and 20 loud refusals.
+add_test(
+    NAME verify.fluentCasReader
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fluent_cas_reader.py
+        $<TARGET_FILE:chflow-3d-fluent-cas>)
+set_tests_properties(verify.fluentCasReader PROPERTIES TIMEOUT 120)
+
 add_test(
     NAME verify.sparseDirect
     COMMAND ${Python3_EXECUTABLE}

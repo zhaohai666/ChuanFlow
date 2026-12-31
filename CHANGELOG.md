@@ -3681,7 +3681,7 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **验收**：`tests/check_transient_loop_two_phase.py` 28 条：bulkModulus 1e14 把 cell 存储压到 ~1e-17 使每管面流量钉成同一个 q，checker 从 stdout **独立闭式重放**整条 march——层流区（Re < 660，Churchill 在此为 64/Re 至 ~1e-13 相对）串联递推 `q_n = (I/dt·q_{n−1} + dp)/(I/dt + R)`（I/R 逐帧由上一步 alpha 剖面重算，face 物性同 loopFaceProps 规则）+ 隐式迎风平移 `a_j = (a_old + C·a_up)/(1+C)` 逐 cell 递推——单管全帧（q 1e-9 相对、alpha 1e-9、面流量 span < 1e-9）与定压分割双管串联（各自独立重放，B 管入口锚定 J 节点 alpha 0.4 而非自身 alpha0 0.5）全绿；三跑字节确定；前沿推进健全性（cell0 降、1300 s 后末 cell 0.636 → 0.6）；8 条拒收。CTest 新增 `verify.transientLoopTwoPhase`（在册 656→657），既有 `verify.transientLoopDyn`/`LoopDrive` 全绿证明缺省路径回归干净。
 - **边界（如实声明）**：这是统一的第一增量——node 持液率是**静态 declared**（节点不随流入混合演化，多管汇流节点的动态混合留后续增量）；水力内 alpha 冻结于旧步（分裂式，非全耦合 Newton）；相间无滑移（单一混合速度场，与 loopDyn 的单相动量行同构）；TwoFluidNetwork 侧获得分布式 cell 水力的完整统一留后续增量。
 
-
+## §5.736（TFVALVE）两流体管道关阀/启停边界（`chflow-1d-twofluid`，#21）
 
 - **目的**：任务 #21「完善瞬态密封、关阀、启停边界」。§5.405（T5）已在管网瞬态（`transient.cpp`）交付 shut-in/startup 显式原语与阀门日程，但 OLGA 主路径 `chflow-1d-twofluid` 只有气举阀（5.527）——管道上没有任何关阀/开阀/多段日程能力。本轮把**同一套日程语义**带进两流体管道动量行：集中式局部损失 `dp_valve = K(t)·ρ_m·|q|·q/(2A²)`（q = A·vM，与 transient 的 `dpabr` 同一公式），serial 压力驱动 Newton 与分支网络 Newton（`solveNetwork` 的自由管行）调**同一个 `TwoFluidPipe::momentumResidual`**，单点接入两路同时生效。
 - **共享求值器**：`valveKAt` / `eventTableAt` 从 transient.cpp 提为 inline 共享头 `src/1d/include/cf/1d/ValveSchedule.h`（逐字搬移不改语义，transient 算例逐字节不变）；单周期 close/open ramp 与多段事件表（相邻等时刻=阶跃、步进瞬时取后值）由两内核共用。

@@ -1,7 +1,11 @@
 #pragma once
 
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "cf/fvm/PolyMesh.h"
 
 namespace cf
 {
@@ -47,9 +51,16 @@ namespace cf
 /// (20xx / 30xx) are refused loudly - the skeleton reads ASCII only.
 ///
 /// The skeleton validates structure, counts, index ranges and zone
-/// coverage, and reports the grid summary; it does not yet build a
-/// polyMesh (faces are checked and discarded) - that is the next
-/// increment, together with MeshLoader `format fluent-cas` wiring.
+/// coverage, and reports the grid summary. 5.739 (CASMESH) retains the face
+/// connectivity (5.735 checked it and discarded it) and builds a solver-grade
+/// polyMesh: faces re-ordered internal-first (owner < neighbour, the vertex
+/// ring reversed when Fluent's (c0, c1) disagrees with that ordering so the
+/// stored normal keeps pointing owner -> neighbour), boundary faces grouped
+/// into patches by face zone in file order, patch types mapped from the bc
+/// whitelist (overridable through the mesh{} patches{} table), and the cell
+/// zones carried as per-cell region names. Periodic-shadow face pairs
+/// ((18) sections) are refused loudly in this increment: polyMesh's periodic
+/// contract needs the translation vector the legacy format does not carry.
 struct FluentCasZone
 {
     unsigned long id = 0;     // zone number (hex in the file)
@@ -79,6 +90,14 @@ struct FluentCasData
     std::vector<FluentCasZone> cellZones;
     std::vector<FluentCasZone> faceZones;
     std::vector<FluentCasPeriodic> periodics;
+    // 5.739 (CASMESH): the retained face connectivity, one entry per global
+    // face in file order (face index i -> slot i-1). faceVerts holds the
+    // 0-based vertex ring; faceCells holds the 0-based (c0, c1) with c1 = -1
+    // on a boundary face (the file writes 0 there); faceZoneOf maps each face
+    // to its faceZones[] index.
+    std::vector<std::vector<label>> faceVerts;
+    std::vector<std::pair<label, label>> faceCells;
+    std::vector<unsigned long> faceZoneOf;
     std::vector<int> skippedSections;// recognised-but-skipped section ids,
                                      // de-duplicated ascending
     // bbox: parse() fills these from the node coordinates
@@ -93,6 +112,17 @@ public:
     /// violation, count mismatch, out-of-range index, unknown zone type or
     /// binary section throws (the loud-refusal contract).
     static FluentCasData parse(const std::string& path);
+
+    /// 5.739 (CASMESH): parse and build a solver-grade polyMesh. Faces are
+    /// re-ordered internal-first with owner < neighbour (the vertex ring is
+    /// reversed when Fluent's (c0, c1) ordering disagrees), boundary faces
+    /// are grouped into patches by face zone in file order, the patch type
+    /// comes from the bc-type whitelist unless `patchTypes` overrides it by
+    /// zone name, and the cell zones become the per-cell region names.
+    /// Periodic-shadow pairs and the interface / porous-jump / parent bc
+    /// types are refused loudly in this increment.
+    static polyMesh toPolyMesh(const std::string& path,
+                               const std::map<std::string, std::string>& patchTypes);
 
     /// The zone/type name tables the report prints; nullptr for a value
     /// outside the format's whitelist (parse() refuses those anyway).

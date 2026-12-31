@@ -434,6 +434,12 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
     std::vector<Interval> nodeIv, cellIv, faceIv;
     std::map<std::pair<unsigned long, bool>, std::string> zoneNames;
     std::vector<int> skip;
+    // 5.739 (CASMESH): per-face-zone connectivity bodies collected in file
+    // order (aligned with d.faceZones), expanded into the retained arrays
+    // once every declaration is known. Vertices are stored 0-based; the
+    // second cell is 0 in the file for a boundary face and becomes -1.
+    std::vector<std::pair<unsigned long, std::pair<std::vector<std::vector<label>>,
+        std::vector<std::pair<label, label>>>>> faceBodies;
 
     const std::vector<Section> sections = scanSections(src, path);
     if (sections.empty())
@@ -643,14 +649,22 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
                             std::to_string(count) + " faces but its body"
                             " carries " + std::to_string(body.size()) +
                             " tokens (want " + std::to_string(want) + ")");
-                // index range checks
+                // index range checks; 5.739 (CASMESH): the connectivity is
+                // retained now instead of being checked and discarded
                 std::size_t k = 0;
+                std::vector<std::vector<label>> zVerts;
+                std::vector<std::pair<label, label>> zCells;
+                zVerts.reserve(static_cast<std::size_t>(count));
+                zCells.reserve(static_cast<std::size_t>(count));
                 for (unsigned long f = 0; f < count; ++f)
                 {
                     unsigned long per = ft;
                     if (ft == 0)
                         per = parseHex(body[k++], "mixed face type", s.id,
                                        path);
+                    std::vector<label>& vs =
+                        zVerts.emplace_back();
+                    vs.reserve(static_cast<std::size_t>(per));
                     for (unsigned long v = 0; v < per; ++v)
                     {
                         const unsigned long node =
@@ -665,7 +679,9 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
                                     " references node " +
                                     std::to_string(node) +
                                     " outside the grid");
+                        vs.push_back(static_cast<label>(node - 1));
                     }
+                    label cs[2];
                     for (unsigned long c = 0; c < 2; ++c)
                     {
                         const unsigned long cell =
@@ -676,7 +692,14 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
                                     " references cell " +
                                     std::to_string(cell) +
                                     " outside the grid");
+                        // the file writes 0 in the second slot of a
+                        // boundary face (no neighbour); keep that marker
+                        // as -1 so 0 stays the valid first cell
+                        cs[c] = cell == 0
+                                    ? -1
+                                    : static_cast<label>(cell - 1);
                     }
+                    zCells.emplace_back(cs[0], cs[1]);
                 }
                 FluentCasZone z;
                 z.id = zone;
@@ -686,6 +709,9 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
                 z.subType = ft;
                 d.faceZones.push_back(z);
                 faceIv.push_back({first, last, zone});
+                faceBodies.emplace_back(
+                    first,
+                    std::make_pair(std::move(zVerts), std::move(zCells)));
                 break;
             }
             case 18: // periodic shadow faces
@@ -789,6 +815,26 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
     sortAndCheckIntervals(nodeIv, d.nodeCount, "node", path);
     sortAndCheckIntervals(cellIv, d.cellCount, "cell", path);
     sortAndCheckIntervals(faceIv, d.faceCount, "face", path);
+    // 5.739 (CASMESH): expand the collected connectivity bodies into the
+    // retained per-face arrays, positioned by the global 1-based face index
+    // (zone i's body lands at faceZones[i].first - 1, aligned because
+    // sortAndCheckIntervals just proved the zones tile [1, faceCount] with
+    // no gaps or overlaps).
+    d.faceVerts.assign(static_cast<std::size_t>(d.faceCount), {});
+    d.faceCells.assign(static_cast<std::size_t>(d.faceCount), {0, 0});
+    d.faceZoneOf.assign(static_cast<std::size_t>(d.faceCount), 0);
+    for (std::size_t zi = 0; zi < d.faceZones.size(); ++zi)
+    {
+        const unsigned long first0 = d.faceZones[zi].first - 1;
+        auto& [zvs, zcs] = faceBodies[zi].second;
+        for (std::size_t f = 0; f < zvs.size(); ++f)
+        {
+            const std::size_t g = first0 + f;
+            d.faceVerts[g] = std::move(zvs[f]);
+            d.faceCells[g] = zcs[f];
+            d.faceZoneOf[g] = zi;
+        }
+    }
     if (d.cellZones.empty())
         cfFatal("fluentCas: '" + path + "' carries no cell zone");
     if (d.faceZones.empty())
@@ -810,6 +856,178 @@ FluentCasData FluentCasMesh::parse(const std::string& path)
     skip.erase(std::unique(skip.begin(), skip.end()), skip.end());
     d.skippedSections = skip;
     return d;
+}
+
+// 5.739 (CASMESH): the solver-grade polyMesh build over the retained
+// connectivity.
+//
+// Fluent's face list carries every face with its two adjacent cells (the
+// second one 0 on a boundary face) and each zone declares its bc type; the
+// polyMesh contract wants internal faces first with owner < neighbour (the
+// vertex ring oriented so the stored normal points owner -> neighbour) and
+// boundary faces after them, grouped into contiguous patches. The reorder is
+// stable: internal faces keep their file order, and the boundary blocks
+// follow in face-zone file order so each patch is exactly one zone.
+//
+// Refusals (loud, before anything is built):
+//   - any (18) periodic-shadow pair: polyMesh's periodic contract needs the
+//     translation vector the legacy format does not carry (5.401);
+//   - an interface / porous-jump / parent bc type: those need non-conformal
+//     AMI interpolation or zone-pair semantics this increment does not price;
+//   - an interior face with a 0 second cell, a boundary face with two cells,
+//     or any cell that ends up with fewer than four faces (no closed
+//     polyhedron can be smaller than a tetrahedron).
+polyMesh FluentCasMesh::toPolyMesh(
+    const std::string& path,
+    const std::map<std::string, std::string>& patchTypes)
+{
+    const FluentCasData g = parse(path);
+    if (!g.periodics.empty())
+        cfFatal("fluentCas: '" + path + "' carries " +
+                std::to_string(g.periodics.size()) +
+                " periodic-shadow pair section(s): the polyMesh build does"
+                " not price periodic translations yet (5.401 needs the"
+                " translation vector the legacy format does not carry)");
+    for (const FluentCasZone& z : g.faceZones)
+        if (z.type == 24 || z.type == 14 || z.type == 31)
+            cfFatal("fluentCas: '" + path + "' face zone " +
+                    std::to_string(z.id) + " carries bc type " +
+                    std::to_string(z.type) +
+                    " (interface/porous-jump/parent): the polyMesh build"
+                    " does not price non-conformal AMI or zone-pair"
+                    " semantics yet");
+
+    Field<Vector> points(static_cast<std::size_t>(g.nodeCount));
+    for (unsigned long i = 0; i < g.nodeCount; ++i)
+    {
+        const std::size_t k = static_cast<std::size_t>(i) * 3;
+        points[static_cast<std::size_t>(i)] =
+            Vector(g.coords[k], g.coords[k + 1], g.coords[k + 2]);
+    }
+
+    // split the faces: internal keep their file order, boundary faces are
+    // grouped per zone in file order
+    std::vector<label> internalIdx, boundaryIdx;
+    internalIdx.reserve(g.faceVerts.size());
+    boundaryIdx.reserve(g.faceVerts.size());
+    for (std::size_t f = 0; f < g.faceCells.size(); ++f)
+    {
+        const auto& [c0, c1] = g.faceCells[f];
+        if (c0 < 0)
+            cfFatal("fluentCas: '" + path + "' face " + std::to_string(f + 1)
+                    + " has no owner cell");
+        if (g.faceZones[g.faceZoneOf[f]].type == 2)
+        {
+            if (c1 < 0)
+                cfFatal("fluentCas: '" + path + "' face " +
+                        std::to_string(f + 1) +
+                        " is interior but carries no neighbour cell");
+            internalIdx.push_back(static_cast<label>(f));
+        }
+        else
+        {
+            if (c1 >= 0)
+                cfFatal("fluentCas: '" + path + "' face " +
+                        std::to_string(f + 1) +
+                        " is a boundary face but carries a neighbour cell");
+            boundaryIdx.push_back(static_cast<label>(f));
+        }
+    }
+
+    std::vector<std::vector<label>> faces;
+    Field<label> owner(internalIdx.size() + boundaryIdx.size());
+    Field<label> neighbour(internalIdx.size());
+    faces.reserve(internalIdx.size() + boundaryIdx.size());
+    for (const label f : internalIdx)
+    {
+        auto [c0, c1] = g.faceCells[static_cast<std::size_t>(f)];
+        std::vector<label> ring = g.faceVerts[static_cast<std::size_t>(f)];
+        if (c0 > c1)
+        {
+            // Fluent only promises (c0, c1) are the two neighbours, not the
+            // polyMesh ordering; swapping the cells reverses the normal the
+            // vertex ring carries, so the ring is reversed with them.
+            std::swap(c0, c1);
+            std::reverse(ring.begin(), ring.end());
+        }
+        faces.push_back(std::move(ring));
+        owner[static_cast<std::size_t>(faces.size() - 1)] = c0;
+        neighbour[static_cast<std::size_t>(faces.size() - 1)] = c1;
+    }
+    for (const label f : boundaryIdx)
+    {
+        faces.push_back(g.faceVerts[static_cast<std::size_t>(f)]);
+        owner[static_cast<std::size_t>(faces.size() - 1)] =
+            g.faceCells[static_cast<std::size_t>(f)].first;
+    }
+
+    std::vector<polyMesh::Patch> patches;
+    label start = static_cast<label>(internalIdx.size());
+    for (std::size_t zi = 0; zi < g.faceZones.size(); ++zi)
+    {
+        const FluentCasZone& z = g.faceZones[zi];
+        if (z.type == 2) continue; // interior zones are not patches
+        label n = 0;
+        for (const label f : boundaryIdx)
+            if (g.faceZoneOf[static_cast<std::size_t>(f)] == zi) ++n;
+        if (n == 0) continue;
+        polyMesh::Patch p;
+        p.name = z.name.empty() ? "zone_" + std::to_string(z.id) : z.name;
+        auto it = patchTypes.find(p.name);
+        if (it != patchTypes.end())
+            p.type = it->second;
+        else
+        {
+            switch (z.type)
+            {
+                case 4:
+                case 10:
+                case 20:
+                case 9:
+                    p.type = "inlet";
+                    break;
+                case 5:
+                case 36:
+                    p.type = "outlet";
+                    break;
+                case 7:
+                    p.type = "symmetry";
+                    break;
+                default:
+                    p.type = "wall";
+                    break;
+            }
+        }
+        p.start = start;
+        p.size = n;
+        start += n;
+        patches.push_back(std::move(p));
+    }
+    if (start != static_cast<label>(faces.size()))
+        cfFatal("fluentCas: '" + path + "' boundary patches cover " +
+                std::to_string(start - static_cast<label>(internalIdx.size()))
+                + " of " + std::to_string(boundaryIdx.size()) +
+                " boundary faces");
+
+    polyMesh mesh(std::move(points), std::move(faces), std::move(owner),
+                  std::move(neighbour), std::move(patches));
+    if (!g.cellZones.empty())
+    {
+        std::vector<std::string> regions(static_cast<std::size_t>(g.cellCount));
+        for (const FluentCasZone& z : g.cellZones)
+        {
+            const std::string nm =
+                z.name.empty()
+                    ? (FluentCasMesh::cellZoneTypeName(z.type)
+                           ? std::string(FluentCasMesh::cellZoneTypeName(z.type))
+                           : "cell_" + std::to_string(z.id))
+                    : z.name;
+            for (unsigned long c = z.first; c <= z.last; ++c)
+                regions[static_cast<std::size_t>(c - 1)] = nm;
+        }
+        mesh.setCellRegions(std::move(regions));
+    }
+    return mesh;
 }
 
 } // namespace cf

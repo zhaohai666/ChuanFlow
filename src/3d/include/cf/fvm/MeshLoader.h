@@ -13,8 +13,9 @@ namespace cf
 ///   block { min (...); max (...); cells (...); xmin { ... } ... }
 ///
 ///   mesh {
-///       format gmsh;                       # only gmsh for now
-///       file "meshes/channel.msh";         # ASCII .msh 2.2 or 4.1
+///       format gmsh;                       # gmsh | fluent-cas
+///       file "meshes/channel.msh";         # ASCII .msh 2.2 or 4.1 (gmsh)
+///                                          # legacy ASCII .cas/.msh (fluent-cas)
 ///       patches {
 ///           inlet  { type inlet; }         # default type: wall
 ///           outlet { type outlet; }

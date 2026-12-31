@@ -552,6 +552,19 @@ add_test(
         $<TARGET_FILE:chflow-3d-fluent-cas>)
 set_tests_properties(verify.fluentCasReader PROPERTIES TIMEOUT 120)
 
+# 5.739 (CASMESH): the Fluent .cas -> polyMesh build. Generated structured
+# hex grids replay every polyMesh summary line from the checker's own
+# corner bookkeeping (counts, exact volume, patch name/type/start/size,
+# cell regions); covers the interior (c0, c1) swap-and-reverse contract,
+# degenerate slabs, the single-cell grid, the committed hex2cells fixture,
+# three-run byte determinism and 7 loud refusals.
+add_test(
+    NAME verify.fluentCasMesh
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_fluent_cas_mesh.py
+        $<TARGET_FILE:chflow-3d-fluent-cas>)
+set_tests_properties(verify.fluentCasMesh PROPERTIES TIMEOUT 120)
+
 # 5.736 (TFVALVE): the two-fluid pipe valve. The laminar Wallis-slip-0
 # anchor replays every frame in closed form from the checker's own
 # implicit-Euler step of I du/dt + K u + kv rho |u|u/2 = dp; covers the

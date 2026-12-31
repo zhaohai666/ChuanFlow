@@ -6,6 +6,7 @@
 
 #include "cf/common/Error.h"
 #include "cf/fvm/BlockMesh.h"
+#include "cf/fvm/FluentCasMesh.h"
 #include "cf/fvm/GmshMesh.h"
 
 namespace cf
@@ -30,9 +31,10 @@ polyMesh MeshLoader::fromCase(const Dictionary& caseDict, const std::string& cas
 
     const Dictionary& md = caseDict.getDict("mesh");
     const std::string format = md.getWordOr("format", "gmsh");
-    if (format != "gmsh")
+    if (format != "gmsh" && format != "fluent-cas")
     {
-        cfFatal("mesh: format '" + format + "' is unknown (gmsh is supported)");
+        cfFatal("mesh: format '" + format
+                + "' is unknown (gmsh and fluent-cas are supported)");
     }
 
     std::filesystem::path file(md.getWord("file"));
@@ -55,7 +57,9 @@ polyMesh MeshLoader::fromCase(const Dictionary& caseDict, const std::string& cas
         }
     }
 
-    return GmshMesh::fromFile(file.string(), patchTypes);
+    return format == "fluent-cas"
+               ? FluentCasMesh::toPolyMesh(file.string(), patchTypes)
+               : GmshMesh::fromFile(file.string(), patchTypes);
 }
 
 } // namespace cf

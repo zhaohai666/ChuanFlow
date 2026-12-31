@@ -6,6 +6,7 @@
 //   fluentCas { file "meshes/channel.cas"; }   # resolved like mesh{}:
 //                                              # relative to the .dict
 #include <iomanip>
+#include <map>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -13,6 +14,7 @@
 #include "cf/common/Dictionary.h"
 #include "cf/common/Error.h"
 #include "cf/fvm/FluentCasMesh.h"
+#include "cf/fvm/PolyMesh.h"
 
 using namespace cf;
 
@@ -95,6 +97,32 @@ int main(int argc, char** argv)
                 o << (i ? "," : "") << g.skippedSections[i];
             std::cout << "fluentCas: skipped " << g.skippedSections.size()
                       << " section types " << o.str() << "\n";
+        }
+        // 5.739 (CASMESH): the solver-grade polyMesh build. The face-zone
+        // summary lines above keep their 5.735 form; everything below is
+        // additive, so the 5.735 checker's stdout contract is unchanged.
+        {
+            const polyMesh m = FluentCasMesh::toPolyMesh(file, {});
+            std::cout << "polyMesh: points " << m.nPoints() << " faces "
+                      << m.nFaces() << " cells " << m.nCells()
+                      << " internal " << m.nInternalFaces() << " boundary "
+                      << m.nBoundaryFaces() << "\n";
+            double vol = 0.0;
+            for (const double v : m.cellVolumes()) vol += v;
+            std::cout << "polyMesh: volume " << num(vol) << "\n";
+            for (const polyMesh::Patch& p : m.patches())
+                std::cout << "polyMesh: patch " << p.name << " " << p.type
+                          << " start " << p.start << " size " << p.size
+                          << "\n";
+            if (!m.cellRegions().empty())
+            {
+                std::map<std::string, int> counted;
+                for (const std::string& r : m.cellRegions())
+                    if (!r.empty()) ++counted[r];
+                for (const auto& kv : counted)
+                    std::cout << "polyMesh: cellRegion " << kv.first
+                              << " cells " << kv.second << "\n";
+            }
         }
         std::cout << "fluentCas: read ok\n";
     }

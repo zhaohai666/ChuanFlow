@@ -6,7 +6,9 @@ usage: check_fluent_cas_reader.py <exe>
 
 `chflow-3d-fluent-cas` reads a fluentCas{ file ...; } case and reports the
 grid summary. The checker never trusts the kernel: it generates structured
-hex grids from its own corner bookkeeping and replays every report line
+hex grids from its own corner bookkeeping (conformal outward boundary
+rings per boundary cell, required since the 5.739 polyMesh build prices
+the connectivity) and replays every report line
 from the generator's parameters (node/cell/face counts, bbox, per-zone
 first/last/bc/face-type/name), covers triangle faces, mixed face-type
 zones, lower-case hex twins, multi-zone nodes, quoted/parenthesised
@@ -154,46 +156,52 @@ def gen_hex_cas(nx, ny, nz, lower=False, node_zones=1, mixed_out=False,
                           nid(i + 1, j + 1, k), nid(i, j + 1, k)],
                          c0, c0 + nx * ny)
     n_int = len(faces)
-    # boundary quads: one vertex ring per side
-    ring = lambda pts: [nid(*p) for p in pts]
+    # boundary quads: conformal, one outward ring per boundary cell. The
+    # 5.739 polyMesh build prices the connectivity now, so a coarse
+    # non-conformal side quad (one big face spanning several cells) can
+    # no longer carry an owner and is gone from every grid here.
     boundary = [
-        (ring([(0, j, k) for j, k in ((0, 0), (0 + ny, 0), (0 + ny, 0 + nz),
-                                      (0, 0 + nz))]), 10, 4, "inlet-x0"),
-        (ring([(nx, j, k) for j, k in ((0, 0), (0 + ny, 0), (0 + ny, 0 + nz),
-                                       (0, 0 + nz))]), 5, 4, "outlet-x1"),
-        (ring([(i, 0, k) for i, k in ((0, 0), (0 + nx, 0), (0 + nx, 0 + nz),
-                                      (0, 0 + nz))]), 3, 4, "wall-y0"),
-        (ring([(i, ny, k) for i, k in ((0, 0), (0 + nx, 0), (0 + nx, 0 + nz),
-                                       (0, 0 + nz))]), 3, 4, "wall-y1"),
-        (ring([(i, j, 0) for i, j in ((0, 0), (0 + nx, 0), (0 + nx, 0 + ny),
-                                      (0, 0 + ny))]), 3, 4, "wall-z0"),
-        (ring([(i, j, nz) for i, j in ((0, 0), (0 + nx, 0), (0 + nx, 0 + ny),
-                                       (0, 0 + ny))]), 7, 4, "sym-z1"),
+        ("inlet-x0", 10, [([nid(0, j, k), nid(0, j, k + 1),
+                            nid(0, j + 1, k + 1), nid(0, j + 1, k)],
+                           1 + j * nx + k * nx * ny)
+                          for j in range(ny) for k in range(nz)]),
+        ("outlet-x1", 5, [([nid(nx, j, k), nid(nx, j + 1, k),
+                            nid(nx, j + 1, k + 1), nid(nx, j, k + 1)],
+                           nx + j * nx + k * nx * ny)
+                          for j in range(ny) for k in range(nz)]),
+        ("wall-y0", 3, [([nid(i, 0, k), nid(i + 1, 0, k),
+                          nid(i + 1, 0, k + 1), nid(i, 0, k + 1)],
+                         1 + i + k * nx * ny)
+                        for i in range(nx) for k in range(nz)]),
+        ("wall-y1", 3, [([nid(i, ny, k), nid(i, ny, k + 1),
+                          nid(i + 1, ny, k + 1), nid(i + 1, ny, k)],
+                         1 + i + (ny - 1) * nx + k * nx * ny)
+                        for i in range(nx) for k in range(nz)]),
+        ("wall-z0", 3, [([nid(i, j, 0), nid(i, j + 1, 0),
+                          nid(i + 1, j + 1, 0), nid(i + 1, j, 0)],
+                         1 + i + j * nx)
+                        for i in range(nx) for j in range(ny)]),
+        ("sym-z1", 7, [([nid(i, j, nz), nid(i + 1, j, nz),
+                         nid(i + 1, j + 1, nz), nid(i, j + 1, nz)],
+                        1 + i + j * nx + (nz - 1) * nx * ny)
+                       for i in range(nx) for j in range(ny)]),
     ]
-    for v, bc, ft, nm in boundary:
-        add_quad(v, 0, 0)  # boundary faces: c0 = cell, c1 = 0 (fixed below)
-    # re-mark boundary faces: c0 = a cell on that side, c1 = 0
-    side_cell = [1, cells, 1, cells, 1, cells]
-    for b in range(len(boundary)):
-        v = faces[n_int + b][0]
-        faces[n_int + b] = (v, side_cell[b], 0)
+    faces += [(v, c, 0) for _, _, fl in boundary for v, c in fl]
 
     n_faces = len(faces)
     L.append('(13 (0 1 %s 0 0))' % H(n_faces))
     if mixed_out:
         # merge every boundary side into ONE mixed zone (per-face type
-        # prefix): the boundary faces become mixed tris/quads
-        mixed = []
-        for b in range(len(boundary)):
-            mixed.append((4, faces[n_int + b][0]))
-        total_faces = n_int + len(mixed)
+        # prefix): all boundary faces become mixed quad cells of one wall
+        bnd = [(v, c) for _, _, fl in boundary for v, c in fl]
+        total_faces = n_int + len(bnd)
         L[-1] = '(13 (0 1 %s 0 0))' % H(total_faces)
         body = []
-        for ft, v in mixed:
-            body.append(H(ft))
+        for v, c in bnd:
+            body.append(H(4))
             body += [H(x) for x in v]
-            body += [H(1), H(0)]
-        last_i = n_int + len(mixed)
+            body += [H(c), H(0)]
+        last_i = total_faces
         L.append('(13 (2 1 %s 2 4)(%s))'
                  % (H(n_int), " ".join(
                      " ".join([H(x) for x in fv] + [H(ca), H(cb)])
@@ -215,24 +223,27 @@ def gen_hex_cas(nx, ny, nz, lower=False, node_zones=1, mixed_out=False,
         return "\n".join(L) + "\n", facts
 
     # plain per-side quad zones
-    total = n_int + len(boundary)
+    total = n_faces
     L[-1] = '(13 (0 1 %s 0 0))' % H(total)
     L.append('(13 (2 1 %s 2 4)(%s))'
              % (H(n_int), " ".join(
                  " ".join([H(x) for x in fv] + [H(ca), H(cb)])
                  for fv, ca, cb in faces[:n_int])))
-    for b, (v, bc, ft, nm) in enumerate(boundary):
-        idx = n_int + b + 1
-        L.append('(13 (%s %s %s %s 4)(%s))'
-                 % (H(3 + b), H(idx), H(idx), H(bc),
-                    " ".join([H(x) for x in v] + [H(1), H(0)])))
-        L.append('(45 (%s %s "%s"))' % (H(3 + b), H(bc), nm))
+    idx = n_int
     fz = [(2, 1, n_int, "interior", "quadrilateral", "-")]
-    for b, (v, bc, ft, nm) in enumerate(boundary):
-        fz.append((3 + b, n_int + b + 1, n_int + b + 1,
+    for b, (nm, bc, fl) in enumerate(boundary):
+        first = idx + 1
+        last = idx + len(fl)
+        L.append('(13 (%s %s %s %s 4)(%s))'
+                 % (H(3 + b), H(first), H(last), H(bc),
+                    " ".join(" ".join([H(x) for x in v] + [H(c), H(0)])
+                             for v, c in fl)))
+        L.append('(45 (%s %s "%s"))' % (H(3 + b), H(bc), nm))
+        fz.append((3 + b, first, last,
                    {2: "interior", 3: "wall", 5: "pressure-outlet",
                     7: "symmetry", 10: "velocity-inlet"}[bc],
                    "quadrilateral", nm))
+        idx = last
     facts = dict(nodes=n_total, cells=cells, faces=total,
                  bbox=(0.0, 0.0, 0.0, float(nx), float(ny), float(nz)),
                  cell_zones=[(1, 1, cells, "hexahedron", "hex-cells")],
@@ -290,25 +301,25 @@ def battery(tag, cas_text, facts, dict_text=None,
     return out
 
 
-# ---- A. the committed base case (2x2x2) -------------------------------------
+# ---- A. the committed base case (2x2x2, conformal since 5.739) --------------
 base_dict = os.path.join(BASE, "hex2.dict")
 rc, out, err = run(base_dict, "base")
 check("A: base case runs", rc == 0, (err or out)[-160:])
 if rc == 0:
-    # 2x2x2: 27 nodes, 8 cells, interior 3*4=12 faces + 6 boundary = 18
-    facts = dict(nodes=27, cells=8, faces=18,
+    # 2x2x2: 27 nodes, 8 cells, interior 3*4=12 faces, boundary 6*4=24
+    facts = dict(nodes=27, cells=8, faces=36,
                  bbox=(0.0, 0.0, 0.0, 2.0, 2.0, 2.0),
                  cell_zones=[(1, 1, 8, "hexahedron", "hex-cells")],
                  face_zones=[(2, 1, 12, "interior", "quadrilateral",
                               "-"),
-                             (3, 13, 13, "velocity-inlet", "quadrilateral",
+                             (3, 13, 16, "velocity-inlet", "quadrilateral",
                               "inlet-x0"),
-                             (4, 14, 14, "pressure-outlet", "quadrilateral",
+                             (4, 17, 20, "pressure-outlet", "quadrilateral",
                               "outlet-x1"),
-                             (5, 15, 15, "wall", "quadrilateral", "wall-y0"),
-                             (6, 16, 16, "wall", "quadrilateral", "wall-y1"),
-                             (7, 17, 17, "wall", "quadrilateral", "wall-z0"),
-                             (8, 18, 18, "symmetry", "quadrilateral",
+                             (5, 21, 24, "wall", "quadrilateral", "wall-y0"),
+                             (6, 25, 28, "wall", "quadrilateral", "wall-y1"),
+                             (7, 29, 32, "wall", "quadrilateral", "wall-z0"),
+                             (8, 33, 36, "symmetry", "quadrilateral",
                               "sym-z1")],
                  periodics=[], skipped=[])
     expect_lines("A: base report replays from the geometry",
@@ -341,17 +352,20 @@ cas, facts = gen_hex_cas(2, 2, 2,
                                          '(42 "a future section")'])
 battery("G-skip", cas, facts)
 
-# periodic arm: a legal (18) head + pair body on top of the 2x2x2 grid
-# (zone ids inside the head are hexadecimal, like every section index)
+# periodic arm: a legal (18) head + pair body on top of the 2x2x2 grid.
+# Since 5.739 (CASMESH) the polyMesh build refuses periodic-shadow pairs
+# (5.401 needs the translation vector the legacy format does not carry),
+# so the once-accepted section is now a loud refusal at the polyMesh step.
 cas, facts = gen_hex_cas(2, 2, 2)
 cas = cas.replace('fluentcas-placeholder', '')
 lines = cas.splitlines()
 lines.insert(3, '(18 (1 2 %s %s)(%s %s %s %s))'
              % (hx(12), hx(20), hx(13), hx(18), hx(13), hx(18)))
 cas2 = "\n".join(lines) + "\n"
-facts2 = dict(facts)
-facts2["periodics"] = [(2, 12, 20)]
-battery("H-periodic", cas2, facts2)
+path = write("H-periodic", cas2)
+rc, out, err = run(path, "H-periodic")
+check("R: periodic-shadow refused at the polyMesh build",
+      rc != 0 and "periodic-shadow pair" in err, err[-160:])
 
 # ---- R. loud refusals --------------------------------------------------------
 def refuses(tag, cas_text, needle, dict_text=None):
@@ -398,11 +412,11 @@ for k, ln in enumerate(lines):
         break
 refuses("face-width", "\n".join(lines) + "\n", "carries")
 
-refuses("unknown-bc", good.replace("(13 (3 D D A 4)", "(13 (3 D D 63 4)"),
+refuses("unknown-bc", good.replace("(13 (3 D 10 A 4)", "(13 (3 D 10 3F 4)"),
        "unknown bc")
 refuses("unknown-elem", good.replace("(12 (1 1 8 1 4))", "(12 (1 1 8 1 9))"),
        "unknown element type")
-refuses("line-faces", good.replace("(13 (3 D D A 4)", "(13 (3 D D A 2)"),
+refuses("line-faces", good.replace("(13 (3 D 10 A 4)", "(13 (3 D 10 A 2)"),
        "unknown face type")
 refuses("bad-hex", good.replace("(10 (0 1 1B 1 3))", "(10 (0 1 2G5 1 3))"),
        "is not a hex")
@@ -417,7 +431,7 @@ refuses("missing-cell-decl",
         "no (12 0)")
 refuses("missing-face-body",
         "\n".join(l for l in good.splitlines()
-                  if not l.startswith("(13 (3 ")) + "\n(13 (3 13 13 a 4))\n",
+                  if not l.startswith("(13 (3 ")) + "\n(13 (3 D 10 a 4))\n",
         "must carry")
 
 # app-level contract

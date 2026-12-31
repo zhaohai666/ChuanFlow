@@ -8083,6 +8083,15 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/external/nikuradse1933/nikuradse1933.csv)
 set_tests_properties(verify.externalNikuradse1933 PROPERTIES TIMEOUT 300)
 
+# 5.722 (VALIDB) external validation database guard: manifest syntax, dataset
+# sha256/row/column integrity, provenance comment block with access route,
+# ctest registration and refusal of mutated manifests.
+add_test(
+    NAME verify.externalDatabase
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_external_database.py)
+set_tests_properties(verify.externalDatabase PROPERTIES TIMEOUT 120)
+
 # 5.682 (K6): VOF momentum-branch checkpoint/restart. Split run at step 10
 # (prefix/every/restartFrom) must reproduce the continuous run's report lines
 # byte-for-byte for Euler and backward-alpha histories; mismatch refusals.

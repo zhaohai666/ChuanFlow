@@ -3654,6 +3654,29 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.725（F19）参数扫描空值 / 非法值处理
+
+- **目的**：修复 GUI 参数扫描的两个静默吞错。旧解析 `split(',').map(Number).filter(Number.isFinite)` 里，`Number('') === 0` 让空 token 被当成 0 扫进参数、`abc` 这类非数值 token 被静默丢弃，用户看不到哪个值被忽略，扫出来的曲线还可能带一个假的零点。
+- **实现**：新增纯模块 `gui/frontend/dist/sweepValues.js`（无 DOM 依赖，node --test 与浏览器共用）——`parseSweepValues(text)` 按 `, ;` 与空白分 token，空 token 只是分隔符不产生数值，非数值 token 记入 `invalid` 一并返回；`validateSweepValues(values, param)` 在启动任何引擎进程**之前**检查物理域：空列表拒收；`pipeDiameter` / `pipeLength` / `dt` / `endTime` 必须严格为正；`valveCloseStart/End`、`valveOpenStart/End`、`scheduleCloseStart/End`、`scheduleOpenStart/End`、`closedK`、`scheduleOpenRate` 必须非负；`reportEvery` 必须为 ≥1 的整数。`gui/frontend/dist/app.js` 的 `runSweep` 改用这两个函数，非法 token 与域错误在起进程前响亮报错并指名参数与坏值。
+- **验收**：`gui/tests/frontend.test.mjs` 新增 F19 两条（`parseSweepValues` 空 token 作分隔符、非数值进 `invalid`；`validateSweepValues` 空表/正数域/非负域/正整数域），前端测试 246/246 全绿。
+- **边界**：纯 GUI 入口校验，不碰内核与求解路径；扫描的运行期语义与输出格式一字未改。
+
+## §5.724（F16）三维等值线不再跨空白域
+
+- **目的**：修复三维切片等值线画进空白角。`rasterizeSliceField` 的最近邻填充（最近质心）没有距离门控：切片穿过非矩形截面（如圆管/叶栅）时，整个切片包围盒都被涂上了最近的单元值，于是 marching squares 在没有网格的地方照样画出闭合等值线。
+- **实现**：每个 item 的局部采样间距取它到**第二近不同平面邻居**的距离（同一位置沿法向堆叠的 duplicates 不参算间距）；bin 中心到最近 item 的距离超过 `0.75 × 间距` 时该 bin 保持 NaN，不写值。`marchingSquares` 既有的 NaN 单元跳过逻辑随即让等值线止于网格边界。只有一个不同位置时无间距可言（Infinity），保持旧的填充行为逐位不变。
+- **验收**：`gui/tests/frontend.test.mjs` 新增 F16 一条——13×13 网格上圆形面片（半径 4.5）：包围盒四角为 NaN，所有有限 bin 的世界坐标落在圆盘 + `0.75` 覆盖带内，marching squares 每条线段的两个端点同样在圆盘 + 覆盖带内（`segs > 0`）。既有单格/均匀场 F16 测试不变，前端 246/246 全绿。
+- **边界**：纯可视化插值门控；单点/均匀场旧行为逐位不变。
+
+## §5.722（VALIDB）独立实验验证数据库
+
+- **目的**：把散落在各 checker 里的公开实验/现场真值收进一份可审计的**独立实验验证数据库**——一份带完整性锁与溯源审计的清单，纪律与仓库既有约定一致：禁止合成数据、逐行溯源、一个数据集一个已注册 ctest、完整性锁定。
+- **实现**：`tests/external/manifest.tsv`（10 列 tab 分列：`id`/`kind`/`path`/`rows`/`columns`/`delim`/`checker`/`sha256`/`source`/`license`）登记两条既有数据集：`nikuradse1933`（`tests/external/nikuradse1933/nikuradse1933.csv`，362 行 csv，NACA TM 1292 表 2–8 via PMLB，`verify.externalNikuradse1933`）与 `wasp1994-10bar`（`tests/benchmarks/wasp10bar.tsv`，5 行 tsv，Srichai 1994 博士论文 Fig 4.14(e) 逐行转录，`verify.benchmarkWasp`）。`tests/external/README.md` 写清纪律四条、目录结构、清单列定义、校验命令与新增数据集五步。
+- **checker**：`tests/check_external_database.py`（`verify.externalDatabase`，15 条）——A 清单语法与字段完整性（10 列、id 小写唯一、kind ∈ {experiment, field}、delim ∈ {csv, tsv}、路径仓库内且存在）；B 数据集完整性（已提交字节的 sha256 与清单一致、数据行数一致、文件表头与 `columns` 逐项一致、每行字段数与列数一致）；C 溯源（文件头注释块存在且含获取途径 URL/DOI/hdl/CORE/SOAR、`source`/`license` 非空、全文无 synthetic/TODO/FIXME 占位词）；D `checker` 列必须在 `tests/CMakeLists.txt` 注册（`add_test(NAME ...)`），防止"入库但没人跑"；E 11 类变异清单逐条拒收（未知 kind、重复 id、缺文件、sha256 篡改、行数不符、列名不符、未注册 checker、空 source、少一个字段、无溯源注释块、占位词）。
+- **随批修复**：`manifest.tsv` 初次写盘带了 UTF-8 BOM，checker 把首行注释当数据行（`expected 10 tab fields, got 1`）——去掉 BOM 重写文件，checker 改以 `utf-8-sig` 读入防回归。
+- **验收**：`verify.externalDatabase` 15/15，在册 ctest 644→645。
+- **边界**：校验器只守登记与转录的完整性（清单语法、哈希、行列结构、溯源、注册），数据数字的物理锚定仍由各自数据集 checker 负责；数据库目前 2 条记录。
+
 ## §5.721（P1-1）VOF 动量分支接入 makeTurbulence 全族
 
 - **目的**：兑现对标缺口"VOF/可压场级 app 未接入 makeTurbulence 全族"。本包先做 VOF（与 pisoFoamApp 完全同路径、低风险）：`vofApp` 表面张力动量分支（`surfaceTension{}` + `patches{}`）opt-in `turbulence{}` 后与 `chflow-piso-foam` 走**同一个** `solveTransientIncompressiblePiso(mesh, U, p, phi, nu, schemes, ctl, turb)`——每步 `turb->correctTurbulence(dt)` 定价 `nuEffFace()` 进动量扩散，CN 动量 + 湍流在 solver 层响亮拒收。缺省（无 `turbulence{}`）与既有 VOF 全族输出逐字节不变。

@@ -1,0 +1,18 @@
+# ChuanFlow external experimental validation database — manifest.
+# One dataset per line, tab separated. Columns:
+#   id        unique dataset id (lower-case, no spaces)
+#   kind      experiment | field
+#   path      repo-relative path to the transcribed data file
+#   rows      number of data rows (non-comment, non-empty, header excluded)
+#   columns   data-file column names, comma separated, in file order
+#   delim     csv | tsv  (the data-file field delimiter)
+#   checker   ctest that consumes the dataset (must be registered in tests/CMakeLists.txt)
+#   sha256    sha256 of the data file as committed (provenance/tamper guard)
+#   source    citation and access route (verbatim transcription required)
+#   license   availability / reuse status
+# Rules: no synthetic data; every dataset carries a leading comment provenance
+# block with an access route (URL/DOI/hdl/CORE/SOAR) and is consumed by exactly
+# one registered ctest; see tests/external/README.md.
+id	kind	path	rows	columns	delim	checker	sha256	source	license
+nikuradse1933	experiment	tests/external/nikuradse1933/nikuradse1933.csv	362	r_k,log_Re,log100lambda	csv	verify.externalNikuradse1933	a434d50e1a12124b9c7549099df5e77209e371da4b9f4b06e54f8287a51edfc0	Nikuradse 1933 VDI-Forschungsheft 361; English NACA TM 1292 (1950) tables 2-8 via PMLB nikuradse_1 and Binous & Bellagi cross-check	US Government work (NACA TM 1292), public use permitted; table transcription verbatim
+wasp1994-10bar	experiment	tests/benchmarks/wasp10bar.tsv	5	run,Ug,UL,dpdz,HL	tsv	verify.benchmarkWasp	8fab76d4c6b7a6fcce186d53a5cc90725661e2535f67b2ad1b12c456661d38d4	Srichai 1994 PhD thesis Imperial College, Fig 4.14(e) captions and Table 4.1 properties (SOAR handle 10044/1/8656, CORE mirror)	open-access thesis; five run rows transcribed verbatim, no interpolation

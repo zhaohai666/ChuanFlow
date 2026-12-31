@@ -146,6 +146,15 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   `CrankNicolson`), dual-time (RBNS) implicit Euler, residual / linear-solver /
   CFL / ddt diagnostics, error-based local refinement sensors (phase fraction, vorticity,
   tracer, shear stress, residual).
+- **External validation database & GUI robustness (§5.722–§5.725)** — `tests/external/manifest.tsv`
+  registers each public experimental / field truth dataset in 10 tab columns (id, kind, path, rows,
+  columns, delim, checker, sha256, source, license); `verify.externalDatabase` guards manifest syntax,
+  dataset sha256 / row / column integrity, a provenance comment block with an access route
+  (URL/DOI/hdl/CORE/SOAR), ctest registration and refuses 11 mutated manifests (unknown kind,
+  duplicate id, missing file, sha256 tamper, row/column mismatch, unregistered checker, empty
+  source, field count, missing provenance, placeholder word). GUI slice contours stop at the blank
+  domain (coverage gate in `rasterizeSliceField`, §5.724) and parameter sweeps reject empty tokens,
+  non-numeric tokens and out-of-domain values before any engine process is launched (§5.725).
 - **Frozen-flow adjoint & UQ (§5.720)** — `chflow-simple-foam` opt-in `objective { cells; component; }`
   + `adjoint { }` transposes the CONVERGED SIMPLE momentum row (`div(phi,U) − lap(ν,U) = −V grad(p)`,
   exact at the fixed point; solveUError ledger 1.2e-5) for `dJ/dν = λᵀ(b_lap − A_lap·U)`, anchored

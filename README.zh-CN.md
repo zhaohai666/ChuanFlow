@@ -106,6 +106,13 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `ddtExceptions` 接受 `CrankNicolson`）；
   双时间步（RBNS）隐式 Euler；残差/线性迭代/CFL/ddt 诊断；误差量
   局部加密（相分数、涡量、标量、剪切、残差五类探针）。
+- **独立实验验证数据库与 GUI 健壮性（§5.722–§5.725）**：`tests/external/manifest.tsv` 以 10 列
+  制表符（id/kind/path/rows/columns/delim/checker/sha256/source/license）逐条登记公开实验/现场
+  真值数据集，`verify.externalDatabase` 守住清单语法、数据集 sha256/行数/列名完整性、带获取途径
+  （URL/DOI/hdl/CORE/SOAR）的溯源注释块与 ctest 注册，并逐条拒收 11 类变异清单（未知 kind、重复
+  id、缺文件、sha256 篡改、行/列不符、未注册 checker、空 source、字段数、缺溯源、占位词）；GUI
+  三维切片等值线在空白域止步（`rasterizeSliceField` 覆盖门控，§5.724）；参数扫描在启动任何引擎
+  进程之前拒收空 token、非数值 token 与越域取值（§5.725）。
 - **冻结流场伴随与 UQ（§5.720）**：`chflow-simple-foam` opt-in `objective { cells; component; }`
   + `adjoint { }` 转置**收敛后**的 SIMPLE 动量行（`div(phi,U) − lap(ν,U) = −V grad(p)`，不动点处
   精确成立；solveUError 台账 1.2e-5），`dJ/dν = λᵀ(b_lap − A_lap·U)` 对冻结系统自身中心差分锚定

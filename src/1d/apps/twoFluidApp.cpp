@@ -806,6 +806,9 @@ int main(int argc, char** argv)
                                endTime, report, adaptive);
 
             TwoFluidNetwork net(nc);
+            // 5.736 (TFVALVE): per-pipe cursor over the valve phase-change
+            // journal (each pipe journals its own transitions)
+            std::map<std::string, std::size_t> valveCursor;
             auto emit = [&](const TwoFluidNetwork& n)
             {
                 using namespace resultjson;
@@ -832,6 +835,28 @@ int main(int argc, char** argv)
                                { tNum(tNow), tText(pn),
                                  tNum(s.mixtureVelocity()),
                                  tNum(s.pressureDrop()) });
+                    // 5.736 (TFVALVE): per-pipe valve readout + journal
+                    // cursor (stdout-only; the network JSON frame carries
+                    // no valve tables yet)
+                    const auto vit = nc.valves.find(pn);
+                    if (vit != nc.valves.end() && vit->second.on)
+                    {
+                        const double kv = s.valveKThis();
+                        log::info("valveOut ", pn, " kv ", num(kv),
+                                  " valvdp ",
+                                  num(kv * s.mixtureDensity()
+                                          * std::abs(s.mixtureVelocity())
+                                          * s.mixtureVelocity() / 2.0));
+                        for (std::size_t& vc = valveCursor[pn];
+                             vc < s.valveJournal().size(); ++vc)
+                        {
+                            const TwoFluidValveRecord& e
+                                = s.valveJournal()[vc];
+                            log::info("event valve ", e.pipe, " ", e.phase,
+                                      " t ", num(e.t), " value ",
+                                      num(e.kv));
+                        }
+                    }
                     // 5.77: the per-pipe latch flag, same wording as the
                     // serial report but named (a network has many rows)
                     if (nc.perPipe.fluid.yieldStress > 0)
@@ -1215,6 +1240,8 @@ int main(int argc, char** argv)
         // O2 (5.161): cursor over the slug tracking event journal, so every
         // GEN/MERGE/OUT is reported even between two sampled frames
         std::size_t slugTrackCursor = 0;
+        // 5.736 (TFVALVE): cursor over the valve phase-change journal
+        std::size_t valveCursor = 0;
         // 5.474 (F1): SLUGCALC running accumulators over the event ledger.
         // Pure readout: they consume the journal entries the cursor visits
         // and never write the solver state, so an undeclared statsOut keeps
@@ -1249,6 +1276,28 @@ int main(int argc, char** argv)
             doc.addRow("frames",
                        { tNum(tNow), tNum(s.mixtureVelocity()),
                          tNum(s.pressureDrop()) });
+            // 5.736 (TFVALVE): the valve readout line (the K frozen for the
+            // step that just ended, the form loss priced on the step-end
+            // velocity and mean mixture density) and the phase-change
+            // journal cursor, so every transition is reported even between
+            // two sampled frames. Stdout-only; the JSON document carries
+            // no valve tables yet.
+            if (c.valve.on)
+            {
+                const double kv = s.valveKThis();
+                log::info("valveOut ", c.pipes[0].name, " kv ", num(kv),
+                          " valvdp ",
+                          num(kv * s.mixtureDensity()
+                                  * std::abs(s.mixtureVelocity())
+                                  * s.mixtureVelocity() / 2.0));
+                for (; valveCursor < s.valveJournal().size(); ++valveCursor)
+                {
+                    const TwoFluidValveRecord& e
+                        = s.valveJournal()[valveCursor];
+                    log::info("event valve ", e.pipe, " ", e.phase,
+                              " t ", num(e.t), " value ", num(e.kv));
+                }
+            }
             // 5.532 (WATMOMP): the mixture velocity levels the independent
             // water momentum step saw (before / after momentumSolve) at 17
             // digits, so an independent checker can recompute the local drive

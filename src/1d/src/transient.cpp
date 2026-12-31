@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "cf/1d/SolverGates.h"
+#include "cf/1d/ValveSchedule.h" // 5.736: shared valveKAt/eventTableAt
 #include "cf/common/Error.h"
 
 #include "DenseSolve.h"
@@ -198,22 +199,10 @@ double frictionSlope(const NetworkPipe& geo, const FluidProperties& fl,
     return (std::isfinite(d) && d > 0) ? std::max(d, 0.2 * lam) : lam;
 }
 
-/// Valve loss coefficient at time t: linear ramp from the open K to kClosed
-/// over [closeStart, closeEnd], hold closed, then linear ramp back over
-/// [openStart, openEnd]. closeStart < 0 disables the schedule (K stays at
-/// the open value); openStart < 0 keeps the valve closed after the close
-/// ramp. The schedule is continuous in t, so samples that straddle a ramp
-/// boundary never see a K jump.
-double valveKAt(double kOpen, double kClosed,
-                double cs, double ce, double os, double oe, double t)
-{
-    if (cs < 0) return kOpen;
-    if (t < cs) return kOpen;
-    if (t < ce) return kOpen + (t - cs) / (ce - cs) * (kClosed - kOpen);
-    if (os < 0 || t < os) return kClosed;
-    if (t < oe) return kClosed + (t - os) / (oe - os) * (kOpen - kClosed);
-    return kOpen;
-}
+// The valve schedule evaluators (valveKAt / eventTableAt) moved to the
+// shared header ValveSchedule.h in 5.736 so the two-fluid kernel prices the
+// same schedule semantics; transient cases are unaffected (same code, now
+// inline in cf::).
 
 /// Source rate at time t, mirror of valveKAt with "open" = 0 (off) and
 /// "closed" = openRate (on). The source is off before start, ramps up to
@@ -228,28 +217,7 @@ double sourceRateAt(double rate, double openRate,
     return valveKAt(0.0, openRate, start, end, reopenStart, reopenEnd, t);
 }
 
-/// The value at time t of a piecewise-linear event table: times ascending,
-/// EQUAL ADJACENT TIMES ARE A STEP (the value jumps from the earlier point's
-/// to the later point's at that instant), before the first event the first
-/// value holds and after the last the last value holds. One helper for both
-/// the valve's K(t) and a source's rate(t): binary search the upper bound of
-/// t, then interpolate the segment it closes. At a step instant the AFTER
-/// value is taken -- the jump happens at the instant itself -- so a schedule
-/// evaluated at the implicit new time answers for the state the step runs
-/// in. The table is validated at load time (non-empty, t >= 0, ascending),
-/// so the search below has a front and a back to stand on.
-double eventTableAt(const std::vector<double>& ts,
-                    const std::vector<double>& vs, double t)
-{
-    if (t < ts.front()) return vs.front();
-    if (t >= ts.back()) return vs.back();
-    const std::size_t hi = static_cast<std::size_t>(
-        std::upper_bound(ts.begin(), ts.end(), t) - ts.begin());
-    const std::size_t lo = hi - 1;
-    const double span = ts[hi] - ts[lo];
-    if (!(span > 0)) return vs[hi]; // t landed exactly on a step: after value
-    return vs[lo] + (t - ts[lo]) / span * (vs[hi] - vs[lo]);
-}
+// The event-table evaluator also moved to ValveSchedule.h (5.736).
 
 /// A coupled pipe's loss is its partner's, so no local loss may share it --
 /// neither the single-cycle ramps nor the multi-segment event table.

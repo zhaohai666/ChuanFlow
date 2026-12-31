@@ -2429,6 +2429,39 @@ struct TwoFluidWaterPhase
     double muWater = 0.0;
 };
 
+// 5.736 (TFVALVE): a pipe valve as a concentrated form loss
+//     dp_valve = K(t) * rho_m * |q| * q / (2 A^2)   (q = A * vM)
+// riding the pipe-level mixture momentum row (TwoFluidPipe::momentumResidual
+// is the single hookup for the serial Newton and the network Newton alike).
+// K(t) follows the same schedule semantics as the network transient (5.405):
+// the single-cycle close/open ramps or a piecewise-linear multi-segment
+// event table (shared evaluators in ValveSchedule.h). K = 0 outside every
+// ramp, so an undeclared valve leaves the residual bit for bit.
+struct TwoFluidValve
+{
+    bool on = false;             // any valve declaration
+    double closedK = 0;          // valveClose: closed loss coefficient
+    double closeStart = -1;      // s; -1 disables the single-cycle schedule
+    double closeEnd = -1;
+    double openStart = -1;
+    double openEnd = -1;
+    bool eventsOn = false;       // valveSchedule table prices K(t) itself
+    std::vector<double> eventT;  // s, ascending (equal times are a step)
+    std::vector<double> eventK;  // dimensionless
+    bool journal = false;        // phase-change event lines
+};
+
+/// One phase-change record of a journaling valve (same shape as the
+/// transient ShutInRecord): emitted when the valve's phase changes, so the
+/// app prints every transition even between two sampled frames.
+struct TwoFluidValveRecord
+{
+    std::string pipe;  // pipe name
+    std::string phase; // open / rampClose / closed / rampOpen
+    double t = 0;      // s, when the phase took over
+    double kv = 0;     // the loss coefficient the phase holds at t
+};
+
 struct TwoFluidCase
 {
     TwoFluidFluid fluid;
@@ -2697,6 +2730,9 @@ struct TwoFluidCase
                                  // (mutated every step), so the constructor
                                  // skips the serial boundary-combination
                                  // checks
+    // 5.736 (TFVALVE): concentrated pipe valve riding the mixture momentum
+    // row. Undeclared (on == false) the row is bit-identical.
+    TwoFluidValve valve;
 };
 
 /// One junction of a branch network: the named pipe ends it joins, each
@@ -2719,6 +2755,9 @@ struct TwoFluidNetworkCase
     std::vector<TwoFluidGeo> pipes;
     std::vector<TwoFluidJunctionSpec> junctions;
     std::map<std::string, TwoFluidBoundary> boundaries; // "pipe.inlet"
+    // 5.736 (TFVALVE): per-pipe valve declarations keyed by pipe name
+    // (absent = no valve); applied onto the pipe's cfg at construction
+    std::map<std::string, TwoFluidValve> valves;
 };
 
 class TwoFluidPipe
@@ -4191,7 +4230,23 @@ private:
     void refreshStratified();
     void hydratePlugStep(double dt);   // 5.411 (T4)
     void plugPropagateStep(double dt); // 5.456 (J8)
+    // 5.736 (TFVALVE)
+    double valveKValue(double t) const;
+    const char* valvePhaseOf(double t) const;
 public:
+    // 5.736 (TFVALVE): the valve's frozen K for the current step (0 with no
+    // valve), the journal of phase-change records (empty unless the valve
+    // journals), and the mean mixture density for the valveOut line.
+    double valveKThis() const { return valveKThis_; }
+    const std::vector<TwoFluidValveRecord>& valveJournal() const
+    {
+        return valveJournal_;
+    }
+    double mixtureDensity() const;
+    // 5.736 (TFVALVE): record the step length before the hydraulics (the
+    // network Newton evaluates the residual before the pipes march), price
+    // the frozen K for the step and journal phase changes
+    void noteStep(double dt);
     // 5.410 (T3): how many sections carry a live layer solution this
     // step (0 when the closure is off or nowhere stratified)
     int stratLiveCells() const { return stratLiveCells_; }
@@ -4591,6 +4646,13 @@ private:
     double vM_ = 0;   // current mixture velocity
     double vMOld_ = 0;
     double t_ = 0;
+    // 5.736 (TFVALVE): the step clock the valve K(t) evaluates on (the
+    // interval midpoint, the same rule applySchedule uses) and the K frozen
+    // for the current step; the journal cursor latches the last phase id
+    double stepDt_ = 0;
+    double valveKThis_ = 0;
+    int valvePhaseLast_ = -1;
+    std::vector<TwoFluidValveRecord> valveJournal_;
     bool held_ = false;       // 5.77: the static wall owns this step's row
     double driveLatch_ = 0;   // 5.77: dpDrive - gravityHead at latch time
     bool externalMomentum_ = false; // one-shot: the next step() skips

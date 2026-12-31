@@ -1,0 +1,31 @@
+// 5.736 (TFVALVE) arm E: close then reopen. After the open ramp ends the
+// valve is fully open (kv back to 0) and the column relaxes to the same
+// steady state the no-valve twin reaches; the checker anchors the final
+// frame against the no-valve closed form.
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0.5; temperature 300; }
+
+pipe {
+    name main;
+    length 100;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+    valveClose { start 10; end 12; closedK 1e12; }
+    valveOpen  { start 40; end 42; }
+    valveJournal true;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 500; alpha 0.5; waterFraction 0.5;
+             temperature 300; }
+    outlet { type fixedPressure; p 0;   alpha 0.5; waterFraction 0.5;
+             temperature 300; }
+}
+
+time { dt 0.5; endTime 200; reportEvery 2; }

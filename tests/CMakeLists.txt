@@ -552,6 +552,20 @@ add_test(
         $<TARGET_FILE:chflow-3d-fluent-cas>)
 set_tests_properties(verify.fluentCasReader PROPERTIES TIMEOUT 120)
 
+# 5.736 (TFVALVE): the two-fluid pipe valve. The laminar Wallis-slip-0
+# anchor replays every frame in closed form from the checker's own
+# implicit-Euler step of I du/dt + K u + kv rho |u|u/2 = dp; covers the
+# shutIn/startup aliases (byte-identical to the raw keys), the
+# multi-segment event table, close-then-reopen against the no-valve
+# steady state, the network span valve and 13 loud refusals.
+add_test(
+    NAME verify.twoFluidValve
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_two_fluid_valve.py
+        $<TARGET_FILE:chflow-1d-twofluid>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/twoFluidValve)
+set_tests_properties(verify.twoFluidValve PROPERTIES TIMEOUT 120)
+
 add_test(
     NAME verify.sparseDirect
     COMMAND ${Python3_EXECUTABLE}

@@ -1,0 +1,32 @@
+// 5.736 (TFVALVE) arm A: the base close valve. A single laminar column
+// (Wallis slip 0, uniform holdup, horizontal) closed by a huge closedK:
+// the momentum row is I du/dt + K u + kv rho_m |u| u / 2 = dp with
+// I = rho_m L and K = 32 mu_m L / D^2, so the checker replays every frame
+// in closed form and the closed valve parks the column at rest (all of
+// the drive lands on the valve, the wall share vanishes).
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0.5; temperature 300; }
+
+pipe {
+    name main;
+    length 100;
+    diameter 0.05;
+    roughness 0;
+    angleDeg 0;
+    sections 10;
+    valveSchedule { events { e1 { t 1; k -1; } } }
+    valveJournal true;
+}
+
+boundaries
+{
+    inlet  { type fixedPressure; p 500; alpha 0.5; waterFraction 0.5;
+             temperature 300; }
+    outlet { type fixedPressure; p 0;   alpha 0.5; waterFraction 0.5;
+             temperature 300; }
+}
+
+time { dt 0.5; endTime 30; reportEvery 2; }

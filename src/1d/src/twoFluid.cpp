@@ -12,6 +12,7 @@
 #include "cf/1d/Network.h" // churchillFriction
 #include "cf/1d/BeggsBrill.h" // 5.567 HTCREG: Mukherjee-Brill flow-pattern map
 #include "cf/1d/GasLiftValve.h" // 5.527 GLTRANS: 5.89 valve bellows + nozzle
+#include "cf/1d/ValveSchedule.h" // 5.736 TFVALVE: shared valveKAt/eventTableAt
 #include "cf/pvt/WaxSolubility.h" // van't Hoff wax saturation (5.96)
 #include "cf/pvt/WaxCoutinho.h"   // Coutinho activity wax saturation
 #include "cf/pvt/Components.h" // G1: named components for the feed (5.143)
@@ -2920,6 +2921,81 @@ bool TwoFluidPipe::yieldCrossing(double dt, double u, double dpDrive) const
     return vMOld_ > 0 ? r0 >= 0.0 : r0 <= 0.0;
 }
 
+// ---- 5.736 (TFVALVE): the concentrated pipe valve -------------------------
+
+void TwoFluidPipe::noteStep(double dt)
+{
+    stepDt_ = dt;
+    // price the K the step runs under: the interval midpoint, the same
+    // rule applySchedule uses for the inlet rate points. The network
+    // Newton evaluates the residual BEFORE the pipes march, so the
+    // network's step() calls this again before solveNetwork -- idempotent.
+    valveKThis_ = cfg_.valve.on ? valveKValue(t_ + 0.5 * dt) : 0.0;
+    if (!cfg_.valve.on || !cfg_.valve.journal) return;
+    const double tEval = t_ + 0.5 * dt;
+    int ph = 0;
+    const char* ps = "open";
+    if (cfg_.valve.eventsOn)
+    {
+        // table phase: the sign of the segment slope at tEval; the flat
+        // hold segments (and the leading/trailing hold) are "hold"
+        const std::vector<double>& ts = cfg_.valve.eventT;
+        const std::size_t hi = static_cast<std::size_t>(
+            std::upper_bound(ts.begin(), ts.end(), tEval) - ts.begin());
+        const std::size_t lo = hi > 0 ? hi - 1 : 0;
+        const double d =
+            (lo + 1 < ts.size() && ts[lo + 1] > ts[lo])
+                ? (cfg_.valve.eventK[lo + 1] - cfg_.valve.eventK[lo])
+                : 0.0;
+        ph = d < 0 ? 1 : (d > 0 ? 3 : 4);
+        ps = d < 0 ? "rampClose" : (d > 0 ? "rampOpen" : "hold");
+    }
+    else
+    {
+        ps = valvePhaseOf(tEval);
+        ph = ps == std::string("open")     ? 0
+             : ps == std::string("rampClose") ? 1
+             : ps == std::string("closed")    ? 2
+                                              : 3;
+    }
+    if (ph != valvePhaseLast_)
+    {
+        TwoFluidValveRecord r;
+        r.pipe = cfg_.pipes.empty() ? std::string("pipe")
+                                    : cfg_.pipes[0].name;
+        r.phase = ps;
+        r.t = tEval;
+        r.kv = valveKThis_;
+        valveJournal_.push_back(r);
+        valvePhaseLast_ = ph;
+    }
+}
+
+double TwoFluidPipe::valveKValue(double t) const
+{
+    const TwoFluidValve& v = cfg_.valve;
+    return v.eventsOn ? eventTableAt(v.eventT, v.eventK, t)
+                      : valveKAt(0.0, v.closedK, v.closeStart, v.closeEnd,
+                                 v.openStart, v.openEnd, t);
+}
+
+const char* TwoFluidPipe::valvePhaseOf(double t) const
+{
+    const TwoFluidValve& v = cfg_.valve;
+    if (v.closeStart < 0 || t < v.closeStart) return "open";
+    if (t < v.closeEnd) return "rampClose";
+    if (v.openStart < 0 || t < v.openStart) return "closed";
+    if (t < v.openEnd) return "rampOpen";
+    return "open";
+}
+
+double TwoFluidPipe::mixtureDensity() const
+{
+    double rhoBar = 0;
+    for (int i = 0; i < n_; ++i) rhoBar += mixtureRhoCell(i);
+    return n_ > 0 ? rhoBar / n_ : 0.0;
+}
+
 double TwoFluidPipe::momentumScale(double dt) const
 {
     double rhoBar = 0;
@@ -2972,6 +3048,14 @@ double TwoFluidPipe::momentumResidual(double dt, double u,
     }
     double res = inertia * (u - vMOld_) / dt - slipInertia + fr + gravSum
                - dpDrive;
+    // 5.736 (TFVALVE): the concentrated form loss K(t) * rho * |u| * u / 2
+    // (q = A u, the same account the network transient charges as
+    // kv * rho * |q| * q / (2 A^2)), evaluated on the step's interval
+    // midpoint like applySchedule. K is 0 outside every ramp, so an
+    // undeclared valve leaves the residual bit for bit; the K term is
+    // monotone in u, so it cannot break the Newton's monotone guard.
+    if (cfg_.valve.on && valveKThis_ != 0.0)
+        res += valveKThis_ * rhoBar * std::abs(u) * u / 2.0;
     // 5.551 (FEEDSRC): the distributed feed momentum enters as an extra
     // driving pressure (same sign convention as dpDrive), evaluated from the
     // declared feed rates and velocities (state independent).
@@ -9372,6 +9456,7 @@ void TwoFluidPipe::applySchedule(double dt)
 void TwoFluidPipe::step(double dt)
 {
     if (!(dt > 0)) cfFatal("twoFluid: dt must be positive");
+    noteStep(dt); // 5.736 (TFVALVE): record the step clock and freeze K(t)
     applySchedule(dt);
     // junction branches have their mixture velocity imposed by the
     // network's coupled Newton (externalMomentum_ is a one-shot flag)
@@ -16059,6 +16144,139 @@ void loadTwoFluidCommon(const Dictionary& caseDict, TwoFluidCase& c)
 
 } // namespace
 
+// ---- 5.736 (TFVALVE): the pipe-valve declaration loader --------------------
+// The serial pipe{} block and the network pipes{} entries both use it. The
+// keys mirror the network transient's (5.405): the shutIn/startup aliases
+// write the same fields the raw valveClose/valveOpen keys write (an alias
+// case marches to an identical solution), and the multi-segment
+// valveSchedule table prices K(t) itself, mutually exclusive with the
+// single-cycle keys.
+void loadTwoFluidValve(const Dictionary& pd, const std::string& name,
+                       TwoFluidValve& v)
+{
+    if (pd.has("shutIn") || pd.has("startup"))
+    {
+        if (pd.has("valveClose") || pd.has("valveOpen")
+            || pd.has("valveSchedule"))
+            cfFatal("twoFluid: pipe '" + name + "' declares both the"
+                    " shutIn/startup primitive and the raw valveClose/"
+                    "valveOpen/valveSchedule keys: one schedule prices"
+                    " the valve");
+        if (pd.has("shutIn"))
+        {
+            const Dictionary& si = pd.getDict("shutIn");
+            const double at = si.getScalar("at");
+            const double ramp = si.getScalarOr("ramp", 0.0);
+            const double kk = si.getScalar("closedK");
+            if (!(at >= 0) || !(ramp >= 0) || !std::isfinite(at)
+                || !std::isfinite(ramp))
+                cfFatal("twoFluid: pipe '" + name + "' shutIn at/ramp"
+                        " are non-negative seconds (ramp 0 is the"
+                        " instantaneous close)");
+            if (!(kk > 0) || !std::isfinite(kk))
+                cfFatal("twoFluid: pipe '" + name + "' shutIn closedK"
+                        " must be a positive loss coefficient: a shut-in"
+                          " that does not tighten the row is a knob, not"
+                          " an event");
+            v.closeStart = at;
+            v.closeEnd = at + ramp;
+            v.closedK = kk;
+        }
+        if (pd.has("startup"))
+        {
+            const Dictionary& su = pd.getDict("startup");
+            const double at = su.getScalar("at");
+            const double ramp = su.getScalarOr("ramp", 0.0);
+            if (!(at >= 0) || !(ramp >= 0) || !std::isfinite(at)
+                || !std::isfinite(ramp))
+                cfFatal("twoFluid: pipe '" + name + "' startup at/ramp"
+                        " are non-negative seconds");
+            v.openStart = at;
+            v.openEnd = at + ramp;
+        }
+        v.journal = true;
+    }
+    if (pd.has("valveClose"))
+    {
+        const Dictionary& vc = pd.getDict("valveClose");
+        v.closeStart = vc.getScalar("start");
+        v.closeEnd = vc.getScalar("end");
+        v.closedK = vc.getScalar("closedK");
+    }
+    if (pd.has("valveOpen"))
+    {
+        const Dictionary& vo = pd.getDict("valveOpen");
+        v.openStart = vo.getScalar("start");
+        v.openEnd = vo.getScalar("end");
+    }
+    // The opt-in multi-segment valve schedule: one table prices K(t) for
+    // the whole run, so the single-cycle keys cannot be declared beside it
+    // -- two answers for one valve is not a schedule, it is a dispute.
+    if (pd.has("valveSchedule"))
+    {
+        if (pd.has("valveClose") || pd.has("valveOpen"))
+            cfFatal("twoFluid: pipe '" + name + "' declares both"
+                    " valveSchedule and the single-cycle valveClose/"
+                    "valveOpen keys: one schedule prices the valve");
+        const Dictionary& vs = pd.getDict("valveSchedule");
+        const Dictionary& ev = vs.getDict("events");
+        if (ev.size() == 0)
+            cfFatal("twoFluid: pipe '" + name + "' declares an empty"
+                    " valveSchedule events table");
+        for (const std::string& ek : ev.keys())
+        {
+            const Dictionary& pt = ev.getDict(ek);
+            if (!pt.has("t") || !pt.has("k"))
+                cfFatal("twoFluid: pipe '" + name + "' valveSchedule"
+                        " event needs a `t` and a `k`");
+            const double t = pt.getScalar("t");
+            const double kk = pt.getScalar("k");
+            if (!std::isfinite(t) || !std::isfinite(kk))
+                cfFatal("twoFluid: pipe '" + name + "' valveSchedule"
+                        " event values must be finite numbers");
+            if (t < 0)
+                cfFatal("twoFluid: pipe '" + name + "' valveSchedule"
+                        " event time must be >= 0 (the march starts at"
+                        " t = 0)");
+            if (kk < 0)
+                cfFatal("twoFluid: pipe '" + name + "' valveSchedule"
+                        " event K must be >= 0");
+            if (!v.eventT.empty() && t < v.eventT.back())
+                cfFatal("twoFluid: pipe '" + name + "' valveSchedule"
+                        " events must be in ascending time order (equal"
+                          " times are a step)");
+            v.eventT.push_back(t);
+            v.eventK.push_back(kk);
+        }
+        v.eventsOn = true;
+    }
+    if (pd.has("valveJournal"))
+        v.journal = true;
+    if (v.closeStart < 0 && v.openStart >= 0)
+        cfFatal("twoFluid: pipe '" + name
+                + "' valveOpen needs a valveClose block");
+    if (v.closedK <= 0 && v.closeStart >= 0)
+        cfFatal("twoFluid: pipe '" + name
+                + "' valveClose closedK must be positive: a valve that"
+                  " does not tighten the row is a knob, not a valve");
+    if (v.closeStart > v.closeEnd)
+        cfFatal("twoFluid: pipe '" + name
+                + "' valveClose start must be <= end");
+    if (v.openStart >= 0)
+    {
+        if (v.openStart < v.closeEnd)
+            cfFatal("twoFluid: pipe '" + name
+                    + "' valveOpen must not start before valveClose ends");
+        if (v.openStart > v.openEnd)
+            cfFatal("twoFluid: pipe '" + name
+                    + "' valveOpen start must be <= end");
+    }
+    if (v.eventsOn)
+        v.on = true;
+    else if (v.closeStart >= 0)
+        v.on = true;
+}
+
 TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
 {
     TwoFluidCase c;
@@ -16108,6 +16326,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         g.roughness = pd.getScalarOr("roughness", 0.0);
         g.angleDeg = pd.getScalarOr("angleDeg", 0.0);
         g.sections = static_cast<int>(pd.getScalarOr("sections", 50.0));
+        loadTwoFluidValve(pd, g.name, c.valve); // 5.736 (TFVALVE)
         c.pipes.push_back(g);
     }
     else if (caseDict.has("pipes"))
@@ -16124,6 +16343,7 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
             g.roughness = pd.getScalarOr("roughness", 0.0);
             g.angleDeg = pd.getScalarOr("angleDeg", 0.0);
             g.sections = static_cast<int>(pd.getScalarOr("sections", 50.0));
+            loadTwoFluidValve(pd, g.name, c.valve); // 5.736 (TFVALVE)
             c.pipes.push_back(g);
         }
     }
@@ -16675,6 +16895,29 @@ TwoFluidCase loadTwoFluidCase(const Dictionary& caseDict)
         if (c.compositionZones.empty() && c.fluidZones.empty())
             cfFatal("twoFluid: zoneTracking{} needs composition zones{} or fluidZones{}");
     }
+    // 5.736 (TFVALVE) run gates, checked after the boundaries are loaded
+    // (a valve throttles the lumped mixture momentum row, so it needs the
+    // row to answer to a declared drive): no rate-driven inlet (the
+    // boundary imposes the velocity, the valve cannot throttle it), no
+    // both-sealed line (the flux vanishes already), and no sixEquation
+    // (the distributed phase rows own the momentum and carry no
+    // concentrated K account). The network branch carries per-pipe valves
+    // instead and checks its far ends at construction.
+    if (c.valve.on)
+    {
+        if (c.sixEquationOn)
+            cfFatal("twoFluid: a pipe valve conflicts with sixEquation: the"
+                    " distributed phase rows own the momentum and carry no"
+                    " concentrated K account");
+        if (c.inlet.type == TwoFluidBoundary::Type::phaseRates)
+            cfFatal("twoFluid: a pipe valve conflicts with a rate inlet:"
+                    " the boundary imposes the velocity, the valve cannot"
+                    " throttle it");
+        if (c.inlet.type == TwoFluidBoundary::Type::sealed
+            && c.outlet.type == TwoFluidBoundary::Type::sealed)
+            cfFatal("twoFluid: a pipe valve on a sealed line is redundant:"
+                    " both ends are sealed and the flux vanishes already");
+    }
     return c;
 }
 
@@ -16817,6 +17060,10 @@ TwoFluidNetworkCase loadTwoFluidNetworkCase(const Dictionary& caseDict)
         g.roughness = pd.getScalarOr("roughness", 0.0);
         g.angleDeg = pd.getScalarOr("angleDeg", 0.0);
         g.sections = static_cast<int>(pd.getScalarOr("sections", 50.0));
+        // 5.736 (TFVALVE): a per-pipe valve rides the same mixture momentum
+        // row through the network Newton
+        loadTwoFluidValve(pd, g.name, nc.valves[g.name]);
+        if (!nc.valves[g.name].on) nc.valves.erase(g.name);
         nc.pipes.push_back(g);
     }
     if (!nd.has("junctions")) cfFatal("twoFluid: network{} needs junctions{}");
@@ -17124,6 +17371,25 @@ TwoFluidNetwork::TwoFluidNetwork(const TwoFluidNetworkCase& c)
                        : cfg_.boundaries.at(g.name + ".inlet");
         pc.outlet = jOut ? junctionGhost
                          : cfg_.boundaries.at(g.name + ".outlet");
+        // 5.736 (TFVALVE): apply the per-pipe valve and refuse the
+        // combinations the row cannot price (the same run gates the serial
+        // loader enforces)
+        const auto vit = cfg_.valves.find(g.name);
+        if (vit != cfg_.valves.end() && vit->second.on)
+        {
+            pc.valve = vit->second;
+            const TwoFluidBoundary* far = nullptr;
+            if (!jIn) far = &pc.inlet;
+            else if (!jOut) far = &pc.outlet;
+            if (far && far->type == TwoFluidBoundary::Type::phaseRates)
+                cfFatal("twoFluid: pipe '" + g.name + "' carries a valve"
+                        " on a rate-driven end: the boundary imposes the"
+                        " velocity, the valve cannot throttle it");
+            if (far && far->type == TwoFluidBoundary::Type::sealed)
+                cfFatal("twoFluid: pipe '" + g.name + "' carries a valve"
+                        " on a sealed dead leg: the flux vanishes"
+                          " already");
+        }
         pipes_.push_back(std::make_unique<TwoFluidPipe>(pc));
     }
 }
@@ -17131,6 +17397,10 @@ TwoFluidNetwork::TwoFluidNetwork(const TwoFluidNetworkCase& c)
 void TwoFluidNetwork::step(double dt)
 {
     if (!(dt > 0)) cfFatal("twoFluid: dt must be positive");
+    // 5.736 (TFVALVE): the Newton below evaluates the residual before the
+    // pipes march, so the step clock (and the frozen valve K) must be
+    // recorded first; pipe->step(dt) re-records it, idempotently.
+    for (auto& p : pipes_) p->noteStep(dt);
     solveNetwork(dt);
     for (auto& p : pipes_) p->step(dt);
     t_ += dt;

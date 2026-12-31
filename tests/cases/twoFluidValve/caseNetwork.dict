@@ -1,0 +1,40 @@
+// 5.736 (TFVALVE) arm F: a network span pipe carrying a huge closedK.
+// The branch network's free-pipe momentum rows are the SAME
+// TwoFluidPipe::momentumResidual the serial row uses, so the closed span
+// parks its velocity at rest and the junction balance collapses the
+// source/sink legs to zero flow with them.
+fluid { rhoL 1000; rhoG 20; muL 0.01; muG 1e-5; }
+
+closure { stratified off; model wallis; slipVelocity 0; }
+
+initial { alpha 0.5; water 0.5; temperature 300; }
+
+network
+{
+    pipes
+    {
+        src  { length 10; diameter 0.02; roughness 0; angleDeg 0;
+               sections 10; }
+        ab   { length 8;  diameter 0.02; roughness 0; angleDeg 0;
+               sections 8;
+               valveClose { start 10; end 12; closedK 1e12; } }
+        sink { length 5;  diameter 0.03; roughness 0; angleDeg 0;
+               sections 5; }
+    }
+
+    junctions
+    {
+        J1 { ends ( src.outlet ab.inlet ); }
+        J2 { ends ( ab.outlet sink.inlet ); }
+    }
+
+    boundaries
+    {
+        src.inlet   { type fixedPressure; p 200; alpha 0.5;
+                      waterFraction 0.5; temperature 300; }
+        sink.outlet { type fixedPressure; p 0; alpha 0.5;
+                      waterFraction 0.5; temperature 300; }
+    }
+}
+
+time { dt 0.5; endTime 30; reportEvery 2; }

@@ -1380,8 +1380,10 @@ std::vector<scalar> surfaceBreaks(const std::vector<scalar>& knots, int degree,
 std::vector<StlTriangle> tessellateClosedBSplineSurface(const BSplineSurfaceData& s,
                                                         scalar tol, int faceId)
 {
-    const std::string what = "B_SPLINE_SURFACE_WITH_KNOTS face #"
-                           + std::to_string(faceId);
+    const std::string what =
+        std::string(s.rational() ? "RATIONAL_B_SPLINE_SURFACE"
+                                 : "B_SPLINE_SURFACE_WITH_KNOTS")
+        + " face #" + std::to_string(faceId);
     const std::vector<scalar> bU = surfaceBreaks(s.uKnots, s.ude, s.uCount);
     const std::vector<scalar> bV = surfaceBreaks(s.vKnots, s.vde, s.vCount);
     if (bU.size() < 2 || bV.size() < 2)
@@ -1463,6 +1465,127 @@ std::vector<StlTriangle> tessellateClosedBSplineSurface(const BSplineSurfaceData
             const Vector d = pts[i * nV + jn];
             tris.push_back(StlTriangle{a, bb, c});
             tris.push_back(StlTriangle{a, c, d});
+        }
+    }
+    scalar vol6 = 0;
+    for (const auto& t : tris) vol6 += dot(t.a, cross(t.b, t.c));
+    if (vol6 < 0)
+        for (auto& t : tris) std::swap(t.b, t.c);
+    for (const auto& t : tris)
+    {
+        const scalar a = 0.5 * mag(cross(t.b - t.a, t.c - t.a));
+        if (!(a > 0))
+            cfFatal("STEP: " + what + " produced a zero-area triangle");
+    }
+    return tris;
+}
+
+// 5.747 (BSPOLE): tessellate a pole-closed B-spline / rational B-spline
+// surface (u periodic, v clamped with coincident pole rows at both ends).
+// Adaptive uniform grid per knot span with the same 5-point flatness test
+// (degenerate pole edges skipped), one triangle per pole cell and two per
+// interior cell, wrapped in u and oriented outward by positive signed volume.
+std::vector<StlTriangle> tessellatePoleBSplineSurface(const BSplineSurfaceData& s,
+                                                      scalar tol, int faceId)
+{
+    const std::string what =
+        std::string(s.rational() ? "RATIONAL_B_SPLINE_SURFACE"
+                                 : "B_SPLINE_SURFACE_WITH_KNOTS")
+        + " face #" + std::to_string(faceId);
+    const std::vector<scalar> bU = surfaceBreaks(s.uKnots, s.ude, s.uCount);
+    const std::vector<scalar> bV = surfaceBreaks(s.vKnots, s.vde, s.vCount);
+    if (bU.size() < 2 || bV.size() < 2)
+        cfFatal("STEP: " + what + " has a degenerate knot domain");
+    const std::size_t cap = 16384;
+    int subU = 1, subV = 1;
+    std::vector<scalar> us, vs;
+    std::vector<Vector> pts;
+    for (;;)
+    {
+        const std::size_t nU = (bU.size() - 1) * static_cast<std::size_t>(subU);
+        const std::size_t nV = (bV.size() - 1) * static_cast<std::size_t>(subV) + 1;
+        if (nU * nV > cap)
+            cfFatal("STEP: " + what + " discretisation exceeds 16384 points at this"
+                    " tolerance");
+        us.clear();
+        vs.clear();
+        us.reserve(nU);
+        vs.reserve(nV);
+        for (std::size_t k = 0; k + 1 < bU.size(); ++k)
+            for (int t = 0; t < subU; ++t)
+                us.push_back(bU[k] + (bU[k + 1] - bU[k]) * static_cast<scalar>(t)
+                                        / static_cast<scalar>(subU));
+        for (std::size_t k = 0; k + 1 < bV.size(); ++k)
+            for (int t = 0; t < subV; ++t)
+                vs.push_back(bV[k] + (bV[k + 1] - bV[k]) * static_cast<scalar>(t)
+                                        / static_cast<scalar>(subV));
+        vs.push_back(bV.back());
+        pts.assign(nU * nV, Vector{0, 0, 0});
+        for (std::size_t i = 0; i < nU; ++i)
+            for (std::size_t j = 0; j < nV; ++j)
+                pts[i * nV + j] = evalSurfacePoint(s, us[i], vs[j]);
+        bool need = false;
+        const scalar half = 0.5 * tol;
+        for (std::size_t i = 0; i < nU && !need; ++i)
+        {
+            const std::size_t in = (i + 1) % nU;
+            const scalar ui = us[i];
+            const scalar un = (i + 1 < nU) ? us[i + 1] : bU.back();
+            const scalar um = 0.5 * (ui + un);
+            for (std::size_t j = 0; j + 1 < nV; ++j)
+            {
+                const scalar vj = vs[j];
+                const scalar vn = vs[j + 1];
+                const scalar vm = 0.5 * (vj + vn);
+                const Vector p00 = pts[i * nV + j];
+                const Vector p10 = pts[in * nV + j];
+                const Vector p01 = pts[i * nV + j + 1];
+                const Vector p11 = pts[in * nV + j + 1];
+                const bool north = (j == 0);
+                const bool south = (j + 2 == nV);
+                const Vector midTop = evalSurfacePoint(s, um, vn);
+                const Vector midBot = evalSurfacePoint(s, um, vj);
+                const Vector midC = evalSurfacePoint(s, um, vm);
+                if (mag(midTop - (p01 + p11) * 0.5) > half
+                    || mag(midBot - (p00 + p10) * 0.5) > half
+                    || mag(midC - (north ? (p01 + p11 + p00) / 3.0
+                                         : (south ? (p00 + p10 + p01) / 3.0
+                                                  : (p00 + p10 + p11 + p01) * 0.25)))
+                           > half
+                    || (!north && mag(evalSurfacePoint(s, ui, vm)
+                                      - (p00 + p01) * 0.5) > half)
+                    || (!south && mag(evalSurfacePoint(s, un, vm)
+                                      - (p10 + p11) * 0.5) > half))
+                {
+                    need = true;
+                    break;
+                }
+            }
+        }
+        if (!need) break;
+        subU *= 2;
+        subV *= 2;
+    }
+    const std::size_t nU = us.size();
+    const std::size_t nV = vs.size();
+    std::vector<StlTriangle> tris;
+    tris.reserve(2 * nU * (nV - 1));
+    for (std::size_t i = 0; i < nU; ++i)
+    {
+        const std::size_t in = (i + 1) % nU;
+        for (std::size_t j = 0; j + 1 < nV; ++j)
+        {
+            const Vector a = pts[i * nV + j];
+            const Vector bb = pts[in * nV + j];
+            const Vector c = pts[in * nV + j + 1];
+            const Vector d = pts[i * nV + j + 1];
+            if (j == 0) tris.push_back(StlTriangle{a, c, d});
+            else if (j + 2 == nV) tris.push_back(StlTriangle{a, bb, c});
+            else
+            {
+                tris.push_back(StlTriangle{a, bb, c});
+                tris.push_back(StlTriangle{a, c, d});
+            }
         }
     }
     scalar vol6 = 0;
@@ -1717,13 +1840,37 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                             + " carries bounds; only bound-free closed b-spline"
                               " surfaces are supported");
                 const BSplineSurfaceData ss = readBSplineSurface(f, surfId);
-                if (!ss.uClosed || !ss.vClosed)
-                    cfFatal("STEP: " + surf.type + " #"
-                            + std::to_string(surfId)
-                            + " is not closed in both parameter directions");
                 scalar cscale = 0;
                 for (const Vector& c : ss.ctrl) cscale = std::max(cscale, mag(c));
                 const scalar seamTol = std::max(tolerance, 1e-7 * (1.0 + cscale));
+                // 5.747 (BSPOLE): u periodic + v clamped with coincident pole
+                // rows is a spherical/polar closure; u+v periodic is a torus-like
+                // closed surface (5.744/5.745); anything else stays refused.
+                const int nuP = ss.uCount - 1;
+                const int nvP = ss.vCount - 1;
+                auto poleColumn = [&](int j)
+                {
+                    const Vector p = ss.ctrl[j];
+                    for (int i = 1; i < ss.uCount; ++i)
+                        if (mag(ss.ctrl[static_cast<std::size_t>(i) * ss.vCount + j]
+                                - p) > seamTol)
+                            return false;
+                    return true;
+                };
+                const bool poleN = poleColumn(0);
+                const bool poleS = poleColumn(nvP);
+                const bool pole = ss.uClosed && !ss.vClosed && poleN && poleS;
+                if (!pole && (!ss.uClosed || !ss.vClosed))
+                {
+                    if (ss.uClosed && !ss.vClosed && (poleN || poleS))
+                        cfFatal("STEP: " + surf.type + " #"
+                                + std::to_string(surfId)
+                                + " pole control row does not collapse to a"
+                                  " single point");
+                    cfFatal("STEP: " + surf.type + " #"
+                            + std::to_string(surfId)
+                            + " is not closed in both parameter directions");
+                }
                 const int nu = ss.uCount - 1;
                 const int nv = ss.vCount - 1;
                 for (int j = 0; j < ss.vCount; ++j)
@@ -1733,13 +1880,6 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                         cfFatal("STEP: " + surf.type + " #"
                                 + std::to_string(surfId)
                                 + " closed u seam control points do not coincide");
-                for (int i = 0; i < ss.uCount; ++i)
-                    if (mag(ss.ctrl[static_cast<std::size_t>(i) * ss.vCount]
-                            - ss.ctrl[static_cast<std::size_t>(i) * ss.vCount + nv])
-                        > seamTol)
-                        cfFatal("STEP: " + surf.type + " #"
-                                + std::to_string(surfId)
-                                + " closed v seam control points do not coincide");
                 if (ss.rational())
                 {
                     for (int j = 0; j < ss.vCount; ++j)
@@ -1752,18 +1892,92 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                                     + std::to_string(surfId)
                                     + " closed u seam weights do not coincide");
                     }
+                }
+                std::vector<StlTriangle> tris;
+                if (pole)
+                {
+                    const int vClamp = ss.vde + 1;
+                    if (std::count(ss.vKnots.begin(), ss.vKnots.end(),
+                                   ss.vKnots.front()) != vClamp
+                        || std::count(ss.vKnots.begin(), ss.vKnots.end(),
+                                      ss.vKnots.back()) != vClamp)
+                        cfFatal("STEP: " + surf.type + " #"
+                                + std::to_string(surfId)
+                                + " pole end knots are not clamped");
+                    const Vector north = ss.ctrl[0];
+                    const Vector south =
+                        ss.ctrl[static_cast<std::size_t>(nu) * ss.vCount + nv];
+                    if (!(mag(north - south) > seamTol))
+                        cfFatal("STEP: " + surf.type + " #"
+                                + std::to_string(surfId)
+                                + " pole points coincide");
                     for (int i = 0; i < ss.uCount; ++i)
                     {
                         const std::size_t row = static_cast<std::size_t>(i) * ss.vCount;
-                        const scalar wa = ss.weights[row];
-                        const scalar wb = ss.weights[row + nv];
-                        if (std::abs(wa - wb) > 1e-9 * (1.0 + std::max(wa, wb)))
+                        const Vector a = ss.ctrl[row];
+                        const Vector b = ss.ctrl[row + nv];
+                        if (mag(a - north) > seamTol || mag(b - south) > seamTol)
                             cfFatal("STEP: " + surf.type + " #"
                                     + std::to_string(surfId)
-                                    + " closed v seam weights do not coincide");
+                                    + " pole control row does not collapse to a"
+                                      " single point");
+                        if (i != 0 && i != nu)
+                        {
+                            bool degenerate = true;
+                            for (int j = 0; j < ss.vCount; ++j)
+                                if (mag(ss.ctrl[row + j] - a) > seamTol)
+                                {
+                                    degenerate = false;
+                                    break;
+                                }
+                            if (degenerate)
+                                cfFatal("STEP: " + surf.type + " #"
+                                        + std::to_string(surfId)
+                                        + " interior control row collapses to a pole");
+                        }
                     }
+                    for (int j = 1; j < nv; ++j)
+                    {
+                        bool degenerate = true;
+                        for (int i = 1; i < ss.uCount; ++i)
+                            if (mag(ss.ctrl[static_cast<std::size_t>(i) * ss.vCount + j]
+                                    - ss.ctrl[j]) > seamTol)
+                            {
+                                degenerate = false;
+                                break;
+                            }
+                        if (degenerate)
+                            cfFatal("STEP: " + surf.type + " #"
+                                    + std::to_string(surfId)
+                                    + " interior control row collapses to a pole");
+                    }
+                    tris = tessellatePoleBSplineSurface(ss, tolerance, faceId);
                 }
-                const auto tris = tessellateClosedBSplineSurface(ss, tolerance, faceId);
+                else
+                {
+                    for (int i = 0; i < ss.uCount; ++i)
+                        if (mag(ss.ctrl[static_cast<std::size_t>(i) * ss.vCount]
+                                - ss.ctrl[static_cast<std::size_t>(i) * ss.vCount + nv])
+                            > seamTol)
+                            cfFatal("STEP: " + surf.type + " #"
+                                    + std::to_string(surfId)
+                                    + " closed v seam control points do not coincide");
+                    if (ss.rational())
+                    {
+                        for (int i = 0; i < ss.uCount; ++i)
+                        {
+                            const std::size_t row =
+                                static_cast<std::size_t>(i) * ss.vCount;
+                            const scalar wa = ss.weights[row];
+                            const scalar wb = ss.weights[row + nv];
+                            if (std::abs(wa - wb) > 1e-9 * (1.0 + std::max(wa, wb)))
+                                cfFatal("STEP: " + surf.type + " #"
+                                        + std::to_string(surfId)
+                                        + " closed v seam weights do not coincide");
+                        }
+                    }
+                    tris = tessellateClosedBSplineSurface(ss, tolerance, faceId);
+                }
                 for (const auto& t : tris)
                 {
                     const scalar a = 0.5 * mag(cross(t.b - t.a, t.c - t.a));
@@ -2895,7 +3109,6 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 const int sweptId = f.refArg(surf, 1);
                 const std::string tag = "SURFACE_OF_REVOLUTION #"
                                       + std::to_string(surfV.ref);
-                const Entity& swept = f.entity(sweptId);
                 const BSplineCurveData gen = readBSplineCurve(f, sweptId);
                 const Entity& axisEnt = f.get(f.refArg(surf, 2), "AXIS1_PLACEMENT");
                 const Vector q = cartesianPoint(f, f.refArg(axisEnt, 1));

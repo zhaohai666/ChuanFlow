@@ -57,7 +57,12 @@ namespace cf
 ///   non-rational or rational B-spline meridian generator in an axial
 ///   half-plane, revolved between two full coaxial circular bounds and two
 ///   matching seam B-spline copies (monotone axial coordinate and radius
-///   bounded by the endpoint circle radii).
+///   bounded by the endpoint circle radii); and since 5.747 (BSPOLE) a
+///   bound-free pole-closed B_SPLINE_SURFACE_WITH_KNOTS or
+///   RATIONAL_B_SPLINE_SURFACE (u periodic, v clamped at both ends with
+///   coincident pole control columns, non-coincident poles and no collapsed
+///   interior control row/column), tessellated by the same adaptive grid with
+///   one triangle per pole cell.
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -91,7 +96,9 @@ namespace cf
 ///     count or sign/finiteness is invalid or whose top-bound weights differ
 ///     from the swept profile, B-spline surfaces carrying bounds, not closed
 ///     in both directions or with mismatched seam control rows/columns or
-///     weights, rational surfaces with a malformed/non-positive weight grid,
+///     weights, pole-closed surfaces with unclamped pole knots, split pole
+///     columns, coincident poles or collapsed interior rows/columns, rational
+///     surfaces with a malformed/non-positive weight grid,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
@@ -118,7 +125,7 @@ struct BrepImportResult
     int revolvedFaces = 0;   // 5.740/5.746: SURFACE_OF_REVOLUTION (LINE/B-spline generator)
     int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
     int splineEdges = 0;     // 5.742/5.743/5.746: B-spline (rational/complex) edges
-    int splineSurfaces = 0;  // 5.744/5.745: closed B-spline (rational) surface faces
+    int splineSurfaces = 0;  // 5.744/5.745/5.747: closed or pole-closed B-spline (rational) surface faces
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

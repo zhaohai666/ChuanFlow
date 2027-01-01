@@ -1483,6 +1483,202 @@ def add_bspline_closed_surface(sb, kind="tube", bad=None):
     return sb.solid([face])
 
 
+# --------------------------------------------------- 5.747 pole-closed B-spline surface reference
+# u periodic (9-point quadratic ring, seam row == row 0), v clamped at both
+# ends with coincident pole rows. rsphere is the exact rational unit sphere
+# (quarter-circle meridian with weight sqrt(2)/2); dome is non-rational.
+def _pole_net(radii, zs):
+    """Pole-closed control net indexed net[u][v]: ring_u in azimuth,
+    radii/zs along the clamped meridian v with collapsed pole columns."""
+    return [[(_q(radii[j] * ux), _q(radii[j] * uy), _q(zs[j]))
+             for j in range(len(radii))]
+            for (ux, uy) in _BSURF_RING]
+
+
+_POLE_V_W = [1.0, _RAT_W, 1.0, _RAT_W, 1.0]
+
+POLE_SURFACE_SPECS = {
+    "rsphere": {
+        "pu": 2, "pv": 2,
+        "ku": [0.0, 1.0, 2.0, 3.0, 4.0], "mu": [3, 2, 2, 2, 3],
+        "kv": [0.0, 1.0, 2.0], "mv": [3, 2, 3],
+        "net": _pole_net([0.0, 1.0, 1.0, 1.0, 0.0], [1.0, 1.0, 0.0, -1.0, -1.0]),
+        "weights": _bsurf_weights(_SURF_RING_W, _POLE_V_W),
+    },
+    "dome": {
+        "pu": 2, "pv": 2,
+        "ku": [0.0, 1.0, 2.0, 3.0, 4.0], "mu": [3, 2, 2, 2, 3],
+        "kv": [0.0, 1.0, 2.0], "mv": [3, 2, 3],
+        "net": _pole_net([0.0, 1.2, 1.6, 1.0, 0.0], [1.5, 1.0, 0.0, -1.2, -1.5]),
+    },
+}
+
+
+def pole_surface_expect(kind, tol):
+    """Mirror of the pole-closed B-spline surface tessellator (5.747)."""
+    spec = POLE_SURFACE_SPECS[kind]
+    net = spec["net"]
+    weights = spec.get("weights")
+    pu, pv = spec["pu"], spec["pv"]
+    ku = bspline_knots(spec["ku"], spec["mu"])
+    kv = bspline_knots(spec["kv"], spec["mv"])
+    bu = _surf_breaks(ku, pu, len(net))
+    bv = _surf_breaks(kv, pv, len(net[0]))
+    cap = 16384
+    subU = subV = 1
+
+    def ev(u, v):
+        return bspline_surface_eval(net, ku, kv, pu, pv, u, v, weights)
+
+    def dev(actual, ref):
+        return _mag3([actual[t] - ref[t] for t in range(3)])
+
+    while True:
+        nU = (len(bu) - 1) * subU
+        nV = (len(bv) - 1) * subV + 1
+        if nU * nV > cap:
+            raise RuntimeError("pole surface sampling exceeded 16384 points")
+        us = [bu[k] + (bu[k + 1] - bu[k]) * float(t) / float(subU)
+              for k in range(len(bu) - 1) for t in range(subU)]
+        vs = [bv[k] + (bv[k + 1] - bv[k]) * float(t) / float(subV)
+              for k in range(len(bv) - 1) for t in range(subV)] + [bv[-1]]
+        grid = [[ev(u, v) for v in vs] for u in us]
+        need = False
+        half = 0.5 * tol
+        for i in range(nU):
+            if need:
+                break
+            in_ = (i + 1) % nU
+            ui = us[i]
+            un = us[i + 1] if i + 1 < nU else bu[-1]
+            um = 0.5 * (ui + un)
+            for j in range(nV - 1):
+                vj, vn = vs[j], vs[j + 1]
+                vm = 0.5 * (vj + vn)
+                p00, p10 = grid[i][j], grid[in_][j]
+                p01, p11 = grid[i][j + 1], grid[in_][j + 1]
+                north = (j == 0)
+                south = (j + 2 == nV)
+                ref = ([(p01[t] + p11[t] + p00[t]) / 3.0 for t in range(3)]
+                       if north else
+                       ([(p00[t] + p10[t] + p01[t]) / 3.0 for t in range(3)]
+                        if south else
+                        [(p00[t] + p10[t] + p11[t] + p01[t]) * 0.25
+                         for t in range(3)]))
+                if (dev(ev(um, vn), [(p01[t] + p11[t]) * 0.5 for t in range(3)]) > half
+                    or dev(ev(um, vj), [(p00[t] + p10[t]) * 0.5 for t in range(3)]) > half
+                    or dev(ev(um, vm), ref) > half
+                    or (not north and dev(ev(ui, vm),
+                                          [(p00[t] + p01[t]) * 0.5
+                                           for t in range(3)]) > half)
+                    or (not south and dev(ev(un, vm),
+                                          [(p10[t] + p11[t]) * 0.5
+                                           for t in range(3)]) > half)):
+                    need = True
+                    break
+        if not need:
+            break
+        subU *= 2
+        subV *= 2
+    tris = []
+    for i in range(nU):
+        in_ = (i + 1) % nU
+        for j in range(nV - 1):
+            a, b = grid[i][j], grid[in_][j]
+            c, d = grid[in_][j + 1], grid[i][j + 1]
+            if j == 0:
+                tris.append((a, c, d))
+            elif j + 2 == nV:
+                tris.append((a, b, c))
+            else:
+                tris.append((a, b, c))
+                tris.append((a, c, d))
+    vol6 = 0.0
+    for a, b, c in tris:
+        vol6 += dot(a, cross(b, c))
+    if vol6 < 0:
+        tris = [(a, c, b) for a, b, c in tris]
+    area = 0.0
+    vol = 0.0
+    keys = set()
+
+    def llround(x):
+        return int(math.floor(x + 0.5)) if x >= 0 else int(math.ceil(x - 0.5))
+
+    for a, b, c in tris:
+        cr = cross(sub(b, a), sub(c, a))
+        area += 0.5 * math.sqrt(dot(cr, cr))
+        vol += dot(a, cross(b, c)) / 6.0
+        for p in (a, b, c):
+            keys.add(tuple(llround(p[t] / tol) for t in range(3)))
+    return {"subU": subU, "subV": subV, "nU": nU, "nV": nV,
+            "points": len(keys), "tris": len(tris),
+            "area": area, "volume": vol}
+
+
+def add_pole_surface(sb, kind="rsphere", bad=None):
+    """Bound-free pole-closed surface solid from POLE_SURFACE_SPECS. `bad`
+    injects a rejection: 'open_u', 'pole' (north pole row split), 'unclamped'
+    (v start knot multiplicity < degree+1), 'seam', 'weight_seam',
+    'interior_pole', 'same_pole', 'bounds'."""
+    spec = POLE_SURFACE_SPECS[kind]
+    pu, pv = spec["pu"], spec["pv"]
+    kv = list(spec["kv"])
+    mv = list(spec["mv"])
+    net = [list(row) for row in spec["net"]]
+    weights = spec.get("weights")
+    if weights is not None:
+        weights = [list(row) for row in weights]
+    if bad == "pole":
+        x, y, z = net[1][0]
+        net[1][0] = (_q(x + 0.3), y, z)
+    if bad == "seam":
+        net[-1] = [(_q(x + 0.05), y, z) for (x, y, z) in net[-1]]
+    if bad == "interior_pole":
+        for row in net:
+            row[2] = list(net[0][0])
+    if bad == "same_pole":
+        for row in net:
+            row[-1] = list(net[0][0])
+    if bad == "unclamped":
+        kv = [0.0, 1.0, 2.0, 3.0]
+        mv = [2, 1, 2, 3]
+    if weights is not None and bad == "weight_seam":
+        weights[-1][0] = _q(weights[-1][0] * 1.25)
+    s = sb.s
+    rows = []
+    for row in net:
+        refs = [s.add("CARTESIAN_POINT('',%s)" % fvec(p)) for p in row]
+        rows.append("(%s)" % ",".join("#%d" % r for r in refs))
+    ctrl = "(%s)" % ",".join(rows)
+    ku_txt = ",".join(fnum(k) for k in spec["ku"])
+    kv_txt = ",".join(fnum(k) for k in kv)
+    mu_txt = ",".join("%d" % m for m in spec["mu"])
+    mv_txt = ",".join("%d" % m for m in mv)
+    uclosed = ".F." if bad == "open_u" else ".T."
+    if weights is None:
+        surf = s.add(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',%d,%d,%s,.UNSPECIFIED.,%s,.F.,.F.,"
+            "(%s),(%s),(%s),(%s),.UNSPECIFIED.)"
+            % (pu, pv, ctrl, uclosed, mu_txt, mv_txt, ku_txt, kv_txt))
+    else:
+        wrows = ",".join("(" + ",".join(fnum(w) for w in row) + ")"
+                         for row in weights)
+        wtxt = "(%s)" % wrows
+        surf = s.add(
+            "( BOUNDED_SURFACE() B_SPLINE_SURFACE(%d,%d,%s,.UNSPECIFIED.,%s,.F.,.F.)"
+            " B_SPLINE_SURFACE_WITH_KNOTS((%s),(%s),(%s),(%s),.UNSPECIFIED.)"
+            " GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(%s)"
+            " REPRESENTATION_ITEM('') SURFACE() )"
+            % (pu, pv, ctrl, uclosed, mu_txt, mv_txt, ku_txt, kv_txt, wtxt))
+    bounds = "()"
+    if bad == "bounds":
+        dummy = s.add("CARTESIAN_POINT('',(0.,0.,0.))")
+        bounds = "(#%d)" % dummy
+    face = s.add("ADVANCED_FACE('',%s,#%d,.T.)" % (bounds, surf))
+    return sb.solid([face])
+
+
 # --------------------------------------------------- 5.746 revolved B-spline generator reference
 # (control points (r,0,z) in the x-z axial half-plane, distinct knots,
 # multiplicities, optional rational weights)
@@ -2634,6 +2830,42 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- P pole-closed B-spline surfaces (5.747)
+    # P1 exact rational unit sphere (R=1, 9x5 control net), P2 non-rational
+    # pole-closed 9x5 spheroid; u periodic, v clamped with pole rows.
+    for tag, kind in (("P1", "rsphere"), ("P2", "dome")):
+        ex = pole_surface_expect(kind, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_pole_surface(sb, kind=kind)
+        ph = write(work, "polesurface_%s.step" % kind, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: pole-closed B-spline surface %s exits 0" % (tag, kind),
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: pole-closed surface %s report parsed" % (tag, kind), o is not None)
+        if o:
+            check("%s: pole-closed surface %s counts 1/1/0/0/%d/%d"
+                  % (tag, kind, ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, 1, 0, 0, ex["tris"], ex["points"]),
+                  "grid=%dx%d %s" % (ex["nU"], ex["nV"], str(o)))
+            check("%s: pole-closed surface %s volume matches mirror" % (tag, kind),
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: pole-closed surface %s area matches mirror" % (tag, kind),
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: spline splineSurfaces 1 reported" % tag,
+                  "brepImport: spline splineSurfaces 1" in r.stdout,
+                  r.stdout[-300:])
+            check("%s: no splineEdges line" % tag,
+                  "brepImport: spline splineEdges" not in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -2809,6 +3041,29 @@ def main():
         st = Step()
         sb = SolidBuilder(st)
         add_revolved_bspline(sb, kind="quad", bad=bad)
+        expect_fail(tag, st.text(), needle, tol="0.05")
+
+    # 5.747 pole-closed B-spline surface rejections
+    for tag, bad, needle in (
+            ("E46_pole_open_u", "open_u",
+             "is not closed in both parameter directions"),
+            ("E47_pole_row", "pole",
+             "pole control row does not collapse to a single point"),
+            ("E48_pole_unclamped", "unclamped",
+             "pole end knots are not clamped"),
+            ("E49_pole_seam", "seam",
+             "closed u seam control points do not coincide"),
+            ("E50_pole_weight_seam", "weight_seam",
+             "closed u seam weights do not coincide"),
+            ("E51_pole_interior", "interior_pole",
+             "interior control row collapses to a pole"),
+            ("E52_pole_same", "same_pole",
+             "pole points coincide"),
+            ("E53_pole_bounds", "bounds",
+             "carries bounds")):
+        st = Step()
+        sb = SolidBuilder(st)
+        add_pole_surface(sb, kind="rsphere", bad=bad)
         expect_fail(tag, st.text(), needle, tol="0.05")
 
     st = Step()

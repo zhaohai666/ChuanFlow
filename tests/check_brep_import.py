@@ -14,11 +14,14 @@ Fixtures (all generated here, independent of the solver):
      pointing inward, FACE sameSense .F., loop CCW about that inward z;
      the importer must still emit the same outward solid (volume +1, closed)
   E  rejections, each exit != 0 with the message naming the cause:
-     ellipse edge, swept-surface misuse (LINEAR_EXTRUSION with a non-CIRCLE
-     profile or oblique extrusion vector; REVOLUTION with a non-LINE
+     ellipse edge, swept-surface misuse (LINEAR_EXTRUSION with a non-CIRCLE/
+     B-spline profile or oblique extrusion vector; REVOLUTION with a non-LINE
      generator, a generator perpendicular to the axis or out of the axial
      plane), offset-surface misuse (non-analytic basis, nested offset,
-     distance collapsing the basis radius, non-numeric distance),
+     distance collapsing the basis radius, non-numeric distance), b-spline
+     misuse (profile leaving the extrusion-perpendicular plane, bound not a
+     translate of the profile, knot vector length mismatch, degree out of
+     range),
      inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
@@ -49,6 +52,15 @@ Fixtures (all generated here, independent of the solver):
   U  OFFSET_SURFACE over a SPHERICAL_SURFACE basis (R_basis + d, bound-free)
   V  OFFSET_SURFACE over a TOROIDAL_SURFACE basis (minor radius + d, bound-free)
      -- all resolve to the same closed-form solid as their plain twins
+  W  SURFACE_OF_LINEAR_EXTRUSION over a quadratic clamped
+     B_SPLINE_CURVE_WITH_KNOTS arch profile (chord-closed caps): de Boor
+     evaluation + adaptive chord-height sampling; polygon-prism volume/area
+     from the mirrored sampler, watertight in stl-repair
+  X  cubic clamped B-spline profile with an interior knot (multiplicity 1)
+  Y  closed quadratic B-spline lens profile: caps bounded by one closed
+     B-spline edge and two seam LINEs on the swept lateral face
+     -- W/X/Y each report `brepImport: spline splineEdges 4` and `swept
+     extrudedFaces 1`
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -850,6 +862,219 @@ def write(tmp, name, text):
     with open(p, "w") as f:
         f.write(text)
     return p
+
+
+# --------------------------------------------------- 5.742 B-spline reference
+def bspline_knots(knots, mults):
+    ek = []
+    for k, m in zip(knots, mults):
+        ek += [float(k)] * m
+    return ek
+
+
+def bspline_eval(ctrl, knots, degree, u):
+    """de Boor evaluation, mirroring the importer's C++ (same arithmetic)."""
+    n = len(ctrl) - 1
+    p = degree
+    if u < knots[p]: u = knots[p]
+    if u > knots[n + 1]: u = knots[n + 1]
+    span = p
+    while span < n and u >= knots[span + 1]:
+        span += 1
+    d = [list(ctrl[span - p + j]) for j in range(p + 1)]
+    for r in range(1, p + 1):
+        for j in range(p, r - 1, -1):
+            den = knots[span + 1 + j - r] - knots[span - p + j]
+            a = (u - knots[span - p + j]) / den if den > 0 else 0.0
+            d[j] = [d[j - 1][i] * (1.0 - a) + d[j][i] * a for i in range(3)]
+    return d[p]
+
+
+def _mag3(v):
+    return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+
+def _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, depth, out, limit):
+    if depth >= 24 or len(out) >= limit:
+        return
+    um = 0.5 * (ua + ub)
+    pm = bspline_eval(ctrl, knots, degree, um)
+    chord = [pb[i] - pa[i] for i in range(3)]
+    ln = _mag3(chord)
+    if ln > 0:
+        dev = _mag3(cross([pm[i] - pa[i] for i in range(3)], chord)) / ln
+    else:
+        dev = _mag3([pm[i] - pa[i] for i in range(3)])
+    if dev <= 0.5 * tol:
+        return
+    _bspline_refine(ctrl, knots, degree, ua, um, pa, pm, tol, depth + 1, out, limit)
+    out.append(pm)
+    _bspline_refine(ctrl, knots, degree, um, ub, pm, pb, tol, depth + 1, out, limit)
+
+
+def bspline_sample(ctrl, knots, degree, tol):
+    """Adaptive chord-height sampling, mirroring the importer's C++."""
+    limit = 4096
+    n = len(ctrl) - 1
+    breaks = []
+    for i in range(degree, n + 2):
+        if not breaks or knots[i] > breaks[-1]:
+            breaks.append(knots[i])
+    pts = [bspline_eval(ctrl, knots, degree, breaks[0])]
+    for i in range(len(breaks) - 1):
+        ua, ub = breaks[i], breaks[i + 1]
+        pa = bspline_eval(ctrl, knots, degree, ua)
+        pb = bspline_eval(ctrl, knots, degree, ub)
+        _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, 0, pts, limit)
+        if _mag3([pb[j] - pts[-1][j] for j in range(3)]) > 0:
+            pts.append(pb)
+    if len(pts) >= limit:
+        raise RuntimeError("B-spline sampling exceeded 4096 points")
+    clean = []
+    for p in pts:
+        if not clean or _mag3([clean[-1][j] - p[j] for j in range(3)]) > 0:
+            clean.append(p)
+    return clean
+
+
+def bspline_expect(kind, z0, z1, tol):
+    """Discrete polygon prism answer for the B-spline profile solids."""
+    p, ctrl_xy, knots, mults, closed, _ = BSPLINE_SPECS[kind]
+    ctrl = [[x, y, z0] for (x, y) in ctrl_xy]
+    ek = bspline_knots(knots, mults)
+    pts = bspline_sample(ctrl, ek, p, tol)
+    ring = pts[:-1] if closed else pts
+    m = len(ring)
+    area2 = 0.0
+    per = 0.0
+    for i in range(m):
+        a = ring[i]
+        b = ring[(i + 1) % m]
+        area2 += a[0] * b[1] - b[0] * a[1]
+        per += _mag3([b[j] - a[j] for j in range(3)])
+    cap_area = 0.5 * area2
+    h = z1 - z0
+    if closed:
+        tris = 2 * (m - 2) + 2 * m
+        points = 2 * m
+    else:
+        tris = 2 * (m - 2) + 2 * (m - 1) + 2   # + flat chord face
+        points = 2 * m
+    return {"cap_area": cap_area, "volume": cap_area * h,
+            "area": 2.0 * cap_area + per * h, "tris": tris,
+            "points": points, "ring": m}
+
+
+# kind: (degree, ctrl xy at z0, distinct knots, multiplicities, closed)
+BSPLINE_SPECS = {
+    "arch": (2, [(1.0, 0.0), (0.0, 2.0), (-1.0, 0.0)],
+             [0.0, 1.0], [3, 3], False, None),
+    "cubic": (3, [(1.0, 0.0), (1.0, 0.8), (0.0, 1.2), (-1.0, 0.8), (-1.0, 0.0)],
+              [0.0, 0.5, 1.0], [4, 1, 4], False, None),
+    "lens": (2, [(1.0, 0.0), (0.0, 1.5), (-1.0, 0.0), (0.0, -1.5), (1.0, 0.0)],
+             [0.0, 0.5, 1.0], [3, 2, 3], True, None),
+}
+
+
+def add_bspline_extruded(sb, z0=0.0, z1=1.0, kind="arch", bad=None):
+    """Prism whose lateral face is SURFACE_OF_LINEAR_EXTRUSION over a
+    non-rational B_SPLINE_CURVE_WITH_KNOTS profile, capped by two PLANEs whose
+    loops mix the B-spline edge with a chord LINE (open profiles) or a single
+    closed B-spline edge (closed 'lens'). `bad` injects a rejection:
+    'nonplanar' lifts the swept profile's interior control point off the
+    profile plane, 'bound_mismatch' shifts a control point of the translated
+    top bound, 'knots' writes a knot vector one entry short, 'degree' writes
+    degree 0."""
+    p, ctrl_xy, knots, mults, closed, _ = BSPLINE_SPECS[kind]
+    if bad == "degree":
+        p = 0
+    if bad == "knots":
+        mults = mults[:-1] + [mults[-1] - 1]
+    s = sb.s
+    h = z1 - z0
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+
+    def bspline_entity(z, overrides=None):
+        refs = []
+        for i, (x, y) in enumerate(ctrl_xy):
+            c = [x, y, z]
+            if overrides and i in overrides:
+                c = overrides[i]
+            refs.append(s.add("CARTESIAN_POINT('',%s)" % fvec(c)))
+        mult_txt = ",".join("%d" % m for m in mults)
+        knot_txt = ",".join(fnum(k) for k in knots)
+        return s.add(
+            "B_SPLINE_CURVE_WITH_KNOTS('',%d,(%s),.UNSPECIFIED.,%s,.F.,"
+            "(%s),(%s),.UNSPECIFIED.)"
+            % (p, ",".join("#%d" % r for r in refs),
+               ".T." if closed else ".F.", mult_txt, knot_txt))
+
+    ax_, ay_ = ctrl_xy[0]
+    bx_, by_ = ctrl_xy[-1]
+    vA0 = sb.vertex((ax_, ay_, z0))[1]
+    vA1 = sb.vertex((ax_, ay_, z1))[1]
+    if closed:
+        vB0, vB1 = vA0, vA1
+    else:
+        vB0 = sb.vertex((bx_, by_, z0))[1]
+        vB1 = sb.vertex((bx_, by_, z1))[1]
+    bs0 = bspline_entity(z0)
+    bs1 = bspline_entity(z1, overrides=(
+        {1: [ctrl_xy[1][0] + 0.1, ctrl_xy[1][1], z1]}
+        if bad == "bound_mismatch" else None))
+    ecBs0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vA0, vB0, bs0))
+    ecBs1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vA1, vB1, bs1))
+    oeBs0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecBs0)
+    oeBs1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecBs1)
+    if closed:
+        loopB = s.add("EDGE_LOOP('',(#%d))" % oeBs0)
+        loopT = s.add("EDGE_LOOP('',(#%d))" % oeBs1)
+    else:
+        ecChB, fwB = sb.edge((bx_, by_, z0), (ax_, ay_, z0))
+        ecChT, fwT = sb.edge((bx_, by_, z1), (ax_, ay_, z1))
+        oeChB = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (ecChB, ".T." if fwB else ".F."))
+        oeChT = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (ecChT, ".T." if fwT else ".F."))
+        loopB = s.add("EDGE_LOOP('',(#%d,#%d))" % (oeBs0, oeChB))
+        loopT = s.add("EDGE_LOOP('',(#%d,#%d))" % (oeBs1, oeChT))
+    bndB = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loopB)
+    bndT = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loopT)
+    fB = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (bndB, plane0))
+    fT = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bndT, plane1))
+    exvec = s.add("VECTOR('',#%d,%s)" % (zdir, fnum(h)))
+    prof = bs0
+    if bad == "nonplanar":
+        prof = bspline_entity(z0, overrides={
+            1: [ctrl_xy[1][0], ctrl_xy[1][1], z0 + 0.1]})
+    surf = s.add("SURFACE_OF_LINEAR_EXTRUSION('',#%d,#%d)" % (prof, exvec))
+    if closed:
+        seamD, fwD = sb.edge((ax_, ay_, z1), (ax_, ay_, z0))
+        seamU, fwU = sb.edge((ax_, ay_, z0), (ax_, ay_, z1))
+        oeD = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (seamD, ".T." if fwD else ".F."))
+        oeU = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (seamU, ".T." if fwU else ".F."))
+        loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeBs1, oeD, oeBs0, oeU))
+    else:
+        seamB, fwSB = sb.edge((bx_, by_, z1), (bx_, by_, z0))
+        seamA, fwSA = sb.edge((ax_, ay_, z0), (ax_, ay_, z1))
+        oeSB = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (seamB, ".T." if fwSB else ".F."))
+        oeSA = s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (seamA, ".T." if fwSA else ".F."))
+        oeBs0r = s.add("ORIENTED_EDGE('',*,*,#%d,.F.)" % ecBs0)
+        loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))"
+                     % (oeBs1, oeSB, oeBs0r, oeSA))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
+    if closed:
+        return sb.solid([fB, fT, fl])
+    # flat chord face y = 0, outward -y
+    fFlat = sb.face([(bx_, by_, z0), (ax_, ay_, z0), (ax_, ay_, z1),
+                     (bx_, by_, z1)], (0, -1, 0))
+    return sb.solid([fB, fT, fl, fFlat])
 
 
 def main():
@@ -1677,6 +1902,45 @@ def main():
             check_repair(os.path.join(d, "out.stl"), "V", o2["volume"],
                          o2["area"], tris_n, rel=1e-5)
 
+    # ---------------------------------------------------------- W/X/Y b-spline profiles (5.742)
+    # W quadratic clamped arch, X cubic clamped with an interior knot, Y closed
+    # quadratic lens (single closed B-spline edge in each cap loop).
+    for tag, kind in (("W", "arch"), ("X", "cubic"), ("Y", "lens")):
+        ex = bspline_expect(kind, 0.0, 1.0, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_bspline_extruded(sb, 0.0, 1.0, kind=kind)
+        ph = write(work, "bspline_%s.step" % kind, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: B_SPLINE_CURVE_WITH_KNOTS %s prism exits 0" % (tag, kind),
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: b-spline %s report parsed" % (tag, kind), o is not None)
+        if o:
+            edges = 3 if kind == "lens" else 6
+            verts = 2 if kind == "lens" else 4
+            faces = 3 if kind == "lens" else 4
+            check("%s: b-spline %s counts 1/%d/%d/%d/%d/%d"
+                  % (tag, kind, faces, edges, verts, ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, faces, edges, verts, ex["tris"], ex["points"]),
+                  "ring=%d %s" % (ex["ring"], str(o)))
+            check("%s: b-spline %s volume polygon-prism" % (tag, kind),
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: b-spline %s area polygon-prism" % (tag, kind),
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: spline splineEdges 4 reported" % tag,
+                  "brepImport: spline splineEdges 4" in r.stdout,
+                  r.stdout[-300:])
+            check("%s: swept extrudedFaces 1 reported" % tag,
+                  "brepImport: swept extrudedFaces 1 revolvedFaces 0" in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -1706,7 +1970,7 @@ def main():
     sb = SolidBuilder(st)
     add_extruded(sb, 1.0, 0.0, 1.0, bad="profile_line")
     expect_fail("E1a_extrusion_profile", st.text(),
-                "only CIRCLE profiles are supported")
+                "only CIRCLE and B_SPLINE_CURVE_WITH_KNOTS profiles are supported")
 
     st = Step()
     sb = SolidBuilder(st)
@@ -1756,6 +2020,39 @@ def main():
     sb = SolidBuilder(st)
     add_offset_cylinder(sb, 0.75, 0.25, 0.0, 2.0, dist_text="$")
     expect_fail("E19_offset_distance", st.text(), "distance is not a number")
+
+    # 5.742 b-spline rejections
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="arch", bad="nonplanar")
+    expect_fail("E20_bspline_nonplanar", st.text(),
+                "profile is not perpendicular to the extrusion vector", tol="0.05")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="arch", bad="bound_mismatch")
+    expect_fail("E21_bspline_bound_mismatch", st.text(),
+                "is not a translate of the swept profile", tol="0.05")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="arch", bad="knots")
+    expect_fail("E22_bspline_knots", st.text(),
+                "knot vector length does not match")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="arch", bad="degree")
+    expect_fail("E23_bspline_degree", st.text(),
+                "degree must be an integer in [1, 25]")
+
+    # a quadratic arch cannot honour tolerance 1e-9 within the 4096-point cap;
+    # the importer refuses loudly instead of silently coarsening
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="arch")
+    expect_fail("E24_bspline_dense", st.text(),
+                "discretisation exceeds 4096 points at this tolerance")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()

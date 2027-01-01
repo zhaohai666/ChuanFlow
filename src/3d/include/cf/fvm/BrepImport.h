@@ -29,7 +29,12 @@ namespace cf
 ///   OFFSET_SURFACE over an analytic basis (PLANE shifted along its normal,
 ///   CYLINDRICAL/SPHERICAL radius + distance, CONICAL base radius +
 ///   distance/cos(semi-angle), TOROIDAL minor radius + distance), resolved to
-///   the equivalent analytic surface and tessellated by the same branches.
+///   the equivalent analytic surface and tessellated by the same branches;
+///   and since 5.742 (BSPLINE) a non-rational B_SPLINE_CURVE_WITH_KNOTS edge
+///   on a PLANE loop (de Boor evaluation, adaptive chord-height sampling)
+///   and on SURFACE_OF_LINEAR_EXTRUSION as a planar profile perpendicular to
+///   the extrusion vector (strip between two translated B-spline bounds
+///   joined by seam LINEs).
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -49,16 +54,20 @@ namespace cf
 ///
 /// What is refused loudly (not silently approximated):
 ///   - other curved surfaces (B-spline/NURBS surfaces), oblique
-///     extrusions, extrusions of non-CIRCLE profiles, revolutions of non-LINE
-///     profiles, generators perpendicular to the axis or collapsing the
-///     radius to the axis, generators outside an axial plane, offset surfaces
-///     with a non-analytic or nested OFFSET_SURFACE basis, offsets whose
-///     distance collapses a basis radius to <= 0,
+///     extrusions, extrusions of non-CIRCLE/B-spline profiles, revolutions
+///     of non-LINE profiles, generators perpendicular to the axis or
+///     collapsing the radius to the axis, generators outside an axial plane,
+///     offset surfaces with a non-analytic or nested OFFSET_SURFACE basis,
+///     offsets whose distance collapses a basis radius to <= 0,
+///   - B-spline profiles that leave the extrusion-perpendicular plane, profi-
+///     les/bounds whose knots, degree or control points do not agree, non-
+///     planar B-spline edges whose vertices miss the curve endpoints,
+///     malformed knot vectors or multiplicities,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
 ///     whole closed ring tori are tessellated), torus minor radius >= major radius,
-///   - other non-linear edges (ELLIPSE, B_SPLINE_CURVE_WITH_KNOTS, ...),
+///   - other non-linear edges (ELLIPSE, rational B-splines, ...),
 ///   - inner bounds on curved faces, holes outside the outer loop or overlapping,
 ///   - circular bounds with mismatched angular intervals, mismatched radii/stations,
 ///   - OPEN_SHELL / SHELL_BASED_SURFACE_MODEL / FACETED_BREP (other solids),
@@ -78,6 +87,7 @@ struct BrepImportResult
     int extrudedFaces = 0;   // 5.740: SURFACE_OF_LINEAR_EXTRUSION (CIRCLE profile)
     int revolvedFaces = 0;   // 5.740: SURFACE_OF_REVOLUTION (LINE generator)
     int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
+    int splineEdges = 0;     // 5.742: B_SPLINE_CURVE_WITH_KNOTS edge curves
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

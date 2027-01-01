@@ -68,6 +68,8 @@ int main(int argc, char** argv)
                       " revolvedFaces ", r.revolvedFaces);
         if (r.offsetFaces > 0)
             log::info("brepImport: offset offsetFaces ", r.offsetFaces);
+        if (r.splineEdges > 0)
+            log::info("brepImport: spline splineEdges ", r.splineEdges);
         if (d.has("output"))
             writeAsciiStl(d.getWord("output"), r.tris);
         return 0;

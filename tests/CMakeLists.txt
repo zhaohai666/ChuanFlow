@@ -7896,6 +7896,17 @@ add_test(
         $<TARGET_FILE:chflow-piso-foam>
         ${CMAKE_CURRENT_SOURCE_DIR}/cases/industrialDuct/case.dict)
 set_tests_properties(verify.industrialDuct PROPERTIES TIMEOUT 300)
+
+# 5.750 (P1): registered industrial-scale multiphysics case - 1,000,000-cell
+# heated duct, 2 PISO steps with k-epsilon RANS + buoyant thermal energy.
+add_test(
+    NAME verify.industrialMultiphysics
+    COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_industrial_multiphysics.py
+        $<TARGET_FILE:chflow-piso-foam>
+        ${CMAKE_CURRENT_SOURCE_DIR}/cases/industrialMultiphysicsDuct/case.dict)
+set_tests_properties(verify.industrialMultiphysics PROPERTIES TIMEOUT 600)
+
 # 5.600 MESHDEFORM: structured 2D weighted-Jacobi Laplace mesh deformation with
 # quad quality metrics. Checker compares independent Python Jacobi, analytic
 # shear/translate fields, boundary area, negative/zero amplitude arms and 19

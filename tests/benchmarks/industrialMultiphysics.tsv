@@ -1,0 +1,2 @@
+case	cells	steps	elapsed_s	uMax_final	worstContinuity	Tmax_final	yPlus_mean	energy_in	energy_balance
+industrialMultiphysicsDuct	1000000	2	93.76	0.0528783742	7.38088586e-11	349.216887	3.49404	15.731338	16.3364175

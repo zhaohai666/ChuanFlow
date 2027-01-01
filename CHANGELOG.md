@@ -3654,6 +3654,18 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.748（BSTRIM）B-rep 带裁剪环的 B 样条曲面面片：`SURFACE_CURVE`/`PCURVE` 参数环解析与矩形裁剪三角化（`chflow-3d-brep-import`，#13 子项）
+
+- **目的**：§5.744/§5.745/§5.747 只支持无界（无 bounds）闭合或球极闭合 B 样条/有理 B 样条曲面，任何带 `FACE_OUTER_BOUND`/`FACE_BOUND` 的裁剪曲面面片都会整文件拒收。本轮支持 STEP 规范表达的**带参数裁剪环的 B 样条/有理 B 样条面片**：`FACE_OUTER_BOUND`/`FACE_BOUND` → `EDGE_LOOP` → `ORIENTED_EDGE` → `EDGE_CURVE` → `SURFACE_CURVE(curve_3d, associated_geometry=PCURVE(basis_surface, curve_2d), master_representation)`，2D 参数环为轴对齐矩形（含内环孔），边界对齐曲面节点断点；同一 `surfId` 的所有面片共享全局自适应网格细分，使拼接缝顶点一致。缺省输出逐字节不变（无界曲面路径不进入本分支）。
+- **PCURVE 与参数环解析**（`brepImport.cpp`）：`parameterPoint` 读取 2D `CARTESIAN_POINT`；`trimEdgeSegment` 校验 `SURFACE_CURVE`（4 参，`master_representation` 限 `.PCURVE_S1.`/`.CURVE_3D.`）、查 `PCURVE` 中 `basis_surface == surfId`、`curve_2d` 限 `LINE`（2D VECTOR/DIRECTION）或 2 控制点一次 `B_SPLINE_CURVE_WITH_KNOTS`/`RATIONAL_B_SPLINE_CURVE`；按 `EDGE_CURVE.same_sense` 与 `ORIENTED_EDGE` 朝向定段方向；3D `curve_3d` 限 `LINE`（含 VECTOR 尺度）或 B 样条/有理 B 样条，并校验其端点与 `evalSurfacePoint(s, uv)` 一致（否则「3D curve does not lie on the PCURVE endpoints」）。`readTrimLoop` 要求 4 段首尾相连闭合、轴对齐、构成非退化矩形、边界落在 `surfaceBreaks` 上（否则「trim loop boundary is not aligned with surface knot breaks」）；`FACE_OUTER_BOUND` 须为首环，内环须严格在外环内且互不重叠；非法 bound 实体仍按「carries bounds; only bound-free closed b-spline surfaces are supported」拒收。
+- **三角化**（`trimmedSurfaceSubdivisions` / `patchStations` / `tessellateTrimmedBSplineSurface`）：按 `surfId` 缓存全参数域 5 点平坦度自适应得到的全局 `subU/subV`（16384 点上限，极小容差响亮拒收）；每面片从全局节点断点+细分取其矩形内的固定站点（相邻面片共享缝站点），按单元中心是否落在内环决定跳过孔单元；逐单元以局部曲面法向 `cross(∂P/∂u, ∂P/∂v)` 与 `ADVANCED_FACE.same_sense` 定外向（解决环面法向旋转问题），零面积三角拒收；顶点经 `addPoint` 焊接。新增 `BrepImportResult::trimmedFaces` 与 additive 行 `brepImport: spline trimmedFaces N`（仅 `>0` 时打印），`splineSurfaces` 同步计数；`BrepImport.h` Scope/Refused 头注释同步。
+- **验收**：`verify.brepImport` 303→328 条全绿（新增 Q1/Q2 两组正例 16 条 + E54–E62 九条拒收）。
+  - Q1 共享 9×9 `tube` 曲面上的 2×2 节点对齐裁剪面片（各 1 个 `FACE_OUTER_BOUND`，4 条 `SURFACE_CURVE`/`PCURVE` 边）：tol=0.05、全局 sub=8×8；1 实体/4 面/0 边/0 顶点/2048 三角/1024 点；体积 2.68830078125、面积 14.8701877705，与 §5.744 S1 完整闭管面逐值一致；`spline splineSurfaces 4`、`spline trimmedFaces 4`；stl-repair closed/watertight。
+  - Q2 全域面片带 1 个内环孔 `[1,3]×[1,3]` + 4 个 1×1 填孔面片（共 5 个面片）：同为 1/5/0/0/2048/1024、体积 2.68830078125、面积 14.8701877705，对独立 Python 镜像逐值一致（含容差焊接点数）；stl-repair closed/watertight。
+  - E54 非轴对齐 2D 段、E55 边界非节点断点、E56 内环越界、E57 内环重叠、E58 缺本面 `PCURVE`、E59 `curve_2d` 非 LINE/一次 B 样条、E60 边曲线非 `SURFACE_CURVE`、E61 3D 曲线端点偏离曲面、E62 极小容差超 16384 点，全部按预期文案拒收。旧 checker 303/303 全绿。
+  - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3；全量 ctest 655/659（4 个已知环境伪失败：gui.dom、gui.domKernel、verify.shutInPrimitives、verify.checkpoint 不变）。
+- **边界（如实）**：仅**轴对齐矩形**（含多个互不重叠内矩形孔）、边界落在曲面节点断点上的单张 B 样条/有理 B 样条曲面裁剪；任意曲线/多边形裁剪环、跨曲面 SEAM 的共享 PCURVE 装配、`TRIMMED_CURVE` 本身、装配变换与 CAD→体网格接线仍拒收或未实现；圆环/球极闭合与裁剪组合未覆盖；裁剪面片按局部曲面法向与 `same_sense` 定朝向，不单独翻转以凑正有符号体积。
+
 ## §5.747（BSPOLE）B-rep 球极闭合 B 样条 / 有理 B 样条曲面：轴向半平面极点行离散（`chflow-3d-brep-import`，#13 子项）
 
 - **目的**：§5.744/§5.745 只支持 u/v 双向周期（环面拓扑）的无界 B 样条与有理 B 样条曲面；CAD 常见的球/椭球/穹顶类 NURBS 面为 u 周期、v 夹紧且首尾控制列各自塌缩到一个极点（球极闭合，`v_closed=.F.`），此前整文件拒收。本轮在保留双向周期路径逐字节不变的前提下，新增球极闭合分支：支持简单实体 `B_SPLINE_SURFACE_WITH_KNOTS` 与 complex entity 合成的 `RATIONAL_B_SPLINE_SURFACE`，复用 `evalSurfacePoint` 齐次/非有理张量积 de Boor。

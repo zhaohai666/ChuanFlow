@@ -188,6 +188,14 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep trimmed B-spline surface patches (§5.748)** — `chflow-3d-brep-import` now reads
+  bound-carrying B-spline / rational B-spline faces via `SURFACE_CURVE` + `PCURVE` parameter
+  loops: axis-aligned rectangular outer bounds with optional inner rectangular holes aligned to
+  the surface knot breaks, sharing global adaptive subdivisions so stitched patch seams weld.
+  Additive line `brepImport: spline trimmedFaces N` alongside `splineSurfaces N`
+  (`verify.brepImport`, 328 checks: a 2x2 patch decomposition and a holed patch plus four
+  hole-filling patches, both matching the independent Python mirror and `stl-repair`
+  watertightness, 9 new rejections).
 - **B-rep pole-closed B-spline / NURBS surfaces (§5.747)** — `chflow-3d-brep-import` now reads
   bound-free B-spline and rational B-spline surfaces that are periodic in u and clamped at both
   ends of v with coincident pole control columns (sphere/ellipsoid/dome topology). The same

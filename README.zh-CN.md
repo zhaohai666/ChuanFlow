@@ -135,6 +135,11 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 带裁剪环的 B 样条曲面面片（§5.748）**：`chflow-3d-brep-import` 支持带 `SURFACE_CURVE` + `PCURVE`
+  参数环的 B 样条/有理 B 样条面片：轴对齐矩形外环与可选内矩形孔（边界对齐曲面节点断点），同曲面各面片共享
+  全局自适应网格细分以保证拼接缝焊合；新增 additive 行 `brepImport: spline trimmedFaces N`（与 `splineSurfaces N`
+  并行，`verify.brepImport` 328 条：2×2 面片剖分与带孔内环面片 + 4 个填孔面片对独立 Python 镜像逐值一致 +
+  `stl-repair` 闭合水密，新增 9 条拒收）。
 - **B-rep 球极闭合 B 样条 / 有理曲面（§5.747）**：`chflow-3d-brep-import` 支持 u 向周期、v 向两端
   夹紧且首尾控制列各自塌缩为单点的无界 B 样条与有理 B 样条曲面（球/椭球/穹顶拓扑），共用张量积
   de Boor 与 5 点平坦度自适应网格，极点单元出 1 三角、内部单元出 2 三角，沿用 16384 点上限与

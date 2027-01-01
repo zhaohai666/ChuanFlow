@@ -25,7 +25,12 @@ namespace cf
 ///   surfaces: SURFACE_OF_LINEAR_EXTRUSION on a CIRCLE swept curve whose axis
 ///   aligns with the extrusion vector, and SURFACE_OF_REVOLUTION on a LINE
 ///   generator lying in an axial half-plane (both bounded by two coaxial
-///   circular bounds joined by seam LINEs). Vertices VERTEX_POINT ->
+///   circular bounds joined by seam LINEs); and since 5.741 (OFFSETSURF) an
+///   OFFSET_SURFACE over an analytic basis (PLANE shifted along its normal,
+///   CYLINDRICAL/SPHERICAL radius + distance, CONICAL base radius +
+///   distance/cos(semi-angle), TOROIDAL minor radius + distance), resolved to
+///   the equivalent analytic surface and tessellated by the same branches.
+///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
 ///   cylindrical/conical/swept lateral face (full or partial circular bounds
@@ -43,10 +48,12 @@ namespace cf
 /// solid comes out with outward normals and a positive signed volume.
 ///
 /// What is refused loudly (not silently approximated):
-///   - other curved surfaces (B-spline/NURBS/offset surfaces), oblique
+///   - other curved surfaces (B-spline/NURBS surfaces), oblique
 ///     extrusions, extrusions of non-CIRCLE profiles, revolutions of non-LINE
 ///     profiles, generators perpendicular to the axis or collapsing the
-///     radius to the axis, generators outside an axial plane,
+///     radius to the axis, generators outside an axial plane, offset surfaces
+///     with a non-analytic or nested OFFSET_SURFACE basis, offsets whose
+///     distance collapses a basis radius to <= 0,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
@@ -70,6 +77,7 @@ struct BrepImportResult
     int toroidalFaces = 0;
     int extrudedFaces = 0;   // 5.740: SURFACE_OF_LINEAR_EXTRUSION (CIRCLE profile)
     int revolvedFaces = 0;   // 5.740: SURFACE_OF_REVOLUTION (LINE generator)
+    int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

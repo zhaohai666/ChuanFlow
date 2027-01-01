@@ -17,7 +17,9 @@ Fixtures (all generated here, independent of the solver):
      ellipse edge, swept-surface misuse (LINEAR_EXTRUSION with a non-CIRCLE
      profile or oblique extrusion vector; REVOLUTION with a non-LINE
      generator, a generator perpendicular to the axis or out of the axial
-     plane), inner bound outside outer, sphere bound, bad torus radii,
+     plane), offset-surface misuse (non-analytic basis, nested offset,
+     distance collapsing the basis radius, non-numeric distance),
+     inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
      and the dictionary gates (unknown key, missing tolerance, tolerance <= 0).
@@ -41,6 +43,12 @@ Fixtures (all generated here, independent of the solver):
      generator lying in the x-z axial half-plane revolved about +z): two
      circular caps + revolved lateral face, polygonal-frustum volume/area
      closed form, watertight.
+  R  OFFSET_SURFACE over a CYLINDRICAL_SURFACE basis (r_basis 0.75 + d 0.25)
+  S  OFFSET_SURFACE over a CONICAL_SURFACE basis (base + d/cos(semi))
+  T  OFFSET_SURFACE over a PLANE basis (top face shifted along its normal)
+  U  OFFSET_SURFACE over a SPHERICAL_SURFACE basis (R_basis + d, bound-free)
+  V  OFFSET_SURFACE over a TOROIDAL_SURFACE basis (minor radius + d, bound-free)
+     -- all resolve to the same closed-form solid as their plain twins
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -358,6 +366,9 @@ def add_extruded(sb, radius, z0, z1, bad=None):
     exvec = s.add("VECTOR('',#%d,%s)" % (exdir, fnum(h)))
     swept = lineU if bad == "profile_line" else circ0
     surf = s.add("SURFACE_OF_LINEAR_EXTRUSION('',#%d,#%d)" % (swept, exvec))
+    if bad == "offset_basis":
+        # 5.741 rejection arm: OFFSET_SURFACE over a non-analytic basis
+        surf = s.add("OFFSET_SURFACE('',#%d,0.1)" % surf)
     oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
     oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
     oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
@@ -428,6 +439,162 @@ def add_revolved(sb, r0, r1, z0, z1, bad=None):
     bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
     fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
     return sb.solid([f0, f1, fl])
+
+
+def add_offset_cylinder(sb, r_basis, d, z0, z1, dist_text=None, r_geom=None):
+    """Cylinder whose lateral face is an OFFSET_SURFACE over a coaxial
+    CYLINDRICAL_SURFACE basis of radius r_basis at signed distance d: the
+    resolved radius is r_basis + d (r_basis=0.75, d=0.25 -> unit cylinder).
+    r_geom overrides the cap/circle radius so a collapsing offset can still be
+    written with valid caps."""
+    s = sb.s
+    r_eff = (r_basis + d) if r_geom is None else r_geom
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((r_eff, 0, z0)))
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((r_eff, 0, z1)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(r_eff)))
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(r_eff)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+    basis = s.add("CYLINDRICAL_SURFACE('',#%d,%s)" % (ax0, fnum(r_basis)))
+    dtxt = fnum(d) if dist_text is None else dist_text
+    surf = s.add("OFFSET_SURFACE('',#%d,%s)" % (basis, dtxt))
+    h = abs(z1 - z0)
+    dn = s.add("DIRECTION('',(0.,0.,-1.))")
+    vD = s.add("VECTOR('',#%d,%s)" % (dn, fnum(h)))
+    lineD = s.add("LINE('',#%d,#%d)" % (p1, vD))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, lineD))
+    vU = s.add("VECTOR('',#%d,%s)" % (zdir, fnum(h)))
+    lineU = s.add("LINE('',#%d,#%d)" % (p0, vU))
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, lineU))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
+    return sb.solid([f0, f1, fl])
+
+
+def add_offset_frustum(sb, r0, r1, z0, z1, d):
+    """Cone frustum whose lateral face is an OFFSET_SURFACE over a coaxial
+    CONICAL_SURFACE basis: the resolved base radius is
+    basis + d/cos(semi-angle), so the caps at r0/r1 lie on the offset cone."""
+    s = sb.s
+    h = z1 - z0
+    semi = math.atan((r1 - r0) / h)
+    r_basis = r0 - d / math.cos(semi)
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((r0, 0, z0)))
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((r1, 0, z1)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(r0)))
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(r1)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+    basis = s.add("CONICAL_SURFACE('',#%d,%s,%s)" % (ax0, fnum(r_basis), fnum(semi)))
+    surf = s.add("OFFSET_SURFACE('',#%d,%s)" % (basis, fnum(d)))
+    gd = math.sqrt(h * h + (r1 - r0) ** 2)
+    down = unit((r0 - r1, 0, -h))
+    up = unit((r1 - r0, 0, h))
+    dD = s.add("DIRECTION('',%s)" % fvec(down))
+    vD = s.add("VECTOR('',#%d,%s)" % (dD, fnum(gd)))
+    lD = s.add("LINE('',#%d,#%d)" % (p1, vD))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, lD))
+    dU = s.add("DIRECTION('',%s)" % fvec(up))
+    vU = s.add("VECTOR('',#%d,%s)" % (dU, fnum(gd)))
+    lU = s.add("LINE('',#%d,#%d)" % (p0, vU))
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, lU))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
+    return sb.solid([f0, f1, fl])
+
+
+def add_offset_box(sb, d, bad=None):
+    """Unit cube whose top face plane is an OFFSET_SURFACE over the z=0 PLANE
+    basis shifted along +z by d (d=1 -> unit cube). bad='nested' wraps the
+    offset surface in a second OFFSET_SURFACE."""
+    s = sb.s
+    refs = []
+    refs.append(sb.face([(0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)], (0, 0, -1)))
+    refs.append(sb.face([(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)], (0, -1, 0)))
+    refs.append(sb.face([(1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)], (1, 0, 0)))
+    refs.append(sb.face([(1, 1, 0), (0, 1, 0), (0, 1, 1), (1, 1, 1)], (0, 1, 0)))
+    refs.append(sb.face([(0, 1, 0), (0, 0, 0), (0, 0, 1), (0, 1, 1)], (-1, 0, 0)))
+    bp = s.add("CARTESIAN_POINT('',(0.,0.,0.))")
+    bz = s.add("DIRECTION('',(0.,0.,1.))")
+    bx = s.add("DIRECTION('',(1.,0.,0.))")
+    bax = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (bp, bz, bx))
+    bpl = s.add("PLANE('',#%d)" % bax)
+    surf = s.add("OFFSET_SURFACE('',#%d,%s)" % (bpl, fnum(d)))
+    if bad == "nested":
+        surf = s.add("OFFSET_SURFACE('',#%d,%s)" % (surf, fnum(d)))
+    pts = [(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+    oes = []
+    for i in range(4):
+        ec, fwd = sb.edge(pts[i], pts[(i + 1) % 4])
+        oes.append(s.add("ORIENTED_EDGE('',*,*,#%d,%s)" % (ec, ".T." if fwd else ".F.")))
+    loop = s.add("EDGE_LOOP('',(%s))" % ",".join("#%d" % o for o in oes))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    refs.append(s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf)))
+    return sb.solid(refs)
+
+
+def add_offset_closed_surface(sb, kind, R, r0, d):
+    """Bound-free closed SPHERICAL/TOROIDAL surface as an OFFSET_SURFACE over
+    the basis surface: resolved radius R+d (sphere) or minor radius r0+d
+    (torus, major radius R)."""
+    s = sb.s
+    ax = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (
+        s.add("CARTESIAN_POINT('',(0.,0.,0.))"),
+        s.add("DIRECTION('',(0.,0.,1.))"),
+        s.add("DIRECTION('',(1.,0.,0.))")))
+    if kind == "sphere":
+        basis = s.add("SPHERICAL_SURFACE('',#%d,%s)" % (ax, fnum(R)))
+    else:
+        basis = s.add("TOROIDAL_SURFACE('',#%d,%s,%s)" % (ax, fnum(R), fnum(r0)))
+    surf = s.add("OFFSET_SURFACE('',#%d,%s)" % (basis, fnum(d)))
+    face = s.add("ADVANCED_FACE('',(),#%d,.T.)" % surf)
+    return sb.solid([face])
 
 
 def add_dprism(sb, z0=0.0, z1=1.0):
@@ -1336,6 +1503,180 @@ def main():
               r.stdout[-300:])
     check_repair(os.path.join(d, "out.stl"), "Q", vol, area, tris, rel=1e-5)
 
+    # ---------------------------------------------------------- R offset cylinder (5.741)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_cylinder(sb, 0.75, 0.25, 0.0, 2.0)
+    ph = write(work, "offset_cylinder.step", st.text())
+    r, d = run_brep(ph, "R", tol="0.05")
+    check("R: OFFSET_SURFACE cylinder exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("R: offset cylinder report parsed", o is not None)
+    if o:
+        n = max(1, min(4096, math.ceil(2.0 * math.pi /
+                                         (2.0 * math.acos(1.0 - 0.05 / 1.0)))))
+        cap_area = 0.5 * n * math.sin(2.0 * math.pi / n)
+        side_area = n * (2.0 * math.sin(math.pi / n)) * 2.0
+        vol = cap_area * 2.0
+        area = 2.0 * cap_area + side_area
+        check("R: offset cylinder counts 1/3/4/2/%d/%d" % (4*n - 4, 2*n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 3, 4, 2, 4*n - 4, 2*n),
+              "N=%d %s" % (n, str(o)))
+        check("R: offset cylinder volume closed form (basis+d)",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("R: offset cylinder area closed form (basis+d)",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("R: offset offsetFaces 1 reported",
+              "brepImport: offset offsetFaces 1" in r.stdout, r.stdout[-300:])
+        check("R: bbox spans z 0..2 with radius 1",
+              abs(o["bmin"][2]) < 1e-12 and abs(o["bmax"][2] - 2.0) < 1e-12
+              and abs(o["bmax"][0] - 1.0) < 1e-12
+              and abs(o["bmin"][0] + 1.0) < 1e-12)
+    check_repair(os.path.join(d, "out.stl"), "R", vol, area, 4*n - 4, rel=1e-5)
+
+    # ---------------------------------------------------------- S offset cone frustum (5.741)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_frustum(sb, 1.0, 1.01, 0.0, 1.0, 0.25)
+    ph = write(work, "offset_frustum.step", st.text())
+    r, d = run_brep(ph, "S", tol="0.05")
+    check("S: OFFSET_SURFACE frustum exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("S: offset frustum report parsed", o is not None)
+    if o:
+        n1 = max(1, min(4096, math.ceil(2 * math.pi /
+                                        (2 * math.acos(1 - 0.05 / 1.01)))))
+        check("S: offset cone segments N=10", n1 == 10, str(n1))
+        n = n1
+        A0 = 0.5 * n * 1.0**2 * math.sin(2 * math.pi / n)
+        A1 = 0.5 * n * 1.01**2 * math.sin(2 * math.pi / n)
+        vol = (A0 + A1 + math.sqrt(A0 * A1)) / 3.0
+        def tri_area(a, b, c):
+            u = [b[i] - a[i] for i in range(3)]
+            v = [c[i] - a[i] for i in range(3)]
+            cr = [u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2],
+                  u[0]*v[1] - u[1]*v[0]]
+            return 0.5 * math.sqrt(sum(x * x for x in cr))
+        side = 0.0
+        for k in range(n):
+            t0 = 2 * math.pi * k / n; t1 = 2 * math.pi * (k + 1) / n
+            b0 = [1.0 * math.cos(t0), 1.0 * math.sin(t0), 0.0]
+            b1 = [1.0 * math.cos(t1), 1.0 * math.sin(t1), 0.0]
+            top0 = [1.01 * math.cos(t0), 1.01 * math.sin(t0), 1.0]
+            top1 = [1.01 * math.cos(t1), 1.01 * math.sin(t1), 1.0]
+            side += tri_area(b0, b1, top1) + tri_area(b0, top1, top0)
+        area = A0 + A1 + side
+        tris = 2 * (n - 2) + 2 * n
+        check("S: offset frustum counts 1/3/4/2/%d/%d" % (tris, 2 * n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 3, 4, 2, tris, 2 * n), str(o))
+        check("S: offset frustum volume closed form (d/cos(semi))",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("S: offset frustum area closed form (d/cos(semi))",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("S: offset offsetFaces 1 reported",
+              "brepImport: offset offsetFaces 1" in r.stdout, r.stdout[-300:])
+    check_repair(os.path.join(d, "out.stl"), "S", vol, area, tris, rel=1e-5)
+
+    # ---------------------------------------------------------- T offset plane face (5.741)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_box(sb, 1.0)
+    ph = write(work, "offset_box.step", st.text())
+    r, d = run_brep(ph, "T", tol="1e-9")
+    check("T: OFFSET_SURFACE plane box exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("T: offset plane box report parsed", o is not None)
+    if o:
+        check("T: offset-plane cube counts 1/6/12/8/12/8",
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 6, 12, 8, 12, 8), str(o))
+        check("T: offset-plane cube volume 1 and area 6",
+              abs(o["volume"] - 1.0) < 1e-12 and abs(o["area"] - 6.0) < 1e-12,
+              "%r %r" % (o["volume"], o["area"]))
+        check("T: offset-plane bbox (0,0,0)-(1,1,1)",
+              max(abs(c) for c in o["bmin"]) < 1e-12
+              and max(abs(c - 1.0) for c in o["bmax"]) < 1e-12,
+              str((o["bmin"], o["bmax"])))
+        check("T: offset offsetFaces 1 reported",
+              "brepImport: offset offsetFaces 1" in r.stdout, r.stdout[-300:])
+    check_repair(os.path.join(d, "out.stl"), "T", 1.0, 6.0, 12, rel=1e-9)
+
+    # ---------------------------------------------------------- U offset sphere (5.741)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_closed_surface(sb, "sphere", 0.75, 0.0, 0.25)
+    ph = write(work, "offset_sphere.step", st.text())
+    r, d = run_brep(ph, "U", tol="0.05")
+    check("U: OFFSET_SURFACE sphere exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("U: offset sphere report parsed", o is not None)
+    if o:
+        thmax = 2 * math.acos(1 - 0.05 / 1.0)
+        nLat = max(2, min(4096, math.ceil(math.pi / thmax)))
+        nLon = max(3, min(4096, math.ceil(2 * math.pi / thmax)))
+        tris_n = 2 * nLon * (nLat - 1)
+        pts_n = nLon * (nLat - 1) + 2
+        check("U: offset sphere counts 1/1/0/0/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 1, 0, 0, tris_n, pts_n), str(o))
+        check("U: offset offsetFaces 1 reported",
+              "brepImport: offset offsetFaces 1" in r.stdout, r.stdout[-300:])
+        st2 = Step()
+        sb2 = SolidBuilder(st2)
+        add_closed_surface(sb2, "sphere", R=1.0)
+        ph2 = write(work, "plain_sphere_ref.step", st2.text())
+        r2, d2 = run_brep(ph2, "U_ref", tol="0.05")
+        o2 = parse_out(r2.stdout)
+        check("U: offset sphere equals plain R=1 sphere",
+              r2.returncode == 0 and o2 is not None
+              and abs(o["area"] - o2["area"]) < 1e-9
+              and abs(o["volume"] - o2["volume"]) < 1e-9,
+              "" if o2 is None else "%r %r vs %r %r"
+              % (o["area"], o["volume"], o2["area"], o2["volume"]))
+        if o2 is not None:
+            check_repair(os.path.join(d, "out.stl"), "U", o2["volume"],
+                         o2["area"], tris_n, rel=1e-5)
+
+    # ---------------------------------------------------------- V offset torus (5.741)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_closed_surface(sb, "torus", 1.0, 0.15, 0.10)
+    ph = write(work, "offset_torus.step", st.text())
+    r, d = run_brep(ph, "V", tol="0.05")
+    check("V: OFFSET_SURFACE torus exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("V: offset torus report parsed", o is not None)
+    if o:
+        def circ_n(rad):
+            tmax = 2 * math.acos(1 - 0.05 / rad) if 0.05 / rad < 2 else 2.0
+            return max(3, min(4096, math.ceil(2 * math.pi / tmax)))
+        nMajor = circ_n(1.25); nMinor = circ_n(0.25)
+        tris_n = 2 * nMajor * nMinor
+        pts_n = nMajor * nMinor
+        check("V: offset torus counts 1/1/0/0/%d/%d" % (tris_n, pts_n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) == (1, 1, 0, 0, tris_n, pts_n), str(o))
+        check("V: offset offsetFaces 1 reported",
+              "brepImport: offset offsetFaces 1" in r.stdout, r.stdout[-300:])
+        st2 = Step()
+        sb2 = SolidBuilder(st2)
+        add_closed_surface(sb2, "torus", R=1.0, r=0.25)
+        ph2 = write(work, "plain_torus_ref.step", st2.text())
+        r2, d2 = run_brep(ph2, "V_ref", tol="0.05")
+        o2 = parse_out(r2.stdout)
+        check("V: offset torus equals plain R=1 r=0.25 torus",
+              r2.returncode == 0 and o2 is not None
+              and abs(o["area"] - o2["area"]) < 1e-9
+              and abs(o["volume"] - o2["volume"]) < 1e-9,
+              "" if o2 is None else "%r %r vs %r %r"
+              % (o["area"], o["volume"], o2["area"], o2["volume"]))
+        if o2 is not None:
+            check_repair(os.path.join(d, "out.stl"), "V", o2["volume"],
+                         o2["area"], tris_n, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -1390,6 +1731,31 @@ def main():
     add_revolved(sb, 1.0, 1.01, 0.0, 1.0, bad="skew")
     expect_fail("E1e_revolution_axial_plane", st.text(),
                 "not in an axial plane")
+
+    # 5.741 offset-surface rejections
+    st = Step()
+    sb = SolidBuilder(st)
+    add_extruded(sb, 1.0, 0.0, 1.0, bad="offset_basis")
+    expect_fail("E16_offset_basis", st.text(),
+                "is not one of the supported analytic surfaces")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_box(sb, 1.0, bad="nested")
+    expect_fail("E17_offset_nested", st.text(),
+                "nested offset surfaces are not supported")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    # caps use radius 1 while basis 1.5 - 1.5 collapses the resolved radius to 0
+    add_offset_cylinder(sb, 1.5, -1.5, 0.0, 1.0, r_geom=1.0)
+    expect_fail("E18_offset_collapse", st.text(),
+                "collapses the basis CYLINDRICAL_SURFACE radius")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_offset_cylinder(sb, 0.75, 0.25, 0.0, 2.0, dist_text="$")
+    expect_fail("E19_offset_distance", st.text(), "distance is not a number")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()

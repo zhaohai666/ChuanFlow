@@ -66,6 +66,8 @@ int main(int argc, char** argv)
         if (r.extrudedFaces > 0 || r.revolvedFaces > 0)
             log::info("brepImport: swept extrudedFaces ", r.extrudedFaces,
                       " revolvedFaces ", r.revolvedFaces);
+        if (r.offsetFaces > 0)
+            log::info("brepImport: offset offsetFaces ", r.offsetFaces);
         if (d.has("output"))
             writeAsciiStl(d.getWord("output"), r.tris);
         return 0;

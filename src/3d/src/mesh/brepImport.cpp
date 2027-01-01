@@ -703,6 +703,146 @@ Vector circlePoint(const CircleGeometry& g, scalar angle, scalar s)
          + g.pl.y * (g.radius * std::sin(angle)) + g.pl.z * s;
 }
 
+// ---------------------------------------------------------------- 5.741 offset
+Val valNum(scalar x)
+{
+    Val v;
+    v.kind = Val::Num;
+    v.num = x;
+    return v;
+}
+
+Val valRef(int id)
+{
+    Val v;
+    v.kind = Val::Ref;
+    v.ref = id;
+    return v;
+}
+
+Val valStr(const std::string& s)
+{
+    Val v;
+    v.kind = Val::Str;
+    v.word = s;
+    return v;
+}
+
+Val valVec3(const Vector& p)
+{
+    Val v;
+    v.kind = Val::List;
+    v.list = {valNum(p.x), valNum(p.y), valNum(p.z)};
+    return v;
+}
+
+// 5.741 (OFFSETSURF): resolve an OFFSET_SURFACE over an analytic basis into a
+// synthetic surface entity stored in `f` (same type, shifted origin/radius),
+// so the existing analytic branches tessellate it with their own checks. Only
+// the five analytic bases are supported; swept/B-spline/nested bases and
+// offsets that collapse a radius are refused loudly.
+int resolveOffsetSurface(Files& f, int offId, int& nextId)
+{
+    const Entity& off = f.entity(offId);
+    const int basisId = f.refArg(off, 1);
+    const Val& distV = f.arg(off, 2);
+    if (!distV.isNum())
+        cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                + " distance is not a number");
+    const scalar d = distV.num;
+    if (!std::isfinite(d))
+        cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                + " distance must be finite");
+    const Entity& basis = f.entity(basisId);
+    if (basis.type == "OFFSET_SURFACE")
+        cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                + " has an OFFSET_SURFACE basis (nested offset surfaces are not supported)");
+    auto add = [&](const std::string& type, std::vector<Val> args) -> int
+    {
+        const int id = nextId++;
+        Entity e;
+        e.type = type;
+        e.args = std::move(args);
+        e.present = true;
+        f.ents[id] = std::move(e);
+        return id;
+    };
+    auto basisRadius = [&]() -> scalar
+    {
+        const Val& rv = f.arg(basis, 2);
+        if (!rv.isNum())
+            cfFatal("STEP: " + basis.type + " #" + std::to_string(basisId)
+                    + " radius is not a number");
+        return rv.num;
+    };
+    if (basis.type == "PLANE")
+    {
+        const Placement pl = placement(f, f.refArg(basis, 1));
+        const Vector o = pl.o + pl.z * d;
+        const int ptId = add("CARTESIAN_POINT", {valStr(""), valVec3(o)});
+        const int zId = add("DIRECTION", {valStr(""), valVec3(pl.z)});
+        const int xId = add("DIRECTION", {valStr(""), valVec3(pl.x)});
+        const int axId = add("AXIS2_PLACEMENT_3D",
+                             {valStr(""), valRef(ptId), valRef(zId), valRef(xId)});
+        return add("PLANE", {valStr(""), valRef(axId)});
+    }
+    if (basis.type == "CYLINDRICAL_SURFACE")
+    {
+        const scalar r = basisRadius() + d;
+        if (!(r > 0) || !std::isfinite(r))
+            cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                    + " collapses the basis CYLINDRICAL_SURFACE radius");
+        return add("CYLINDRICAL_SURFACE",
+                   {valStr(""), valRef(f.refArg(basis, 1)), valNum(r)});
+    }
+    if (basis.type == "CONICAL_SURFACE")
+    {
+        const scalar r0 = basisRadius();
+        const Val& av = f.arg(basis, 3);
+        if (!av.isNum())
+            cfFatal("STEP: CONICAL_SURFACE #" + std::to_string(basisId)
+                    + " semi-angle is not a number");
+        const scalar semi = av.num;
+        if (!std::isfinite(semi) || std::abs(semi) >= 1.5)
+            cfFatal("STEP: CONICAL_SURFACE #" + std::to_string(basisId)
+                    + " semi-angle must be finite with |angle| < 1.5 rad");
+        const scalar r = r0 + d / std::cos(semi);
+        if (!(r > 0) || !std::isfinite(r))
+            cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                    + " collapses the basis CONICAL_SURFACE base radius");
+        return add("CONICAL_SURFACE",
+                   {valStr(""), valRef(f.refArg(basis, 1)), valNum(r), av});
+    }
+    if (basis.type == "SPHERICAL_SURFACE")
+    {
+        const scalar r = basisRadius() + d;
+        if (!(r > 0) || !std::isfinite(r))
+            cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                    + " collapses the basis SPHERICAL_SURFACE radius");
+        return add("SPHERICAL_SURFACE",
+                   {valStr(""), valRef(f.refArg(basis, 1)), valNum(r)});
+    }
+    if (basis.type == "TOROIDAL_SURFACE")
+    {
+        const Val& majorV = f.arg(basis, 2);
+        const Val& minorV = f.arg(basis, 3);
+        if (!majorV.isNum() || !minorV.isNum())
+            cfFatal("STEP: TOROIDAL_SURFACE #" + std::to_string(basisId)
+                    + " radii are not numbers");
+        const scalar minor = minorV.num + d;
+        if (!(minor > 0) || !std::isfinite(minor))
+            cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId)
+                    + " collapses the basis TOROIDAL_SURFACE minor radius");
+        return add("TOROIDAL_SURFACE",
+                   {valStr(""), valRef(f.refArg(basis, 1)), majorV, valNum(minor)});
+    }
+    cfFatal("STEP: OFFSET_SURFACE #" + std::to_string(offId) + " basis surface "
+            + basis.type + " is not one of the supported analytic surfaces"
+              " (PLANE/CYLINDRICAL_SURFACE/CONICAL_SURFACE/SPHERICAL_SURFACE/"
+              "TOROIDAL_SURFACE)");
+    return offId;
+}
+
 } // namespace
 
 BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
@@ -711,6 +851,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
         cfFatal("STEP: tolerance must be finite and > 0");
     Files f;
     parseStep(path, f);
+    int nextSynthetic = f.ents.empty() ? 1 : (f.ents.rbegin()->first + 1);
 
     BrepImportResult res;
     // unique welded points for the report
@@ -738,7 +879,6 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     // curved surface or curve would otherwise be read as if it were planar.
     static const std::set<std::string> refused = {
         "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
-        "OFFSET_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE_WITH_KNOTS", "B_SPLINE_CURVE",
         "RATIONAL_B_SPLINE_CURVE", "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
         "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
@@ -782,7 +922,13 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
             const Val& senseV = f.arg(face, 3);
             if (!surfV.isRef()) cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                                         + " has no surface");
-            const Entity& surf = f.entity(surfV.ref);
+            int surfId = surfV.ref;
+            if (f.entity(surfId).type == "OFFSET_SURFACE")
+            {
+                surfId = resolveOffsetSurface(f, surfId, nextSynthetic);
+                ++res.offsetFaces;
+            }
+            const Entity& surf = f.entity(surfId);
             if (senseV.kind != Val::Enum)
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no orientation flag");

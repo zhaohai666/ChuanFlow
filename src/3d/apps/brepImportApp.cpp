@@ -70,6 +70,8 @@ int main(int argc, char** argv)
             log::info("brepImport: offset offsetFaces ", r.offsetFaces);
         if (r.splineEdges > 0)
             log::info("brepImport: spline splineEdges ", r.splineEdges);
+        if (r.splineSurfaces > 0)
+            log::info("brepImport: spline splineSurfaces ", r.splineSurfaces);
         if (d.has("output"))
             writeAsciiStl(d.getWord("output"), r.tris);
         return 0;

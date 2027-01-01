@@ -22,7 +22,10 @@ Fixtures (all generated here, independent of the solver):
      misuse (profile leaving the extrusion-perpendicular plane, bound not a
      translate of the profile, knot vector length mismatch, degree out of
      range, rational weight count / non-positive weight / top-bound weight
-     mismatch, incomplete rational complex entity instance),
+     mismatch, incomplete rational complex entity instance, closed b-spline
+     surface misuse (bounds attached, open in u or v, mismatched seam control
+     row, non-rectangular control net, knot vector length mismatch, degree 0,
+     point cap exceeded)),
      inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
@@ -67,6 +70,14 @@ Fixtures (all generated here, independent of the solver):
   Z2 rational quadratic arch profile (weights 1, 1.5, 1) raising the apex
      -- W/X/Y/Z each report `brepImport: spline splineEdges 4` and `swept
      extrudedFaces 1`
+  S1 bound-free closed B_SPLINE_SURFACE_WITH_KNOTS face (torus topology, 9x9
+     quadratic control net closed in both directions): tensor-product de Boor
+     evaluation, uniform per-knot-span grid doubled until a 5-point cell
+     flatness test passes tol/2, wrapped in both directions; polygon volume
+     and area against the independent Python mirror, watertight in stl-repair
+  S2 closed B-spline surface over a non-square 7x9 control net (three u
+     spans, four v spans) -- S1/S2 report `brepImport: spline splineSurfaces 1`
+     and no splineEdges line
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -1142,6 +1153,234 @@ def add_bspline_extruded(sb, z0=0.0, z1=1.0, kind="arch", bad=None):
     return sb.solid([fB, fT, fl, fFlat])
 
 
+# --------------------------------------------------- 5.744 closed B-spline surface reference
+def _q(v):
+    """Round a coordinate through the fixture's %.12g decimal so the mirror
+    evaluates exactly the doubles the importer parses back from the STEP text."""
+    return float(fnum(v))
+
+
+_BSURF_RING = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0),
+               (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0)]
+_BSURF_RING7 = [(1.0, 0.0), (0.5, 0.866025403784), (-0.5, 0.866025403784),
+                (-1.0, 0.0), (-0.5, -0.866025403784), (0.5, -0.866025403784),
+                (1.0, 0.0)]
+
+
+def _bsurf_net(ring_u, ring_v, R, r):
+    """Torus-like tensor control net: rho(v) = R + r*ring_v.x times ring_u,
+    height r*ring_v.y; closed because ring_u[0] == ring_u[-1] and
+    ring_v[0] == ring_v[-1]."""
+    net = []
+    for (ux, uy) in ring_u:
+        row = []
+        for (vx, vy) in ring_v:
+            rho = R + r * vx
+            row.append((_q(rho * ux), _q(rho * uy), _q(r * vy)))
+        net.append(row)
+    return net
+
+
+BSPLINE_SURFACE_SPECS = {
+    "tube": {
+        "pu": 2, "pv": 2,
+        "ku": [0.0, 1.0, 2.0, 3.0, 4.0], "mu": [3, 2, 2, 2, 3],
+        "kv": [0.0, 1.0, 2.0, 3.0, 4.0], "mv": [3, 2, 2, 2, 3],
+        "net": _bsurf_net(_BSURF_RING, _BSURF_RING, 1.0, 0.35),
+    },
+    "tube7": {
+        "pu": 2, "pv": 2,
+        "ku": [0.0, 1.0, 2.0, 3.0], "mu": [3, 2, 2, 3],
+        "kv": [0.0, 1.0, 2.0, 3.0, 4.0], "mv": [3, 2, 2, 2, 3],
+        "net": _bsurf_net(_BSURF_RING7, _BSURF_RING, 1.5, 0.4),
+    },
+}
+
+
+def bspline_surface_eval(net, ku, kv, pu, pv, u, v):
+    """Tensor-product de Boor, mirroring the importer's C++ arithmetic."""
+    nu = len(net) - 1
+    nv = len(net[0]) - 1
+    if u < ku[pu]:
+        u = ku[pu]
+    if u > ku[nu + 1]:
+        u = ku[nu + 1]
+    if v < kv[pv]:
+        v = kv[pv]
+    if v > kv[nv + 1]:
+        v = kv[nv + 1]
+    su = pu
+    while su < nu and u >= ku[su + 1]:
+        su += 1
+    sv = pv
+    while sv < nv and v >= kv[sv + 1]:
+        sv += 1
+    tmp = []
+    for i in range(pu + 1):
+        d = [list(net[su - pu + i][sv - pv + j]) for j in range(pv + 1)]
+        for r in range(1, pv + 1):
+            for j in range(pv, r - 1, -1):
+                den = kv[sv + 1 + j - r] - kv[sv - pv + j]
+                a = (v - kv[sv - pv + j]) / den if den > 0 else 0.0
+                d[j] = [d[j - 1][t] * (1.0 - a) + d[j][t] * a for t in range(3)]
+        tmp.append(d[pv])
+    for r in range(1, pu + 1):
+        for j in range(pu, r - 1, -1):
+            den = ku[su + 1 + j - r] - ku[su - pu + j]
+            a = (u - ku[su - pu + j]) / den if den > 0 else 0.0
+            tmp[j] = [tmp[j - 1][t] * (1.0 - a) + tmp[j][t] * a for t in range(3)]
+    return tmp[pu]
+
+
+def _surf_breaks(knots, degree, count):
+    n = count - 1
+    br = []
+    for i in range(degree, n + 2):
+        if not br or knots[i] > br[-1]:
+            br.append(knots[i])
+    return br
+
+
+def bspline_surface_expect(kind, tol):
+    """Mirror of the closed-surface tessellator: uniform per-knot-span grid
+    doubled until every cell passes the 5-point flatness test within tol/2."""
+    spec = BSPLINE_SURFACE_SPECS[kind]
+    net = spec["net"]
+    pu, pv = spec["pu"], spec["pv"]
+    ku = bspline_knots(spec["ku"], spec["mu"])
+    kv = bspline_knots(spec["kv"], spec["mv"])
+    bu = _surf_breaks(ku, pu, len(net))
+    bv = _surf_breaks(kv, pv, len(net[0]))
+    cap = 16384
+    subU = subV = 1
+    while True:
+        nU = (len(bu) - 1) * subU
+        nV = (len(bv) - 1) * subV
+        if nU * nV > cap:
+            raise RuntimeError("B-spline surface sampling exceeded 16384 points")
+        us = [bu[k] + (bu[k + 1] - bu[k]) * float(t) / float(subU)
+              for k in range(len(bu) - 1) for t in range(subU)]
+        vs = [bv[k] + (bv[k + 1] - bv[k]) * float(t) / float(subV)
+              for k in range(len(bv) - 1) for t in range(subV)]
+        grid = [[bspline_surface_eval(net, ku, kv, pu, pv, u, v) for v in vs]
+                for u in us]
+        need = False
+        half = 0.5 * tol
+
+        def dev(actual, ref):
+            return _mag3([actual[t] - ref[t] for t in range(3)])
+
+        for i in range(nU):
+            if need:
+                break
+            in_ = (i + 1) % nU
+            ui = us[i]
+            un = us[i + 1] if i + 1 < nU else bu[-1]
+            um = 0.5 * (ui + un)
+            for j in range(nV):
+                jn = (j + 1) % nV
+                vj = vs[j]
+                vn = vs[j + 1] if j + 1 < nV else bv[-1]
+                vm = 0.5 * (vj + vn)
+                p00 = grid[i][j]
+                p10 = grid[in_][j]
+                p11 = grid[in_][jn]
+                p01 = grid[i][jn]
+                avg = [(p00[t] + p10[t] + p11[t] + p01[t]) * 0.25 for t in range(3)]
+                if dev(bspline_surface_eval(net, ku, kv, pu, pv, um, vm), avg) > half:
+                    need = True
+                    break
+                e = [(p00[t] + p10[t]) * 0.5 for t in range(3)]
+                if dev(bspline_surface_eval(net, ku, kv, pu, pv, um, vj), e) > half:
+                    need = True
+                    break
+                e = [(p01[t] + p11[t]) * 0.5 for t in range(3)]
+                if dev(bspline_surface_eval(net, ku, kv, pu, pv, um, vn), e) > half:
+                    need = True
+                    break
+                e = [(p00[t] + p01[t]) * 0.5 for t in range(3)]
+                if dev(bspline_surface_eval(net, ku, kv, pu, pv, ui, vm), e) > half:
+                    need = True
+                    break
+                e = [(p10[t] + p11[t]) * 0.5 for t in range(3)]
+                if dev(bspline_surface_eval(net, ku, kv, pu, pv, un, vm), e) > half:
+                    need = True
+                    break
+        if not need:
+            break
+        subU *= 2
+        subV *= 2
+    tris = []
+    for i in range(nU):
+        in_ = (i + 1) % nU
+        for j in range(nV):
+            jn = (j + 1) % nV
+            a = grid[i][j]
+            b = grid[in_][j]
+            c = grid[in_][jn]
+            d = grid[i][jn]
+            tris.append((a, b, c))
+            tris.append((a, c, d))
+    vol6 = 0.0
+    for a, b, c in tris:
+        vol6 += dot(a, cross(b, c))
+    if vol6 < 0:
+        tris = [(a, c, b) for a, b, c in tris]
+    area = 0.0
+    vol = 0.0
+    for a, b, c in tris:
+        cr = cross(sub(b, a), sub(c, a))
+        area += 0.5 * math.sqrt(dot(cr, cr))
+        vol += dot(a, cross(b, c)) / 6.0
+    return {"subU": subU, "subV": subV, "nU": nU, "nV": nV,
+            "points": nU * nV, "tris": 2 * nU * nV,
+            "area": area, "volume": vol}
+
+
+def add_bspline_closed_surface(sb, kind="tube", bad=None):
+    """Closed bound-free B_SPLINE_SURFACE_WITH_KNOTS solid (one ADVANCED_FACE
+    in a CLOSED_SHELL) from BSPLINE_SURFACE_SPECS. `bad` injects a rejection:
+    'bounds' attaches a dummy bound, 'open_u'/'open_v' clears a closed flag,
+    'seam' shifts the last control row, 'grid' shortens one row, 'knots' trims
+    a u multiplicity, 'degree' writes u degree 0."""
+    spec = BSPLINE_SURFACE_SPECS[kind]
+    pu, pv = spec["pu"], spec["pv"]
+    mu = list(spec["mu"])
+    net = [list(row) for row in spec["net"]]
+    if bad == "degree":
+        pu = 0
+    if bad == "knots":
+        mu[0] = mu[0] - 1
+    if bad == "seam":
+        net[-1] = [(x + 0.05, y, z) for (x, y, z) in net[-1]]
+    if bad == "grid":
+        net[0] = net[0][:-1]
+    s = sb.s
+    rows = []
+    for row in net:
+        refs = []
+        for (x, y, z) in row:
+            refs.append(s.add("CARTESIAN_POINT('',%s)" % fvec((x, y, z))))
+        rows.append("(%s)" % ",".join("#%d" % r for r in refs))
+    ctrl = "(%s)" % ",".join(rows)
+    ku_txt = ",".join(fnum(k) for k in spec["ku"])
+    kv_txt = ",".join(fnum(k) for k in spec["kv"])
+    mu_txt = ",".join("%d" % m for m in mu)
+    mv_txt = ",".join("%d" % m for m in spec["mv"])
+    uclosed = ".F." if bad == "open_u" else ".T."
+    vclosed = ".F." if bad == "open_v" else ".T."
+    surf = s.add(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',%d,%d,%s,.UNSPECIFIED.,%s,%s,.F.,"
+        "(%s),(%s),(%s),(%s),.UNSPECIFIED.)"
+        % (pu, pv, ctrl, uclosed, vclosed, mu_txt, mv_txt, ku_txt, kv_txt))
+    bounds = "()"
+    if bad == "bounds":
+        dummy = s.add("CARTESIAN_POINT('',(0.,0.,0.))")
+        bounds = "(#%d)" % dummy
+    face = s.add("ADVANCED_FACE('',%s,#%d,.T.)" % (bounds, surf))
+    return sb.solid([face])
+
+
 def main():
     brep = os.path.abspath(sys.argv[1])
     repair = os.path.abspath(sys.argv[2])
@@ -2048,6 +2287,42 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- S closed B-spline surfaces (5.744)
+    # Bound-free closed B_SPLINE_SURFACE_WITH_KNOTS faces (torus topology):
+    # S1 9x9 quadratic tube net, S2 7x9 non-square net with three u spans.
+    for tag, kind in (("S1", "tube"), ("S2", "tube7")):
+        ex = bspline_surface_expect(kind, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_bspline_closed_surface(sb, kind=kind)
+        ph = write(work, "bsurface_%s.step" % kind, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: closed B_SPLINE_SURFACE_WITH_KNOTS %s exits 0" % (tag, kind),
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: b-spline surface %s report parsed" % (tag, kind), o is not None)
+        if o:
+            check("%s: b-spline surface %s counts 1/1/0/0/%d/%d"
+                  % (tag, kind, ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, 1, 0, 0, ex["tris"], ex["points"]),
+                  "grid=%dx%d %s" % (ex["nU"], ex["nV"], str(o)))
+            check("%s: b-spline surface %s volume matches mirror" % (tag, kind),
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: b-spline surface %s area matches mirror" % (tag, kind),
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: spline splineSurfaces 1 reported" % tag,
+                  "brepImport: spline splineSurfaces 1" in r.stdout,
+                  r.stdout[-300:])
+            check("%s: no splineEdges line" % tag,
+                  "brepImport: spline splineEdges" not in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -2186,6 +2461,33 @@ def main():
     sb = SolidBuilder(st)
     add_bspline_extruded(sb, 0.0, 1.0, kind="ratarch", bad="complex_partial")
     expect_fail("E28_nurbs_complex_partial", st.text(), "complex entity")
+
+    # 5.744 closed B-spline surface rejections
+    for tag, bad, needle in (
+            ("E29_bsurf_bounds", "bounds",
+             "carries bounds; only bound-free closed b-spline surfaces are supported"),
+            ("E30_bsurf_open_u", "open_u",
+             "is not closed in both parameter directions"),
+            ("E31_bsurf_open_v", "open_v",
+             "is not closed in both parameter directions"),
+            ("E32_bsurf_seam", "seam",
+             "closed u seam control points do not coincide"),
+            ("E33_bsurf_grid", "grid",
+             "control_points_list rows do not have equal length"),
+            ("E34_bsurf_knots", "knots",
+             "u knot vector length does not match the control point count"),
+            ("E35_bsurf_degree", "degree",
+             "u degree must be an integer in [1, 25]")):
+        st = Step()
+        sb = SolidBuilder(st)
+        add_bspline_closed_surface(sb, kind="tube", bad=bad)
+        expect_fail(tag, st.text(), needle, tol="0.05")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_closed_surface(sb, kind="tube")
+    expect_fail("E36_bsurf_dense", st.text(),
+                "discretisation exceeds 16384 points at this tolerance")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()

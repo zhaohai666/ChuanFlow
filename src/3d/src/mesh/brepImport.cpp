@@ -1044,6 +1044,306 @@ std::vector<Vector> sampleBSpline(const BSplineCurveData& c, scalar tol)
     return clean;
 }
 
+// ---------------------------------------------------------------- 5.744 b-spline surface
+struct BSplineSurfaceData
+{
+    int ude = 0;
+    int vde = 0;
+    int uCount = 0;              // control net rows (u)
+    int vCount = 0;              // control net columns (v)
+    bool uClosed = false;
+    bool vClosed = false;
+    std::vector<Vector> ctrl;    // ctrl[i * vCount + j]
+    std::vector<scalar> uKnots;  // expanded knot vector (uCount + ude + 1)
+    std::vector<scalar> vKnots;  // expanded knot vector (vCount + vde + 1)
+};
+
+void readSurfaceKnots(const std::string& et, int ref, const Val& multV,
+                      const Val& knotV, int degree, int ctrlCount,
+                      const char* dir, std::vector<scalar>& knots)
+{
+    if (!multV.isList() || !knotV.isList() || multV.list.empty()
+        || multV.list.size() != knotV.list.size())
+        cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                + " knot multiplicities do not match the knot list");
+    scalar prev = 0;
+    bool havePrev = false;
+    for (std::size_t i = 0; i < multV.list.size(); ++i)
+    {
+        const Val& mv = multV.list[i];
+        const Val& kv = knotV.list[i];
+        if (!mv.isNum() || !kv.isNum())
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " knot/multiplicity is not a number");
+        const scalar mR = mv.num;
+        if (!(mR >= 1) || std::floor(mR) != mR)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " knot multiplicity must be a positive integer");
+        const scalar kvr = kv.num;
+        if (!std::isfinite(kvr))
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " knot value is not finite");
+        if (havePrev && !(kvr > prev))
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " knot values are not strictly increasing");
+        prev = kvr;
+        havePrev = true;
+        const int m = static_cast<int>(mR);
+        const int maxMult = (i == 0 || i + 1 == multV.list.size()) ? degree + 1
+                                                                  : degree;
+        if (m > maxMult)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " knot multiplicity exceeds the degree limit");
+        for (int k = 0; k < m; ++k) knots.push_back(kvr);
+    }
+    const std::size_t want = static_cast<std::size_t>(ctrlCount)
+                           + static_cast<std::size_t>(degree) + 1;
+    if (knots.size() != want)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                + " knot vector length does not match the control point count");
+}
+
+// Read the non-rational B_SPLINE_SURFACE_WITH_KNOTS simple entity:
+//   [name,] u_degree, v_degree, control_points_list, surface_form, u_closed,
+//   v_closed, self_intersect, u_multiplicities, v_multiplicities, u_knots,
+//   v_knots, knot_spec
+BSplineSurfaceData readBSplineSurface(const Files& f, int ref)
+{
+    const Entity& e = f.entity(ref);
+    if (e.type != "B_SPLINE_SURFACE_WITH_KNOTS")
+        cfFatal("STEP: #" + std::to_string(ref) + " is " + e.type
+                + ", expected B_SPLINE_SURFACE_WITH_KNOTS");
+    const std::string et = e.type;
+    std::size_t base = 0;
+    if (!e.args.empty() && e.args[0].kind == Val::Str) base = 1;
+    if (e.args.size() != base + 12u)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                + " has an unexpected argument count");
+    auto argAt = [&](std::size_t i) -> const Val& { return e.args[base + i]; };
+    auto readDeg = [&](const Val& v, const char* dir) -> int
+    {
+        if (!v.isNum())
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " degree is not a number");
+        const scalar r = v.num;
+        if (!(r >= 1) || r > 25 || std::floor(r) != r)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " " + dir
+                    + " degree must be an integer in [1, 25]");
+        return static_cast<int>(r);
+    };
+    BSplineSurfaceData s;
+    s.ude = readDeg(argAt(0), "u");
+    s.vde = readDeg(argAt(1), "v");
+    const Val& net = argAt(2);
+    if (!net.isList() || net.list.size() < 2)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                + " control_points_list is not a list of at least 2 rows");
+    std::size_t cols = 0;
+    for (const Val& row : net.list)
+    {
+        if (!row.isList() || row.list.size() < 2)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                    + " control_points_list row is not a list of at least 2 points");
+        if (cols == 0)
+            cols = row.list.size();
+        else if (row.list.size() != cols)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                    + " control_points_list rows do not have equal length");
+        for (const Val& pv : row.list)
+        {
+            if (!pv.isRef())
+                cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                        + " control point is not a reference");
+            s.ctrl.push_back(cartesianPoint(f, pv.ref));
+        }
+    }
+    s.uCount = static_cast<int>(net.list.size());
+    s.vCount = static_cast<int>(cols);
+    if (s.uCount < s.ude + 1)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                + " has fewer control rows than u degree + 1");
+    if (s.vCount < s.vde + 1)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                + " has fewer control columns than v degree + 1");
+    for (std::size_t i = 3; i <= 6; ++i)
+    {
+        const Val& v = argAt(i);
+        if (v.kind != Val::Enum && v.kind != Val::None)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref) + " argument "
+                    + std::to_string(base + i + 1) + " is malformed");
+    }
+    s.uClosed = argAt(4).kind == Val::Enum && argAt(4).isTrue();
+    s.vClosed = argAt(5).kind == Val::Enum && argAt(5).isTrue();
+    readSurfaceKnots(et, ref, argAt(7), argAt(9), s.ude, s.uCount, "u", s.uKnots);
+    readSurfaceKnots(et, ref, argAt(8), argAt(10), s.vde, s.vCount, "v", s.vKnots);
+    if (argAt(11).kind != Val::Enum)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                + " has no knot_spec flag");
+    return s;
+}
+
+// Tensor-product de Boor surface point at (u, v), clamped to its knot domains
+// [uKnots[ude], uKnots[uCount]] x [vKnots[vde], vKnots[vCount]].
+Vector evalBSplineSurface(const BSplineSurfaceData& s, scalar u, scalar v)
+{
+    const int nu = s.uCount - 1;
+    const int nv = s.vCount - 1;
+    const int p = s.ude;
+    const int q = s.vde;
+    if (u < s.uKnots[p]) u = s.uKnots[p];
+    if (u > s.uKnots[nu + 1]) u = s.uKnots[nu + 1];
+    if (v < s.vKnots[q]) v = s.vKnots[q];
+    if (v > s.vKnots[nv + 1]) v = s.vKnots[nv + 1];
+    int su = p;
+    while (su < nu && u >= s.uKnots[su + 1]) ++su;
+    int sv = q;
+    while (sv < nv && v >= s.vKnots[sv + 1]) ++sv;
+    Vector tmp[26];
+    for (int i = 0; i <= p; ++i)
+    {
+        Vector d[26];
+        const std::size_t rowBase = static_cast<std::size_t>(su - p + i) * s.vCount;
+        for (int j = 0; j <= q; ++j)
+            d[j] = s.ctrl[rowBase + static_cast<std::size_t>(sv - q + j)];
+        for (int r = 1; r <= q; ++r)
+        {
+            for (int j = q; j >= r; --j)
+            {
+                const scalar den = s.vKnots[sv + 1 + j - r] - s.vKnots[sv - q + j];
+                const scalar a = den > 0 ? (v - s.vKnots[sv - q + j]) / den : 0.0;
+                d[j] = d[j - 1] * (1.0 - a) + d[j] * a;
+            }
+        }
+        tmp[i] = d[q];
+    }
+    for (int r = 1; r <= p; ++r)
+    {
+        for (int j = p; j >= r; --j)
+        {
+            const scalar den = s.uKnots[su + 1 + j - r] - s.uKnots[su - p + j];
+            const scalar a = den > 0 ? (u - s.uKnots[su - p + j]) / den : 0.0;
+            tmp[j] = tmp[j - 1] * (1.0 - a) + tmp[j] * a;
+        }
+    }
+    return tmp[p];
+}
+
+std::vector<scalar> surfaceBreaks(const std::vector<scalar>& knots, int degree,
+                                  int count)
+{
+    const int n = count - 1;
+    std::vector<scalar> br;
+    for (int i = degree; i <= n + 1; ++i)
+        if (br.empty() || knots[i] > br.back()) br.push_back(knots[i]);
+    return br;
+}
+
+// Tessellate a bound-free closed B-spline surface face: uniform grid with
+// subU/subV cells per knot span, both doubled until every cell passes a
+// 5-point flatness test (centre and four edge midpoints against their
+// bilinear averages) within tol/2; hard 16384-point cap. Triangles wrap in
+// both parameter directions and are oriented outward (positive signed volume).
+std::vector<StlTriangle> tessellateClosedBSplineSurface(const BSplineSurfaceData& s,
+                                                        scalar tol, int faceId)
+{
+    const std::string what = "B_SPLINE_SURFACE_WITH_KNOTS face #"
+                           + std::to_string(faceId);
+    const std::vector<scalar> bU = surfaceBreaks(s.uKnots, s.ude, s.uCount);
+    const std::vector<scalar> bV = surfaceBreaks(s.vKnots, s.vde, s.vCount);
+    if (bU.size() < 2 || bV.size() < 2)
+        cfFatal("STEP: " + what + " has a degenerate knot domain");
+    const std::size_t cap = 16384;
+    int subU = 1, subV = 1;
+    std::vector<scalar> us, vs;
+    std::vector<Vector> pts;
+    for (;;)
+    {
+        const std::size_t nU = (bU.size() - 1) * static_cast<std::size_t>(subU);
+        const std::size_t nV = (bV.size() - 1) * static_cast<std::size_t>(subV);
+        if (nU * nV > cap)
+            cfFatal("STEP: " + what + " discretisation exceeds 16384 points at this"
+                    " tolerance");
+        us.clear();
+        vs.clear();
+        us.reserve(nU);
+        vs.reserve(nV);
+        for (std::size_t k = 0; k + 1 < bU.size(); ++k)
+            for (int t = 0; t < subU; ++t)
+                us.push_back(bU[k] + (bU[k + 1] - bU[k]) * static_cast<scalar>(t)
+                                        / static_cast<scalar>(subU));
+        for (std::size_t k = 0; k + 1 < bV.size(); ++k)
+            for (int t = 0; t < subV; ++t)
+                vs.push_back(bV[k] + (bV[k + 1] - bV[k]) * static_cast<scalar>(t)
+                                        / static_cast<scalar>(subV));
+        pts.assign(nU * nV, Vector{0, 0, 0});
+        for (std::size_t i = 0; i < nU; ++i)
+            for (std::size_t j = 0; j < nV; ++j)
+                pts[i * nV + j] = evalBSplineSurface(s, us[i], vs[j]);
+        bool need = false;
+        const scalar half = 0.5 * tol;
+        for (std::size_t i = 0; i < nU && !need; ++i)
+        {
+            const std::size_t in = (i + 1) % nU;
+            const scalar ui = us[i];
+            const scalar un = (i + 1 < nU) ? us[i + 1] : bU.back();
+            const scalar um = 0.5 * (ui + un);
+            for (std::size_t j = 0; j < nV; ++j)
+            {
+                const std::size_t jn = (j + 1) % nV;
+                const scalar vj = vs[j];
+                const scalar vn = (j + 1 < nV) ? vs[j + 1] : bV.back();
+                const scalar vm = 0.5 * (vj + vn);
+                const Vector p00 = pts[i * nV + j];
+                const Vector p10 = pts[in * nV + j];
+                const Vector p11 = pts[in * nV + jn];
+                const Vector p01 = pts[i * nV + jn];
+                if (mag(evalBSplineSurface(s, um, vm)
+                        - (p00 + p10 + p11 + p01) * 0.25) > half
+                    || mag(evalBSplineSurface(s, um, vj) - (p00 + p10) * 0.5) > half
+                    || mag(evalBSplineSurface(s, um, vn) - (p01 + p11) * 0.5) > half
+                    || mag(evalBSplineSurface(s, ui, vm) - (p00 + p01) * 0.5) > half
+                    || mag(evalBSplineSurface(s, un, vm) - (p10 + p11) * 0.5) > half)
+                {
+                    need = true;
+                    break;
+                }
+            }
+        }
+        if (!need) break;
+        subU *= 2;
+        subV *= 2;
+    }
+    const std::size_t nU = us.size();
+    const std::size_t nV = vs.size();
+    std::vector<StlTriangle> tris;
+    tris.reserve(2 * nU * nV);
+    for (std::size_t i = 0; i < nU; ++i)
+    {
+        const std::size_t in = (i + 1) % nU;
+        for (std::size_t j = 0; j < nV; ++j)
+        {
+            const std::size_t jn = (j + 1) % nV;
+            const Vector a = pts[i * nV + j];
+            const Vector bb = pts[in * nV + j];
+            const Vector c = pts[in * nV + jn];
+            const Vector d = pts[i * nV + jn];
+            tris.push_back(StlTriangle{a, bb, c});
+            tris.push_back(StlTriangle{a, c, d});
+        }
+    }
+    scalar vol6 = 0;
+    for (const auto& t : tris) vol6 += dot(t.a, cross(t.b, t.c));
+    if (vol6 < 0)
+        for (auto& t : tris) std::swap(t.b, t.c);
+    for (const auto& t : tris)
+    {
+        const scalar a = 0.5 * mag(cross(t.b - t.a, t.c - t.a));
+        if (!(a > 0))
+            cfFatal("STEP: " + what + " produced a zero-area triangle");
+    }
+    return tris;
+}
+
 // ---------------------------------------------------------------- 5.741 offset
 Val valNum(scalar x)
 {
@@ -1219,7 +1519,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     // Refuse unsupported entity types that show up in a typical B-rep: a
     // curved surface or curve would otherwise be read as if it were planar.
     static const std::set<std::string> refused = {
-        "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
+        "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE",
         "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
         "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
@@ -1274,6 +1574,51 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no orientation flag");
             const bool faceSense = senseV.isTrue();
+            if (surf.type == "B_SPLINE_SURFACE_WITH_KNOTS")
+            {
+                if (!bounds.isList() || !bounds.list.empty())
+                    cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS face #"
+                            + std::to_string(faceId)
+                            + " carries bounds; only bound-free closed b-spline"
+                              " surfaces are supported");
+                const BSplineSurfaceData ss = readBSplineSurface(f, surfId);
+                if (!ss.uClosed || !ss.vClosed)
+                    cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS #"
+                            + std::to_string(surfId)
+                            + " is not closed in both parameter directions");
+                scalar cscale = 0;
+                for (const Vector& c : ss.ctrl) cscale = std::max(cscale, mag(c));
+                const scalar seamTol = std::max(tolerance, 1e-7 * (1.0 + cscale));
+                const int nu = ss.uCount - 1;
+                const int nv = ss.vCount - 1;
+                for (int j = 0; j < ss.vCount; ++j)
+                    if (mag(ss.ctrl[j]
+                            - ss.ctrl[static_cast<std::size_t>(nu) * ss.vCount + j])
+                        > seamTol)
+                        cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS #"
+                                + std::to_string(surfId)
+                                + " closed u seam control points do not coincide");
+                for (int i = 0; i < ss.uCount; ++i)
+                    if (mag(ss.ctrl[static_cast<std::size_t>(i) * ss.vCount]
+                            - ss.ctrl[static_cast<std::size_t>(i) * ss.vCount + nv])
+                        > seamTol)
+                        cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS #"
+                                + std::to_string(surfId)
+                                + " closed v seam control points do not coincide");
+                const auto tris = tessellateClosedBSplineSurface(ss, tolerance, faceId);
+                for (const auto& t : tris)
+                {
+                    const scalar a = 0.5 * mag(cross(t.b - t.a, t.c - t.a));
+                    res.tris.push_back(t);
+                    res.area += a;
+                    addPoint(t.a);
+                    addPoint(t.b);
+                    addPoint(t.c);
+                }
+                ++res.splineSurfaces;
+                ++res.faces;
+                continue;
+            }
             if (surf.type == "TOROIDAL_SURFACE"
                 && (!bounds.isList() || !bounds.list.empty()))
                 cfFatal("STEP: TOROIDAL_SURFACE face #" + std::to_string(faceId)

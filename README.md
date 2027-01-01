@@ -188,6 +188,15 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep revolved B-spline / NURBS generators (§5.746)** — `chflow-3d-brep-import` now accepts a
+  `SURFACE_OF_REVOLUTION` whose `swept_curve` is a non-rational `B_SPLINE_CURVE_WITH_KNOTS` or a
+  rational `RATIONAL_B_SPLINE_CURVE` complex entity lying in an axial half-plane. The meridian must
+  be radially positive and monotone along the axis, bounded by two full coaxial `CIRCLE` edges at its
+  endpoints and two seam B-spline copies matching its sampled stations; the meridian radius may not
+  exceed the endpoint circle radii. Reuses the additive lines `brepImport: swept ... revolvedFaces N`
+  and `brepImport: spline splineEdges N` (`verify.brepImport`, 279 checks: quadratic and weighted
+  rational meridians against an independent Python mirror plus `stl-repair` watertightness, 5 new
+  rejections for off-plane, axis collapse, radius bulge, non-monotone axial coordinate and seam drift).
 - **B-rep rational (NURBS) surfaces (§5.745)** — `chflow-3d-brep-import` now reads the STEP complex
   entity instance `( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...)
   GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...))) REPRESENTATION_ITEM('')

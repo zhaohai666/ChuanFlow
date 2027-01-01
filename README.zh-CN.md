@@ -135,6 +135,12 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep B 样条 / 有理回转母线（§5.746）**：`chflow-3d-brep-import` 支持 `SURFACE_OF_REVOLUTION` 的
+  `swept_curve` 为轴向半平面内的非有理 `B_SPLINE_CURVE_WITH_KNOTS` 或有理 `RATIONAL_B_SPLINE_CURVE`
+  complex entity 母线；母线半径须恒正、沿轴向单调，两端由两条同轴全圆 `CIRCLE` 边与两条与母线采样一致的
+  B 样条 seam 边封闭，且母线半径不得超出端圆半径。沿用 additive 行 `brepImport: swept ... revolvedFaces N`
+  与 `brepImport: spline splineEdges N`（`verify.brepImport` 279 条：二次非有理与加权有理母线对独立 Python
+  镜像逐值一致 + `stl-repair` 闭合水密，新增 5 条拒收：离轴平面、塌半径、半径超端圆、轴向非单调、seam 漂移）。
 - **B-rep 有理（NURBS）曲面（§5.745）**：`chflow-3d-brep-import` 支持无界闭合有理张量积曲面的 STEP
   complex entity 实例 `( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...)
   GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...))) REPRESENTATION_ITEM('') SURFACE() )`，

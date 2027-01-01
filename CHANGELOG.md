@@ -3654,6 +3654,19 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.746（BSREV）B-rep B 样条 / 有理回转母线：`SURFACE_OF_REVOLUTION` 轴向半平面母线采样与同轴圆边界三角化（`chflow-3d-brep-import`，#13 子项）
+
+- **目的**：§5.740 起 `SURFACE_OF_REVOLUTION` 只接受 `LINE` 母线，§5.742/§5.743 的非有理与有理 B 样条曲线尚未接入回转面。本轮支持 `swept_curve` 为非有理简单实体 `B_SPLINE_CURVE_WITH_KNOTS` 或 STEP complex entity `RATIONAL_B_SPLINE_CURVE` 的回转面：母线在轴向半平面内、沿轴单调、半径恒正，由两端同轴全圆 `CIRCLE` 边与两条与母线采样一致的 B 样条 seam 边封闭。缺省输出逐字节不变（LINE 母线仍走 §5.740 原分支，仅新增计数与 additive 报告行）。
+- **母线解析与校验**（`brepImport.cpp`，LINE 分支前新增分支）：`readBSplineCurve(f, sweptId)` 复用 §5.742/§5.743 的 knot/degree/权重校验与 `evalBSplineCurve` 分派；`AXIS1_PLACEMENT` 读取轴心 `q` 与轴向 `ez`，由首控制点径向定义 `er = normalize((P0−q) − ez·dot(P0−q,ez))`（轴上报「generator starts on the revolution axis」）、`e2 = cross(ez, er)`。逐控制点校验离轴平面偏差 `|dot(a,e2)| ≤ max(tol, 1e−7(1+|a|))`（否则「generator B-spline is not in an axial plane」）与径向 `dot(a,er) > 1e−12`（否则「generator B-spline collapses the radius to the axis」）。`sampleBSpline(gen, tolerance)` 自适应弦高采样（4096 点上限）；逐站点要求 `r > 1e−12` 且 `z` 严格递增（否则「generator is not monotone along the revolution axis」）。`radiusAtZ` 依单调 `z(u)` 做 64 步二分，用于校验圆端半径与轴向位置。
+- **环边校验**：恰好两条 `CIRCLE` 全圆边（`v1 == v2`，否则「only supports full circular bounds」；轴心在轴上、轴线与 `ez` 平行、圆心 z 在母线范围内且半径与 `radiusAtZ` 匹配）与两条非有理/有理 B 样条 seam 边（采样点与母线站点同序或反序匹配 ≤ max(tol, 1e−7(1+|b|))，否则「does not match the revolution generator」）；端点 `zMin/zMax`、`rMin/rMax` 与母线端点一致，且 `maxR ≤ max(rMin,rMax) + max(tol, 1e−7(1+maxR))`（否则「generator radius exceeds the circular bounds」）；其余曲线类型响亮拒收。
+- **三角化与报告**：圆周按 `arcSegments(max(rMin,rMax), tolerance, 2π)` 统一分段 `n`，对相邻母线站点与相邻圆周角拉四边形带并拆两三角，按 `faceSense` 定外向、零面积三角拒收，顶点经 `addPoint` 焊接；`res.revolvedFaces++`、每条 seam `res.splineEdges++`、每条全圆 `res.circleEdges++`。沿用 additive 行 `brepImport: swept extrudedFaces N revolvedFaces M` 与 `brepImport: spline splineEdges N`；`BrepImport.h` Scope/Refused 头注释与 `revolvedFaces`/`splineEdges` 注释同步。
+- **验收**：`verify.brepImport` 258→279 条全绿（新增 T1/T2 两组正例 16 条 + E41–E45 五条拒收）。
+  - T1 二次非有理母线 `[(1.1,0,0),(1.0,0,0.5),(1.2,0,1)]`（节点 0/1、重数 3/3）：3 站点 × n=11；1 实体/3 面/4 边/2 顶点/62 三角/33 点（含两端 11 边形平面端盖），体积 3.6840729537、面积 14.8791199893；`revolvedFaces 1`、`splineEdges 2`，对独立 Python 镜像逐值一致且 stl-repair closed/watertight。
+  - T2 有理母线同控制点、权重 `[1,1.5,1]`（complex entity 合成）：同为 3 站点 × n=11、1/3/4/2/62/33；体积 3.63523281385、面积 14.8627822973 对镜像逐值一致，stl-repair closed/watertight。
+  - E41 控制点离轴平面（「is not in an axial plane」）；E42 塌半径（「collapses the radius to the axis」）；E43 中部半径超出端圆（「generator radius exceeds the circular bounds」）；E44 轴向坐标回折（「is not monotone along the revolution axis」）；E45 seam 控制点偏移（「does not match the revolution generator」）。旧 checker 258/258 全绿。
+  - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3；全量 ctest 655/659（4 个已知环境伪失败：gui.dom、gui.domKernel、verify.shutInPrimitives、verify.checkpoint；`-j8` 首次并行下 `verify.mpiScalingSmoke` 偶发失败，单独复跑与 `-j4` 全量复跑均通过）。
+- **边界（如实）**：仅完整 2π 回转、单段轴向单调母线、两条同轴全圆边界与两条匹配 B 样条 seam；部分圆弧回转面、多段拼接/带内环回转面、球极闭合曲面的回转退化情形、`TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE`、装配变换与 CAD→体网格接线仍拒收或未实现；母线离散沿用 `sampleBSpline` 自适应弦高（4096 点上限），圆周角分段沿用 `arcSegments`。
+
 ## §5.745（NURBSURF）B-rep 有理 B 样条曲面：complex entity 解析、齐次张量积 de Boor、闭合曲面离散（`chflow-3d-brep-import`，#13 子项）
 
 - **目的**：§5.744 只支持非有理简单实体 `B_SPLINE_SURFACE_WITH_KNOTS`，任何 `RATIONAL_B_SPLINE_SURFACE`（STEP 中必以 complex entity instance `#id = ( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...))) REPRESENTATION_ITEM('') SURFACE() )` 出现）都会整文件拒收。本轮支持**有理张量积 B 样条曲面**（NURBS 曲面）：扩展 complex entity 解析合成带权重网格的 `RATIONAL_B_SPLINE_SURFACE` 实体，齐次坐标张量积 de Boor 求值，复用 §5.744 的无界闭合曲面离散路径。缺省输出逐字节不变（非有理路径仍走原 `evalBSplineSurface` 算术）。
@@ -3667,7 +3680,7 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - R2 非方 7×9 控制网有理曲面（u 3 区间 × v 4 区间，u 权重 [1,0.8,0.9,1,0.9,0.8,1]、v 权重 1/√2/2 交替，R=3.0、r=0.8）：网格 24×32；1/1/0/0/1536/768；体积 25.4500487638、面积 73.2994203585 对镜像逐值一致；stl-repair closed/watertight。
   - E37 权重行长度不符（「weight grid does not match the control net」）；E38 权重为 0（「weights must be positive and finite」）；E39 接缝权重行被缩放（「closed u seam weights do not coincide」）；E40 complex 实例缺 `B_SPLINE_SURFACE_WITH_KNOTS` 组件（「complex entity」）。旧 checker 238/238 全绿。
   - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3；全量 ctest 655/659（4 个已知环境伪失败：gui.dom、gui.domKernel、verify.shutInPrimitives、verify.checkpoint 不变）。
-- **边界（如实）**：仅有理**无界双向闭合**（环面拓扑，接缝控制行/列与权重均重合）的张量积 B 样条曲面；带边界/裁剪环面片、球极闭合曲面与 `TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE` 仍拒收；曲面仅整面三角化未接体网格；离散为均匀网格自适应（16384 点硬上限）；`SURFACE_OF_REVOLUTION` 仍只收 LINE 母线。
+- **边界（如实）**：仅有理**无界双向闭合**（环面拓扑，接缝控制行/列与权重均重合）的张量积 B 样条曲面；带边界/裁剪环面片、球极闭合曲面与 `TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE` 仍拒收；曲面仅整面三角化未接体网格；离散为均匀网格自适应（16384 点硬上限）；`SURFACE_OF_REVOLUTION` 当时仍只收 LINE 母线（§5.746 起扩展至 B 样条母线）。
 
 ## §5.744（BSSURF）B-rep 闭合 B 样条曲面：张量积 de Boor、5 点平坦度自适应网格、无界闭曲面三角化（`chflow-3d-brep-import`，#13 子项）
 
@@ -3682,7 +3695,7 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
   - S2 非方 7×9 控制网闭合曲面（u 3 区间、v 4 区间，R=1.5,r=0.4）：网格 24×32 点（768 点/1536 三角），1/1/0/0；体积 3.42093566142、面积 19.0570374879 对镜像一致；stl-repair closed/watertight。
   - E29 面带 bounds、E30/E31 u_closed 或 v_closed 为 `.F.`、E32 接缝控制行偏移、E33 控制网行不等长、E34 u 节点重数被削减致节点向量长度不符、E35 u 次数 0、E36 极小容差（默认 1e-9）超过 16384 点上限。旧 checker 在新二进制上 214/214 全绿（唯一行为变化是此前整文件拒收的 `B_SPLINE_SURFACE_WITH_KNOTS` 现在按新分支校验）。
   - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3；全量 ctest 655/659（4 个已知环境伪失败：gui.dom、gui.domKernel、verify.shutInPrimitives、verify.checkpoint 不变）。
-- **边界（如实）**：仅**无界（无 bounds）且双向闭合（环面拓扑，接缝控制行/列重合）**的非有理张量积 B 样条曲面；带边界/裁剪环的曲面面片、球极退化闭合（夹紧端塌成一点）与有理 B 样条曲面（`RATIONAL_B_SPLINE_SURFACE` complex entity）仍拒收；B 样条曲面仅作闭曲面整面三角化，未接体网格；`SURFACE_OF_REVOLUTION` 仍只收 LINE 母线、`TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE` 仍拒收；离散为均匀网格自适应（非各向异性/局部加密），16384 点硬上限极小容差响亮拒收。
+- **边界（如实）**：仅**无界（无 bounds）且双向闭合（环面拓扑，接缝控制行/列重合）**的非有理张量积 B 样条曲面；带边界/裁剪环的曲面面片、球极退化闭合（夹紧端塌成一点）与有理 B 样条曲面（`RATIONAL_B_SPLINE_SURFACE` complex entity）仍拒收；B 样条曲面仅作闭曲面整面三角化，未接体网格；`SURFACE_OF_REVOLUTION` 当时仍只收 LINE 母线（§5.746 起支持 B 样条母线）、`TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE` 仍拒收；离散为均匀网格自适应（非各向异性/局部加密），16384 点硬上限极小容差响亮拒收。
 
 ## §5.743（NURBS）B-rep 有理 B 样条曲线：complex entity 解析、齐次 de Boor 求值、平面环边与线性拉伸剖面（`chflow-3d-brep-import`，#13 子项）
 

@@ -135,6 +135,13 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 偏置曲面（§5.741）**：`chflow-3d-brep-import` 把 `OFFSET_SURFACE` 按五种解析基面解析为
+  等价解析面（PLANE 沿法向平移 `d`、CYLINDRICAL/SPHERICAL 半径 `+ d`、CONICAL 基圆半径
+  `+ d/cos(半锥角)`、TOROIDAL minor 半径 `+ d`），复用既有分支的边界/角区间/半径/同心校验三角化；
+  非解析基面（swept/B-spline）、嵌套偏置、非数值/非有限 distance、把基面半径压到 ≤0 的偏移均
+  响亮拒收。additive 行 `brepImport: offset offsetFaces N` 仅在出现偏置面时打印；
+  `verify.brepImport` 165 条（偏置圆柱/锥台/平面/球/环面与各自普通体一致 + stl-repair 闭合水密，
+  新增 4 条拒收）。
 - **B-rep 步进曲面族（§5.740）**：`chflow-3d-brep-import` 开始接受此前直接拒收的两类步进解析曲面——
   `SURFACE_OF_LINEAR_EXTRUSION`（`CIRCLE` 剖面沿自身轴线拉伸）与 `SURFACE_OF_REVOLUTION`（轴向半平面内
   `LINE` 母线绕 `AXIS1_PLACEMENT` 轴旋转，半径沿母线线性插值以支持锥台类）。逐项校验剖面/母线类型、

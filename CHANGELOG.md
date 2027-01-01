@@ -3654,6 +3654,15 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.741（OFFSETSURF）B-rep 偏置曲面族：解析基面的 `OFFSET_SURFACE`（`chflow-3d-brep-import`，#13 子项）
+
+- **目的**：`brepImport` 的 `refused` 集合此前含 `OFFSET_SURFACE`，任何带偏置曲面的 STEP 都会整文件拒收。本轮支持 `OFFSET_SURFACE(name, basis_surface, distance, self_intersect)` 的五种解析基面，把它们解析为等价解析面后复用既有分支的边界/角区间/半径校验与离散规则；缺省输出逐字节不变（只有出现偏置面时才有新报告行）。
+- **解析映射（闭式）**：`PLANE` → 原点沿法向平移 `d·z`（同一法向/轴向）；`CYLINDRICAL_SURFACE` → 半径 `r + d`；`CONICAL_SURFACE` → 同轴同半锥角，基圆半径 `R0 + d/cos(semi-angle)`（由法向 `cosα e_r − sinα e_z` 推出，支持正/负 d）；`SPHERICAL_SURFACE` → 半径 `R + d`；`TOROIDAL_SURFACE` → major 不变、minor `r + d`。
+- **实现**（`resolveOffsetSurface(f, offId, nextId)`，匿名命名空间）：面循环里遇 `OFFSET_SURFACE` 时向 `Files` 注入合成实体（`PLANE` 建 CARTESIAN_POINT+两个 DIRECTION+AXIS2_PLACEMENT_3D+PLANE；其余直接建同类型曲面实体，新 id 从 `max(id)+1` 起），再由既有解析分支照常三角化；`BrepImportResult` 新增 `offsetFaces`，app 追加 additive 行 `brepImport: offset offsetFaces N`（仅 >0 时打印）。
+- **拒收**：`OFFSET_SURFACE` 从文件级 `refused` 移出，改为几何校验拒收——非解析基面（swept/B-spline 等）「is not one of the supported analytic surfaces」；嵌套 `OFFSET_SURFACE` 基面「nested offset surfaces are not supported」；`distance` 非数值或非有限（"distance is not a number"/"distance must be finite"）；偏移把 `CYLINDRICAL_SURFACE`/`CONICAL_SURFACE`/`SPHERICAL_SURFACE`/`TOROIDAL_SURFACE` 半径压到 ≤0「collapses the basis … radius」；`CONICAL_SURFACE` 基面半锥角沿用既有 `|angle| < 1.5 rad` 门。偏置后的边界仍走各分支原校验（圆边须落在解析面上、同角区间、同心同轴等）。
+- **验收**：`verify.brepImport` 126→165 条全绿（+R/S/T/U/V 五组 35 条 + E16–E19 四条拒收；ctest `verify.stlRepair`/`verify.brepImport`/`verify.polyMesh` 窄回归 3/3）。R 圆柱偏置（basis 0.75 + d 0.25 → r=1, h=2, tol=0.05, N=10：3 面/4 边/2 顶点/36 三角/20 点，体积 5.87785252292、面积 18.2385322979 对独立闭式，`offset offsetFaces 1`，stl-repair closed/watertight）；S 锥台偏置（r=1→1.01、h=1、d=0.25，basis 半径 `1 − d/cosα`：同计数，体积 2.96841348828、面积 12.1484474274 对独立闭式，与 H 锥面值差 ≤1e-11 来自 basis+d/cos 一次舍入）；T 平面偏置单位立方体（top 面平面 = basis z=0 偏置 d=1：6/12/8/12 三角/8 点，体积 1、面积 6）；U 球面偏置（0.75+0.25→R=1，无边界闭环：80 三角/42 点，与普通 R=1 球报告逐值相同：面积 11.5587833923、体积 3.54437836813，stl-repair closed/watertight）；V 环面偏置（minor 0.15+0.10→0.25：120 三角/60 点，与普通环面逐值相同：面积 8.97303133022、体积 0.891615484027，stl-repair closed/watertight）；E16 偏置基面为 `SURFACE_OF_LINEAR_EXTRUSION`、E17 嵌套偏置、E18 偏移塌半径（caps 仍有效半径 1，basis 1.5−1.5 解析到 0 才死）、E19 `distance` 为 `$` 非数值。
+- **边界**：仅五种解析基面；B 样条/NURBS 基面的偏置仍拒收（`B_SPLINE_SURFACE*` 仍在文件级 `refused`，NURBS 曲面本体未支持）；偏置面边界仍须是 LINE/CIRCLE 环（沿用各分支校验，不支持偏移面上的 B 样条裁剪曲线）；不解析 STEP complex entity；`OFFSET_SURFACE` 与 swept 面的组合（如圆柱偏置再截半）不解析。
+
 ## §5.740（SURFSWEEP）B-rep 步进曲面族：圆剖面线性拉伸面与直线母线旋转面（`chflow-3d-brep-import`，#13 子项）
 
 - **目的**：把 `brepImport` 的解析曲面从旋转体（`CYLINDRICAL/CONICAL/SPHERICAL/TOROIDAL_SURFACE`）扩到 STEP 步进曲面族的两员 `SURFACE_OF_LINEAR_EXTRUSION` 与 `SURFACE_OF_REVOLUTION`——此前两者在文件级 `refused` 集合里直接拒收。缺省输出逐字节不变（只有出现这两种面时才有新报告行）。

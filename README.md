@@ -188,6 +188,16 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep offset surfaces at import (§5.741)** — `chflow-3d-brep-import` now resolves
+  `OFFSET_SURFACE` over the five analytic bases into the equivalent analytic surface (PLANE
+  shifted along its normal by `d`, CYLINDRICAL/SPHERICAL radius `+ d`, CONICAL base radius
+  `+ d/cos(semi-angle)`, TOROIDAL minor radius `+ d`) and tessellates it with the existing
+  branch checks (circular bounds on the surface, shared angular interval, coaxiality). A
+  non-analytic basis (swept/B-spline), a nested offset, a non-numeric/non-finite distance or an
+  offset collapsing a basis radius to `<= 0` is refused loudly. The additive line
+  `brepImport: offset offsetFaces N` appears only when an offset face is present
+  (`verify.brepImport`, 165 checks: offset cylinder/cone/plane/sphere/torus match their plain
+  twins and `stl-repair` watertightness, 4 new rejections).
 - **B-rep swept surfaces at import (§5.740)** — `chflow-3d-brep-import` now accepts two swept
   analytic surfaces that used to be refused outright: `SURFACE_OF_LINEAR_EXTRUSION` (a `CIRCLE`
   profile swept along its own axis) and `SURFACE_OF_REVOLUTION` (a `LINE` generator in an axial

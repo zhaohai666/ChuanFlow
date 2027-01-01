@@ -135,6 +135,11 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 球极闭合 B 样条 / 有理曲面（§5.747）**：`chflow-3d-brep-import` 支持 u 向周期、v 向两端
+  夹紧且首尾控制列各自塌缩为单点的无界 B 样条与有理 B 样条曲面（球/椭球/穹顶拓扑），共用张量积
+  de Boor 与 5 点平坦度自适应网格，极点单元出 1 三角、内部单元出 2 三角，沿用 16384 点上限与
+  additive 行 `brepImport: spline splineSurfaces N`（`verify.brepImport` 303 条：精确有理单位球与非有理
+  球极闭合面对独立 Python 齐次镜像逐值一致含容差焊接点数 + `stl-repair` 闭合水密，新增 8 条拒收）。
 - **B-rep B 样条 / 有理回转母线（§5.746）**：`chflow-3d-brep-import` 支持 `SURFACE_OF_REVOLUTION` 的
   `swept_curve` 为轴向半平面内的非有理 `B_SPLINE_CURVE_WITH_KNOTS` 或有理 `RATIONAL_B_SPLINE_CURVE`
   complex entity 母线；母线半径须恒正、沿轴向单调，两端由两条同轴全圆 `CIRCLE` 边与两条与母线采样一致的

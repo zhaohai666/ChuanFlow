@@ -188,6 +188,14 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep pole-closed B-spline / NURBS surfaces (§5.747)** — `chflow-3d-brep-import` now reads
+  bound-free B-spline and rational B-spline surfaces that are periodic in u and clamped at both
+  ends of v with coincident pole control columns (sphere/ellipsoid/dome topology). The same
+  tensor-product de Boor evaluation and 5-point flatness adaptive grid are used, emitting one
+  triangle per pole cell and two per interior cell, with the 16384-point cap and additive line
+  `brepImport: spline splineSurfaces N` (`verify.brepImport`, 303 checks: an exact rational unit
+  sphere and a non-rational pole-closed surface against an independent Python mirror including
+  tolerance-welded point counts plus `stl-repair` watertightness, 8 new rejections).
 - **B-rep revolved B-spline / NURBS generators (§5.746)** — `chflow-3d-brep-import` now accepts a
   `SURFACE_OF_REVOLUTION` whose `swept_curve` is a non-rational `B_SPLINE_CURVE_WITH_KNOTS` or a
   rational `RATIONAL_B_SPLINE_CURVE` complex entity lying in an axial half-plane. The meridian must

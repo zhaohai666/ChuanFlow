@@ -135,6 +135,14 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 有理 B 样条（NURBS）曲线（§5.743）**：`chflow-3d-brep-import` 支持 STEP complex entity
+  实例 `( BOUNDED_CURVE() B_SPLINE_CURVE(...) B_SPLINE_CURVE_WITH_KNOTS(...) CURVE()
+  GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((w...)) REPRESENTATION_ITEM('') )`，合成带权重的
+  `RATIONAL_B_SPLINE_CURVE` 并以齐次坐标 de Boor 求值（权重须有限且 > 0、个数等于控制点数）；有理曲线共用
+  `PLANE` 环边与 `SURFACE_OF_LINEAR_EXTRUSION` 剖面两条路径（平移复制边界的权重须与剖面一致，1e-12 相对容差），
+  其余 complex entity 实例仍响亮拒收。`verify.brepImport` 214 条：精确单位圆 NURBS 与有理二次拱形剖面对
+  独立 Python 齐次采样器逐值一致 + `stl-repair` 闭合水密，新增 4 条拒收（权重个数、零权重、边界权重不一致、
+  残缺 complex 实例）。
 - **B-rep 非有理 B 样条边与剖面（§5.742）**：`chflow-3d-brep-import` 支持简化实体
   `B_SPLINE_CURVE_WITH_KNOTS`（可选前导 name、degree、控制点、节点重数、节点表、knot_spec；
   de Boor 求值 + 弦高 ≤ tol/2 自适应细分，深度上限 24、4096 点上限响亮拒收），既作为 `PLANE`

@@ -188,6 +188,17 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep rational B-spline (NURBS) curves (§5.743)** — `chflow-3d-brep-import` now reads the STEP
+  complex entity instance `( BOUNDED_CURVE() B_SPLINE_CURVE(...) B_SPLINE_CURVE_WITH_KNOTS(...)
+  CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((w...)) REPRESENTATION_ITEM('') )`
+  and synthesises a weighted `RATIONAL_B_SPLINE_CURVE` evaluated by homogeneous de Boor (weights
+  must be finite and positive, count equal to the control points). Rational curves share both the
+  `PLANE` loop-edge path and the `SURFACE_OF_LINEAR_EXTRUSION` profile path (translated boundary
+  weights must match the swept profile within 1e-12 relative); any other complex entity instance
+  stays refused loudly. `verify.brepImport`, 214 checks: exact unit-circle NURBS and a rational
+  quadratic arch against an independent Python homogeneous sampler plus `stl-repair`
+  watertightness, 4 new rejections (weight count, zero weight, boundary weight mismatch, partial
+  complex instance).
 - **B-rep non-rational B-spline edges and profiles (§5.742)** — `chflow-3d-brep-import` now reads
   the simple entity `B_SPLINE_CURVE_WITH_KNOTS` (optional leading name, degree, control points,
   knot multiplicities, knots, knot spec; de Boor evaluation with adaptive chord-height sampling

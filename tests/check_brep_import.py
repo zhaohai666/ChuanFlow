@@ -14,7 +14,10 @@ Fixtures (all generated here, independent of the solver):
      pointing inward, FACE sameSense .F., loop CCW about that inward z;
      the importer must still emit the same outward solid (volume +1, closed)
   E  rejections, each exit != 0 with the message naming the cause:
-     revolved surface, ellipse edge, inner bound outside outer, sphere bound, bad torus radii,
+     ellipse edge, swept-surface misuse (LINEAR_EXTRUSION with a non-CIRCLE
+     profile or oblique extrusion vector; REVOLUTION with a non-LINE
+     generator, a generator perpendicular to the axis or out of the axial
+     plane), inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
      and the dictionary gates (unknown key, missing tolerance, tolerance <= 0).
@@ -31,6 +34,13 @@ Fixtures (all generated here, independent of the solver):
   I  square plate 2x2x1 with a circular through-hole r=0.5 (planar top/bottom
      faces with FACE_INNER_BOUND + inner cylindrical face); annular caps
      triangulated by hole bridging.
+  P  cylinder written as SURFACE_OF_LINEAR_EXTRUSION (CIRCLE profile swept
+     along the circle axis): two planar circular caps + swept lateral face,
+     same polygon-prism volume/area as F, watertight.
+  Q  cone frustum r=1..1.01 h=1 written as SURFACE_OF_REVOLUTION (LINE
+     generator lying in the x-z axial half-plane revolved about +z): two
+     circular caps + revolved lateral face, polygonal-frustum volume/area
+     closed form, watertight.
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -299,6 +309,124 @@ def add_frustum(sb, r0, r1, z0, z1):
     loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
     bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
     fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, cone))
+    return sb.solid([f0, f1, fl])
+
+
+def add_extruded(sb, radius, z0, z1, bad=None):
+    """Cylinder written with SURFACE_OF_LINEAR_EXTRUSION: two circular planar
+    caps + a lateral face swept from a CIRCLE profile along +z, bounded by two
+    translated CIRCLE edges and two seam LINEs. `bad` injects a rejection:
+    'profile_line' sweeps a LINE instead of a CIRCLE, 'oblique' tilts the
+    extrusion vector off the circle axis."""
+    s = sb.s
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((radius, 0, z0)))
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((radius, 0, z1)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(radius)))
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(radius)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+    h = z1 - z0
+    dzdir = s.add("DIRECTION('',(0.,0.,-1.))")
+    dzvec = s.add("VECTOR('',#%d,%s)" % (dzdir, fnum(h)))
+    uzvec = s.add("VECTOR('',#%d,%s)" % (zdir, fnum(h)))
+    lineD = s.add("LINE('',#%d,#%d)" % (p1, dzvec))
+    lineU = s.add("LINE('',#%d,#%d)" % (p0, uzvec))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, lineD))
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, lineU))
+    if bad == "oblique":
+        exdir = s.add("DIRECTION('',(1.,0.,0.))")
+    else:
+        exdir = zdir
+    exvec = s.add("VECTOR('',#%d,%s)" % (exdir, fnum(h)))
+    swept = lineU if bad == "profile_line" else circ0
+    surf = s.add("SURFACE_OF_LINEAR_EXTRUSION('',#%d,#%d)" % (swept, exvec))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
+    return sb.solid([f0, f1, fl])
+
+
+def add_revolved(sb, r0, r1, z0, z1, bad=None):
+    """Cone frustum written with SURFACE_OF_REVOLUTION: two circular planar
+    caps + a lateral face swept by a LINE generator in the x-z axial
+    half-plane rotating about the +z axis. `bad` injects a rejection:
+    'generator_circle' revolves a CIRCLE profile, 'perpendicular' aims the
+    generator across the axis, 'skew' tilts it out of the axial plane."""
+    s = sb.s
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((r0, 0, z0)))
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((r1, 0, z1)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(r0)))
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(r1)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+    h = z1 - z0
+    glen = math.sqrt((r1 - r0) ** 2 + h * h)
+    if bad == "perpendicular":
+        g = (1.0, 0.0, 0.0)
+    elif bad == "skew":
+        m = math.sqrt(3.0)
+        g = (1.0 / m, 1.0 / m, 1.0 / m)
+    else:
+        g = ((r1 - r0) / glen, 0.0, h / glen)
+    gdir = s.add("DIRECTION('',%s)" % fvec(g))
+    gvec = s.add("VECTOR('',#%d,%s)" % (gdir, fnum(glen)))
+    lineU = s.add("LINE('',#%d,#%d)" % (p0, gvec))
+    gneg = s.add("DIRECTION('',%s)" % fvec([-c for c in g]))
+    gvecD = s.add("VECTOR('',#%d,%s)" % (gneg, fnum(glen)))
+    lineD = s.add("LINE('',#%d,#%d)" % (p1, gvecD))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, lineD))
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, lineU))
+    aq = s.add("CARTESIAN_POINT('',(0.,0.,0.))")
+    axis1 = s.add("AXIS1_PLACEMENT('',#%d,#%d)" % (aq, zdir))
+    swept = circ0 if bad == "generator_circle" else lineU
+    surf = s.add("SURFACE_OF_REVOLUTION('',#%d,#%d)" % (swept, axis1))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
     return sb.solid([f0, f1, fl])
 
 
@@ -1121,6 +1249,93 @@ def main():
               "closedSurface sphericalFaces 1 toroidalFaces 0" in r.stdout)
     check_repair(os.path.join(d, "out.stl"), "O", exp_vol, exp_area, tris_n, rel=1e-5)
 
+    # ---------------------------------------------------------- P extruded cylinder (5.740)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_extruded(sb, 1.0, 0.0, 2.0)
+    ph = write(work, "extruded.step", st.text())
+    r, d = run_brep(ph, "P", tol="0.05")
+    check("P: SURFACE_OF_LINEAR_EXTRUSION cylinder exits 0", r.returncode == 0,
+          r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("P: extruded cylinder report parsed", o is not None)
+    if o:
+        ratio = 0.05 / 1.0
+        n = max(1, min(4096, math.ceil(2.0 * math.pi /
+                                         (2.0 * math.acos(1.0 - ratio)))))
+        cap_area = 0.5 * n * 1.0 * 1.0 * math.sin(2.0 * math.pi / n)
+        side_area = n * (2.0 * 1.0 * math.sin(math.pi / n)) * 2.0
+        vol = cap_area * 2.0
+        area = 2.0 * cap_area + side_area
+        check("P: extruded cylinder counts 1/3/4/2/%d/%d" % (4*n - 4, 2*n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 3, 4, 2, 4*n - 4, 2*n),
+              "N=%d %s" % (n, str(o)))
+        check("P: extruded cylinder volume closed form",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("P: extruded cylinder area closed form",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("P: swept extrudedFaces 1 reported",
+              "brepImport: swept extrudedFaces 1 revolvedFaces 0" in r.stdout,
+              r.stdout[-300:])
+        check("P: bbox spans z 0..2 with radius 1",
+              abs(o["bmin"][2]) < 1e-12 and abs(o["bmax"][2] - 2.0) < 1e-12
+              and abs(o["bmax"][0] - 1.0) < 1e-12
+              and abs(o["bmin"][0] + 1.0) < 1e-12)
+    check_repair(os.path.join(d, "out.stl"), "P", vol, area, 4*n - 4, rel=1e-5)
+
+    # ---------------------------------------------------------- Q revolved frustum (5.740)
+    st = Step()
+    sb = SolidBuilder(st)
+    add_revolved(sb, 1.0, 1.01, 0.0, 1.0)
+    ph = write(work, "revolved.step", st.text())
+    r, d = run_brep(ph, "Q", tol="0.05")
+    check("Q: SURFACE_OF_REVOLUTION frustum exits 0", r.returncode == 0,
+          r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("Q: revolved frustum report parsed", o is not None)
+    if o:
+        def arc_n(rad):
+            c = 0.05 / rad
+            tmax = 2.0 * math.acos(max(-1.0, 1.0 - c)) if c < 2.0 else math.pi
+            return max(1, min(4096, math.ceil(2.0 * math.pi / tmax)))
+        n0 = arc_n(1.0); n1 = arc_n(1.01); nl = arc_n(1.01)
+        check("Q: cap/lateral segment counts agree at 10", (n0, n1) == (10, 10),
+              "%d %d %d" % (n0, n1, nl))
+        n = max(n0, n1)
+        A0 = 0.5 * n * 1.0**2 * math.sin(2 * math.pi / n)
+        A1 = 0.5 * n * 1.01**2 * math.sin(2 * math.pi / n)
+        vol = (A0 + A1 + math.sqrt(A0 * A1)) / 3.0 * 1.0
+        def tri_area(a, b, c):
+            u = [b[i] - a[i] for i in range(3)]
+            v = [c[i] - a[i] for i in range(3)]
+            cr = [u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2],
+                  u[0]*v[1] - u[1]*v[0]]
+            return 0.5 * math.sqrt(sum(x * x for x in cr))
+        side = 0.0
+        for k in range(n):
+            t0 = 2 * math.pi * k / n; t1 = 2 * math.pi * (k + 1) / n
+            b0 = [1.0 * math.cos(t0), 1.0 * math.sin(t0), 0.0]
+            b1 = [1.0 * math.cos(t1), 1.0 * math.sin(t1), 0.0]
+            top0 = [1.01 * math.cos(t0), 1.01 * math.sin(t0), 1.0]
+            top1 = [1.01 * math.cos(t1), 1.01 * math.sin(t1), 1.0]
+            side += tri_area(b0, b1, top1) + tri_area(b0, top1, top0)
+        area = A0 + A1 + side
+        tris = 2 * (n - 2) + 2 * n
+        check("Q: revolved frustum counts 1/3/4/2/%d/%d" % (tris, 2 * n),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (1, 3, 4, 2, tris, 2 * n), str(o))
+        check("Q: revolved frustum volume closed form",
+              abs(o["volume"] - vol) < 1e-9, "%r vs %r" % (o["volume"], vol))
+        check("Q: revolved frustum area closed form",
+              abs(o["area"] - area) < 1e-9, "%r vs %r" % (o["area"], area))
+        check("Q: swept revolvedFaces 1 reported",
+              "brepImport: swept extrudedFaces 0 revolvedFaces 1" in r.stdout,
+              r.stdout[-300:])
+    check_repair(os.path.join(d, "out.stl"), "Q", vol, area, tris, rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -1143,10 +1358,38 @@ def main():
         check("E %s: rejected (%s)" % (tag, needle), ok,
               "" if ok else "rc=%d %s" % (r.returncode, blob[-300:]))
 
-    # E1 revolved surface (outside the supported surface subset)
-    st, sb = case_text()
-    rev = st.add("SURFACE_OF_REVOLUTION('',#1,#1)")
-    expect_fail("E1_revolution", st.text(), "outside the planar-facet subset")
+    # E1 swept-surface rejections (5.740): LINEAR_EXTRUSION with a non-CIRCLE
+    # profile or an oblique extrusion vector; REVOLUTION with a non-LINE
+    # generator, a generator perpendicular to the axis or out of the axial plane
+    st = Step()
+    sb = SolidBuilder(st)
+    add_extruded(sb, 1.0, 0.0, 1.0, bad="profile_line")
+    expect_fail("E1a_extrusion_profile", st.text(),
+                "only CIRCLE profiles are supported")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_extruded(sb, 1.0, 0.0, 1.0, bad="oblique")
+    expect_fail("E1b_extrusion_oblique", st.text(),
+                "not along the swept circle axis")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_revolved(sb, 1.0, 1.01, 0.0, 1.0, bad="generator_circle")
+    expect_fail("E1c_revolution_generator", st.text(),
+                "only LINE profiles are supported")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_revolved(sb, 1.0, 1.01, 0.0, 1.0, bad="perpendicular")
+    expect_fail("E1d_revolution_perpendicular", st.text(),
+                "perpendicular to the axis")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_revolved(sb, 1.0, 1.01, 0.0, 1.0, bad="skew")
+    expect_fail("E1e_revolution_axial_plane", st.text(),
+                "not in an axial plane")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()

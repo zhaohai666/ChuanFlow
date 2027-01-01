@@ -18,14 +18,19 @@ namespace cf
 ///   FACE_OUTER_BOUND plus optional FACE_INNER_BOUND holes on PLANE faces ->
 ///   EDGE_LOOP -> ORIENTED_EDGE -> EDGE_CURVE on a LINE or a full/partial
 ///   CIRCLE) with surface PLANE, CYLINDRICAL_SURFACE, CONICAL_SURFACE,
-///   a bound-free closed SPHERICAL_SURFACE/TOROIDAL_SURFACE face, or a
+///   a bound-free closed SPHERICAL_SURFACE/TOROIDAL_SURFACE face, a
 ///   SPHERICAL_SURFACE cap/hemisphere bounded by one full CIRCLE or spherical
 ///   zone bounded by two coaxial full CIRCLEs (aligned angular frames and equal
-///   boundary discretisation), vertices VERTEX_POINT -> CARTESIAN_POINT,
-///   directions DIRECTION / VECTOR. Circular loop boundaries (cap faces) are
-///   discretised with chord sagitta <= tolerance; a cylindrical/conical lateral face
-///   (full or partial circular bounds sharing one angular interval) is
-///   tessellated between its two circular bounds with the same angular count.
+///   boundary discretisation), and since 5.740 (SURFSWEEP) the two swept
+///   surfaces: SURFACE_OF_LINEAR_EXTRUSION on a CIRCLE swept curve whose axis
+///   aligns with the extrusion vector, and SURFACE_OF_REVOLUTION on a LINE
+///   generator lying in an axial half-plane (both bounded by two coaxial
+///   circular bounds joined by seam LINEs). Vertices VERTEX_POINT ->
+///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
+///   (cap faces) are discretised with chord sagitta <= tolerance; a
+///   cylindrical/conical/swept lateral face (full or partial circular bounds
+///   sharing one angular interval) is tessellated between its two circular
+///   bounds with the same angular count.
 ///   `segments = clamp(ceil(span/(2*acos(1-tol/r))), 1, 4096)`. Multiple
 ///   MANIFOLD_SOLID_BREP solids in one file are tessellated into one STL and
 ///   reported separately (`solids`), without product-structure assembly moves.
@@ -38,7 +43,10 @@ namespace cf
 /// solid comes out with outward normals and a positive signed volume.
 ///
 /// What is refused loudly (not silently approximated):
-///   - other curved surfaces (B-spline/NURBS/revolved/extruded/offset surfaces),
+///   - other curved surfaces (B-spline/NURBS/offset surfaces), oblique
+///     extrusions, extrusions of non-CIRCLE profiles, revolutions of non-LINE
+///     profiles, generators perpendicular to the axis or collapsing the
+///     radius to the axis, generators outside an axial plane,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
@@ -60,6 +68,8 @@ struct BrepImportResult
     int cylindricalFaces = 0;
     int sphericalFaces = 0;
     int toroidalFaces = 0;
+    int extrudedFaces = 0;   // 5.740: SURFACE_OF_LINEAR_EXTRUSION (CIRCLE profile)
+    int revolvedFaces = 0;   // 5.740: SURFACE_OF_REVOLUTION (LINE generator)
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

@@ -738,7 +738,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     // curved surface or curve would otherwise be read as if it were planar.
     static const std::set<std::string> refused = {
         "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
-        "SURFACE_OF_REVOLUTION", "SURFACE_OF_LINEAR_EXTRUSION", "OFFSET_SURFACE",
+        "OFFSET_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE_WITH_KNOTS", "B_SPLINE_CURVE",
         "RATIONAL_B_SPLINE_CURVE", "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
         "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
@@ -1440,6 +1440,474 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 (void)twoPi;
                 ++res.cylindricalFaces;
             }
+            else if (surf.type == "SURFACE_OF_LINEAR_EXTRUSION")
+            {
+                // 5.740 (SURFSWEEP): swept_curve must be a CIRCLE whose
+                // axis aligns with the extrusion vector; the face is the
+                // strip between two translated CIRCLE bounds joined by
+                // seam LINEs along the extrusion direction.
+                const int sweptId = f.refArg(surf, 1);
+                const Entity& swept = f.entity(sweptId);
+                if (swept.type != "CIRCLE")
+                    cfFatal("STEP: SURFACE_OF_LINEAR_EXTRUSION #"
+                            + std::to_string(surfV.ref) + " swept_curve is "
+                            + swept.type + " (only CIRCLE profiles are supported)");
+                const CircleGeometry g = readCircle(f, sweptId);
+                const int vecId = f.refArg(surf, 2);
+                const Entity& vec = f.get(vecId, "VECTOR");
+                const Val& magV = f.arg(vec, 2);
+                if (!magV.isNum())
+                    cfFatal("STEP: VECTOR #" + std::to_string(vecId)
+                            + " magnitude is not a number");
+                const scalar magE = magV.num;
+                if (!(magE > 0) || !std::isfinite(magE))
+                    cfFatal("STEP: VECTOR #" + std::to_string(vecId)
+                            + " magnitude must be positive and finite");
+                const Vector ez = direction(f, f.refArg(vec, 1));
+                if (mag(cross(ez, g.pl.z)) > 1e-6)
+                    cfFatal("STEP: SURFACE_OF_LINEAR_EXTRUSION #"
+                            + std::to_string(surfV.ref)
+                            + " extrusion vector is not along the swept circle axis");
+                const scalar r = g.radius;
+                const Vector fx = g.pl.x;
+                const Vector fy = cross(ez, fx);
+                auto onSurface = [&](const Vector& p, const char* what, int id, scalar* tOut)
+                {
+                    const Vector rel = p - g.pl.o;
+                    const scalar t = dot(rel, ez);
+                    const Vector rem = rel - ez * t;
+                    if (std::abs(mag(rem) - r) > std::max(tolerance, 1e-7 * r))
+                        cfFatal(std::string("STEP: ") + what + " #" + std::to_string(id)
+                                + " is not on its SURFACE_OF_LINEAR_EXTRUSION");
+                    if (tOut) *tOut = t;
+                };
+                scalar tMin = 0, tMax = 0;
+                bool haveT = false;
+                int fullCircles = 0;
+                int arcCircles = 0;
+                scalar refA0 = 0, refSpan = 0;
+                bool haveArcRef = false;
+                for (const Val& ov : oeList.list)
+                {
+                    if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
+                    const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
+                    const int ecId = f.refArg(oe, 3);
+                    const Val& oeOrient = f.arg(oe, 4);
+                    if (oeOrient.kind != Val::Enum)
+                        cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                                + " has no orientation flag");
+                    const bool forward = oeOrient.isTrue();
+                    const Entity& ec = f.get(ecId, "EDGE_CURVE");
+                    const int v1 = f.refArg(ec, 1);
+                    const int v2 = f.refArg(ec, 2);
+                    const int curveId = f.refArg(ec, 3);
+                    const Entity& curve = f.entity(curveId);
+                    const Val& sameV = f.arg(ec, 4);
+                    if (sameV.kind != Val::Enum)
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                                + " has no same_sense flag");
+                    const bool same = sameV.isTrue();
+                    seenEdges.insert(ecId);
+                    seenVertices.insert(v1);
+                    seenVertices.insert(v2);
+                    if (curve.type == "CIRCLE")
+                    {
+                        const CircleGeometry ge = readCircle(f, curveId);
+                        if (std::abs(ge.radius - r) > std::max(tolerance, 1e-7 * r))
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " radius does not match its"
+                                      " SURFACE_OF_LINEAR_EXTRUSION");
+                        const Vector off = ge.pl.o - g.pl.o;
+                        if (mag(off - ez * dot(off, ez))
+                            > std::max(tolerance, 1e-7 * (r + mag(off))))
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " is not a translate of the swept circle");
+                        if (mag(cross(ge.pl.z, ez)) > 1e-6)
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " axis is not along the extrusion direction");
+                        const Vector va = vertexPoint(f, v1);
+                        const Vector vb = vertexPoint(f, v2);
+                        scalar sa = 0, sb = 0;
+                        onSurface(va, "circle vertex", curveId, &sa);
+                        onSurface(vb, "circle vertex", curveId, &sb);
+                        const scalar axisSign = dot(ge.pl.z, ez) >= 0 ? 1.0 : -1.0;
+                        const scalar twoPi = 2.0 * 3.14159265358979323846;
+                        scalar a0 = 0.0, span = twoPi;
+                        if (v1 != v2)
+                        {
+                            const Vector ras = (forward ? va : vb) - g.pl.o;
+                            const Vector rae = (forward ? vb : va) - g.pl.o;
+                            const scalar th0 = std::atan2(dot(ras, fy), dot(ras, fx));
+                            const scalar th1 = std::atan2(dot(rae, fy), dot(rae, fx));
+                            const scalar dir = axisSign * (same ? 1.0 : -1.0)
+                                               * (forward ? 1.0 : -1.0);
+                            const scalar raw = dir * (th1 - th0);
+                            span = raw - twoPi * std::floor(raw / twoPi);
+                            if (span < 1e-12) span += twoPi;
+                            a0 = (dir > 0) ? th0 : (th0 - span);
+                            a0 -= twoPi * std::floor(a0 / twoPi);
+                            ++arcCircles;
+                        }
+                        else
+                        {
+                            ++fullCircles;
+                            a0 = 0.0;
+                            span = twoPi;
+                        }
+                        if (!haveArcRef)
+                        {
+                            refA0 = a0;
+                            refSpan = span;
+                            haveArcRef = true;
+                        }
+                        else
+                        {
+                            const scalar da = std::remainder(a0 - refA0, twoPi);
+                            if (std::abs(da) > std::max(1e-6, tolerance / std::max(r, 1e-12))
+                                || std::abs(span - refSpan)
+                                       > std::max(1e-6, tolerance / std::max(r, 1e-12)))
+                                cfFatal("STEP: circular bounds of"
+                                        " SURFACE_OF_LINEAR_EXTRUSION face #"
+                                        + std::to_string(faceId)
+                                        + " do not span the same angular interval");
+                        }
+                        if (!haveT) { tMin = tMax = sa; haveT = true; }
+                        else
+                        {
+                            tMin = std::min(tMin, std::min(sa, sb));
+                            tMax = std::max(tMax, std::max(sa, sb));
+                        }
+                        ++res.circleEdges;
+                    }
+                    else if (curve.type == "LINE")
+                    {
+                        const Vector a = vertexPoint(f, v1);
+                        const Vector b = vertexPoint(f, v2);
+                        scalar sa = 0, sb = 0;
+                        onSurface(a, "seam vertex", ecId, &sa);
+                        onSurface(b, "seam vertex", ecId, &sb);
+                        const Vector dx = b - a;
+                        if (mag(dx) > 0 && mag(cross(dx, ez)) > 1e-6 * mag(dx))
+                            cfFatal("STEP: seam LINE #" + std::to_string(curveId)
+                                    + " is not parallel to the extrusion direction");
+                        if (haveT)
+                        {
+                            tMin = std::min(tMin, std::min(sa, sb));
+                            tMax = std::max(tMax, std::max(sa, sb));
+                        }
+                        else
+                        {
+                            tMin = std::min(sa, sb);
+                            tMax = std::max(sa, sb);
+                            haveT = true;
+                        }
+                    }
+                    else
+                    {
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId) + " on "
+                                + curve.type
+                                + " is outside the supported LINE/CIRCLE edge subset");
+                    }
+                }
+                const int totalCircles = fullCircles + arcCircles;
+                if (totalCircles < 2 || !haveT || !(tMax - tMin > tolerance)
+                    || !haveArcRef || !(refSpan > 1e-12))
+                    cfFatal("STEP: SURFACE_OF_LINEAR_EXTRUSION face #"
+                            + std::to_string(faceId)
+                            + " needs two circular bounds at distinct extrusion stations");
+                const int n = arcSegments(r, tolerance, refSpan);
+                auto surfPoint = [&](int k, scalar t)
+                {
+                    const scalar th = refA0 + refSpan * static_cast<scalar>(k)
+                                      / static_cast<scalar>(n);
+                    return g.pl.o + ez * t + fx * (r * std::cos(th))
+                         + fy * (r * std::sin(th));
+                };
+                for (int k = 0; k < n; ++k)
+                {
+                    const scalar thJ = refA0 + refSpan * static_cast<scalar>(k + 1)
+                                       / static_cast<scalar>(n);
+                    const Vector b0 = surfPoint(k, tMin);
+                    const Vector b1 = g.pl.o + ez * tMin
+                                      + fx * (r * std::cos(thJ))
+                                      + fy * (r * std::sin(thJ));
+                    const Vector t0 = surfPoint(k, tMax);
+                    const Vector t1 = g.pl.o + ez * tMax
+                                      + fx * (r * std::cos(thJ))
+                                      + fy * (r * std::sin(thJ));
+                    std::array<StlTriangle, 2> quads = {
+                        StlTriangle{b0, b1, t1}, StlTriangle{b0, t1, t0}};
+                    for (StlTriangle tr : quads)
+                    {
+                        const Vector nrm = cross(tr.b - tr.a, tr.c - tr.a);
+                        if (!faceSense) std::swap(tr.b, tr.c);
+                        const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                        if (!(a > 0) || !(mag(nrm) > 0))
+                            cfFatal("STEP: SURFACE_OF_LINEAR_EXTRUSION face #"
+                                    + std::to_string(faceId)
+                                    + " produced a zero-area triangle");
+                        res.tris.push_back(tr);
+                        res.area += a;
+                        addPoint(tr.a);
+                        addPoint(tr.b);
+                        addPoint(tr.c);
+                    }
+                }
+                ++res.extrudedFaces;
+            }
+            else if (surf.type == "SURFACE_OF_REVOLUTION")
+            {
+                // 5.740 (SURFSWEEP): swept_curve must be a LINE generator
+                // lying in an axial half-plane; the face is the strip
+                // between two coaxial CIRCLE bounds joined by generator
+                // seam LINEs.
+                const int sweptId = f.refArg(surf, 1);
+                const Entity& swept = f.entity(sweptId);
+                if (swept.type != "LINE")
+                    cfFatal("STEP: SURFACE_OF_REVOLUTION #" + std::to_string(surfV.ref)
+                            + " swept_curve is " + swept.type
+                            + " (only LINE profiles are supported)");
+                const Entity& axisEnt = f.get(f.refArg(surf, 2), "AXIS1_PLACEMENT");
+                const Vector q = cartesianPoint(f, f.refArg(axisEnt, 1));
+                const Vector ez = direction(f, f.refArg(axisEnt, 2));
+                const Entity& line = f.entity(sweptId);
+                const Vector p0 = cartesianPoint(f, f.refArg(line, 1));
+                const Entity& lineVec = f.get(f.refArg(line, 2), "VECTOR");
+                const Vector d = direction(f, f.refArg(lineVec, 1));
+                const Vector a0 = p0 - q;
+                if (std::abs(dot(ez, cross(a0, d)))
+                    > std::max(tolerance, 1e-7 * (mag(a0) + 1.0)))
+                    cfFatal("STEP: SURFACE_OF_REVOLUTION #" + std::to_string(surfV.ref)
+                            + " generator LINE is not in an axial plane");
+                const scalar dAx = dot(d, ez);
+                if (std::abs(dAx) < 1e-9)
+                    cfFatal("STEP: SURFACE_OF_REVOLUTION #" + std::to_string(surfV.ref)
+                            + " generator LINE is perpendicular to the axis"
+                              " (planar face; a PLANE surface is expected)");
+                const Vector radA = a0 - ez * dot(a0, ez);
+                const Vector radD = d - ez * dAx;
+                Vector e1;
+                {
+                    // deterministic cylindrical frame about the axis
+                    const Vector helper = std::abs(ez.x) < 0.9 ? Vector{1, 0, 0}
+                                                               : Vector{0, 1, 0};
+                    e1 = helper - ez * dot(helper, ez);
+                    e1 = e1 / mag(e1);
+                }
+                const Vector e2 = cross(ez, e1);
+                const Vector er = mag(radA) > 1e-12 ? radA / mag(radA)
+                                                    : radD / std::max(mag(radD), 1e-30);
+                auto signedRadiusAt = [&](scalar z) -> scalar
+                {
+                    const scalar u = (z - dot(a0, ez)) / dAx;
+                    const Vector p = a0 + d * u;
+                    return dot(p - ez * dot(p, ez), er);
+                };
+                auto radiusAt = [&](scalar z, const char* what) -> scalar
+                {
+                    const scalar r = signedRadiusAt(z);
+                    if (!(r > 1e-12))
+                        cfFatal(std::string("STEP: ") + what
+                                + " collapses the SURFACE_OF_REVOLUTION radius to"
+                                  " the axis");
+                    return r;
+                };
+                auto onSurface = [&](const Vector& p, const char* what, int id, scalar* zOut)
+                {
+                    const Vector rel = p - q;
+                    const scalar z = dot(rel, ez);
+                    const scalar rr = mag(rel - ez * z);
+                    const scalar want = signedRadiusAt(z);
+                    if (!(want > 1e-12)
+                        || std::abs(rr - want) > std::max(tolerance, 1e-7 * want))
+                        cfFatal(std::string("STEP: ") + what + " #" + std::to_string(id)
+                                + " is not on its SURFACE_OF_REVOLUTION");
+                    if (zOut) *zOut = z;
+                };
+                scalar zMin = 0, zMax = 0;
+                bool haveZ = false;
+                int fullCircles = 0;
+                int arcCircles = 0;
+                scalar refA0 = 0, refSpan = 0;
+                bool haveArcRef = false;
+                for (const Val& ov : oeList.list)
+                {
+                    if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
+                    const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
+                    const int ecId = f.refArg(oe, 3);
+                    const Val& oeOrient = f.arg(oe, 4);
+                    if (oeOrient.kind != Val::Enum)
+                        cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                                + " has no orientation flag");
+                    const bool forward = oeOrient.isTrue();
+                    const Entity& ec = f.get(ecId, "EDGE_CURVE");
+                    const int v1 = f.refArg(ec, 1);
+                    const int v2 = f.refArg(ec, 2);
+                    const int curveId = f.refArg(ec, 3);
+                    const Entity& curve = f.entity(curveId);
+                    const Val& sameV = f.arg(ec, 4);
+                    if (sameV.kind != Val::Enum)
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                                + " has no same_sense flag");
+                    const bool same = sameV.isTrue();
+                    seenEdges.insert(ecId);
+                    seenVertices.insert(v1);
+                    seenVertices.insert(v2);
+                    if (curve.type == "CIRCLE")
+                    {
+                        const CircleGeometry ge = readCircle(f, curveId);
+                        const Vector off = ge.pl.o - q;
+                        const scalar zc = dot(off, ez);
+                        if (mag(off - ez * zc)
+                            > std::max(tolerance, 1e-7 * (ge.radius + mag(off))))
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " is not centred on the SURFACE_OF_REVOLUTION"
+                                      " axis");
+                        if (mag(cross(ge.pl.z, ez)) > 1e-6)
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " axis is not along the revolution axis");
+                        const scalar rAt = signedRadiusAt(zc);
+                        if (!(rAt > 1e-12)
+                            || std::abs(ge.radius - rAt) > std::max(tolerance, 1e-7 * rAt))
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " radius does not match its"
+                                      " SURFACE_OF_REVOLUTION");
+                        const Vector va = vertexPoint(f, v1);
+                        const Vector vb = vertexPoint(f, v2);
+                        scalar sa = 0, sb = 0;
+                        onSurface(va, "circle vertex", curveId, &sa);
+                        onSurface(vb, "circle vertex", curveId, &sb);
+                        const scalar axisSign = dot(ge.pl.z, ez) >= 0 ? 1.0 : -1.0;
+                        const scalar twoPi = 2.0 * 3.14159265358979323846;
+                        scalar a0 = 0.0, span = twoPi;
+                        if (v1 != v2)
+                        {
+                            const Vector ras = (forward ? va : vb) - q;
+                            const Vector rae = (forward ? vb : va) - q;
+                            const scalar th0 = std::atan2(dot(ras, e2), dot(ras, e1));
+                            const scalar th1 = std::atan2(dot(rae, e2), dot(rae, e1));
+                            const scalar dir = axisSign * (same ? 1.0 : -1.0)
+                                               * (forward ? 1.0 : -1.0);
+                            const scalar raw = dir * (th1 - th0);
+                            span = raw - twoPi * std::floor(raw / twoPi);
+                            if (span < 1e-12) span += twoPi;
+                            a0 = (dir > 0) ? th0 : (th0 - span);
+                            a0 -= twoPi * std::floor(a0 / twoPi);
+                            ++arcCircles;
+                        }
+                        else
+                        {
+                            ++fullCircles;
+                            a0 = 0.0;
+                            span = twoPi;
+                        }
+                        if (!haveArcRef)
+                        {
+                            refA0 = a0;
+                            refSpan = span;
+                            haveArcRef = true;
+                        }
+                        else
+                        {
+                            const scalar da = std::remainder(a0 - refA0, twoPi);
+                            if (std::abs(da) > std::max(1e-6, tolerance / std::max(rAt, 1e-12))
+                                || std::abs(span - refSpan)
+                                       > std::max(1e-6, tolerance / std::max(rAt, 1e-12)))
+                                cfFatal("STEP: circular bounds of SURFACE_OF_REVOLUTION"
+                                        " face #" + std::to_string(faceId)
+                                        + " do not span the same angular interval");
+                        }
+                        if (!haveZ) { zMin = zMax = zc; haveZ = true; }
+                        else
+                        {
+                            zMin = std::min(zMin, std::min(sa, sb));
+                            zMax = std::max(zMax, std::max(sa, sb));
+                        }
+                        ++res.circleEdges;
+                    }
+                    else if (curve.type == "LINE")
+                    {
+                        const Vector a = vertexPoint(f, v1);
+                        const Vector b = vertexPoint(f, v2);
+                        scalar sa = 0, sb = 0;
+                        onSurface(a, "seam vertex", ecId, &sa);
+                        onSurface(b, "seam vertex", ecId, &sb);
+                        const Vector dx = b - a;
+                        if (mag(dx) > 0 && mag(cross(dx, d)) > 1e-6 * mag(dx))
+                            cfFatal("STEP: seam LINE #" + std::to_string(curveId)
+                                    + " is not parallel to the revolution generator");
+                        if (mag(dx) > 0)
+                        {
+                            // a seam on a revolved surface is a generator:
+                            // its midpoint must lie on the surface too
+                            const Vector mid = (a + b) * 0.5;
+                            scalar sm = 0;
+                            onSurface(mid, "seam midpoint", curveId, &sm);
+                        }
+                        if (haveZ)
+                        {
+                            zMin = std::min(zMin, std::min(sa, sb));
+                            zMax = std::max(zMax, std::max(sa, sb));
+                        }
+                        else
+                        {
+                            zMin = std::min(sa, sb);
+                            zMax = std::max(sa, sb);
+                            haveZ = true;
+                        }
+                    }
+                    else
+                    {
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId) + " on "
+                                + curve.type
+                                + " is outside the supported LINE/CIRCLE edge subset");
+                    }
+                }
+                const int totalCircles = fullCircles + arcCircles;
+                if (totalCircles < 2 || !haveZ || !(zMax - zMin > tolerance)
+                    || !haveArcRef || !(refSpan > 1e-12))
+                    cfFatal("STEP: SURFACE_OF_REVOLUTION face #" + std::to_string(faceId)
+                            + " needs two circular bounds with distinct axial stations");
+                const scalar rMin = radiusAt(zMin, "lower circular bound");
+                const scalar rMax = radiusAt(zMax, "upper circular bound");
+                const int n = arcSegments(std::max(rMin, rMax), tolerance, refSpan);
+                auto surfPoint = [&](int k, scalar z, scalar r)
+                {
+                    const scalar th = refA0 + refSpan * static_cast<scalar>(k)
+                                      / static_cast<scalar>(n);
+                    return q + ez * z + e1 * (r * std::cos(th))
+                         + e2 * (r * std::sin(th));
+                };
+                for (int k = 0; k < n; ++k)
+                {
+                    const scalar thJ = refA0 + refSpan * static_cast<scalar>(k + 1)
+                                       / static_cast<scalar>(n);
+                    const Vector b0 = surfPoint(k, zMin, rMin);
+                    const Vector b1 = q + ez * zMin + e1 * (rMin * std::cos(thJ))
+                                      + e2 * (rMin * std::sin(thJ));
+                    const Vector t0 = surfPoint(k, zMax, rMax);
+                    const Vector t1 = q + ez * zMax + e1 * (rMax * std::cos(thJ))
+                                      + e2 * (rMax * std::sin(thJ));
+                    std::array<StlTriangle, 2> quads = {
+                        StlTriangle{b0, b1, t1}, StlTriangle{b0, t1, t0}};
+                    for (StlTriangle tr : quads)
+                    {
+                        const Vector nrm = cross(tr.b - tr.a, tr.c - tr.a);
+                        if (!faceSense) std::swap(tr.b, tr.c);
+                        const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                        if (!(a > 0) || !(mag(nrm) > 0))
+                            cfFatal("STEP: SURFACE_OF_REVOLUTION face #"
+                                    + std::to_string(faceId)
+                                    + " produced a zero-area triangle");
+                        res.tris.push_back(tr);
+                        res.area += a;
+                        addPoint(tr.a);
+                        addPoint(tr.b);
+                        addPoint(tr.c);
+                    }
+                }
+                ++res.revolvedFaces;
+            }
             else if (surf.type == "SPHERICAL_SURFACE")
             {
                 if (bounds.list.size() < 1 || bounds.list.size() > 2)
@@ -1645,8 +2113,8 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
             else
             {
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId) + " uses surface "
-                        + surf.type + " which is outside the PLANE/CYLINDRICAL_SURFACE"
-                        " subset (not supported)");
+                        + surf.type + " which is outside the supported analytic/swept"
+                        " surface subset (not supported)");
             }
             ++res.faces;
         }

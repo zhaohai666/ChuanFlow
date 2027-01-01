@@ -2883,6 +2883,243 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 ++res.extrudedFaces;
                 }
             }
+            else if (surf.type == "SURFACE_OF_REVOLUTION"
+                     && (f.entity(f.refArg(surf, 1)).type == "B_SPLINE_CURVE_WITH_KNOTS"
+                         || f.entity(f.refArg(surf, 1)).type
+                            == "RATIONAL_B_SPLINE_CURVE"))
+            {
+                // 5.746 (BSREV): swept_curve is a non-rational / rational
+                // B-spline meridian generator in an axial half-plane; the
+                // face is the revolved strip between two full coaxial circular
+                // bounds, joined by two B-spline seam copies of the generator.
+                const int sweptId = f.refArg(surf, 1);
+                const std::string tag = "SURFACE_OF_REVOLUTION #"
+                                      + std::to_string(surfV.ref);
+                const Entity& swept = f.entity(sweptId);
+                const BSplineCurveData gen = readBSplineCurve(f, sweptId);
+                const Entity& axisEnt = f.get(f.refArg(surf, 2), "AXIS1_PLACEMENT");
+                const Vector q = cartesianPoint(f, f.refArg(axisEnt, 1));
+                const Vector ez = direction(f, f.refArg(axisEnt, 2));
+                const Vector a0 = gen.ctrl.front() - q;
+                Vector er = a0 - ez * dot(a0, ez);
+                if (!(mag(er) > 1e-12))
+                    cfFatal("STEP: " + tag + " generator starts on the revolution axis");
+                er = er / mag(er);
+                const Vector e2 = cross(ez, er);
+                for (const Vector& cp : gen.ctrl)
+                {
+                    const Vector a = cp - q;
+                    if (std::abs(dot(a, e2))
+                        > std::max(tolerance, 1e-7 * (1.0 + mag(a))))
+                        cfFatal("STEP: " + tag
+                                + " generator B-spline is not in an axial plane");
+                    if (!(dot(a, er) > 1e-12))
+                        cfFatal("STEP: " + tag
+                                + " generator B-spline collapses the radius to the axis");
+                }
+                const std::vector<Vector> stations = sampleBSpline(gen, tolerance);
+                if (stations.size() < 2)
+                    cfFatal("STEP: " + tag + " generator discretisation is degenerate");
+                std::vector<scalar> zs, rs;
+                scalar maxR = 0;
+                for (const Vector& p : stations)
+                {
+                    const scalar z = dot(p, ez);
+                    const scalar r = dot(p, er);
+                    if (!(r > 1e-12))
+                        cfFatal("STEP: " + tag
+                                + " generator collapses the radius to the axis");
+                    if (!zs.empty() && !(z > zs.back()))
+                        cfFatal("STEP: " + tag
+                                + " generator is not monotone along the revolution axis");
+                    zs.push_back(z);
+                    rs.push_back(r);
+                    maxR = std::max(maxR, r);
+                }
+                const scalar u0 = gen.knots[gen.degree];
+                const scalar u1 = gen.knots[static_cast<int>(gen.ctrl.size())];
+                auto genRel = [&](scalar u) -> Vector
+                {
+                    return evalBSplineCurve(gen, u) - q;
+                };
+                auto radiusAtZ = [&](scalar z, const char* what) -> scalar
+                {
+                    if (z < zs.front() - tolerance || z > zs.back() + tolerance)
+                        cfFatal(std::string("STEP: ") + what + " is outside its "
+                                + tag + " generator");
+                    scalar lo = u0, hi = u1;
+                    for (int it = 0; it < 64; ++it)
+                    {
+                        const scalar um = 0.5 * (lo + hi);
+                        if (dot(genRel(um), ez) < z) lo = um;
+                        else hi = um;
+                    }
+                    return dot(genRel(0.5 * (lo + hi)), er);
+                };
+                scalar zMin = 0, zMax = 0;
+                bool haveZ = false;
+                int circles = 0, seams = 0;
+                scalar refA0 = 0, refSpan = 0;
+                bool haveArcRef = false;
+                for (const Val& ov : oeList.list)
+                {
+                    if (!ov.isRef()) cfFatal("STEP: EDGE_LOOP holds a non-reference");
+                    const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
+                    const int ecId = f.refArg(oe, 3);
+                    const Val& oeOrient = f.arg(oe, 4);
+                    if (oeOrient.kind != Val::Enum)
+                        cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                                + " has no orientation flag");
+                    const Entity& ec = f.get(ecId, "EDGE_CURVE");
+                    const int v1 = f.refArg(ec, 1);
+                    const int v2 = f.refArg(ec, 2);
+                    const int curveId = f.refArg(ec, 3);
+                    const Entity& curve = f.entity(curveId);
+                    const Val& sameV = f.arg(ec, 4);
+                    if (sameV.kind != Val::Enum)
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId)
+                                + " has no same_sense flag");
+                    seenEdges.insert(ecId);
+                    seenVertices.insert(v1);
+                    seenVertices.insert(v2);
+                    if (curve.type == "CIRCLE")
+                    {
+                        if (v1 != v2)
+                            cfFatal("STEP: " + tag + " with a B-spline generator"
+                                    " only supports full circular bounds");
+                        const CircleGeometry ge = readCircle(f, curveId);
+                        const Vector off = ge.pl.o - q;
+                        const scalar zc = dot(off, ez);
+                        if (mag(off - ez * zc)
+                            > std::max(tolerance, 1e-7 * (ge.radius + mag(off)))
+                            || mag(cross(ge.pl.z, ez)) > 1e-6)
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " is not coaxial with " + tag);
+                        const scalar rAt = radiusAtZ(zc, "circle");
+                        if (!(rAt > 1e-12)
+                            || std::abs(ge.radius - rAt)
+                               > std::max(tolerance, 1e-7 * rAt))
+                            cfFatal("STEP: CIRCLE #" + std::to_string(curveId)
+                                    + " radius does not match " + tag);
+                        if (!haveZ)
+                        {
+                            zMin = zMax = zc;
+                            haveZ = true;
+                        }
+                        else
+                        {
+                            zMin = std::min(zMin, zc);
+                            zMax = std::max(zMax, zc);
+                        }
+                        refA0 = 0.0;
+                        refSpan = 2.0 * 3.14159265358979323846;
+                        haveArcRef = true;
+                        ++circles;
+                        ++res.circleEdges;
+                    }
+                    else if (curve.type == "B_SPLINE_CURVE_WITH_KNOTS"
+                             || curve.type == "RATIONAL_B_SPLINE_CURVE")
+                    {
+                        const BSplineCurveData sm = readBSplineCurve(f, curveId);
+                        const std::vector<Vector> spts = sampleBSpline(sm, tolerance);
+                        const std::vector<Vector> rev(spts.rbegin(), spts.rend());
+                        auto matches = [&](const std::vector<Vector>& a,
+                                           const std::vector<Vector>& b)
+                        {
+                            if (a.size() != b.size()) return false;
+                            for (std::size_t i = 0; i < a.size(); ++i)
+                                if (mag(a[i] - b[i])
+                                    > std::max(tolerance, 1e-7 * (1.0 + mag(b[i]))))
+                                    return false;
+                            return true;
+                        };
+                        if (!matches(spts, stations) && !matches(rev, stations))
+                            cfFatal("STEP: seam " + curve.type + " #"
+                                    + std::to_string(curveId)
+                                    + " does not match the revolution generator");
+                        const scalar za = dot(vertexPoint(f, v1) - q, ez);
+                        const scalar zb = dot(vertexPoint(f, v2) - q, ez);
+                        if (!haveZ)
+                        {
+                            zMin = std::min(za, zb);
+                            zMax = std::max(za, zb);
+                            haveZ = true;
+                        }
+                        else
+                        {
+                            zMin = std::min(zMin, std::min(za, zb));
+                            zMax = std::max(zMax, std::max(za, zb));
+                        }
+                        ++seams;
+                        ++res.splineEdges;
+                    }
+                    else
+                    {
+                        cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId) + " on "
+                                + curve.type
+                                + " is outside the supported B-spline/CIRCLE edge subset");
+                    }
+                }
+                const scalar rMin = radiusAtZ(zMin, "lower circular bound");
+                const scalar rMax = radiusAtZ(zMax, "upper circular bound");
+                const scalar etol = std::max(tolerance, 1e-7);
+                if (circles != 2 || seams != 2 || !haveArcRef
+                    || !(zMax - zMin > tolerance)
+                    || std::abs(zMin - zs.front()) > etol * (1.0 + std::abs(zMin))
+                    || std::abs(zMax - zs.back()) > etol * (1.0 + std::abs(zMax))
+                    || std::abs(rMin - rs.front()) > etol * (1.0 + rMin)
+                    || std::abs(rMax - rs.back()) > etol * (1.0 + rMax))
+                    cfFatal("STEP: " + tag + " with a B-spline generator needs two"
+                            " full circular bounds at the generator endpoints and"
+                            " two matching seam B-spline edges");
+                if (maxR > std::max(rMin, rMax)
+                            + std::max(tolerance, 1e-7 * (1.0 + maxR)))
+                    cfFatal("STEP: " + tag
+                            + " generator radius exceeds the circular bounds");
+                const int n = arcSegments(std::max(rMin, rMax), tolerance, refSpan);
+                auto surfPoint = [&](std::size_t j, int k)
+                {
+                    const scalar th = refA0 + refSpan * static_cast<scalar>(k)
+                                      / static_cast<scalar>(n);
+                    return q + ez * zs[j] + er * (rs[j] * std::cos(th))
+                         + e2 * (rs[j] * std::sin(th));
+                };
+                for (std::size_t j = 0; j + 1 < stations.size(); ++j)
+                {
+                    for (int k = 0; k < n; ++k)
+                    {
+                        const scalar thJ = refA0 + refSpan
+                                           * static_cast<scalar>(k + 1)
+                                           / static_cast<scalar>(n);
+                        const Vector b0 = surfPoint(j, k);
+                        const Vector b1 = q + ez * zs[j]
+                                        + er * (rs[j] * std::cos(thJ))
+                                        + e2 * (rs[j] * std::sin(thJ));
+                        const Vector t0 = surfPoint(j + 1, k);
+                        const Vector t1 = q + ez * zs[j + 1]
+                                        + er * (rs[j + 1] * std::cos(thJ))
+                                        + e2 * (rs[j + 1] * std::sin(thJ));
+                        std::array<StlTriangle, 2> quads = {
+                            StlTriangle{b0, b1, t1}, StlTriangle{b0, t1, t0}};
+                        for (StlTriangle tr : quads)
+                        {
+                            const Vector nrm = cross(tr.b - tr.a, tr.c - tr.a);
+                            if (!faceSense) std::swap(tr.b, tr.c);
+                            const scalar a = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                            if (!(a > 0) || !(mag(nrm) > 0))
+                                cfFatal("STEP: " + tag + " face #"
+                                        + std::to_string(faceId)
+                                        + " produced a zero-area triangle");
+                            res.tris.push_back(tr);
+                            res.area += a;
+                            addPoint(tr.a);
+                            addPoint(tr.b);
+                            addPoint(tr.c);
+                        }
+                    }
+                }
+                ++res.revolvedFaces;
+            }
             else if (surf.type == "SURFACE_OF_REVOLUTION")
             {
                 // 5.740 (SURFSWEEP): swept_curve must be a LINE generator

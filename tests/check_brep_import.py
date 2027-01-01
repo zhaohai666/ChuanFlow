@@ -1483,6 +1483,142 @@ def add_bspline_closed_surface(sb, kind="tube", bad=None):
     return sb.solid([face])
 
 
+# --------------------------------------------------- 5.746 revolved B-spline generator reference
+# (control points (r,0,z) in the x-z axial half-plane, distinct knots,
+# multiplicities, optional rational weights)
+REVSURF_SPECS = {
+    "quad": ([(1.1, 0.0, 0.0), (1.0, 0.0, 0.5), (1.2, 0.0, 1.0)],
+             [0.0, 1.0], [3, 3], None),
+    "ratquad": ([(1.1, 0.0, 0.0), (1.0, 0.0, 0.5), (1.2, 0.0, 1.0)],
+                [0.0, 1.0], [3, 3], [1.0, 1.5, 1.0]),
+}
+
+
+def rev_bspline_expect(kind, tol):
+    """Mirror of the B-spline-generator revolution: adaptive meridian stations
+    times the cap circle angular count at the larger endpoint radius."""
+    ctrl, knots, mults, weights = REVSURF_SPECS[kind]
+    ek = bspline_knots(knots, mults)
+    stations = bspline_sample(ctrl, ek, 2, tol, weights)
+    zs = [p[2] for p in stations]
+    rs = [p[0] for p in stations]
+    c = tol / max(rs[0], rs[-1])
+    tmax = 2.0 * math.acos(max(-1.0, 1.0 - c)) if c < 2.0 else math.pi
+    n = max(1, min(4096, math.ceil(2.0 * math.pi / tmax)))
+    tris = []
+    for j in range(len(stations) - 1):
+        for k in range(n):
+            tk = 2.0 * math.pi * k / n
+            tj = 2.0 * math.pi * (k + 1) / n
+            b0 = [rs[j] * math.cos(tk), rs[j] * math.sin(tk), zs[j]]
+            b1 = [rs[j] * math.cos(tj), rs[j] * math.sin(tj), zs[j]]
+            t0 = [rs[j + 1] * math.cos(tk), rs[j + 1] * math.sin(tk), zs[j + 1]]
+            t1 = [rs[j + 1] * math.cos(tj), rs[j + 1] * math.sin(tj), zs[j + 1]]
+            tris.append((b0, b1, t1))
+            tris.append((b0, t1, t0))
+    # two planar n-gon caps (fan triangulation of the convex polygon,
+    # outward -z at the bottom and +z at the top)
+    for rad, zc, nz in ((rs[0], zs[0], -1.0), (rs[-1], zs[-1], 1.0)):
+        ring = [[rad * math.cos(2.0 * math.pi * k / n),
+                 rad * math.sin(2.0 * math.pi * k / n), zc] for k in range(n)]
+        for j in range(1, n - 1):
+            a, b, cpt = ring[0], ring[j], ring[j + 1]
+            if dot(cross(sub(b, a), sub(cpt, a)), [0, 0, nz]) < 0:
+                b, cpt = cpt, b
+            tris.append((a, b, cpt))
+    area = 0.0
+    vol = 0.0
+    for a, b, cpt in tris:
+        cr = cross(sub(b, a), sub(cpt, a))
+        area += 0.5 * math.sqrt(dot(cr, cr))
+        vol += dot(a, cross(b, cpt)) / 6.0
+    return {"stations": len(stations), "n": n, "tris": len(tris),
+            "points": n * len(stations), "area": area, "volume": vol}
+
+
+def add_revolved_bspline(sb, kind="quad", bad=None):
+    """Solid with two planar circular caps + a SURFACE_OF_REVOLUTION whose
+    swept_curve is a B-spline (or rational complex entity) meridian generator,
+    closed by two seam B-spline copies of the generator. `bad` injects a
+    rejection: 'skew' lifts a control point off the axial plane, 'axis' crosses
+    the revolution axis, 'bulge' pushes the meridian radius past the cap radii,
+    'nonmonotone' bends the axial coordinate back, 'seam' shifts a seam curve."""
+    ctrl, knots, mults, weights = REVSURF_SPECS[kind]
+    ctrl = [list(p) for p in ctrl]
+    w = list(weights) if weights is not None else None
+    if bad == "skew":
+        ctrl[1][1] = 0.3
+    if bad == "axis":
+        ctrl[1][0] = -0.5
+    if bad == "bulge":
+        ctrl[1][0] = 2.0
+    if bad == "nonmonotone":
+        ctrl[1][2] = 1.5
+    rev_ctrl = [list(p) for p in reversed(ctrl)]
+    rev_w = list(reversed(w)) if w is not None else None
+    if bad == "seam":
+        rev_ctrl[1][0] += 0.5
+    s = sb.s
+    z0, z1 = ctrl[0][2], ctrl[-1][2]
+    r0, r1 = ctrl[0][0], ctrl[-1][0]
+    xdir = s.add("DIRECTION('',(1.,0.,0.))")
+    zdir = s.add("DIRECTION('',(0.,0.,1.))")
+    orig0 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z0)))
+    orig1 = s.add("CARTESIAN_POINT('',%s)" % fvec((0, 0, z1)))
+    ax0 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig0, zdir, xdir))
+    ax1 = s.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (orig1, zdir, xdir))
+    plane0 = s.add("PLANE('',#%d)" % ax0)
+    plane1 = s.add("PLANE('',#%d)" % ax1)
+    p0 = s.add("CARTESIAN_POINT('',%s)" % fvec((r0, 0, z0)))
+    p1 = s.add("CARTESIAN_POINT('',%s)" % fvec((r1, 0, z1)))
+    v0 = s.add("VERTEX_POINT('',#%d)" % p0)
+    v1 = s.add("VERTEX_POINT('',#%d)" % p1)
+    circ0 = s.add("CIRCLE('',#%d,%s)" % (ax0, fnum(r0)))
+    circ1 = s.add("CIRCLE('',#%d,%s)" % (ax1, fnum(r1)))
+    ec0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v0, circ0))
+    ec1 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v1, circ1))
+    oe0 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oe1 = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    loop0 = s.add("EDGE_LOOP('',(#%d))" % oe0)
+    loop1 = s.add("EDGE_LOOP('',(#%d))" % oe1)
+    b0 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop0)
+    b1 = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop1)
+    f0 = s.add("ADVANCED_FACE('',(#%d),#%d,.F.)" % (b0, plane0))
+    f1 = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (b1, plane1))
+    mtxt = ",".join("%d" % m for m in mults)
+    ktxt = ",".join(fnum(k) for k in knots)
+
+    def curve_entity(cpts, ww):
+        refs = [s.add("CARTESIAN_POINT('',%s)" % fvec(p)) for p in cpts]
+        ctext = "(%s)" % ",".join("#%d" % r for r in refs)
+        if ww is None:
+            return s.add(
+                "B_SPLINE_CURVE_WITH_KNOTS('',2,%s,.UNSPECIFIED.,.F.,.F.,"
+                "(%s),(%s),.UNSPECIFIED.)" % (ctext, mtxt, ktxt))
+        wtxt = ",".join(fnum(wv) for wv in ww)
+        return s.add(
+            "( BOUNDED_CURVE() B_SPLINE_CURVE(2,%s,.UNSPECIFIED.,.F.,.F.)"
+            " B_SPLINE_CURVE_WITH_KNOTS((%s),(%s),.UNSPECIFIED.) CURVE()"
+            " GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((%s))"
+            " REPRESENTATION_ITEM('') )" % (ctext, mtxt, ktxt, wtxt))
+
+    gen = curve_entity(ctrl, w)
+    gen_rev = curve_entity(rev_ctrl, rev_w)
+    ecU = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v0, v1, gen))
+    ecD = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (v1, v0, gen_rev))
+    aq = s.add("CARTESIAN_POINT('',(0.,0.,0.))")
+    axis1 = s.add("AXIS1_PLACEMENT('',#%d,#%d)" % (aq, zdir))
+    surf = s.add("SURFACE_OF_REVOLUTION('',#%d,#%d)" % (gen, axis1))
+    oeT = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec1)
+    oeD = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecD)
+    oeB = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec0)
+    oeU = s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ecU)
+    loop = s.add("EDGE_LOOP('',(#%d,#%d,#%d,#%d))" % (oeT, oeD, oeB, oeU))
+    bnd = s.add("FACE_OUTER_BOUND('',#%d,.T.)" % loop)
+    fl = s.add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bnd, surf))
+    return sb.solid([f0, f1, fl])
+
+
 def main():
     brep = os.path.abspath(sys.argv[1])
     repair = os.path.abspath(sys.argv[2])
@@ -2462,6 +2598,42 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- T revolved B-spline generators (5.746)
+    # T1 non-rational B-spline meridian, T2 rational (complex entity) meridian,
+    # both revolved between two full coaxial circular caps.
+    for tag, kind in (("T1", "quad"), ("T2", "ratquad")):
+        ex = rev_bspline_expect(kind, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_revolved_bspline(sb, kind=kind)
+        ph = write(work, "revsurf_%s.step" % kind, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: revolved B-spline generator %s exits 0" % (tag, kind),
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: revolved B-spline %s report parsed" % (tag, kind), o is not None)
+        if o:
+            check("%s: revolved B-spline %s counts 1/3/4/2/%d/%d"
+                  % (tag, kind, ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, 3, 4, 2, ex["tris"], ex["points"]),
+                  "stations=%d n=%d %s" % (ex["stations"], ex["n"], str(o)))
+            check("%s: revolved B-spline %s volume matches mirror" % (tag, kind),
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: revolved B-spline %s area matches mirror" % (tag, kind),
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: swept extrudedFaces 0 revolvedFaces 1 reported" % tag,
+                  "brepImport: swept extrudedFaces 0 revolvedFaces 1" in r.stdout,
+                  r.stdout[-300:])
+            check("%s: spline splineEdges 2 reported" % tag,
+                  "brepImport: spline splineEdges 2" in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -2620,6 +2792,23 @@ def main():
         st = Step()
         sb = SolidBuilder(st)
         add_bspline_closed_surface(sb, kind="tube", bad=bad)
+        expect_fail(tag, st.text(), needle, tol="0.05")
+
+    # 5.746 revolved B-spline generator rejections
+    for tag, bad, needle in (
+            ("E41_revsurf_skew", "skew",
+             "generator B-spline is not in an axial plane"),
+            ("E42_revsurf_axis", "axis",
+             "generator B-spline collapses the radius to the axis"),
+            ("E43_revsurf_bulge", "bulge",
+             "generator radius exceeds the circular bounds"),
+            ("E44_revsurf_nonmonotone", "nonmonotone",
+             "generator is not monotone along the revolution axis"),
+            ("E45_revsurf_seam", "seam",
+             "does not match the revolution generator")):
+        st = Step()
+        sb = SolidBuilder(st)
+        add_revolved_bspline(sb, kind="quad", bad=bad)
         expect_fail(tag, st.text(), needle, tol="0.05")
 
     st = Step()

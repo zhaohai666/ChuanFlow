@@ -53,6 +53,11 @@ namespace cf
 ///   GEOMETRIC_REPRESENTATION_ITEM / REPRESENTATION_ITEM('name')]), evaluated
 ///   by homogeneous tensor-product de Boor with a positive finite weight grid
 ///   matching the control net and coincident seam control points and weights.
+///   and since 5.746 (BSREV) a SURFACE_OF_REVOLUTION whose swept_curve is a
+///   non-rational or rational B-spline meridian generator in an axial
+///   half-plane, revolved between two full coaxial circular bounds and two
+///   matching seam B-spline copies (monotone axial coordinate and radius
+///   bounded by the endpoint circle radii).
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -71,10 +76,12 @@ namespace cf
 /// solid comes out with outward normals and a positive signed volume.
 ///
 /// What is refused loudly (not silently approximated):
-///   - other curved surfaces (B-spline/NURBS surfaces), oblique
+///   - bound-carrying or trimmed B-spline/NURBS surfaces, other curved surfaces, oblique
 ///     extrusions, extrusions of non-CIRCLE/B-spline profiles, revolutions
-///     of non-LINE profiles, generators perpendicular to the axis or
-///     collapsing the radius to the axis, generators outside an axial plane,
+///     of non-LINE/non-B-spline profiles, generators perpendicular to the
+///     axis or collapsing the radius to the axis, generators outside an axial
+///     plane or non-monotone along the axis, B-spline generator radius
+///     exceeding the circular bounds or seam curves not matching the generator,
 ///     offset surfaces with a non-analytic or nested OFFSET_SURFACE basis,
 ///     offsets whose distance collapses a basis radius to <= 0,
 ///   - B-spline profiles that leave the extrusion-perpendicular plane, profi-
@@ -108,9 +115,9 @@ struct BrepImportResult
     int sphericalFaces = 0;
     int toroidalFaces = 0;
     int extrudedFaces = 0;   // 5.740: SURFACE_OF_LINEAR_EXTRUSION (CIRCLE profile)
-    int revolvedFaces = 0;   // 5.740: SURFACE_OF_REVOLUTION (LINE generator)
+    int revolvedFaces = 0;   // 5.740/5.746: SURFACE_OF_REVOLUTION (LINE/B-spline generator)
     int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
-    int splineEdges = 0;     // 5.742/5.743: B-spline (rational/complex) edge curves
+    int splineEdges = 0;     // 5.742/5.743/5.746: B-spline (rational/complex) edges
     int splineSurfaces = 0;  // 5.744/5.745: closed B-spline (rational) surface faces
     int circleEdges = 0;
     int edges = 0;

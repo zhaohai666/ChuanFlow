@@ -188,6 +188,15 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep rational (NURBS) surfaces (§5.745)** — `chflow-3d-brep-import` now reads the STEP complex
+  entity instance `( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...)
+  GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...))) REPRESENTATION_ITEM('')
+  SURFACE() )` for bound-free closed rational tensor-product surfaces and evaluates them by
+  homogeneous de Boor (weight grid must match the control net, finite and positive; seam control
+  rows/columns and weights must coincide). Same additive line `brepImport: spline splineSurfaces N`
+  and 16384-point cap as §5.744; bounded/trimmed panels and pole closures stay refused
+  (`verify.brepImport`, 258 checks: an exact rational torus and a non-square 7x9 weighted net
+  against an independent Python mirror plus `stl-repair` watertightness, 4 new rejections).
 - **B-rep closed B-spline surfaces (§5.744)** — `chflow-3d-brep-import` now reads the simple entity
   `B_SPLINE_SURFACE_WITH_KNOTS` on a bound-free `ADVANCED_FACE` that is closed in both parameter
   directions with coincident seam control rows/columns (torus topology). Tensor-product de Boor

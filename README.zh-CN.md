@@ -135,6 +135,13 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 有理（NURBS）曲面（§5.745）**：`chflow-3d-brep-import` 支持无界闭合有理张量积曲面的 STEP
+  complex entity 实例 `( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...)
+  GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...))) REPRESENTATION_ITEM('') SURFACE() )`，
+  以齐次坐标张量积 de Boor 求值（权重网格须与控制网同形、有限且 > 0；接缝控制行/列与权重均须重合）；
+  沿用 §5.744 的 additive 行 `brepImport: spline splineSurfaces N` 与 16384 点上限；带边界/裁剪面片与
+  球极闭合仍响亮拒收（`verify.brepImport` 258 条：精确有理环面与非方 7×9 加权控制网对独立 Python
+  镜像逐值一致 + `stl-repair` 闭合水密，新增 4 条拒收）。
 - **B-rep 闭合 B 样条曲面（§5.744）**：`chflow-3d-brep-import` 支持无界 `ADVANCED_FACE` 上的简单实体
   `B_SPLINE_SURFACE_WITH_KNOTS`（双向闭合且接缝控制行/列重合，环面拓扑）：张量积 de Boor 求值，
   按节点区间均匀网格并以 5 点单元平坦度 ≤ tol/2 自适应加倍（16384 点硬上限响亮拒收），双向环向闭合、

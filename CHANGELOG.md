@@ -3654,6 +3654,21 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.745（NURBSURF）B-rep 有理 B 样条曲面：complex entity 解析、齐次张量积 de Boor、闭合曲面离散（`chflow-3d-brep-import`，#13 子项）
+
+- **目的**：§5.744 只支持非有理简单实体 `B_SPLINE_SURFACE_WITH_KNOTS`，任何 `RATIONAL_B_SPLINE_SURFACE`（STEP 中必以 complex entity instance `#id = ( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...))) REPRESENTATION_ITEM('') SURFACE() )` 出现）都会整文件拒收。本轮支持**有理张量积 B 样条曲面**（NURBS 曲面）：扩展 complex entity 解析合成带权重网格的 `RATIONAL_B_SPLINE_SURFACE` 实体，齐次坐标张量积 de Boor 求值，复用 §5.744 的无界闭合曲面离散路径。缺省输出逐字节不变（非有理路径仍走原 `evalBSplineSurface` 算术）。
+- **complex entity 解析**（`parseComplexEntity`）：按组件名判定曲线族或曲面族（`B_SPLINE_CURVE*` vs `B_SPLINE_SURFACE*`，两者皆无或混用即拒），曲面族允许 `B_SPLINE_SURFACE`（7 参）、`B_SPLINE_SURFACE_WITH_KNOTS`（5 参）、`RATIONAL_B_SPLINE_SURFACE`（1 参）必须同时出现，`BOUNDED_SURFACE`/`SURFACE`/`GEOMETRIC_REPRESENTATION_ITEM` 须无参，`REPRESENTATION_ITEM('name')` 恰 1 个字符串；重复/未知组件/缺必需组件按「complex entity instance #<id> is not supported」拒收。合成 `type = "RATIONAL_B_SPLINE_SURFACE"`，`args = [name, u_deg, v_deg, ctrl_list, form, u_closed, v_closed, self_int, u_mults, v_mults, u_knots, v_knots, knot_spec, weights]`（base=1 时 `base+13`）。
+- **权重校验**（`readBSplineSurface` 扩接受 `RATIONAL_B_SPLINE_SURFACE`）：权重为二维列表、外层行数 = u 控制行数、每行长度 = v 控制列数、逐项数值且 > 0 且有限（「weights are not a list」「weight grid does not match the control net」「weight is not a number」「weights must be positive and finite」）；`BSplineSurfaceData` 新增 `weights` + `rational()`。
+- **求值**（`evalRationalBSplineSurface`/`evalSurfacePoint`）：齐次坐标张量积 de Boor（控制点 `P_ij·w_ij` 与权重 `w_ij` 同步混合，先 v 后 u，输出 `d[p]/tw[p]`）；`tessellateClosedBSplineSurface` 全部改用 `evalSurfacePoint` 分派，非有理调用原函数逐值不变。
+- **面校验/拒收**：`B_SPLINE_SURFACE_WITH_KNOTS` 与 `RATIONAL_B_SPLINE_SURFACE` 共用无界闭合分支（文案用实际 `surf.type`）；有理曲面额外校验 u/v 接缝权重行/列重合（`|wa−wb| ≤ 1e-9(1+max(wa,wb))`，否则「closed u/v seam weights do not coincide」）；`RATIONAL_B_SPLINE_SURFACE` 移出 `refused`（`B_SPLINE_SURFACE` 仍拒收）。
+- **报告**：沿用 `brepImport: spline splineSurfaces N`（有理曲面同样计数）；`BrepImport.h` Scope/Refused 头注释同步。
+- **验收**：`verify.brepImport` 238→258 条全绿（新增 R1/R2 两组正例 16 条 + E37–E40 四条拒收）。
+  - R1 精确有理环面（9×9 控制网，两向均为有理二次单位圆环、权重 1 与 √2/2 交替外积，R=1、r=0.4；理论 V=2π²Rr²=3.15827340835、A=4π²Rr=15.7913670417）：tol=0.05 自适应至 32×32 网格；1 实体/1 面/0 边/0 顶点/2048 三角/1024 点；体积 3.11764849526、面积 15.7022826271（对离散镜像逐值一致 `<1e-9`，相对精确环面 −1.3% / −0.56% 为网格内接近似）；`spline splineSurfaces 1`、无 `splineEdges` 行；stl-repair closed/watertight。
+  - R2 非方 7×9 控制网有理曲面（u 3 区间 × v 4 区间，u 权重 [1,0.8,0.9,1,0.9,0.8,1]、v 权重 1/√2/2 交替，R=3.0、r=0.8）：网格 24×32；1/1/0/0/1536/768；体积 25.4500487638、面积 73.2994203585 对镜像逐值一致；stl-repair closed/watertight。
+  - E37 权重行长度不符（「weight grid does not match the control net」）；E38 权重为 0（「weights must be positive and finite」）；E39 接缝权重行被缩放（「closed u seam weights do not coincide」）；E40 complex 实例缺 `B_SPLINE_SURFACE_WITH_KNOTS` 组件（「complex entity」）。旧 checker 238/238 全绿。
+  - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3；全量 ctest 655/659（4 个已知环境伪失败：gui.dom、gui.domKernel、verify.shutInPrimitives、verify.checkpoint 不变）。
+- **边界（如实）**：仅有理**无界双向闭合**（环面拓扑，接缝控制行/列与权重均重合）的张量积 B 样条曲面；带边界/裁剪环面片、球极闭合曲面与 `TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE` 仍拒收；曲面仅整面三角化未接体网格；离散为均匀网格自适应（16384 点硬上限）；`SURFACE_OF_REVOLUTION` 仍只收 LINE 母线。
+
 ## §5.744（BSSURF）B-rep 闭合 B 样条曲面：张量积 de Boor、5 点平坦度自适应网格、无界闭曲面三角化（`chflow-3d-brep-import`，#13 子项）
 
 - **目的**：§5.742/§5.743 只支持 B 样条与有理 B 样条**曲线**，`B_SPLINE_SURFACE_WITH_KNOTS` 仍在文件级 `refused` 集合中整文件拒收。本轮支持**无界闭合张量积 B 样条曲面**：`ADVANCED_FACE` 的曲面为简单实体 `B_SPLINE_SURFACE_WITH_KNOTS`、`bounds` 为空、`u_closed` 与 `v_closed` 均为 `.T.`、且 u/v 两条接缝控制行/列重合（环面拓扑），解析控制网与双向节点向量后按 5 点平坦度自适应生成环向闭合四边形网格并三角化。缺省输出逐字节不变（无 B 样条曲面面的旧算例不受影响，仅新增 additive 报告行）。

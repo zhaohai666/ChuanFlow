@@ -66,7 +66,14 @@ namespace cf
 ///   trimmed B-spline / rational B-spline faces whose FACE_OUTER_BOUND and
 ///   FACE_BOUND loops carry SURFACE_CURVE + PCURVE axis-aligned rectangular
 ///   parameter bounds (aligned to surface knot breaks, optional inner holes),
-///   tessellated with global per-surface adaptive subdivisions.
+///   tessellated with global per-surface adaptive subdivisions; and since
+///   5.749 (BREPASM) the AP214/AP210 assembly product structure
+///   NEXT_ASSEMBLY_USAGE_OCCURRENCE -> PRODUCT_DEFINITION_SHAPE ->
+///   SHAPE_DEFINITION_REPRESENTATION -> ADVANCED_BREP_SHAPE_REPRESENTATION
+///   with REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION whose
+///   ITEM_DEFINED_TRANSFORMATION holds the parent/child AXIS2_PLACEMENT_3D
+///   frames, composing a rigid placement per solid instance (including nested
+///   subassemblies) and reporting non-identity instances as `placedSolids`.
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -75,7 +82,8 @@ namespace cf
 ///   bounds with the same angular count.
 ///   `segments = clamp(ceil(span/(2*acos(1-tol/r))), 1, 4096)`. Multiple
 ///   MANIFOLD_SOLID_BREP solids in one file are tessellated into one STL and
-///   reported separately (`solids`), without product-structure assembly moves.
+///   reported separately (`solids`); without a NAUO product structure all
+///   geometry stays bit-exact in its original coordinates.
 ///
 /// Every face loop is projected into its own plane and ear-clipped (concave
 /// polygons included, collinear vertices dropped); planar inner loops are
@@ -105,6 +113,11 @@ namespace cf
 ///     surfaces with a malformed/non-positive weight grid, trimmed loops that
 ///     are non-rectangular, off knot breaks, outside/overlapping holes or whose
 ///     PCURVE/3D curve is missing, malformed or off the surface,
+///   - assembly structures with a cycle, missing/conflicting placement
+///     (ITEM_DEFINED_TRANSFORMATION / REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION),
+///     non-axis2 ITEM_DEFINED_TRANSFORMATION frames, malformed NAUO links
+///     or product-definition links, solids outside the assembly hierarchy,
+///     or a non-identity representation placement,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
@@ -133,6 +146,7 @@ struct BrepImportResult
     int splineEdges = 0;     // 5.742/5.743/5.746: B-spline (rational/complex) edges
     int splineSurfaces = 0;  // 5.744/5.745/5.747/5.748: closed, pole-closed or trimmed B-spline (rational) surface faces
     int trimmedFaces = 0;    // 5.748: bound-carrying trimmed B-spline face patches
+    int placedSolids = 0;    // 5.749: assembly instances with a non-identity placement
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

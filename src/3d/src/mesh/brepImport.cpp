@@ -272,9 +272,29 @@ std::string upper(std::string s)
 }
 
 // ------------------------------------------------------------------ model
+// 5.749 (BREPASM): rigid transform mapping child-local coordinates into
+// parent coordinates. Identity leaves every point/direction bit-exact.
+struct RigidTransform
+{
+    Vector o{0, 0, 0};
+    Vector ex{1, 0, 0};
+    Vector ey{0, 1, 0};
+    Vector ez{0, 0, 1};
+    bool identity = true;
+    Vector point(const Vector& p) const
+    {
+        return identity ? p : o + ex * p.x + ey * p.y + ez * p.z;
+    }
+    Vector dir(const Vector& d) const
+    {
+        return identity ? d : ex * d.x + ey * d.y + ez * d.z;
+    }
+};
+
 struct Files
 {
     std::map<int, Entity> ents;
+    const RigidTransform* active = nullptr;  // 5.749: current solid's placement
 
     const Entity& entity(int id) const
     {
@@ -519,10 +539,10 @@ Vector cartesianPoint(const Files& f, int ref)
     if (!c.isList() || c.list.size() != 3 || !c.list[0].isNum() || !c.list[1].isNum()
         || !c.list[2].isNum())
         cfFatal("STEP: CARTESIAN_POINT #" + std::to_string(ref) + " is not a 3D point");
-    const Vector p{c.list[0].num, c.list[1].num, c.list[2].num};
+    Vector p{c.list[0].num, c.list[1].num, c.list[2].num};
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
         cfFatal("STEP: CARTESIAN_POINT #" + std::to_string(ref) + " is not finite");
-    return p;
+    return f.active ? f.active->point(p) : p;
 }
 
 Vector direction(const Files& f, int ref)
@@ -532,6 +552,7 @@ Vector direction(const Files& f, int ref)
     if (!c.isList() || c.list.size() != 3)
         cfFatal("STEP: DIRECTION #" + std::to_string(ref) + " is not a 3D direction");
     Vector d{c.list[0].num, c.list[1].num, c.list[2].num};
+    if (f.active) d = f.active->dir(d);
     const scalar m = mag(d);
     if (!(m > 0) || !std::isfinite(m))
         cfFatal("STEP: DIRECTION #" + std::to_string(ref) + " is zero");
@@ -2147,6 +2168,235 @@ int resolveOffsetSurface(Files& f, int offId, int& nextId)
     return offId;
 }
 
+// ---------------------------------------------------------------- 5.749 assembly placement
+RigidTransform composeRigid(const RigidTransform& a, const RigidTransform& b)
+{
+    if (a.identity) return b;
+    if (b.identity) return a;
+    RigidTransform t;
+    t.identity = false;
+    t.o = a.point(b.o);
+    t.ex = a.dir(b.ex);
+    t.ey = a.dir(b.ey);
+    t.ez = a.dir(b.ez);
+    return t;
+}
+
+// Transform mapping coordinates expressed in `childFrame` into coordinates
+// expressed in `parentFrame`, where both AXIS2_PLACEMENT_3D frames are written
+// in a common reference frame: M(v) = F_p^T (F_c v + o_c - o_p).
+// parentFrame == 0 denotes the identity frame.
+RigidTransform frameTransform(const Files& f, int parentFrame, int childFrame)
+{
+    Placement p;
+    if (parentFrame != 0) p = placement(f, parentFrame);
+    const Placement c = placement(f, childFrame);
+    const Vector d = c.o - p.o;
+    RigidTransform t;
+    t.identity = false;
+    t.ex = {dot(p.x, c.x), dot(p.y, c.x), dot(p.z, c.x)};
+    t.ey = {dot(p.x, c.y), dot(p.y, c.y), dot(p.z, c.y)};
+    t.ez = {dot(p.x, c.z), dot(p.y, c.z), dot(p.z, c.z)};
+    t.o = {dot(p.x, d), dot(p.y, d), dot(p.z, d)};
+    t.identity = (t.o == Vector::zero() && t.ex == Vector{1, 0, 0}
+                  && t.ey == Vector{0, 1, 0} && t.ez == Vector{0, 0, 1});
+    return t;
+}
+
+// Resolve the AP214/AP210 assembly chain
+//   NEXT_ASSEMBLY_USAGE_OCCURRENCE -> PRODUCT_DEFINITION_SHAPE ->
+//   SHAPE_DEFINITION_REPRESENTATION -> ADVANCED_BREP_SHAPE_REPRESENTATION
+// plus REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION whose
+// ITEM_DEFINED_TRANSFORMATION holds the parent/child AXIS2_PLACEMENT_3D frames
+// into a per-solid rigid transform. When no NAUO is present the map is empty
+// and all geometry stays bit-exact (identity).
+std::map<int, RigidTransform> assemblyTransforms(const Files& f)
+{
+    std::vector<std::pair<int, int>> edges;
+    for (const auto& kv : f.ents)
+        if (kv.second.present && kv.second.type == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+        {
+            const Entity& e = kv.second;
+            const Val& pa = f.arg(e, 3);
+            const Val& ch = f.arg(e, 4);
+            if (!pa.isRef() || !ch.isRef())
+                cfFatal("STEP: NEXT_ASSEMBLY_USAGE_OCCURRENCE #"
+                        + std::to_string(kv.first) + " has malformed product links");
+            edges.push_back({pa.ref, ch.ref});
+        }
+    if (edges.empty()) return {};
+
+    std::map<int, int> shapeToPd, pdToShape, shapeToRep;
+    for (const auto& kv : f.ents)
+    {
+        if (!kv.second.present) continue;
+        const Entity& e = kv.second;
+        if (e.type == "PRODUCT_DEFINITION_SHAPE")
+        {
+            const int pd = f.refArg(e, 2);
+            shapeToPd[kv.first] = pd;
+            pdToShape[pd] = kv.first;
+        }
+        else if (e.type == "SHAPE_DEFINITION_REPRESENTATION")
+            shapeToRep[f.refArg(e, 2)] = f.refArg(e, 3);
+    }
+    std::map<int, std::vector<int>> repSolids;
+    std::map<int, int> repPlacement, solidRep;
+    for (const auto& kv : f.ents)
+    {
+        if (!kv.second.present
+            || kv.second.type != "ADVANCED_BREP_SHAPE_REPRESENTATION")
+            continue;
+        const Entity& e = kv.second;
+        const Val& items = f.arg(e, 1);
+        if (!items.isList())
+            cfFatal("STEP: ADVANCED_BREP_SHAPE_REPRESENTATION #"
+                    + std::to_string(kv.first) + " has malformed items");
+        for (const Val& iv : items.list)
+        {
+            if (!iv.isRef()) continue;
+            const Entity& it = f.entity(iv.ref);
+            if (it.type == "MANIFOLD_SOLID_BREP")
+            {
+                repSolids[kv.first].push_back(iv.ref);
+                solidRep[iv.ref] = kv.first;
+            }
+            else if (it.type == "AXIS2_PLACEMENT_3D"
+                     && !repPlacement.count(kv.first))
+                repPlacement[kv.first] = iv.ref;
+        }
+    }
+    std::map<int, std::pair<int, int>> idtFrames;
+    for (const auto& kv : f.ents)
+    {
+        if (!kv.second.present || kv.second.type != "ITEM_DEFINED_TRANSFORMATION")
+            continue;
+        const Entity& e = kv.second;
+        const int f1 = f.refArg(e, 2), f2 = f.refArg(e, 3);
+        if (f.entity(f1).type != "AXIS2_PLACEMENT_3D"
+            || f.entity(f2).type != "AXIS2_PLACEMENT_3D")
+            cfFatal("STEP: ITEM_DEFINED_TRANSFORMATION #"
+                    + std::to_string(kv.first)
+                    + " requires two AXIS2_PLACEMENT_3D frames");
+        idtFrames[kv.first] = {f1, f2};
+    }
+    std::map<std::pair<int, int>, std::pair<int, int>> relFrames;
+    for (const auto& kv : f.ents)
+    {
+        if (!kv.second.present
+            || kv.second.type != "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+            continue;
+        const Entity& e = kv.second;
+        const int op = f.refArg(e, 4);
+        auto it = idtFrames.find(op);
+        if (it == idtFrames.end())
+            cfFatal("STEP: REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION #"
+                    + std::to_string(kv.first)
+                    + " has no ITEM_DEFINED_TRANSFORMATION operator");
+        const auto key = std::make_pair(f.refArg(e, 2), f.refArg(e, 3));
+        if (relFrames.count(key) && relFrames[key] != it->second)
+            cfFatal("STEP: conflicting transformations for representation #"
+                    + std::to_string(key.first) + " -> #"
+                    + std::to_string(key.second));
+        relFrames[key] = it->second;
+    }
+    std::map<int, std::vector<int>> children;
+    std::set<int> allNodes;
+    for (const auto& ed : edges)
+    {
+        children[ed.first].push_back(ed.second);
+        allNodes.insert(ed.first);
+        allNodes.insert(ed.second);
+    }
+    std::vector<int> roots;
+    for (int pd : allNodes)
+    {
+        bool isChild = false;
+        for (const auto& ed : edges)
+            if (ed.second == pd) { isChild = true; break; }
+        if (!isChild) roots.push_back(pd);
+    }
+    if (roots.empty())
+        cfFatal("STEP: assembly has no root product definition");
+    std::map<std::pair<int, int>, RigidTransform> rel;
+    for (const auto& ed : edges)
+    {
+        auto ps = pdToShape.find(ed.first), cs = pdToShape.find(ed.second);
+        if (ps == pdToShape.end() || cs == pdToShape.end())
+            cfFatal("STEP: assembly product definition #"
+                    + std::to_string(ed.first) + "/#" + std::to_string(ed.second)
+                    + " has no PRODUCT_DEFINITION_SHAPE");
+        auto pr = shapeToRep.find(ps->second), cr = shapeToRep.find(cs->second);
+        if (pr == shapeToRep.end() || cr == shapeToRep.end())
+            cfFatal("STEP: assembly shape of product definition #"
+                    + std::to_string(ed.first) + "/#" + std::to_string(ed.second)
+                    + " has no representation");
+        auto it = relFrames.find({pr->second, cr->second});
+        if (it == relFrames.end())
+            cfFatal("STEP: missing REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+                    " for assembly usage #" + std::to_string(ed.first) + " -> #"
+                    + std::to_string(ed.second));
+        rel[ed] = frameTransform(f, it->second.first, it->second.second);
+    }
+    std::map<int, RigidTransform> repXform;
+    auto visit = [&](auto&& self, int pd, const RigidTransform& t,
+                     std::set<int>& path) -> void
+    {
+        if (path.count(pd))
+            cfFatal("STEP: assembly cycle at product definition #"
+                    + std::to_string(pd));
+        path.insert(pd);
+        auto si = pdToShape.find(pd);
+        auto ri = (si == pdToShape.end()) ? shapeToRep.end()
+                                          : shapeToRep.find(si->second);
+        if (ri != shapeToRep.end())
+        {
+            auto it = repXform.find(ri->second);
+            if (it == repXform.end())
+                repXform[ri->second] = t;
+            else if (it->second.o != t.o || it->second.ex != t.ex
+                     || it->second.ey != t.ey || it->second.ez != t.ez)
+                cfFatal("STEP: representation #" + std::to_string(ri->second)
+                        + " has conflicting assembly placements");
+        }
+        for (int ch : children[pd])
+            self(self, ch, composeRigid(t, rel[{pd, ch}]), path);
+        path.erase(pd);
+    };
+    for (int root : roots)
+    {
+        std::set<int> path;
+        RigidTransform id;
+        visit(visit, root, id, path);
+    }
+    std::map<int, RigidTransform> out;
+    for (const auto& kv : f.ents)
+    {
+        if (!kv.second.present || kv.second.type != "MANIFOLD_SOLID_BREP")
+            continue;
+        int sid = kv.first;
+        auto sr = solidRep.find(sid);
+        auto rx = (sr == solidRep.end()) ? repXform.end()
+                                         : repXform.find(sr->second);
+        if (sr == solidRep.end() || rx == repXform.end())
+            cfFatal("STEP: solid #" + std::to_string(sid)
+                    + " is outside the assembly hierarchy");
+        auto lp = repPlacement.find(sr->second);
+        if (lp != repPlacement.end())
+        {
+            const Placement pl = placement(f, lp->second);
+            const scalar tol = 1e-9;
+            if (mag(pl.o) > tol || mag(pl.x - Vector{1, 0, 0}) > tol
+                || mag(pl.z - Vector{0, 0, 1}) > tol)
+                cfFatal("STEP: #" + std::to_string(sr->second)
+                        + " has a non-identity representation placement"
+                          " (not supported)");
+        }
+        out[sid] = rx->second;
+    }
+    return out;
+}
+
 } // namespace
 
 BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
@@ -2207,9 +2457,14 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     std::set<int> seenVertices;
     std::map<int, std::pair<int, int>> trimSubs;  // 5.748: per-surface global subdivisions
     const scalar areaEps = 1e-24;
+    const std::map<int, RigidTransform> asmXform = assemblyTransforms(f);
+    const RigidTransform identity;
 
     for (int sid : solids)
     {
+        auto xit = asmXform.find(sid);
+        f.active = (xit == asmXform.end()) ? &identity : &xit->second;
+        if (f.active && !f.active->identity) ++res.placedSolids;
         const Entity& solid = f.get(sid, "MANIFOLD_SOLID_BREP");
         const int shellId = f.refArg(solid, 1);
         const Entity& shell = f.get(shellId, "CLOSED_SHELL");

@@ -2093,6 +2093,203 @@ def add_revolved_bspline(sb, kind="quad", bad=None):
     return sb.solid([f0, f1, fl])
 
 
+# --------------------------------------------------- 5.749 STEP assembly reference
+def _asm_basis(xdir, zdir):
+    """Right-handed orthonormal frame (ex, ey, ez) from x and z directions."""
+    z = unit(zdir)
+    x = unit(sub(xdir, [c * dot(xdir, z) for c in z]))
+    return x, cross(z, x), z
+
+
+def _asm_frame(st, origin, xdir, zdir):
+    ex, ey, ez = _asm_basis(xdir, zdir)
+    op = st.add("CARTESIAN_POINT('',%s)" % fvec(origin))
+    dz = st.add("DIRECTION('',%s)" % fvec(ez))
+    dx = st.add("DIRECTION('',%s)" % fvec(ex))
+    return st.add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (op, dz, dx))
+
+
+def _asm_llround(x):
+    """Mirror of C++ std::llround (ties away from zero)."""
+    return int(math.floor(x + 0.5)) if x >= 0 else int(math.ceil(x - 0.5))
+
+
+def assembly_expect(xforms, tol=1e-9):
+    """Independent mirror of N placed instances of the [0,2]x[0,1]x[0,1] box."""
+    box = [(x, y, z) for x in (0.0, 2.0) for y in (0.0, 1.0) for z in (0.0, 1.0)]
+    pts = []
+    placed = 0
+    ident = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    for origin, ex, ey, ez in xforms:
+        if tuple(origin) != (0.0, 0.0, 0.0) or (tuple(ex), tuple(ey), tuple(ez)) != ident:
+            placed += 1
+        for v in box:
+            pts.append([origin[i] + ex[i] * v[0] + ey[i] * v[1] + ez[i] * v[2]
+                        for i in range(3)])
+    grid = {tuple(_asm_llround(c / tol) for c in p) for p in pts}
+    n = len(xforms)
+    # All instances share one CLOSED_SHELL topology, so distinct EDGE_CURVE /
+    # VERTEX_POINT entity counts stay at 12 / 8 while triangle count scales.
+    return {
+        "solids": n, "faces": 6 * n, "edges": 12, "vertices": 8,
+        "triangles": 12 * n, "tris": 12 * n, "points": len(grid),
+        "placed": placed, "area": 10.0 * n, "volume": 2.0 * n,
+        "bmin": [min(p[i] for p in pts) for i in range(3)],
+        "bmax": [max(p[i] for p in pts) for i in range(3)],
+    }
+
+
+def _asm_add_usage(st, rep_parent, rep_child, frame_parent, frame_child, bad=None):
+    """Write one NAUO + IDT + RRWT chain linking two representations."""
+    pd_parent = None
+    pd_child = None
+    # Look up the product definitions owning the two representations.
+    shape_to_pd = {}
+    rep_to_pd = {}
+    for line in st.lines:
+        m = re.match(r"#(\d+) = PRODUCT_DEFINITION_SHAPE\('','',#(\d+)\);", line)
+        if m:
+            shape_to_pd[int(m.group(1))] = int(m.group(2))
+        m = re.match(r"#(\d+) = SHAPE_DEFINITION_REPRESENTATION\('','',#(\d+),#(\d+)\);",
+                     line)
+        if m:
+            rep_to_pd[int(m.group(3))] = shape_to_pd.get(int(m.group(2)))
+    pd_parent = rep_to_pd[rep_parent]
+    pd_child = rep_to_pd.get(rep_child, pd_parent)
+    if bad == "nauo_links":
+        st.add("NEXT_ASSEMBLY_USAGE_OCCURRENCE('bad','','',#%d,'x')" % pd_parent)
+    else:
+        st.add("NEXT_ASSEMBLY_USAGE_OCCURRENCE('u','','',#%d,#%d)"
+               % (pd_parent, pd_child))
+    if bad == "no_idt":
+        return
+    t1, t2 = frame_parent, frame_child
+    if bad == "nonframe":
+        t2 = next(int(m.group(1)) for line in st.lines
+                  for m in [re.match(r"#(\d+) = CARTESIAN_POINT\(", line)] if m)
+    idt = st.add("ITEM_DEFINED_TRANSFORMATION('','',#%d,#%d)" % (t1, t2))
+    op = idt
+    if bad == "no_rrwt_op":
+        op = t2
+    st.add("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+           "('','',#%d,#%d,#%d)" % (rep_parent, rep_child, op))
+
+
+def add_assembly(st, places, bad=None, extra_root=False):
+    """
+    AP214/AP210 assembly with N instances of one shared B-rep box [0,2]x[0,1]x[0,1].
+    `places`: list of (origin, xdir, zdir) describing each child frame in root coords.
+    """
+    sb = SolidBuilder(st)
+    proto = add_box(sb, (0, 0, 0), (2, 1, 1))
+    shell = int(re.search(r"MANIFOLD_SOLID_BREP\('solid',#(\d+)\)",
+                          st.lines[proto - 1]).group(1))
+    ctx = st.add("GEOMETRIC_REPRESENTATION_CONTEXT(3)")
+    prod_a = st.add("PRODUCT('assembly','assembly','',())")
+    pdf_a = st.add("PRODUCT_DEFINITION_FORMATION('','',#%d)" % prod_a)
+    pd_a = st.add("PRODUCT_DEFINITION('design','',#%d,#%d)" % (pdf_a, ctx))
+    shape_a = st.add("PRODUCT_DEFINITION_SHAPE('','',#%d)" % pd_a)
+    f_ident = _asm_frame(st, (0, 0, 0), (1, 0, 0), (0, 0, 1))
+    rep_a = st.add("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#%d),#%d)"
+                   % (f_ident, ctx))
+    st.add("SHAPE_DEFINITION_REPRESENTATION('','',#%d,#%d)" % (shape_a, rep_a))
+    if extra_root:
+        # A second root above pd_a so a child->root back edge forms a cycle.
+        pd_r = st.add("PRODUCT_DEFINITION('root','',#%d,#%d)" % (pdf_a, ctx))
+        sh_r = st.add("PRODUCT_DEFINITION_SHAPE('','',#%d)" % pd_r)
+        rep_r = st.add("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#%d),#%d)"
+                       % (f_ident, ctx))
+        st.add("SHAPE_DEFINITION_REPRESENTATION('','',#%d,#%d)" % (sh_r, rep_r))
+        st.add("NEXT_ASSEMBLY_USAGE_OCCURRENCE('top','','',#%d,#%d)"
+               % (pd_r, pd_a))
+        idt_r = st.add("ITEM_DEFINED_TRANSFORMATION('','',#%d,#%d)"
+                       % (f_ident, f_ident))
+        st.add("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+               "('','',#%d,#%d,#%d)" % (rep_r, rep_a, idt_r))
+    prod_p = st.add("PRODUCT('part','part','',())")
+    pdf_p = st.add("PRODUCT_DEFINITION_FORMATION('','',#%d)" % prod_p)
+    first_pd = None
+    first_rep = None
+
+    for i, (org, xdir, zdir) in enumerate(places):
+        sid = proto if i == 0 else st.add("MANIFOLD_SOLID_BREP('solid',#%d)" % shell)
+        items = "(#%d)" % sid
+        if bad == "rep_place" and i == 0:
+            fp = _asm_frame(st, (0, 0, 3), (1, 0, 0), (0, 0, 1))
+            items = "(#%d,#%d)" % (sid, fp)
+        rep_i = st.add("ADVANCED_BREP_SHAPE_REPRESENTATION('',%s,#%d)" % (items, ctx))
+        pd_i = st.add("PRODUCT_DEFINITION('usage','',#%d,#%d)" % (pdf_p, ctx))
+        shape_i = None if bad == "no_pd_shape" else st.add(
+            "PRODUCT_DEFINITION_SHAPE('','',#%d)" % pd_i)
+        if shape_i is not None:
+            sdr = ("('','',#%d,#%d)" % (rep_i, shape_i)) if bad == "bad_sdr" else (
+                "('','',#%d,#%d)" % (shape_i, rep_i))
+            st.add("SHAPE_DEFINITION_REPRESENTATION" + sdr)
+        frame_i = _asm_frame(st, org, xdir, zdir)
+        if i == 0:
+            first_pd, first_rep = pd_i, rep_i
+        if bad in ("bad_sdr", "no_pd_shape"):
+            # Keep the NAUO/IDT/RRWT chain valid so the importer reaches the
+            # specific malformed SHAPE_DEFINITION_REPRESENTATION / shape check.
+            st.add("NEXT_ASSEMBLY_USAGE_OCCURRENCE('u','','',#%d,#%d)"
+                   % (pd_a, pd_i))
+            idt_i = st.add("ITEM_DEFINED_TRANSFORMATION('','',#%d,#%d)"
+                           % (f_ident, frame_i))
+            st.add("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+                   "('','',#%d,#%d,#%d)" % (rep_a, rep_i, idt_i))
+        else:
+            _asm_add_usage(st, rep_a, rep_i, f_ident, frame_i, bad=bad)
+        if bad == "conflict" and i == 0:
+            frame_alt = _asm_frame(st, (0, 0, 7), (1, 0, 0), (0, 0, 1))
+            _asm_add_usage(st, rep_a, rep_i, f_ident, frame_alt)
+    if bad == "orphan":
+        st.add("MANIFOLD_SOLID_BREP('solid',#%d)" % shell)
+    if bad == "cycle":
+        # Back edge from the first child PD to the root PD.
+        st.add("NEXT_ASSEMBLY_USAGE_OCCURRENCE('back','','',#%d,#%d)"
+               % (first_pd, pd_a))
+        idt = st.add("ITEM_DEFINED_TRANSFORMATION('','',#%d,#%d)"
+                     % (f_ident, f_ident))
+        st.add("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+               "('','',#%d,#%d,#%d)" % (first_rep, rep_a, idt))
+
+
+def add_nested_assembly(st, sub_place, places, bad=None):
+    """Two-level assembly: root -> subassembly -> N shared box occurrences."""
+    sb = SolidBuilder(st)
+    proto = add_box(sb, (0, 0, 0), (2, 1, 1))
+    shell = int(re.search(r"MANIFOLD_SOLID_BREP\('solid',#(\d+)\)",
+                          st.lines[proto - 1]).group(1))
+    ctx = st.add("GEOMETRIC_REPRESENTATION_CONTEXT(3)")
+    prod = st.add("PRODUCT('root','root','',())")
+    pdf = st.add("PRODUCT_DEFINITION_FORMATION('','',#%d)" % prod)
+    pd_root = st.add("PRODUCT_DEFINITION('design','',#%d,#%d)" % (pdf, ctx))
+    sh_root = st.add("PRODUCT_DEFINITION_SHAPE('','',#%d)" % pd_root)
+    f_ident = _asm_frame(st, (0, 0, 0), (1, 0, 0), (0, 0, 1))
+    rep_root = st.add("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#%d),#%d)"
+                      % (f_ident, ctx))
+    st.add("SHAPE_DEFINITION_REPRESENTATION('','',#%d,#%d)" % (sh_root, rep_root))
+
+    pd_sub = st.add("PRODUCT_DEFINITION('sub','',#%d,#%d)" % (pdf, ctx))
+    sh_sub = st.add("PRODUCT_DEFINITION_SHAPE('','',#%d)" % pd_sub)
+    rep_sub = st.add("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#%d),#%d)"
+                     % (f_ident, ctx))
+    st.add("SHAPE_DEFINITION_REPRESENTATION('','',#%d,#%d)" % (sh_sub, rep_sub))
+    org, xdir, zdir = sub_place
+    f_sub = _asm_frame(st, org, xdir, zdir)
+    _asm_add_usage(st, rep_root, rep_sub, f_ident, f_sub, bad=bad)
+
+    for i, (corg, cxdir, czdir) in enumerate(places):
+        sid = proto if i == 0 else st.add("MANIFOLD_SOLID_BREP('solid',#%d)" % shell)
+        rep_i = st.add("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#%d),#%d)"
+                       % (sid, ctx))
+        pd_i = st.add("PRODUCT_DEFINITION('leaf','',#%d,#%d)" % (pdf, ctx))
+        sh_i = st.add("PRODUCT_DEFINITION_SHAPE('','',#%d)" % pd_i)
+        st.add("SHAPE_DEFINITION_REPRESENTATION('','',#%d,#%d)" % (sh_i, rep_i))
+        f_leaf = _asm_frame(st, corg, cxdir, czdir)
+        _asm_add_usage(st, rep_sub, rep_i, f_ident, f_leaf, bad=bad)
+
+
 def main():
     brep = os.path.abspath(sys.argv[1])
     repair = os.path.abspath(sys.argv[2])
@@ -3194,6 +3391,88 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- A assembly placement (5.749)
+    # A1: three occurrences of one shared B-rep box [0,2]x[0,1]x[0,1]
+    # (identity, pure translation, 90-degree z rotation + translation);
+    # A2: two-level hierarchy root -> subassembly (rotated+translated) -> two leaves.
+    a1_places = [
+        ((0.0, 0.0, 0.0), (1, 0, 0), (0, 0, 1)),
+        ((3.0, -2.0, 0.5), (1, 0, 0), (0, 0, 1)),
+        ((0.0, 5.0, 0.0), (0, 1, 0), (0, 0, 1)),
+    ]
+    a1_xforms = [(org,) + _asm_basis(xd, zd) for org, xd, zd in a1_places]
+    for tag, places, xforms in (("A1", a1_places, a1_xforms),):
+        ex = assembly_expect(xforms)
+        st = Step()
+        add_assembly(st, places)
+        ph = write(work, "assembly_%s.step" % tag, st.text())
+        r, d = run_brep(ph, tag)
+        check("%s: assembly exits 0" % tag, r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: assembly report parsed" % tag, o is not None)
+        if o:
+            check("%s: assembly counts %d/%d/%d/%d/%d/%d"
+                  % (tag, ex["solids"], ex["faces"], ex["edges"],
+                     ex["vertices"], ex["triangles"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (ex["solids"], ex["faces"], ex["edges"], ex["vertices"],
+                   ex["triangles"], ex["points"]), str(o))
+            check("%s: assembly volume/area/bbox match mirror" % tag,
+                  abs(o["volume"] - ex["volume"]) < 1e-9
+                  and abs(o["area"] - ex["area"]) < 1e-9
+                  and max(abs(o["bmin"][i] - ex["bmin"][i]) for i in range(3)) < 1e-12
+                  and max(abs(o["bmax"][i] - ex["bmax"][i]) for i in range(3)) < 1e-12,
+                  "%s vs %s" % (str(o), str(ex)))
+            check("%s: assembly placedSolids %d reported" % (tag, ex["placed"]),
+                  "brepImport: assembly placedSolids %d" % ex["placed"] in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-9)
+
+    a2_sub = ((1.0, 0.0, 0.0), (0, 1, 0), (0, 0, 1))
+    a2_places = [
+        ((0.0, 0.0, 0.0), (1, 0, 0), (0, 0, 1)),
+        ((2.5, 0.0, 0.0), (1, 0, 0), (0, 0, 1)),
+    ]
+    sex, sey, sez = _asm_basis(a2_sub[1], a2_sub[2])
+    a2_xforms = []
+    for corg, cxd, czd in a2_places:
+        cex, cey, cez = _asm_basis(cxd, czd)
+        org = [a2_sub[0][i] + sex[i] * corg[0] + sey[i] * corg[1]
+               + sez[i] * corg[2] for i in range(3)]
+        ex_v = [sex[i] * cex[0] + sey[i] * cex[1] + sez[i] * cex[2] for i in range(3)]
+        ey_v = [sex[i] * cey[0] + sey[i] * cey[1] + sez[i] * cey[2] for i in range(3)]
+        ez_v = [sex[i] * cez[0] + sey[i] * cez[1] + sez[i] * cez[2] for i in range(3)]
+        a2_xforms.append((org, ex_v, ey_v, ez_v))
+    ex = assembly_expect(a2_xforms)
+    st = Step()
+    add_nested_assembly(st, a2_sub, a2_places)
+    ph = write(work, "assembly_A2.step", st.text())
+    r, d = run_brep(ph, "A2")
+    check("A2: nested assembly exits 0", r.returncode == 0, r.stderr[-400:])
+    o = parse_out(r.stdout)
+    check("A2: nested assembly report parsed", o is not None)
+    if o:
+        check("A2: composed counts %d/%d/%d/%d/%d/%d"
+              % (ex["solids"], ex["faces"], ex["edges"],
+                 ex["vertices"], ex["triangles"], ex["points"]),
+              (o["solids"], o["faces"], o["edges"], o["vertices"],
+               o["triangles"], o["points"]) ==
+              (ex["solids"], ex["faces"], ex["edges"], ex["vertices"],
+               ex["triangles"], ex["points"]), str(o))
+        check("A2: composed volume/area/bbox match mirror",
+              abs(o["volume"] - ex["volume"]) < 1e-9
+              and abs(o["area"] - ex["area"]) < 1e-9
+              and max(abs(o["bmin"][i] - ex["bmin"][i]) for i in range(3)) < 1e-12
+              and max(abs(o["bmax"][i] - ex["bmax"][i]) for i in range(3)) < 1e-12,
+              "%s vs %s" % (str(o), str(ex)))
+        check("A2: assembly placedSolids %d reported" % ex["placed"],
+              "brepImport: assembly placedSolids %d" % ex["placed"] in r.stdout,
+              r.stdout[-300:])
+    check_repair(os.path.join(d, "out.stl"), "A2", ex["volume"], ex["area"],
+                 ex["tris"], rel=1e-9)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -3423,6 +3702,36 @@ def main():
     add_trimmed_surface(sb, q1_patches)
     expect_fail("E62_trim_dense", st.text(),
                 "discretisation exceeds 16384 points at this tolerance")
+
+    # 5.749 assembly placement rejections
+    a_bad_places = [
+        ((0.0, 0.0, 0.0), (1, 0, 0), (0, 0, 1)),
+        ((3.0, -2.0, 0.5), (1, 0, 0), (0, 0, 1)),
+    ]
+    for tag, bad, needle, extra in (
+            ("E63_asm_no_rrwt", "no_idt",
+             "missing REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION", {}),
+            ("E64_asm_no_rrwt_op", "no_rrwt_op",
+             "has no ITEM_DEFINED_TRANSFORMATION operator", {}),
+            ("E65_asm_nonframe", "nonframe",
+             "requires two AXIS2_PLACEMENT_3D frames", {}),
+            ("E66_asm_orphan", "orphan",
+             "is outside the assembly hierarchy", {}),
+            ("E67_asm_conflict", "conflict",
+             "conflicting transformations for representation", {}),
+            ("E68_asm_rep_place", "rep_place",
+             "has a non-identity representation placement", {}),
+            ("E69_asm_bad_sdr", "bad_sdr",
+             "has no representation", {}),
+            ("E70_asm_no_pd_shape", "no_pd_shape",
+             "has no PRODUCT_DEFINITION_SHAPE", {}),
+            ("E71_asm_nauo_links", "nauo_links",
+             "has malformed product links", {}),
+            ("E72_asm_cycle", "cycle",
+             "assembly cycle at product definition", {"extra_root": True})):
+        st = Step()
+        add_assembly(st, a_bad_places, bad=bad, **extra)
+        expect_fail(tag, st.text(), needle)
 
     st = Step()
     sb = SolidBuilder(st)

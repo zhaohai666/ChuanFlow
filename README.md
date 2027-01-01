@@ -188,6 +188,17 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep swept surfaces at import (§5.740)** — `chflow-3d-brep-import` now accepts two swept
+  analytic surfaces that used to be refused outright: `SURFACE_OF_LINEAR_EXTRUSION` (a `CIRCLE`
+  profile swept along its own axis) and `SURFACE_OF_REVOLUTION` (a `LINE` generator in an axial
+  half-plane revolved about an `AXIS1_PLACEMENT` axis; the radius is interpolated linearly along the
+  generator so cone frusta work). Both check the profile/generator type, circle centres and radii on
+  the surface, coaxial circular bounds sharing one angular interval, seam lines parallel to the
+  sweep/generator (and seam midpoints on revolved faces), a non-degenerate axial extent and a
+  non-collapsing radius; malformed geometry is refused loudly. The additive line
+  `brepImport: swept extrudedFaces N revolvedFaces M` is printed only when a swept face is present
+  (`verify.brepImport`, 126 checks, including an extruded cylinder and a revolved frustum matched
+  against closed-form volumes/areas and `stl-repair` watertightness).
 - **Fluent `.cas` → polyMesh build (§5.739)** — `chflow-3d-fluent-cas` now constructs a solver-grade
   `polyMesh` from the retained connectivity (`FluentCasMesh::toPolyMesh`): internal faces first in
   file order, boundary faces grouped per zone; interior faces written with `c0 > c1` are swapped with

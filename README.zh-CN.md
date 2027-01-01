@@ -135,6 +135,12 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 步进曲面族（§5.740）**：`chflow-3d-brep-import` 开始接受此前直接拒收的两类步进解析曲面——
+  `SURFACE_OF_LINEAR_EXTRUSION`（`CIRCLE` 剖面沿自身轴线拉伸）与 `SURFACE_OF_REVOLUTION`（轴向半平面内
+  `LINE` 母线绕 `AXIS1_PLACEMENT` 轴旋转，半径沿母线线性插值以支持锥台类）。逐项校验剖面/母线类型、
+  圆边界同心与半径匹配、同角区间、seam 平行（旋转面另查中点落面）、轴向跨度与半径不塌缩，非法几何
+  响亮拒收。新增 additive 行 `brepImport: swept extrudedFaces N revolvedFaces M`（仅出现步进面时打印）；
+  `verify.brepImport` 126 条（拉伸柱体与旋转锥台对独立闭式体积/面积 + `stl-repair` 闭合水密）。
 - **Fluent `.cas` → polyMesh 构建（§5.739）**：`chflow-3d-fluent-cas` 把保留的连接性升格为求解器级
   `polyMesh`（`FluentCasMesh::toPolyMesh`）：internal faces 保持文件顺序在前、boundary faces 按 zone
   分组随后；interior face 写成 c0 > c1 的交换 cell 并反转顶点环（owner→neighbour 法向由环携带）；

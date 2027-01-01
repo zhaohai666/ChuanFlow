@@ -135,6 +135,10 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **工业规模多物理登记算例（§5.750）**：`tests/cases/industrialMultiphysicsDuct/case.dict` 在 1,000,000 单元
+  （200×100×50）加热通道上运行 2 步 PISO，耦合 k-ε 湍流、浮力热能与壁面热流；`verify.industrialMultiphysics`
+  52 条判据从 stdout 独立重推 k0/eps0、壁面律 y+、热通量守恒、能量平衡与浮力不对称性；实测耗时与场锚点登记于
+  `tests/benchmarks/industrialMultiphysics.tsv`（93.76 s）。
 - **B-rep STEP 装配变换（§5.749）**：`chflow-3d-brep-import` 按 AP214/AP210 解析产品结构链
   `NEXT_ASSEMBLY_USAGE_OCCURRENCE` → `PRODUCT_DEFINITION_SHAPE` → `SHAPE_DEFINITION_REPRESENTATION` →
   `ADVANCED_BREP_SHAPE_REPRESENTATION`，由 `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` 指向的

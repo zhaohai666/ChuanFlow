@@ -188,6 +188,11 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **Industrial-scale multiphysics registered case (§5.750)** — `tests/cases/industrialMultiphysicsDuct/case.dict`
+  runs a 1,000,000-cell (200×100×50) heated duct for 2 PISO steps coupling k-epsilon RANS,
+  buoyant thermal energy and wall heat flux. `verify.industrialMultiphysics` (52 checks) re-derives
+  k0/eps0, wall-law y+, heat-patch conservation, energy balance and buoyancy asymmetry from stdout;
+  measured timings and field anchors are logged in `tests/benchmarks/industrialMultiphysics.tsv`.
 - **B-rep STEP assembly placement (§5.749)** — `chflow-3d-brep-import` now resolves the AP214/AP210
   product-structure chain `NEXT_ASSEMBLY_USAGE_OCCURRENCE` → `PRODUCT_DEFINITION_SHAPE` →
   `SHAPE_DEFINITION_REPRESENTATION` → `ADVANCED_BREP_SHAPE_REPRESENTATION`, with

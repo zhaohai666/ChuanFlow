@@ -1601,6 +1601,412 @@ std::vector<StlTriangle> tessellatePoleBSplineSurface(const BSplineSurfaceData& 
     return tris;
 }
 
+// ---------------------------------------------------------------- 5.748 trimmed B-spline patches
+// Canonical STEP trimmed-surface bound loop: FACE_OUTER_BOUND / FACE_BOUND ->
+// EDGE_LOOP -> ORIENTED_EDGE -> EDGE_CURVE -> SURFACE_CURVE(curve_3d,
+// associated_geometry = PCURVE(basis_surface, curve_2d), master_representation).
+// The supported subset has axis-aligned rectangular 2D trim loops whose edges
+// lie on the surface's knot breaks (shared boundary stations across patches).
+struct TrimRect
+{
+    scalar u0 = 0, u1 = 0, v0 = 0, v1 = 0;
+};
+
+struct TrimLoop
+{
+    bool outer = false;
+    TrimRect r;
+};
+
+std::pair<scalar, scalar> parameterPoint(const Files& f, int ref,
+                                         const std::string& what)
+{
+    const Entity& e = f.get(ref, "CARTESIAN_POINT");
+    const Val& c = f.arg(e, 1);
+    if (!c.isList() || c.list.size() != 2 || !c.list[0].isNum()
+        || !c.list[1].isNum() || !std::isfinite(c.list[0].num)
+        || !std::isfinite(c.list[1].num))
+        cfFatal("STEP: " + what + " is not a valid 2D CARTESIAN_POINT");
+    return {c.list[0].num, c.list[1].num};
+}
+
+// Endpoints of a 3D EDGE_CURVE geometry, validating that they lie on s(u,v).
+std::pair<Vector, Vector> curve3dEnds(const Files& f, int curveId,
+                                      const std::string& what)
+{
+    const Entity& e = f.entity(curveId);
+    Vector a{0, 0, 0}, b{0, 0, 0};
+    if (e.type == "LINE")
+    {
+        a = cartesianPoint(f, f.refArg(e, 1));
+        const Entity& vec = f.get(f.refArg(e, 2), "VECTOR");
+        const Vector d = direction(f, f.refArg(vec, 1));
+        scalar scale = 1.0;
+        if (vec.args.size() >= 3 && vec.args[2].isNum())
+            scale = vec.args[2].num;
+        b = a + d * scale;
+    }
+    else if (e.type == "B_SPLINE_CURVE_WITH_KNOTS"
+             || e.type == "RATIONAL_B_SPLINE_CURVE")
+    {
+        const BSplineCurveData c = readBSplineCurve(f, curveId);
+        a = evalBSplineCurve(c, c.knots[c.degree]);
+        b = evalBSplineCurve(c, c.knots[static_cast<int>(c.ctrl.size())]);
+    }
+    else
+        cfFatal("STEP: " + what + " 3D curve is " + e.type
+                + " (expected LINE or B-spline)");
+    return {a, b};
+}
+
+// Resolve one EDGE_CURVE's PCURVE segment on surfId, applying the edge and
+// oriented-edge sense flags so consecutive segments form a directed loop.
+std::pair<std::pair<scalar, scalar>, std::pair<scalar, scalar>>
+trimEdgeSegment(const Files& f, const Val& ov, int surfId,
+                const BSplineSurfaceData& s, scalar tol,
+                const std::string& what)
+{
+    if (!ov.isRef()) cfFatal("STEP: " + what + " EDGE_LOOP holds a non-reference");
+    const Entity& oe = f.get(ov.ref, "ORIENTED_EDGE");
+    const Val& oeOrient = f.arg(oe, 4);
+    if (oeOrient.kind != Val::Enum)
+        cfFatal("STEP: ORIENTED_EDGE #" + std::to_string(ov.ref)
+                + " has no orientation flag");
+    const Entity& ec = f.get(f.refArg(oe, 3), "EDGE_CURVE");
+    const Val& sameV = f.arg(ec, 4);
+    if (sameV.kind != Val::Enum)
+        cfFatal("STEP: EDGE_CURVE #" + std::to_string(f.refArg(oe, 3))
+                + " has no same_sense flag");
+    const int curveId = f.refArg(ec, 3);
+    const Entity& curve = f.entity(curveId);
+    if (curve.type != "SURFACE_CURVE")
+        cfFatal("STEP: " + what + " bound edge curve #" + std::to_string(curveId)
+                + " is " + curve.type
+                + " (SURFACE_CURVE with PCURVE is required)");
+    if (curve.args.size() != 4)
+        cfFatal("STEP: SURFACE_CURVE #" + std::to_string(curveId)
+                + " has an unexpected argument count");
+    const Val& rep = f.arg(curve, 3);
+    if (rep.kind != Val::Enum
+        || (rep.word != "PCURVE_S1" && rep.word != "CURVE_3D"))
+        cfFatal("STEP: SURFACE_CURVE #" + std::to_string(curveId)
+                + " has an unsupported master_representation");
+    const int c3d = f.refArg(curve, 1);
+    const Val& assoc = f.arg(curve, 2);
+    if (!assoc.isList() || assoc.list.empty())
+        cfFatal("STEP: SURFACE_CURVE #" + std::to_string(curveId)
+                + " has no associated_geometry");
+    int pcurveId = 0;
+    for (const Val& av : assoc.list)
+    {
+        if (!av.isRef()) continue;
+        const Entity& ae = f.entity(av.ref);
+        if (ae.type == "PCURVE" && ae.args.size() >= 2
+            && f.refArg(ae, 1) == surfId)
+        {
+            pcurveId = av.ref;
+            break;
+        }
+    }
+    if (!pcurveId)
+        cfFatal("STEP: SURFACE_CURVE #" + std::to_string(curveId)
+                + " has no PCURVE on surface #" + std::to_string(surfId));
+    const Entity& pc = f.entity(pcurveId);
+    if (pc.args.size() != 3)
+        cfFatal("STEP: PCURVE #" + std::to_string(pcurveId)
+                + " has an unexpected argument count");
+    if (f.refArg(pc, 1) != surfId)
+        cfFatal("STEP: SURFACE_CURVE #" + std::to_string(curveId)
+                + " has no PCURVE on surface #" + std::to_string(surfId));
+    const int c2d = f.refArg(pc, 2);
+    const Entity& c2 = f.entity(c2d);
+    std::pair<scalar, scalar> p0{0, 0}, p1{0, 0};
+    const std::string ptag = "PCURVE #" + std::to_string(pcurveId) + " curve_2d";
+    if (c2.type == "LINE")
+    {
+        p0 = parameterPoint(f, f.refArg(c2, 1), ptag);
+        const Entity& lv = f.get(f.refArg(c2, 2), "VECTOR");
+        const Val& cv = f.arg(f.get(f.refArg(lv, 1), "DIRECTION"), 1);
+        if (!cv.isList() || cv.list.size() != 2 || !cv.list[0].isNum()
+            || !cv.list[1].isNum())
+            cfFatal("STEP: " + ptag + " LINE direction is not 2D");
+        p1 = {p0.first + cv.list[0].num, p0.second + cv.list[1].num};
+    }
+    else if (c2.type == "B_SPLINE_CURVE_WITH_KNOTS"
+             || c2.type == "RATIONAL_B_SPLINE_CURVE")
+    {
+        const int nb = (!c2.args.empty() && c2.args[0].kind == Val::Str) ? 1 : 0;
+        const Val& degV = f.arg(c2, nb + 1);
+        const Val& cps = f.arg(c2, nb + 2);
+        if (!degV.isNum() || degV.num != 1 || !cps.isList()
+            || cps.list.size() != 2 || !cps.list[0].isRef()
+            || !cps.list[1].isRef())
+            cfFatal("STEP: " + ptag + " must be a LINE or degree-1 B-spline"
+                    " with two control points");
+        p0 = parameterPoint(f, cps.list[0].ref, ptag);
+        p1 = parameterPoint(f, cps.list[1].ref, ptag);
+    }
+    else
+        cfFatal("STEP: " + ptag + " is " + c2.type
+                + " (LINE or degree-1 B-spline is required)");
+    const scalar pTol = std::max(tol, 1e-7);
+    if (std::abs(p1.first - p0.first) > pTol
+        && std::abs(p1.second - p0.second) > pTol)
+        cfFatal("STEP: " + what + " trim edge is not axis-aligned in parameter space");
+    const auto ends = curve3dEnds(f, c3d,
+                                  "SURFACE_CURVE #" + std::to_string(curveId));
+    const scalar eTol = std::max(tol, 1e-7 * (1.0 + mag(ends.first)));
+    const Vector sa = evalSurfacePoint(s, p0.first, p0.second);
+    const Vector sb = evalSurfacePoint(s, p1.first, p1.second);
+    if ((mag(ends.first - sa) > eTol || mag(ends.second - sb) > eTol)
+        && (mag(ends.first - sb) > eTol || mag(ends.second - sa) > eTol))
+        cfFatal("STEP: SURFACE_CURVE #" + std::to_string(curveId)
+                + " 3D curve does not lie on the PCURVE endpoints");
+    const bool flip = !sameV.isTrue() || !oeOrient.isTrue();
+    if (flip) std::swap(p0, p1);
+    return {p0, p1};
+}
+
+TrimLoop readTrimLoop(const Files& f, const Val& bound, bool outer,
+                      int surfId, const BSplineSurfaceData& s, scalar tol,
+                      const std::string& what)
+{
+    const Entity& be = f.get(bound.ref, outer ? "FACE_OUTER_BOUND" : "FACE_BOUND");
+    const Entity& loop = f.get(f.refArg(be, 1), "EDGE_LOOP");
+    std::vector<std::pair<std::pair<scalar, scalar>,
+                          std::pair<scalar, scalar>>> segs;
+    for (const Val& ov : f.arg(loop, 1).list)
+        segs.push_back(trimEdgeSegment(f, ov, surfId, s, tol, what));
+    if (segs.size() != 4)
+        cfFatal("STEP: " + what + " trim loop needs 4 axis-aligned"
+                " parameter-space edges");
+    const scalar pTol = std::max(tol, 1e-7);
+    for (std::size_t i = 0; i + 1 < segs.size(); ++i)
+        if (std::abs(segs[i].second.first - segs[i + 1].first.first) > pTol
+            || std::abs(segs[i].second.second - segs[i + 1].first.second) > pTol)
+            cfFatal("STEP: " + what + " trim loop is not connected");
+    if (std::abs(segs.back().second.first - segs.front().first.first) > pTol
+        || std::abs(segs.back().second.second - segs.front().first.second) > pTol)
+        cfFatal("STEP: " + what + " trim loop is not closed");
+    // Collect the four distinct corner values of the rectangle.
+    std::vector<scalar> uu, vv;
+    for (const auto& sg : segs)
+    {
+        for (scalar u : {sg.first.first, sg.second.first})
+            if (std::find_if(uu.begin(), uu.end(), [&](scalar x)
+                             { return std::abs(x - u) <= pTol; }) == uu.end())
+                uu.push_back(u);
+        for (scalar v : {sg.first.second, sg.second.second})
+            if (std::find_if(vv.begin(), vv.end(), [&](scalar x)
+                             { return std::abs(x - v) <= pTol; }) == vv.end())
+                vv.push_back(v);
+    }
+    if (uu.size() != 2 || vv.size() != 2)
+        cfFatal("STEP: " + what + " trim loop is not an axis-aligned rectangle");
+    std::sort(uu.begin(), uu.end());
+    std::sort(vv.begin(), vv.end());
+    const TrimRect r{uu[0], uu[1], vv[0], vv[1]};
+    if (!(r.u1 - r.u0 > pTol) || !(r.v1 - r.v0 > pTol))
+        cfFatal("STEP: " + what + " trim loop rectangle is degenerate");
+    const std::vector<scalar> bU = surfaceBreaks(s.uKnots, s.ude, s.uCount);
+    const std::vector<scalar> bV = surfaceBreaks(s.vKnots, s.vde, s.vCount);
+    auto aligned = [&](scalar x, const std::vector<scalar>& br)
+    {
+        for (scalar y : br)
+            if (std::abs(x - y) <= 1e-9 * (1.0 + std::abs(y))) return y;
+        return 0.0;
+    };
+    auto has = [&](scalar x, const std::vector<scalar>& br)
+    {
+        for (scalar y : br)
+            if (std::abs(x - y) <= 1e-9 * (1.0 + std::abs(y))) return true;
+        return false;
+    };
+    if (!has(r.u0, bU) || !has(r.u1, bU) || !has(r.v0, bV) || !has(r.v1, bV))
+        cfFatal("STEP: " + what
+                + " trim loop boundary is not aligned with surface knot breaks");
+    return TrimLoop{outer, {aligned(r.u0, bU), aligned(r.u1, bU),
+                            aligned(r.v0, bV), aligned(r.v1, bV)}};
+}
+
+// Global per-surface adaptive subdivisions shared by all trimmed patch faces.
+std::pair<int, int> trimmedSurfaceSubdivisions(const BSplineSurfaceData& s,
+                                               scalar tol, int faceId)
+{
+    const std::string what =
+        std::string(s.rational() ? "RATIONAL_B_SPLINE_SURFACE"
+                                 : "B_SPLINE_SURFACE_WITH_KNOTS")
+        + " face #" + std::to_string(faceId);
+    const std::vector<scalar> bU = surfaceBreaks(s.uKnots, s.ude, s.uCount);
+    const std::vector<scalar> bV = surfaceBreaks(s.vKnots, s.vde, s.vCount);
+    if (bU.size() < 2 || bV.size() < 2)
+        cfFatal("STEP: " + what + " has a degenerate knot domain");
+    const std::size_t cap = 16384;
+    int subU = 1, subV = 1;
+    for (;;)
+    {
+        const std::size_t nU = (bU.size() - 1) * static_cast<std::size_t>(subU);
+        const std::size_t nV = (bV.size() - 1) * static_cast<std::size_t>(subV);
+        if (nU * nV > cap)
+            cfFatal("STEP: " + what + " discretisation exceeds 16384 points at this"
+                    " tolerance");
+        std::vector<scalar> us, vs;
+        for (std::size_t k = 0; k + 1 < bU.size(); ++k)
+            for (int t = 0; t < subU; ++t)
+                us.push_back(bU[k] + (bU[k + 1] - bU[k]) * static_cast<scalar>(t)
+                                        / static_cast<scalar>(subU));
+        for (std::size_t k = 0; k + 1 < bV.size(); ++k)
+            for (int t = 0; t < subV; ++t)
+                vs.push_back(bV[k] + (bV[k + 1] - bV[k]) * static_cast<scalar>(t)
+                                        / static_cast<scalar>(subV));
+        if (!s.uClosed) us.push_back(bU.back());
+        if (!s.vClosed) vs.push_back(bV.back());
+        std::vector<Vector> pts(us.size() * vs.size());
+        for (std::size_t i = 0; i < us.size(); ++i)
+            for (std::size_t j = 0; j < vs.size(); ++j)
+                pts[i * vs.size() + j] = evalSurfacePoint(s, us[i], vs[j]);
+        bool need = false;
+        const scalar half = 0.5 * tol;
+        for (std::size_t i = 0; i < us.size() && !need; ++i)
+        {
+            const std::size_t in = (i + 1 < us.size()) ? i + 1 : (s.uClosed ? 0 : i);
+            const scalar ui = us[i];
+            const scalar un = (i + 1 < us.size())
+                              ? us[i + 1]
+                              : (s.uClosed ? bU.back() : bU.back());
+            const scalar um = 0.5 * (ui + un);
+            for (std::size_t j = 0; j + (s.vClosed ? 0 : 1) < vs.size(); ++j)
+            {
+                const std::size_t jn = (j + 1 < vs.size())
+                                       ? j + 1 : (s.vClosed ? 0 : j);
+                const scalar vj = vs[j];
+                const scalar vn = (j + 1 < vs.size()) ? vs[j + 1] : bV.back();
+                const scalar vm = 0.5 * (vj + vn);
+                const Vector p00 = pts[i * vs.size() + j];
+                const Vector p10 = pts[in * vs.size() + j];
+                const Vector p11 = pts[in * vs.size() + jn];
+                const Vector p01 = pts[i * vs.size() + jn];
+                if (mag(evalSurfacePoint(s, um, vm)
+                        - (p00 + p10 + p11 + p01) * 0.25) > half
+                    || mag(evalSurfacePoint(s, um, vj)
+                           - (p00 + p10) * 0.5) > half
+                    || mag(evalSurfacePoint(s, um, vn)
+                           - (p01 + p11) * 0.5) > half
+                    || mag(evalSurfacePoint(s, ui, vm)
+                           - (p00 + p01) * 0.5) > half
+                    || mag(evalSurfacePoint(s, un, vm)
+                           - (p10 + p11) * 0.5) > half)
+                {
+                    need = true;
+                    break;
+                }
+            }
+        }
+        if (!need) return {subU, subV};
+        subU *= 2;
+        subV *= 2;
+    }
+}
+
+std::vector<scalar> patchStations(const std::vector<scalar>& breaks, int sub,
+                                  bool closed, scalar lo, scalar hi)
+{
+    std::vector<scalar> out;
+    for (std::size_t k = 0; k + 1 < breaks.size(); ++k)
+    {
+        if (breaks[k + 1] < lo - 1e-12 || breaks[k] > hi + 1e-12) continue;
+        for (int t = 0; t < sub; ++t)
+        {
+            const scalar x = breaks[k]
+                           + (breaks[k + 1] - breaks[k])
+                                 * static_cast<scalar>(t) / static_cast<scalar>(sub);
+            if (x >= lo - 1e-12 && x <= hi + 1e-12) out.push_back(x);
+        }
+    }
+    if (!closed) out.push_back(breaks.back());
+    else if (hi >= breaks.back() - 1e-12) out.push_back(breaks.back());
+    // Keep stations strictly inside [lo, hi] and ensure exact endpoints.
+    std::vector<scalar> r;
+    for (scalar x : out)
+        if (x >= lo - 1e-12 && x <= hi + 1e-12)
+            r.push_back(std::max(lo, std::min(hi, x)));
+    if (r.empty() || std::abs(r.front() - lo) > 1e-12) r.insert(r.begin(), lo);
+    if (std::abs(r.back() - hi) > 1e-12) r.push_back(hi);
+    return r;
+}
+
+std::vector<StlTriangle> tessellateTrimmedBSplineSurface(
+    const BSplineSurfaceData& s, const std::vector<TrimLoop>& loops,
+    bool faceSense, scalar tol, int faceId,
+    const std::pair<int, int>& sub)
+{
+    const std::string what =
+        std::string(s.rational() ? "RATIONAL_B_SPLINE_SURFACE"
+                                 : "B_SPLINE_SURFACE_WITH_KNOTS")
+        + " face #" + std::to_string(faceId);
+    const std::vector<scalar> bU = surfaceBreaks(s.uKnots, s.ude, s.uCount);
+    const std::vector<scalar> bV = surfaceBreaks(s.vKnots, s.vde, s.vCount);
+    const TrimRect& out = loops[0].r;
+    const std::vector<scalar> us = patchStations(bU, sub.first, s.uClosed,
+                                                 out.u0, out.u1);
+    const std::vector<scalar> vs = patchStations(bV, sub.second, s.vClosed,
+                                                 out.v0, out.v1);
+    const std::size_t nU = us.size(), nV = vs.size();
+    if (nU < 2 || nV < 2)
+        cfFatal("STEP: " + what + " trim region has a degenerate grid");
+    std::vector<Vector> pts(nU * nV);
+    for (std::size_t i = 0; i < nU; ++i)
+        for (std::size_t j = 0; j < nV; ++j)
+            pts[i * nV + j] = evalSurfacePoint(s, us[i], vs[j]);
+    std::vector<StlTriangle> tris;
+    for (std::size_t i = 0; i + 1 < nU; ++i)
+    {
+        const scalar um = 0.5 * (us[i] + us[i + 1]);
+        for (std::size_t j = 0; j + 1 < nV; ++j)
+        {
+            const scalar vm = 0.5 * (vs[j] + vs[j + 1]);
+            bool emit = true;
+            for (std::size_t h = 1; h < loops.size(); ++h)
+            {
+                const TrimRect& hr = loops[h].r;
+                if (um > hr.u0 && um < hr.u1 && vm > hr.v0 && vm < hr.v1)
+                {
+                    emit = false;
+                    break;
+                }
+            }
+            if (!emit) continue;
+            const Vector a = pts[i * nV + j];
+            const Vector b = pts[(i + 1) * nV + j];
+            const Vector c = pts[(i + 1) * nV + j + 1];
+            const Vector d = pts[i * nV + j + 1];
+            // Local surface normal at the cell centre (torus normals rotate).
+            const Vector pC = evalSurfacePoint(s, um, vm);
+            const scalar du = (us[i + 1] - us[i]) * 1e-3;
+            const scalar dv = (vs[j + 1] - vs[j]) * 1e-3;
+            Vector target = cross(evalSurfacePoint(s, um + du, vm) - pC,
+                                  evalSurfacePoint(s, um, vm + dv) - pC);
+            if (!faceSense) target = -target;
+            if (!(mag(target) > 0))
+                cfFatal("STEP: " + what + " has a degenerate surface normal");
+            std::array<StlTriangle, 2> quads = {
+                StlTriangle{a, b, c}, StlTriangle{a, c, d}};
+            for (StlTriangle tr : quads)
+            {
+                if (dot(cross(tr.b - tr.a, tr.c - tr.a), target) < 0)
+                    std::swap(tr.b, tr.c);
+                const scalar area = 0.5 * mag(cross(tr.b - tr.a, tr.c - tr.a));
+                if (!(area > 0))
+                    cfFatal("STEP: " + what + " produced a zero-area triangle");
+                tris.push_back(tr);
+            }
+        }
+    }
+    if (tris.empty())
+        cfFatal("STEP: " + what + " trim region produced no triangles");
+    return tris;
+}
+
 // ---------------------------------------------------------------- 5.741 offset
 Val valNum(scalar x)
 {
@@ -1799,6 +2205,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
 
     std::set<int> seenEdges;
     std::set<int> seenVertices;
+    std::map<int, std::pair<int, int>> trimSubs;  // 5.748: per-surface global subdivisions
     const scalar areaEps = 1e-24;
 
     for (int sid : solids)
@@ -1834,19 +2241,86 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
             if (surf.type == "B_SPLINE_SURFACE_WITH_KNOTS"
                 || surf.type == "RATIONAL_B_SPLINE_SURFACE")
             {
-                if (!bounds.isList() || !bounds.list.empty())
+                if (!bounds.isList())
                     cfFatal("STEP: " + surf.type + " face #"
-                            + std::to_string(faceId)
-                            + " carries bounds; only bound-free closed b-spline"
-                              " surfaces are supported");
+                            + std::to_string(faceId) + " has malformed bounds");
                 const BSplineSurfaceData ss = readBSplineSurface(f, surfId);
+                if (!bounds.list.empty())
+                {
+                    // 5.748 (BSTRIM): trimmed rectangular parameter patches via
+                    // FACE_OUTER_BOUND / FACE_BOUND -> EDGE_LOOP -> SURFACE_CURVE
+                    // -> PCURVE; shared global subdivisions keep seams aligned.
+                    const std::string what = surf.type + " face #"
+                                           + std::to_string(faceId);
+                    for (const Val& bv : bounds.list)
+                    {
+                        if (!bv.isRef()
+                            || (f.entity(bv.ref).type != "FACE_OUTER_BOUND"
+                                && f.entity(bv.ref).type != "FACE_BOUND"))
+                            cfFatal("STEP: " + surf.type + " face #"
+                                    + std::to_string(faceId)
+                                    + " carries bounds; only bound-free closed"
+                                      " b-spline surfaces are supported");
+                    }
+                    std::vector<TrimLoop> loops;
+                    for (std::size_t bi = 0; bi < bounds.list.size(); ++bi)
+                    {
+                        const Val& bv = bounds.list[bi];
+                        if (!bv.isRef())
+                            cfFatal("STEP: " + what + " bound is not a reference");
+                        const Entity& be = f.entity(bv.ref);
+                        if (be.type != (bi == 0 ? "FACE_OUTER_BOUND" : "FACE_BOUND"))
+                            cfFatal("STEP: " + what + " bound #"
+                                    + std::to_string(bv.ref) + " is " + be.type
+                                    + (bi == 0 ? " (FACE_OUTER_BOUND is required)"
+                                               : " (FACE_BOUND is required)"));
+                        loops.push_back(readTrimLoop(f, bv, bi == 0, surfId, ss,
+                                                     tolerance, what));
+                    }
+                    const TrimRect& o = loops[0].r;
+                    for (std::size_t h = 1; h < loops.size(); ++h)
+                    {
+                        const TrimRect& r = loops[h].r;
+                        if (!(r.u0 > o.u0 && r.u1 < o.u1 && r.v0 > o.v0
+                              && r.v1 < o.v1))
+                            cfFatal("STEP: " + what
+                                    + " inner trim loop lies outside its outer loop");
+                        for (std::size_t k = 1; k < h; ++k)
+                        {
+                            const TrimRect& q = loops[k].r;
+                            if (r.u0 < q.u1 && q.u0 < r.u1
+                                && r.v0 < q.v1 && q.v0 < r.v1)
+                                cfFatal("STEP: " + what
+                                        + " inner trim loops overlap");
+                        }
+                    }
+                    auto sit = trimSubs.find(surfId);
+                    if (sit == trimSubs.end())
+                        sit = trimSubs.emplace(
+                            surfId, trimmedSurfaceSubdivisions(ss, tolerance, faceId))
+                                  .first;
+                    const auto tris = tessellateTrimmedBSplineSurface(
+                        ss, loops, faceSense, tolerance, faceId, sit->second);
+                    for (const auto& t : tris)
+                    {
+                        const scalar a = 0.5 * mag(cross(t.b - t.a, t.c - t.a));
+                        res.tris.push_back(t);
+                        res.area += a;
+                        addPoint(t.a);
+                        addPoint(t.b);
+                        addPoint(t.c);
+                    }
+                    ++res.splineSurfaces;
+                    ++res.trimmedFaces;
+                    ++res.faces;
+                    continue;
+                }
                 scalar cscale = 0;
                 for (const Vector& c : ss.ctrl) cscale = std::max(cscale, mag(c));
                 const scalar seamTol = std::max(tolerance, 1e-7 * (1.0 + cscale));
                 // 5.747 (BSPOLE): u periodic + v clamped with coincident pole
                 // rows is a spherical/polar closure; u+v periodic is a torus-like
                 // closed surface (5.744/5.745); anything else stays refused.
-                const int nuP = ss.uCount - 1;
                 const int nvP = ss.vCount - 1;
                 auto poleColumn = [&](int j)
                 {

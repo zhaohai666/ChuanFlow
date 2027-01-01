@@ -1679,6 +1679,284 @@ def add_pole_surface(sb, kind="rsphere", bad=None):
     return sb.solid([face])
 
 
+# --------------------------------------------------- 5.748 trimmed B-spline patch reference
+# Canonical STEP trimmed faces on one shared B_SPLINE_SURFACE_WITH_KNOTS
+# (the 9x9 "tube" surface of 5.744): FACE_OUTER_BOUND / FACE_BOUND ->
+# EDGE_LOOP -> ORIENTED_EDGE -> EDGE_CURVE -> SURFACE_CURVE(curve_3d,
+# PCURVE(basis_surface, 2D LINE), .PCURVE_S1.). Trim rectangles align with the
+# surface's knot breaks {0,1,2,3,4}; control index for break k is 2*k.
+_TRIM_SPEC = BSPLINE_SURFACE_SPECS["tube"]
+
+
+def _trim_net():
+    return _TRIM_SPEC["net"]
+
+
+def _trim_eval(u, v):
+    return bspline_surface_eval(_trim_net(),
+                                bspline_knots(_TRIM_SPEC["ku"], _TRIM_SPEC["mu"]),
+                                bspline_knots(_TRIM_SPEC["kv"], _TRIM_SPEC["mv"]),
+                                _TRIM_SPEC["pu"], _TRIM_SPEC["pv"], u, v)
+
+
+def _trim_iso_controls(axis, fixed, lo, hi):
+    """3D iso-curve control points and knots for a knot-aligned span."""
+    net = _trim_net()
+    ks = [0, 1, 2, 3, 4]
+    sub = [k for k in ks if lo <= k <= hi]
+    mults = [3] + [2] * (len(sub) - 2) + [3]
+    knots = [float(k) for k in sub]
+    idxs = list(range(2 * sub[0], 2 * sub[-1] + 1))
+    if axis == "u":
+        cps = [net[k][2 * fixed] for k in idxs]
+    else:
+        cps = [net[2 * fixed][k] for k in idxs]
+    return cps, knots, mults
+
+
+def _trim_subdivisions(tol):
+    """Mirror of trimmedSurfaceSubdivisions: full-domain 5-point flatness."""
+    spec = _TRIM_SPEC
+    net = spec["net"]
+    pu, pv = spec["pu"], spec["pv"]
+    ku = bspline_knots(spec["ku"], spec["mu"])
+    kv = bspline_knots(spec["kv"], spec["mv"])
+    bu = _surf_breaks(ku, pu, len(net))
+    bv = _surf_breaks(kv, pv, len(net[0]))
+    subU = subV = 1
+
+    def ev(u, v):
+        return bspline_surface_eval(net, ku, kv, pu, pv, u, v)
+
+    def dev(a, b):
+        return _mag3([a[t] - b[t] for t in range(3)])
+
+    while True:
+        nU = (len(bu) - 1) * subU
+        nV = (len(bv) - 1) * subV
+        if nU * nV > 16384:
+            raise RuntimeError("trimmed surface exceeded 16384 points")
+        us = [bu[k] + (bu[k + 1] - bu[k]) * float(t) / float(subU)
+              for k in range(len(bu) - 1) for t in range(subU)]
+        vs = [bv[k] + (bv[k + 1] - bv[k]) * float(t) / float(subV)
+              for k in range(len(bv) - 1) for t in range(subV)]
+        grid = [[ev(u, v) for v in vs] for u in us]
+        need = False
+        half = 0.5 * tol
+        for i in range(nU):
+            if need:
+                break
+            in_ = (i + 1) % nU
+            ui, un = us[i], (us[i + 1] if i + 1 < nU else bu[-1])
+            um = 0.5 * (ui + un)
+            for j in range(nV):
+                jn = (j + 1) % nV
+                vj, vn = vs[j], (vs[j + 1] if j + 1 < nV else bv[-1])
+                vm = 0.5 * (vj + vn)
+                p00, p10 = grid[i][j], grid[in_][j]
+                p11, p01 = grid[in_][jn], grid[i][jn]
+                if (dev(ev(um, vm), [(p00[t] + p10[t] + p11[t] + p01[t]) * 0.25
+                                     for t in range(3)]) > half
+                    or dev(ev(um, vj), [(p00[t] + p10[t]) * 0.5
+                                        for t in range(3)]) > half
+                    or dev(ev(um, vn), [(p01[t] + p11[t]) * 0.5
+                                        for t in range(3)]) > half
+                    or dev(ev(ui, vm), [(p00[t] + p01[t]) * 0.5
+                                        for t in range(3)]) > half
+                    or dev(ev(un, vm), [(p10[t] + p11[t]) * 0.5
+                                        for t in range(3)]) > half):
+                    need = True
+                    break
+        if not need:
+            return subU, subV
+        subU *= 2
+        subV *= 2
+
+
+def _trim_stations(breaks, sub, lo, hi):
+    out = []
+    for k in range(len(breaks) - 1):
+        if breaks[k + 1] < lo - 1e-12 or breaks[k] > hi + 1e-12:
+            continue
+        for t in range(sub):
+            x = breaks[k] + (breaks[k + 1] - breaks[k]) * float(t) / float(sub)
+            if lo - 1e-12 <= x <= hi + 1e-12:
+                out.append(max(lo, min(hi, x)))
+    if hi >= breaks[-1] - 1e-12:
+        out.append(hi)
+    if not out or abs(out[0] - lo) > 1e-12:
+        out.insert(0, lo)
+    if abs(out[-1] - hi) > 1e-12:
+        out.append(hi)
+    return out
+
+
+def trimmed_surface_expect(patches, tol):
+    """Mirror of trimmed patch tessellation: global subdivisions, per-patch
+    station grids, outer minus inner rectangle clipping and tolerance welding."""
+    spec = _TRIM_SPEC
+    net = spec["net"]
+    ku = bspline_knots(spec["ku"], spec["mu"])
+    kv = bspline_knots(spec["kv"], spec["mv"])
+    bu = _surf_breaks(ku, spec["pu"], len(net))
+    bv = _surf_breaks(kv, spec["pv"], len(net[0]))
+    subU, subV = _trim_subdivisions(tol)
+    all_tris = []
+    for patch in patches:
+        o = patch["outer"]
+        holes = patch.get("holes", [])
+        us = _trim_stations(bu, subU, o[0], o[1])
+        vs = _trim_stations(bv, subV, o[2], o[3])
+        grid = [[_trim_eval(u, v) for v in vs] for u in us]
+        for i in range(len(us) - 1):
+            um = 0.5 * (us[i] + us[i + 1])
+            for j in range(len(vs) - 1):
+                vm = 0.5 * (vs[j] + vs[j + 1])
+                if any(h[0] < um < h[1] and h[2] < vm < h[3] for h in holes):
+                    continue
+                a, b = grid[i][j], grid[i + 1][j]
+                c, d = grid[i + 1][j + 1], grid[i][j + 1]
+                pC = _trim_eval(um, vm)
+                du = (us[i + 1] - us[i]) * 1e-3
+                dv = (vs[j + 1] - vs[j]) * 1e-3
+                target = cross(sub(_trim_eval(um + du, vm), pC),
+                               sub(_trim_eval(um, vm + dv), pC))
+                for t in ((a, b, c), (a, c, d)):
+                    if dot(cross(sub(t[1], t[0]), sub(t[2], t[0])), target) < 0:
+                        all_tris.append((t[0], t[2], t[1]))
+                    else:
+                        all_tris.append(t)
+
+    def llround(x):
+        return int(math.floor(x + 0.5)) if x >= 0 else int(math.ceil(x - 0.5))
+
+    area = 0.0
+    vol = 0.0
+    keys = set()
+    for a, b, c in all_tris:
+        cr = cross(sub(b, a), sub(c, a))
+        area += 0.5 * math.sqrt(dot(cr, cr))
+        vol += dot(a, cross(b, c)) / 6.0
+        for p in (a, b, c):
+            keys.add(tuple(llround(p[t] / tol) for t in range(3)))
+    return {"subU": subU, "subV": subV, "tris": len(all_tris),
+            "points": len(keys), "area": area, "volume": vol}
+
+
+def add_trimmed_surface(sb, patches, bad=None):
+    """Write a CLOSED_SHELL of trimmed faces on the shared 'tube' surface.
+    Each patch is {'outer': (u0,u1,v0,v1), 'holes': [...]} with knot-aligned
+    coordinates. `bad` injects one of: 'nonrect', 'unaligned', 'hole_outside',
+    'holes_overlap', 'no_pcurve', 'bad_curve2d', 'plain_edge', 'c3d_off'."""
+    s = sb.s
+    net = _trim_net()
+    spec = _TRIM_SPEC
+    rows = []
+    for row in net:
+        refs = [s.add("CARTESIAN_POINT('',%s)" % fvec(p)) for p in row]
+        rows.append("(%s)" % ",".join("#%d" % r for r in refs))
+    ctrl = "(%s)" % ",".join(rows)
+    surf = s.add(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',%d,%d,%s,.UNSPECIFIED.,.T.,.T.,.F.,"
+        "(%s),(%s),(%s),(%s),.UNSPECIFIED.)"
+        % (spec["pu"], spec["pv"], ctrl,
+           ",".join(str(m) for m in spec["mu"]),
+           ",".join(str(m) for m in spec["mv"]),
+           ",".join(fnum(k) for k in spec["ku"]),
+           ",".join(fnum(k) for k in spec["kv"])))
+
+    def side_entities(uv0, uv1, axis, fixed, lo, hi, shift=0.0):
+        cps, knots, mults = _trim_iso_controls(axis, fixed, lo, hi)
+        cps = [(x, y, z + shift) for (x, y, z) in cps]
+        refs = [s.add("CARTESIAN_POINT('',%s)" % fvec(p)) for p in cps]
+        ctxt = "(%s)" % ",".join("#%d" % r for r in refs)
+        c3d = s.add(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,%s,.UNSPECIFIED.,.F.,.F.,"
+            "(%s),(%s),.UNSPECIFIED.)"
+            % (ctxt, ",".join(str(m) for m in mults),
+               ",".join(fnum(k) for k in knots)))
+        p0 = s.add("CARTESIAN_POINT('',(%s,%s))" % (fnum(uv0[0]), fnum(uv0[1])))
+        du, dv = uv1[0] - uv0[0], uv1[1] - uv0[1]
+        if bad == "nonrect":
+            dv += 0.25
+        d2 = s.add("DIRECTION('',(%s,%s))" % (fnum(du), fnum(dv)))
+        v2 = s.add("VECTOR('',#%d,1.)" % d2)
+        c2d = s.add("LINE('',#%d,#%d)" % (p0, v2))
+        if bad == "bad_curve2d":
+            q0 = s.add("CARTESIAN_POINT('',(%s,%s))" % (fnum(uv0[0]), fnum(uv0[1])))
+            q1 = s.add("CARTESIAN_POINT('',(%s,%s))"
+                       % (fnum(0.5 * (uv0[0] + uv1[0])),
+                          fnum(0.5 * (uv0[1] + uv1[1]))))
+            q2 = s.add("CARTESIAN_POINT('',(%s,%s))" % (fnum(uv1[0]), fnum(uv1[1])))
+            c2d = s.add("B_SPLINE_CURVE_WITH_KNOTS('',2,(#%d,#%d,#%d),"
+                        ".UNSPECIFIED.,.F.,.F.,(3,3),(0,1),.UNSPECIFIED.)"
+                        % (q0, q1, q2))
+        if bad == "unaligned":
+            pa = _trim_eval(*uv0)
+            pb = _trim_eval(uv0[0] + du, uv0[1] + dv)
+            p_s = s.add("CARTESIAN_POINT('',%s)" % fvec(pa))
+            dd = [pb[t] - pa[t] for t in range(3)]
+            v_s = s.add("VECTOR('',#%d,%s)"
+                        % (s.add("DIRECTION('',(%s,%s,%s))"
+                                 % (fnum(dd[0]), fnum(dd[1]), fnum(dd[2]))),
+                           fnum(_mag3(dd))))
+            c3d = s.add("LINE('',#%d,#%d)" % (p_s, v_s))
+        if bad == "c3d_off":
+            off = s.add("CARTESIAN_POINT('',%s)"
+                        % fvec((cps[0][0] + 0.5, cps[0][1], cps[0][2])))
+            vec = s.add("VECTOR('',#%d,1.)"
+                        % s.add("DIRECTION('',(%s,%s,%s))"
+                                % (fnum(cps[-1][0] - cps[0][0]),
+                                   fnum(cps[-1][1] - cps[0][1]),
+                                   fnum(cps[-1][2] - cps[0][2]))))
+            c3d = s.add("LINE('',#%d,#%d)" % (off, vec))
+        pc = s.add("PCURVE('',#%d,#%d)" % (surf, c2d))
+        if bad == "no_pcurve":
+            other = s.add("CARTESIAN_POINT('',(0.,0.))")
+            pc = s.add("PCURVE('',#%d,#%d)" % (other, c2d))
+        assoc = "(#%d)" % pc
+        sc = s.add("SURFACE_CURVE('',#%d,%s,.PCURVE_S1.)" % (c3d, assoc))
+        if bad == "plain_edge":
+            sc = c3d
+        return sc
+
+    def bound_loop(rect, is_outer, first=False):
+        u0, u1, v0, v1 = rect
+        if bad == "unaligned" and is_outer:
+            u0 += 0.5
+        corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        oes = []
+        for k in range(4):
+            a, b = corners[k], corners[(k + 1) % 4]
+            axis = "u" if abs(a[1] - b[1]) < 1e-12 else "v"
+            fixed = int(round(a[1] if axis == "u" else a[0]))
+            lo, hi = (a[0], b[0]) if axis == "u" else (a[1], b[1])
+            lo, hi = min(lo, hi), max(lo, hi)
+            sc = side_entities(a, b, axis, fixed, lo, hi)
+            pa = _trim_eval(*a)
+            pb = _trim_eval(*b)
+            va = s.add("VERTEX_POINT('',#%d)" % s.add("CARTESIAN_POINT('',%s)" % fvec(pa)))
+            vb = s.add("VERTEX_POINT('',#%d)" % s.add("CARTESIAN_POINT('',%s)" % fvec(pb)))
+            ec = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (va, vb, sc))
+            oes.append(s.add("ORIENTED_EDGE('',*,*,#%d,.T.)" % ec))
+        loop = s.add("EDGE_LOOP('',(%s))" % ",".join("#%d" % o for o in oes))
+        return s.add("FACE_OUTER_BOUND('',#%d,.T.)" % (loop,) if is_outer
+                     else "FACE_BOUND('',#%d,.T.)" % (loop,))
+
+    faces = []
+    for idx, patch in enumerate(patches):
+        holes = list(patch.get("holes", []))
+        if bad == "hole_outside" and idx == 0:
+            holes = [(2.0, 4.0, 2.0, 4.0)]
+        if bad == "holes_overlap" and idx == 0:
+            holes = [(1.0, 3.0, 1.0, 3.0), (2.0, 3.0, 2.0, 3.0)]
+        bounds = [bound_loop(patch["outer"], True)]
+        bounds += [bound_loop(h, False) for h in holes]
+        faces.append(s.add("ADVANCED_FACE('',(%s),#%d,.T.)"
+                           % (",".join("#%d" % b for b in bounds), surf)))
+    return sb.solid(faces)
+
+
 # --------------------------------------------------- 5.746 revolved B-spline generator reference
 # (control points (r,0,z) in the x-z axial half-plane, distinct knots,
 # multiplicities, optional rational weights)
@@ -2866,6 +3144,56 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- Q trimmed B-spline patches (5.748)
+    # Q1: 2x2 knot-aligned patches on the shared 9x9 'tube' surface with
+    # SURFACE_CURVE/PCURVE parameter bounds; Q2: one full-domain patch with an
+    # inner rectangular hole filled by four 1x1 patches (watertight shell).
+    q1_patches = [
+        {"outer": (0.0, 2.0, 0.0, 2.0)},
+        {"outer": (2.0, 4.0, 0.0, 2.0)},
+        {"outer": (0.0, 2.0, 2.0, 4.0)},
+        {"outer": (2.0, 4.0, 2.0, 4.0)},
+    ]
+    q2_patches = [
+        {"outer": (0.0, 4.0, 0.0, 4.0), "holes": [(1.0, 3.0, 1.0, 3.0)]},
+        {"outer": (1.0, 2.0, 1.0, 2.0)},
+        {"outer": (2.0, 3.0, 1.0, 2.0)},
+        {"outer": (1.0, 2.0, 2.0, 3.0)},
+        {"outer": (2.0, 3.0, 2.0, 3.0)},
+    ]
+    for tag, patches in (("Q1", q1_patches), ("Q2", q2_patches)):
+        ex = trimmed_surface_expect(patches, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_trimmed_surface(sb, patches)
+        ph = write(work, "trimsurface_%s.step" % tag, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: trimmed B-spline patches exits 0" % tag,
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: trimmed surface report parsed" % tag, o is not None)
+        if o:
+            check("%s: trimmed surface counts 1/%d/0/0/%d/%d"
+                  % (tag, len(patches), ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, len(patches), 0, 0, ex["tris"], ex["points"]),
+                  "sub=%dx%d %s" % (ex["subU"], ex["subV"], str(o)))
+            check("%s: trimmed surface volume matches mirror" % tag,
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: trimmed surface area matches mirror" % tag,
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: spline splineSurfaces %d reported" % (tag, len(patches)),
+                  "brepImport: spline splineSurfaces %d" % len(patches) in r.stdout,
+                  r.stdout[-300:])
+            check("%s: spline trimmedFaces %d reported" % (tag, len(patches)),
+                  "brepImport: spline trimmedFaces %d" % len(patches) in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -3065,6 +3393,36 @@ def main():
         sb = SolidBuilder(st)
         add_pole_surface(sb, kind="rsphere", bad=bad)
         expect_fail(tag, st.text(), needle, tol="0.05")
+
+    # 5.748 trimmed B-spline patch rejections
+    for tag, bad, needle in (
+            ("E54_trim_nonrect", "nonrect",
+             "trim edge is not axis-aligned in parameter space"),
+            ("E55_trim_unaligned", "unaligned",
+             "trim loop boundary is not aligned with surface knot breaks"),
+            ("E56_trim_hole_outside", "hole_outside",
+             "inner trim loop lies outside its outer loop"),
+            ("E57_trim_holes_overlap", "holes_overlap",
+             "inner trim loops overlap"),
+            ("E58_trim_no_pcurve", "no_pcurve",
+             "has no PCURVE on surface"),
+            ("E59_trim_bad_curve2d", "bad_curve2d",
+             "must be a LINE or degree-1 B-spline"),
+            ("E60_trim_plain_edge", "plain_edge",
+             "SURFACE_CURVE with PCURVE is required"),
+            ("E61_trim_c3d_off", "c3d_off",
+             "3D curve does not lie on the PCURVE endpoints")):
+        st = Step()
+        sb = SolidBuilder(st)
+        add_trimmed_surface(sb, q2_patches if bad == "holes_overlap" else q1_patches,
+                            bad=bad)
+        expect_fail(tag, st.text(), needle, tol="0.05")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_trimmed_surface(sb, q1_patches)
+    expect_fail("E62_trim_dense", st.text(),
+                "discretisation exceeds 16384 points at this tolerance")
 
     st = Step()
     sb = SolidBuilder(st)

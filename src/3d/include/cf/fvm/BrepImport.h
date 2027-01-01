@@ -62,7 +62,11 @@ namespace cf
 ///   RATIONAL_B_SPLINE_SURFACE (u periodic, v clamped at both ends with
 ///   coincident pole control columns, non-coincident poles and no collapsed
 ///   interior control row/column), tessellated by the same adaptive grid with
-///   one triangle per pole cell.
+///   one triangle per pole cell; and since 5.748 (BSTRIM) bound-carrying
+///   trimmed B-spline / rational B-spline faces whose FACE_OUTER_BOUND and
+///   FACE_BOUND loops carry SURFACE_CURVE + PCURVE axis-aligned rectangular
+///   parameter bounds (aligned to surface knot breaks, optional inner holes),
+///   tessellated with global per-surface adaptive subdivisions.
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -98,7 +102,9 @@ namespace cf
 ///     in both directions or with mismatched seam control rows/columns or
 ///     weights, pole-closed surfaces with unclamped pole knots, split pole
 ///     columns, coincident poles or collapsed interior rows/columns, rational
-///     surfaces with a malformed/non-positive weight grid,
+///     surfaces with a malformed/non-positive weight grid, trimmed loops that
+///     are non-rectangular, off knot breaks, outside/overlapping holes or whose
+///     PCURVE/3D curve is missing, malformed or off the surface,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
@@ -125,7 +131,8 @@ struct BrepImportResult
     int revolvedFaces = 0;   // 5.740/5.746: SURFACE_OF_REVOLUTION (LINE/B-spline generator)
     int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
     int splineEdges = 0;     // 5.742/5.743/5.746: B-spline (rational/complex) edges
-    int splineSurfaces = 0;  // 5.744/5.745/5.747: closed or pole-closed B-spline (rational) surface faces
+    int splineSurfaces = 0;  // 5.744/5.745/5.747/5.748: closed, pole-closed or trimmed B-spline (rational) surface faces
+    int trimmedFaces = 0;    // 5.748: bound-carrying trimmed B-spline face patches
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

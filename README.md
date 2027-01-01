@@ -188,6 +188,18 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep non-rational B-spline edges and profiles (§5.742)** — `chflow-3d-brep-import` now reads
+  the simple entity `B_SPLINE_CURVE_WITH_KNOTS` (optional leading name, degree, control points,
+  knot multiplicities, knots, knot spec; de Boor evaluation with adaptive chord-height sampling
+  `<= tol/2`, depth cap 24 and a loud 4096-point cap) both as a general curve edge on `PLANE`
+  loops and as a `SURFACE_OF_LINEAR_EXTRUSION` profile (the profile must lie in a plane
+  perpendicular to the extrusion vector; its two translated B-spline bounds must agree in degree,
+  knots and control-point translation; seam LINEs must land on the profile endpoints). The
+  additive line `brepImport: spline splineEdges N` appears only when a B-spline edge is read;
+  rational B-splines, `B_SPLINE_CURVE` and B-spline surfaces stay refused loudly
+  (`verify.brepImport`, 194 checks: quadratic arch, cubic with an interior knot and a closed
+  quadratic lens profile matched against an independent Python sampler plus `stl-repair`
+  watertightness, 5 new rejections).
 - **B-rep offset surfaces at import (§5.741)** — `chflow-3d-brep-import` now resolves
   `OFFSET_SURFACE` over the five analytic bases into the equivalent analytic surface (PLANE
   shifted along its normal by `d`, CYLINDRICAL/SPHERICAL radius `+ d`, CONICAL base radius

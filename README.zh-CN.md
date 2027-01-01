@@ -135,6 +135,14 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 非有理 B 样条边与剖面（§5.742）**：`chflow-3d-brep-import` 支持简化实体
+  `B_SPLINE_CURVE_WITH_KNOTS`（可选前导 name、degree、控制点、节点重数、节点表、knot_spec；
+  de Boor 求值 + 弦高 ≤ tol/2 自适应细分，深度上限 24、4096 点上限响亮拒收），既作为 `PLANE`
+  环上的一般曲线边，也作为 `SURFACE_OF_LINEAR_EXTRUSION` 剖面（剖面须垂直于挤压方向，两条平移
+  复制 B 样条边界的 degree/节点/控制点平移量须一致，seam LINE 端点须落在剖面端点）。additive 行
+  `brepImport: spline splineEdges N` 仅在读到 B 样条边时打印；有理 B 样条、`B_SPLINE_CURVE` 与
+  B 样条曲面仍响亮拒收（`verify.brepImport` 194 条：二次拱形、含内部节点三次、闭合二次透镜三族
+  剖面对独立 Python 镜像采样器 + `stl-repair` 闭合水密，新增 5 条拒收）。
 - **B-rep 偏置曲面（§5.741）**：`chflow-3d-brep-import` 把 `OFFSET_SURFACE` 按五种解析基面解析为
   等价解析面（PLANE 沿法向平移 `d`、CYLINDRICAL/SPHERICAL 半径 `+ d`、CONICAL 基圆半径
   `+ d/cos(半锥角)`、TOROIDAL minor 半径 `+ d`），复用既有分支的边界/角区间/半径/同心校验三角化；

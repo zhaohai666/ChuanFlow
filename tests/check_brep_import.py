@@ -25,7 +25,9 @@ Fixtures (all generated here, independent of the solver):
      mismatch, incomplete rational complex entity instance, closed b-spline
      surface misuse (bounds attached, open in u or v, mismatched seam control
      row, non-rectangular control net, knot vector length mismatch, degree 0,
-     point cap exceeded)),
+     point cap exceeded), rational surface misuse (weight grid not matching
+     the control net, non-positive weight, mismatched seam weight row,
+     incomplete complex entity instance)),
      inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
@@ -78,6 +80,15 @@ Fixtures (all generated here, independent of the solver):
   S2 closed B-spline surface over a non-square 7x9 control net (three u
      spans, four v spans) -- S1/S2 report `brepImport: spline splineSurfaces 1`
      and no splineEdges line
+  R1 rational closed surface written as a STEP complex entity instance
+     (B_SPLINE_SURFACE + B_SPLINE_SURFACE_WITH_KNOTS +
+     RATIONAL_B_SPLINE_SURFACE): exact rational torus (9x9 control net,
+     weights 1/sqrt(2)/2 outer products), homogeneous tensor-product de Boor
+     on a 32x32 grid, polygon volume/area against the independent Python
+     mirror, watertight in stl-repair
+  R2 rational surface over a non-square 7x9 control net with asymmetric u
+     weights (R=3.0, r=0.8), 24x32 grid -- R1/R2 report
+     `brepImport: spline splineSurfaces 1` and no splineEdges line
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
 """
@@ -1181,6 +1192,14 @@ def _bsurf_net(ring_u, ring_v, R, r):
     return net
 
 
+_SURF_RING_W = [1.0, _RAT_W, 1.0, _RAT_W, 1.0, _RAT_W, 1.0, _RAT_W, 1.0]
+_SURF_RING7_W = [1.0, 0.8, 0.9, 1.0, 0.9, 0.8, 1.0]
+
+
+def _bsurf_weights(wu, wv):
+    return [[_q(wu[i] * wv[j]) for j in range(len(wv))] for i in range(len(wu))]
+
+
 BSPLINE_SURFACE_SPECS = {
     "tube": {
         "pu": 2, "pv": 2,
@@ -1194,11 +1213,30 @@ BSPLINE_SURFACE_SPECS = {
         "kv": [0.0, 1.0, 2.0, 3.0, 4.0], "mv": [3, 2, 2, 2, 3],
         "net": _bsurf_net(_BSURF_RING7, _BSURF_RING, 1.5, 0.4),
     },
+    # 5.745 rational surfaces: weights grid = outer product of closed-ring
+    # weights (1, _RAT_W alternating for the exact circle rings). rtorus is an
+    # exact rational torus (major R=1, minor r=0.4); rtorus7 uses the 7-point
+    # u ring with asymmetric weights (0.8, 0.9) and R=3.0, r=0.8.
+    "rtorus": {
+        "pu": 2, "pv": 2,
+        "ku": [0.0, 1.0, 2.0, 3.0, 4.0], "mu": [3, 2, 2, 2, 3],
+        "kv": [0.0, 1.0, 2.0, 3.0, 4.0], "mv": [3, 2, 2, 2, 3],
+        "net": _bsurf_net(_BSURF_RING, _BSURF_RING, 1.0, 0.4),
+        "weights": _bsurf_weights(_SURF_RING_W, _SURF_RING_W),
+    },
+    "rtorus7": {
+        "pu": 2, "pv": 2,
+        "ku": [0.0, 1.0, 2.0, 3.0], "mu": [3, 2, 2, 3],
+        "kv": [0.0, 1.0, 2.0, 3.0, 4.0], "mv": [3, 2, 2, 2, 3],
+        "net": _bsurf_net(_BSURF_RING7, _BSURF_RING, 3.0, 0.8),
+        "weights": _bsurf_weights(_SURF_RING7_W, _SURF_RING_W),
+    },
 }
 
 
-def bspline_surface_eval(net, ku, kv, pu, pv, u, v):
-    """Tensor-product de Boor, mirroring the importer's C++ arithmetic."""
+def bspline_surface_eval(net, ku, kv, pu, pv, u, v, weights=None):
+    """Tensor-product de Boor, mirroring the importer's C++ arithmetic;
+    weights None = non-rational, otherwise the homogeneous 4D variant."""
     nu = len(net) - 1
     nv = len(net[0]) - 1
     if u < ku[pu]:
@@ -1215,21 +1253,50 @@ def bspline_surface_eval(net, ku, kv, pu, pv, u, v):
     sv = pv
     while sv < nv and v >= kv[sv + 1]:
         sv += 1
+    if weights is None:
+        tmp = []
+        for i in range(pu + 1):
+            d = [list(net[su - pu + i][sv - pv + j]) for j in range(pv + 1)]
+            for r in range(1, pv + 1):
+                for j in range(pv, r - 1, -1):
+                    den = kv[sv + 1 + j - r] - kv[sv - pv + j]
+                    a = (v - kv[sv - pv + j]) / den if den > 0 else 0.0
+                    d[j] = [d[j - 1][t] * (1.0 - a) + d[j][t] * a
+                            for t in range(3)]
+            tmp.append(d[pv])
+        for r in range(1, pu + 1):
+            for j in range(pu, r - 1, -1):
+                den = ku[su + 1 + j - r] - ku[su - pu + j]
+                a = (u - ku[su - pu + j]) / den if den > 0 else 0.0
+                tmp[j] = [tmp[j - 1][t] * (1.0 - a) + tmp[j][t] * a
+                          for t in range(3)]
+        return tmp[pu]
     tmp = []
+    tw = []
     for i in range(pu + 1):
-        d = [list(net[su - pu + i][sv - pv + j]) for j in range(pv + 1)]
+        row = net[su - pu + i]
+        wrow = weights[su - pu + i]
+        d = []
+        dw = []
+        for j in range(pv + 1):
+            idx = sv - pv + j
+            dw.append(wrow[idx])
+            d.append([row[idx][t] * wrow[idx] for t in range(3)])
         for r in range(1, pv + 1):
             for j in range(pv, r - 1, -1):
                 den = kv[sv + 1 + j - r] - kv[sv - pv + j]
                 a = (v - kv[sv - pv + j]) / den if den > 0 else 0.0
                 d[j] = [d[j - 1][t] * (1.0 - a) + d[j][t] * a for t in range(3)]
+                dw[j] = dw[j - 1] * (1.0 - a) + dw[j] * a
         tmp.append(d[pv])
+        tw.append(dw[pv])
     for r in range(1, pu + 1):
         for j in range(pu, r - 1, -1):
             den = ku[su + 1 + j - r] - ku[su - pu + j]
             a = (u - ku[su - pu + j]) / den if den > 0 else 0.0
             tmp[j] = [tmp[j - 1][t] * (1.0 - a) + tmp[j][t] * a for t in range(3)]
-    return tmp[pu]
+            tw[j] = tw[j - 1] * (1.0 - a) + tw[j] * a
+    return [tmp[pu][t] / tw[pu] for t in range(3)]
 
 
 def _surf_breaks(knots, degree, count):
@@ -1246,6 +1313,7 @@ def bspline_surface_expect(kind, tol):
     doubled until every cell passes the 5-point flatness test within tol/2."""
     spec = BSPLINE_SURFACE_SPECS[kind]
     net = spec["net"]
+    weights = spec.get("weights")
     pu, pv = spec["pu"], spec["pv"]
     ku = bspline_knots(spec["ku"], spec["mu"])
     kv = bspline_knots(spec["kv"], spec["mv"])
@@ -1262,13 +1330,16 @@ def bspline_surface_expect(kind, tol):
               for k in range(len(bu) - 1) for t in range(subU)]
         vs = [bv[k] + (bv[k + 1] - bv[k]) * float(t) / float(subV)
               for k in range(len(bv) - 1) for t in range(subV)]
-        grid = [[bspline_surface_eval(net, ku, kv, pu, pv, u, v) for v in vs]
-                for u in us]
+        grid = [[bspline_surface_eval(net, ku, kv, pu, pv, u, v, weights)
+                 for v in vs] for u in us]
         need = False
         half = 0.5 * tol
 
         def dev(actual, ref):
             return _mag3([actual[t] - ref[t] for t in range(3)])
+
+        def ev(u, v):
+            return bspline_surface_eval(net, ku, kv, pu, pv, u, v, weights)
 
         for i in range(nU):
             if need:
@@ -1287,23 +1358,23 @@ def bspline_surface_expect(kind, tol):
                 p11 = grid[in_][jn]
                 p01 = grid[i][jn]
                 avg = [(p00[t] + p10[t] + p11[t] + p01[t]) * 0.25 for t in range(3)]
-                if dev(bspline_surface_eval(net, ku, kv, pu, pv, um, vm), avg) > half:
+                if dev(ev(um, vm), avg) > half:
                     need = True
                     break
                 e = [(p00[t] + p10[t]) * 0.5 for t in range(3)]
-                if dev(bspline_surface_eval(net, ku, kv, pu, pv, um, vj), e) > half:
+                if dev(ev(um, vj), e) > half:
                     need = True
                     break
                 e = [(p01[t] + p11[t]) * 0.5 for t in range(3)]
-                if dev(bspline_surface_eval(net, ku, kv, pu, pv, um, vn), e) > half:
+                if dev(ev(um, vn), e) > half:
                     need = True
                     break
                 e = [(p00[t] + p01[t]) * 0.5 for t in range(3)]
-                if dev(bspline_surface_eval(net, ku, kv, pu, pv, ui, vm), e) > half:
+                if dev(ev(ui, vm), e) > half:
                     need = True
                     break
                 e = [(p10[t] + p11[t]) * 0.5 for t in range(3)]
-                if dev(bspline_surface_eval(net, ku, kv, pu, pv, un, vm), e) > half:
+                if dev(ev(un, vm), e) > half:
                     need = True
                     break
         if not need:
@@ -1338,15 +1409,22 @@ def bspline_surface_expect(kind, tol):
 
 
 def add_bspline_closed_surface(sb, kind="tube", bad=None):
-    """Closed bound-free B_SPLINE_SURFACE_WITH_KNOTS solid (one ADVANCED_FACE
-    in a CLOSED_SHELL) from BSPLINE_SURFACE_SPECS. `bad` injects a rejection:
-    'bounds' attaches a dummy bound, 'open_u'/'open_v' clears a closed flag,
-    'seam' shifts the last control row, 'grid' shortens one row, 'knots' trims
-    a u multiplicity, 'degree' writes u degree 0."""
+    """Closed bound-free B_SPLINE_SURFACE_WITH_KNOTS / RATIONAL_B_SPLINE_SURFACE
+    solid (one ADVANCED_FACE in a CLOSED_SHELL) from BSPLINE_SURFACE_SPECS.
+    Rational kinds are written as STEP complex entity instances (B_SPLINE_SURFACE
+    + B_SPLINE_SURFACE_WITH_KNOTS + RATIONAL_B_SPLINE_SURFACE). `bad` injects a
+    rejection: 'bounds' attaches a dummy bound, 'open_u'/'open_v' clears a closed
+    flag, 'seam' shifts the last control row, 'grid' shortens one row, 'knots'
+    trims a u multiplicity, 'degree' writes u degree 0, 'weight_row' shortens a
+    weight row, 'weight_zero' sets one weight to 0, 'weight_seam' rescales the
+    last seam weight row, 'complex_partial' omits the WITH_KNOTS component."""
     spec = BSPLINE_SURFACE_SPECS[kind]
     pu, pv = spec["pu"], spec["pv"]
     mu = list(spec["mu"])
     net = [list(row) for row in spec["net"]]
+    weights = spec.get("weights")
+    if weights is not None:
+        weights = [list(row) for row in weights]
     if bad == "degree":
         pu = 0
     if bad == "knots":
@@ -1355,6 +1433,13 @@ def add_bspline_closed_surface(sb, kind="tube", bad=None):
         net[-1] = [(x + 0.05, y, z) for (x, y, z) in net[-1]]
     if bad == "grid":
         net[0] = net[0][:-1]
+    if weights is not None:
+        if bad == "weight_row":
+            weights[0] = weights[0][:-1]
+        if bad == "weight_zero":
+            weights[1][1] = 0.0
+        if bad == "weight_seam":
+            weights[-1][0] = weights[-1][0] * 1.25
     s = sb.s
     rows = []
     for row in net:
@@ -1369,10 +1454,27 @@ def add_bspline_closed_surface(sb, kind="tube", bad=None):
     mv_txt = ",".join("%d" % m for m in spec["mv"])
     uclosed = ".F." if bad == "open_u" else ".T."
     vclosed = ".F." if bad == "open_v" else ".T."
-    surf = s.add(
-        "B_SPLINE_SURFACE_WITH_KNOTS('',%d,%d,%s,.UNSPECIFIED.,%s,%s,.F.,"
-        "(%s),(%s),(%s),(%s),.UNSPECIFIED.)"
-        % (pu, pv, ctrl, uclosed, vclosed, mu_txt, mv_txt, ku_txt, kv_txt))
+    if weights is None:
+        surf = s.add(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',%d,%d,%s,.UNSPECIFIED.,%s,%s,.F.,"
+            "(%s),(%s),(%s),(%s),.UNSPECIFIED.)"
+            % (pu, pv, ctrl, uclosed, vclosed, mu_txt, mv_txt, ku_txt, kv_txt))
+    else:
+        wrows = ",".join("(" + ",".join(fnum(w) for w in row) + ")"
+                         for row in weights)
+        wtxt = "(%s)" % wrows
+        base = ("BOUNDED_SURFACE() B_SPLINE_SURFACE(%d,%d,%s,.UNSPECIFIED.,"
+                "%s,%s,.F.)" % (pu, pv, ctrl, uclosed, vclosed))
+        if bad == "complex_partial":
+            surf = s.add(
+                "( %s GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(%s)"
+                " REPRESENTATION_ITEM('') SURFACE() )" % (base, wtxt))
+        else:
+            surf = s.add(
+                "( %s B_SPLINE_SURFACE_WITH_KNOTS((%s),(%s),(%s),(%s),.UNSPECIFIED.)"
+                " GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(%s)"
+                " REPRESENTATION_ITEM('') SURFACE() )"
+                % (base, mu_txt, mv_txt, ku_txt, kv_txt, wtxt))
     bounds = "()"
     if bad == "bounds":
         dummy = s.add("CARTESIAN_POINT('',(0.,0.,0.))")
@@ -2323,6 +2425,43 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- R rational surfaces (5.745)
+    # RATIONAL_B_SPLINE_SURFACE complex entity instances: R1 exact rational
+    # torus (9x9 control net, weights 1/sqrt(2)/2 products), R2 non-square 7x9
+    # rational net with asymmetric u weights (R=3.0, r=0.8).
+    for tag, kind in (("R1", "rtorus"), ("R2", "rtorus7")):
+        ex = bspline_surface_expect(kind, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_bspline_closed_surface(sb, kind=kind)
+        ph = write(work, "nurbs_surface_%s.step" % kind, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: RATIONAL_B_SPLINE_SURFACE %s exits 0" % (tag, kind),
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: rational surface %s report parsed" % (tag, kind), o is not None)
+        if o:
+            check("%s: rational surface %s counts 1/1/0/0/%d/%d"
+                  % (tag, kind, ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, 1, 0, 0, ex["tris"], ex["points"]),
+                  "grid=%dx%d %s" % (ex["nU"], ex["nV"], str(o)))
+            check("%s: rational surface %s volume matches mirror" % (tag, kind),
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: rational surface %s area matches mirror" % (tag, kind),
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: spline splineSurfaces 1 reported" % tag,
+                  "brepImport: spline splineSurfaces 1" in r.stdout,
+                  r.stdout[-300:])
+            check("%s: no splineEdges line" % tag,
+                  "brepImport: spline splineEdges" not in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -2488,6 +2627,21 @@ def main():
     add_bspline_closed_surface(sb, kind="tube")
     expect_fail("E36_bsurf_dense", st.text(),
                 "discretisation exceeds 16384 points at this tolerance")
+
+    # 5.745 rational B-spline surface rejections
+    for tag, bad, needle in (
+            ("E37_nurbsurf_weight_grid", "weight_row",
+             "weight grid does not match the control net"),
+            ("E38_nurbsurf_weight_zero", "weight_zero",
+             "weights must be positive and finite"),
+            ("E39_nurbsurf_weight_seam", "weight_seam",
+             "closed u seam weights do not coincide"),
+            ("E40_nurbsurf_complex_partial", "complex_partial",
+             "complex entity")):
+        st = Step()
+        sb = SolidBuilder(st)
+        add_bspline_closed_surface(sb, kind="rtorus", bad=bad)
+        expect_fail(tag, st.text(), needle, tol="0.05")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()

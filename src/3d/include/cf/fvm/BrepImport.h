@@ -46,7 +46,13 @@ namespace cf
 ///   and columns, no bounds, u_closed and v_closed .T.), evaluated by
 ///   tensor-product de Boor on a uniform per-knot-span grid doubled until a
 ///   5-point cell flatness test passes tol/2, wrapped in both directions and
-///   oriented by positive signed volume.
+///   oriented by positive signed volume; and since 5.745 (NURBSURF) the
+///   rational RATIONAL_B_SPLINE_SURFACE written as a STEP complex entity
+///   instance (B_SPLINE_SURFACE + B_SPLINE_SURFACE_WITH_KNOTS +
+///   RATIONAL_B_SPLINE_SURFACE((weights)) [+ BOUNDED_SURFACE / SURFACE /
+///   GEOMETRIC_REPRESENTATION_ITEM / REPRESENTATION_ITEM('name')]), evaluated
+///   by homogeneous tensor-product de Boor with a positive finite weight grid
+///   matching the control net and coincident seam control points and weights.
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -77,8 +83,8 @@ namespace cf
 ///     malformed knot vectors or multiplicities, rational weights whose
 ///     count or sign/finiteness is invalid or whose top-bound weights differ
 ///     from the swept profile, B-spline surfaces carrying bounds, not closed
-///     in both directions or with mismatched seam control rows/columns,
-///     rational B-spline surfaces,
+///     in both directions or with mismatched seam control rows/columns or
+///     weights, rational surfaces with a malformed/non-positive weight grid,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
@@ -105,7 +111,7 @@ struct BrepImportResult
     int revolvedFaces = 0;   // 5.740: SURFACE_OF_REVOLUTION (LINE generator)
     int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
     int splineEdges = 0;     // 5.742/5.743: B-spline (rational/complex) edge curves
-    int splineSurfaces = 0;  // 5.744: closed B_SPLINE_SURFACE_WITH_KNOTS faces
+    int splineSurfaces = 0;  // 5.744/5.745: closed B-spline (rational) surface faces
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

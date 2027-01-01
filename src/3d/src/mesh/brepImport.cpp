@@ -314,10 +314,17 @@ struct Files
 //   #id = ( BOUNDED_CURVE() B_SPLINE_CURVE(...) B_SPLINE_CURVE_WITH_KNOTS(...)
 //           CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(...)
 //           REPRESENTATION_ITEM('') );
-// Only the non-rational/rational B-spline *curve* shape is recognised here
-// (synthesised into a RATIONAL_B_SPLINE_CURVE entity whose arguments are
-// [name, degree, control_points, form, closed, self_intersect, multiplicities,
-// knots, knot_spec, weights]); every other complex instance stays refused.
+// 5.745 (NURBSURF) adds the rational B-spline *surface* shape:
+//   #id = ( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(...)
+//           GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((...)))
+//           REPRESENTATION_ITEM('') SURFACE() );
+// The curve shape is synthesised into a RATIONAL_B_SPLINE_CURVE entity with
+// arguments [name, degree, control_points, form, closed, self_intersect,
+// multiplicities, knots, knot_spec, weights]; the surface shape into a
+// RATIONAL_B_SPLINE_SURFACE entity with arguments [name, u_degree, v_degree,
+// control_points_list, surface_form, u_closed, v_closed, self_intersect,
+// u_multiplicities, v_multiplicities, u_knots, v_knots, knot_spec, weights].
+// Every other complex instance stays refused.
 Entity parseComplexEntity(const std::string& rhs, int id)
 {
     auto bad = [&]() -> void
@@ -358,11 +365,25 @@ Entity parseComplexEntity(const std::string& rhs, int id)
     }
     skipWs();
     if (pos != rhs.size()) bad();
-    // every component must be one of the rational B-spline curve supertypes
-    static const std::set<std::string> splineComps = {
+    // Every component must belong to exactly one rational B-spline family:
+    // the curve supertypes or the surface supertypes (never mixed).
+    static const std::set<std::string> curveComps = {
         "B_SPLINE_CURVE", "B_SPLINE_CURVE_WITH_KNOTS", "RATIONAL_B_SPLINE_CURVE"};
-    static const std::set<std::string> markerComps = {
+    static const std::set<std::string> curveMarkers = {
         "BOUNDED_CURVE", "CURVE", "GEOMETRIC_REPRESENTATION_ITEM"};
+    static const std::set<std::string> surfComps = {
+        "B_SPLINE_SURFACE", "B_SPLINE_SURFACE_WITH_KNOTS", "RATIONAL_B_SPLINE_SURFACE"};
+    static const std::set<std::string> surfMarkers = {
+        "BOUNDED_SURFACE", "SURFACE", "GEOMETRIC_REPRESENTATION_ITEM"};
+    const bool wantCurve = comps.count("B_SPLINE_CURVE")
+                           || comps.count("B_SPLINE_CURVE_WITH_KNOTS")
+                           || comps.count("RATIONAL_B_SPLINE_CURVE");
+    const bool wantSurf = comps.count("B_SPLINE_SURFACE")
+                          || comps.count("B_SPLINE_SURFACE_WITH_KNOTS")
+                          || comps.count("RATIONAL_B_SPLINE_SURFACE");
+    if (wantCurve == wantSurf) bad();
+    const auto& splineComps = wantCurve ? curveComps : surfComps;
+    const auto& markerComps = wantCurve ? curveMarkers : surfMarkers;
     for (const auto& kv : comps)
     {
         if (splineComps.count(kv.first)) continue;
@@ -378,17 +399,6 @@ Entity parseComplexEntity(const std::string& rhs, int id)
         }
         bad();   // SURFACE_CURVE / PCURVE / anything else: not supported
     }
-    if (!comps.count("B_SPLINE_CURVE") || !comps.count("B_SPLINE_CURVE_WITH_KNOTS")
-        || !comps.count("RATIONAL_B_SPLINE_CURVE"))
-        bad();
-    const Val& bs = comps["B_SPLINE_CURVE"];
-    const Val& bw = comps["B_SPLINE_CURVE_WITH_KNOTS"];
-    const Val& rat = comps["RATIONAL_B_SPLINE_CURVE"];
-    if (bs.list.size() != 5 || bw.list.size() != 3 || rat.list.size() != 1) bad();
-    Entity e;
-    e.type = "RATIONAL_B_SPLINE_CURVE";
-    e.present = true;
-    e.args.reserve(10);
     // optional name from REPRESENTATION_ITEM ('' when omitted)
     std::string name;
     const auto it = comps.find("REPRESENTATION_ITEM");
@@ -396,10 +406,38 @@ Entity parseComplexEntity(const std::string& rhs, int id)
     Val nameV;
     nameV.kind = Val::Str;
     nameV.word = name;
+    Entity e;
+    e.present = true;
+    if (wantCurve)
+    {
+        if (!comps.count("B_SPLINE_CURVE") || !comps.count("B_SPLINE_CURVE_WITH_KNOTS")
+            || !comps.count("RATIONAL_B_SPLINE_CURVE"))
+            bad();
+        const Val& bs = comps["B_SPLINE_CURVE"];
+        const Val& bw = comps["B_SPLINE_CURVE_WITH_KNOTS"];
+        const Val& rat = comps["RATIONAL_B_SPLINE_CURVE"];
+        if (bs.list.size() != 5 || bw.list.size() != 3 || rat.list.size() != 1) bad();
+        e.type = "RATIONAL_B_SPLINE_CURVE";
+        e.args.reserve(10);
+        e.args.push_back(std::move(nameV));
+        for (const Val& v : bs.list) e.args.push_back(v);
+        for (const Val& v : bw.list) e.args.push_back(v);
+        e.args.push_back(rat.list[0]);
+        return e;
+    }
+    if (!comps.count("B_SPLINE_SURFACE") || !comps.count("B_SPLINE_SURFACE_WITH_KNOTS")
+        || !comps.count("RATIONAL_B_SPLINE_SURFACE"))
+        bad();
+    const Val& ss = comps["B_SPLINE_SURFACE"];
+    const Val& sw = comps["B_SPLINE_SURFACE_WITH_KNOTS"];
+    const Val& rs = comps["RATIONAL_B_SPLINE_SURFACE"];
+    if (ss.list.size() != 7 || sw.list.size() != 5 || rs.list.size() != 1) bad();
+    e.type = "RATIONAL_B_SPLINE_SURFACE";
+    e.args.reserve(14);
     e.args.push_back(std::move(nameV));
-    for (const Val& v : bs.list) e.args.push_back(v);
-    for (const Val& v : bw.list) e.args.push_back(v);
-    e.args.push_back(rat.list[0]);
+    for (const Val& v : ss.list) e.args.push_back(v);
+    for (const Val& v : sw.list) e.args.push_back(v);
+    e.args.push_back(rs.list[0]);
     return e;
 }
 
@@ -1056,6 +1094,8 @@ struct BSplineSurfaceData
     std::vector<Vector> ctrl;    // ctrl[i * vCount + j]
     std::vector<scalar> uKnots;  // expanded knot vector (uCount + ude + 1)
     std::vector<scalar> vKnots;  // expanded knot vector (vCount + vde + 1)
+    std::vector<scalar> weights; // 5.745: rational weights (empty = non-rational)
+    bool rational() const { return !weights.empty(); }
 };
 
 void readSurfaceKnots(const std::string& et, int ref, const Val& multV,
@@ -1103,20 +1143,25 @@ void readSurfaceKnots(const std::string& et, int ref, const Val& multV,
                 + " knot vector length does not match the control point count");
 }
 
-// Read the non-rational B_SPLINE_SURFACE_WITH_KNOTS simple entity:
+// Read the non-rational B_SPLINE_SURFACE_WITH_KNOTS simple entity, or the
+// RATIONAL_B_SPLINE_SURFACE entity synthesised from a STEP complex entity
+// instance by parseComplexEntity (5.745):
 //   [name,] u_degree, v_degree, control_points_list, surface_form, u_closed,
 //   v_closed, self_intersect, u_multiplicities, v_multiplicities, u_knots,
-//   v_knots, knot_spec
+//   v_knots, knot_spec [, weights]
 BSplineSurfaceData readBSplineSurface(const Files& f, int ref)
 {
     const Entity& e = f.entity(ref);
-    if (e.type != "B_SPLINE_SURFACE_WITH_KNOTS")
+    if (e.type != "B_SPLINE_SURFACE_WITH_KNOTS"
+        && e.type != "RATIONAL_B_SPLINE_SURFACE")
         cfFatal("STEP: #" + std::to_string(ref) + " is " + e.type
-                + ", expected B_SPLINE_SURFACE_WITH_KNOTS");
+                + ", expected B_SPLINE_SURFACE_WITH_KNOTS or"
+                  " RATIONAL_B_SPLINE_SURFACE");
     const std::string et = e.type;
+    const bool rational = e.type == "RATIONAL_B_SPLINE_SURFACE";
     std::size_t base = 0;
     if (!e.args.empty() && e.args[0].kind == Val::Str) base = 1;
-    if (e.args.size() != base + 12u)
+    if (e.args.size() != base + (rational ? 13u : 12u))
         cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " has an unexpected argument count");
     auto argAt = [&](std::size_t i) -> const Val& { return e.args[base + i]; };
@@ -1179,6 +1224,33 @@ BSplineSurfaceData readBSplineSurface(const Files& f, int ref)
     if (argAt(11).kind != Val::Enum)
         cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " has no knot_spec flag");
+    if (rational)
+    {
+        const Val& wv = argAt(12);
+        if (!wv.isList())
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                    + " weights are not a list");
+        if (wv.list.size() != static_cast<std::size_t>(s.uCount))
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                    + " weight grid does not match the control net");
+        for (const Val& row : wv.list)
+        {
+            if (!row.isList()
+                || row.list.size() != static_cast<std::size_t>(s.vCount))
+                cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                        + " weight grid does not match the control net");
+            for (const Val& x : row.list)
+            {
+                if (!x.isNum())
+                    cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                            + " weight is not a number");
+                if (!(x.num > 0) || !std::isfinite(x.num))
+                    cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                            + " weights must be positive and finite");
+                s.weights.push_back(x.num);
+            }
+        }
+    }
     return s;
 }
 
@@ -1226,6 +1298,68 @@ Vector evalBSplineSurface(const BSplineSurfaceData& s, scalar u, scalar v)
         }
     }
     return tmp[p];
+}
+
+// 5.745 (NURBSURF): rational tensor-product de Boor in homogeneous
+// coordinates — control points scaled by their weights, points and weights
+// blended together (v then u), divided by the blended weight at the end.
+Vector evalRationalBSplineSurface(const BSplineSurfaceData& s, scalar u, scalar v)
+{
+    const int nu = s.uCount - 1;
+    const int nv = s.vCount - 1;
+    const int p = s.ude;
+    const int q = s.vde;
+    if (u < s.uKnots[p]) u = s.uKnots[p];
+    if (u > s.uKnots[nu + 1]) u = s.uKnots[nu + 1];
+    if (v < s.vKnots[q]) v = s.vKnots[q];
+    if (v > s.vKnots[nv + 1]) v = s.vKnots[nv + 1];
+    int su = p;
+    while (su < nu && u >= s.uKnots[su + 1]) ++su;
+    int sv = q;
+    while (sv < nv && v >= s.vKnots[sv + 1]) ++sv;
+    Vector tmp[26];
+    scalar tw[26];
+    for (int i = 0; i <= p; ++i)
+    {
+        Vector d[26];
+        scalar dw[26];
+        const std::size_t rowBase = static_cast<std::size_t>(su - p + i) * s.vCount;
+        for (int j = 0; j <= q; ++j)
+        {
+            const std::size_t idx = rowBase + static_cast<std::size_t>(sv - q + j);
+            dw[j] = s.weights[idx];
+            d[j] = s.ctrl[idx] * s.weights[idx];
+        }
+        for (int r = 1; r <= q; ++r)
+        {
+            for (int j = q; j >= r; --j)
+            {
+                const scalar den = s.vKnots[sv + 1 + j - r] - s.vKnots[sv - q + j];
+                const scalar a = den > 0 ? (v - s.vKnots[sv - q + j]) / den : 0.0;
+                d[j] = d[j - 1] * (1.0 - a) + d[j] * a;
+                dw[j] = dw[j - 1] * (1.0 - a) + dw[j] * a;
+            }
+        }
+        tmp[i] = d[q];
+        tw[i] = dw[q];
+    }
+    for (int r = 1; r <= p; ++r)
+    {
+        for (int j = p; j >= r; --j)
+        {
+            const scalar den = s.uKnots[su + 1 + j - r] - s.uKnots[su - p + j];
+            const scalar a = den > 0 ? (u - s.uKnots[su - p + j]) / den : 0.0;
+            tmp[j] = tmp[j - 1] * (1.0 - a) + tmp[j] * a;
+            tw[j] = tw[j - 1] * (1.0 - a) + tw[j] * a;
+        }
+    }
+    return tmp[p] / tw[p];
+}
+
+Vector evalSurfacePoint(const BSplineSurfaceData& s, scalar u, scalar v)
+{
+    return s.rational() ? evalRationalBSplineSurface(s, u, v)
+                        : evalBSplineSurface(s, u, v);
 }
 
 std::vector<scalar> surfaceBreaks(const std::vector<scalar>& knots, int degree,
@@ -1278,7 +1412,7 @@ std::vector<StlTriangle> tessellateClosedBSplineSurface(const BSplineSurfaceData
         pts.assign(nU * nV, Vector{0, 0, 0});
         for (std::size_t i = 0; i < nU; ++i)
             for (std::size_t j = 0; j < nV; ++j)
-                pts[i * nV + j] = evalBSplineSurface(s, us[i], vs[j]);
+                pts[i * nV + j] = evalSurfacePoint(s, us[i], vs[j]);
         bool need = false;
         const scalar half = 0.5 * tol;
         for (std::size_t i = 0; i < nU && !need; ++i)
@@ -1297,12 +1431,12 @@ std::vector<StlTriangle> tessellateClosedBSplineSurface(const BSplineSurfaceData
                 const Vector p10 = pts[in * nV + j];
                 const Vector p11 = pts[in * nV + jn];
                 const Vector p01 = pts[i * nV + jn];
-                if (mag(evalBSplineSurface(s, um, vm)
+                if (mag(evalSurfacePoint(s, um, vm)
                         - (p00 + p10 + p11 + p01) * 0.25) > half
-                    || mag(evalBSplineSurface(s, um, vj) - (p00 + p10) * 0.5) > half
-                    || mag(evalBSplineSurface(s, um, vn) - (p01 + p11) * 0.5) > half
-                    || mag(evalBSplineSurface(s, ui, vm) - (p00 + p01) * 0.5) > half
-                    || mag(evalBSplineSurface(s, un, vm) - (p10 + p11) * 0.5) > half)
+                    || mag(evalSurfacePoint(s, um, vj) - (p00 + p10) * 0.5) > half
+                    || mag(evalSurfacePoint(s, um, vn) - (p01 + p11) * 0.5) > half
+                    || mag(evalSurfacePoint(s, ui, vm) - (p00 + p01) * 0.5) > half
+                    || mag(evalSurfacePoint(s, un, vm) - (p10 + p11) * 0.5) > half)
                 {
                     need = true;
                     break;
@@ -1519,7 +1653,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     // Refuse unsupported entity types that show up in a typical B-rep: a
     // curved surface or curve would otherwise be read as if it were planar.
     static const std::set<std::string> refused = {
-        "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
+        "B_SPLINE_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE",
         "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
         "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
@@ -1574,16 +1708,17 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 cfFatal("STEP: ADVANCED_FACE #" + std::to_string(faceId)
                         + " has no orientation flag");
             const bool faceSense = senseV.isTrue();
-            if (surf.type == "B_SPLINE_SURFACE_WITH_KNOTS")
+            if (surf.type == "B_SPLINE_SURFACE_WITH_KNOTS"
+                || surf.type == "RATIONAL_B_SPLINE_SURFACE")
             {
                 if (!bounds.isList() || !bounds.list.empty())
-                    cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS face #"
+                    cfFatal("STEP: " + surf.type + " face #"
                             + std::to_string(faceId)
                             + " carries bounds; only bound-free closed b-spline"
                               " surfaces are supported");
                 const BSplineSurfaceData ss = readBSplineSurface(f, surfId);
                 if (!ss.uClosed || !ss.vClosed)
-                    cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS #"
+                    cfFatal("STEP: " + surf.type + " #"
                             + std::to_string(surfId)
                             + " is not closed in both parameter directions");
                 scalar cscale = 0;
@@ -1595,16 +1730,39 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                     if (mag(ss.ctrl[j]
                             - ss.ctrl[static_cast<std::size_t>(nu) * ss.vCount + j])
                         > seamTol)
-                        cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS #"
+                        cfFatal("STEP: " + surf.type + " #"
                                 + std::to_string(surfId)
                                 + " closed u seam control points do not coincide");
                 for (int i = 0; i < ss.uCount; ++i)
                     if (mag(ss.ctrl[static_cast<std::size_t>(i) * ss.vCount]
                             - ss.ctrl[static_cast<std::size_t>(i) * ss.vCount + nv])
                         > seamTol)
-                        cfFatal("STEP: B_SPLINE_SURFACE_WITH_KNOTS #"
+                        cfFatal("STEP: " + surf.type + " #"
                                 + std::to_string(surfId)
                                 + " closed v seam control points do not coincide");
+                if (ss.rational())
+                {
+                    for (int j = 0; j < ss.vCount; ++j)
+                    {
+                        const scalar wa = ss.weights[j];
+                        const scalar wb =
+                            ss.weights[static_cast<std::size_t>(nu) * ss.vCount + j];
+                        if (std::abs(wa - wb) > 1e-9 * (1.0 + std::max(wa, wb)))
+                            cfFatal("STEP: " + surf.type + " #"
+                                    + std::to_string(surfId)
+                                    + " closed u seam weights do not coincide");
+                    }
+                    for (int i = 0; i < ss.uCount; ++i)
+                    {
+                        const std::size_t row = static_cast<std::size_t>(i) * ss.vCount;
+                        const scalar wa = ss.weights[row];
+                        const scalar wb = ss.weights[row + nv];
+                        if (std::abs(wa - wb) > 1e-9 * (1.0 + std::max(wa, wb)))
+                            cfFatal("STEP: " + surf.type + " #"
+                                    + std::to_string(surfId)
+                                    + " closed v seam weights do not coincide");
+                    }
+                }
                 const auto tris = tessellateClosedBSplineSurface(ss, tolerance, faceId);
                 for (const auto& t : tris)
                 {

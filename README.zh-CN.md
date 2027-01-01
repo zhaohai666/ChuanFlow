@@ -135,6 +135,12 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep 闭合 B 样条曲面（§5.744）**：`chflow-3d-brep-import` 支持无界 `ADVANCED_FACE` 上的简单实体
+  `B_SPLINE_SURFACE_WITH_KNOTS`（双向闭合且接缝控制行/列重合，环面拓扑）：张量积 de Boor 求值，
+  按节点区间均匀网格并以 5 点单元平坦度 ≤ tol/2 自适应加倍（16384 点硬上限响亮拒收），双向环向闭合、
+  按正有符号体积定外向。新增 additive 行 `brepImport: spline splineSurfaces N`；带边界/裁剪面片、
+  球极闭合与有理曲面仍响亮拒收（`verify.brepImport` 238 条：9×9 二次管面与 7×9 非方控制网对独立
+  Python 镜像逐值一致 + `stl-repair` 闭合水密，新增 8 条拒收）。
 - **B-rep 有理 B 样条（NURBS）曲线（§5.743）**：`chflow-3d-brep-import` 支持 STEP complex entity
   实例 `( BOUNDED_CURVE() B_SPLINE_CURVE(...) B_SPLINE_CURVE_WITH_KNOTS(...) CURVE()
   GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((w...)) REPRESENTATION_ITEM('') )`，合成带权重的

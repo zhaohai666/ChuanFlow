@@ -3654,6 +3654,21 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.744（BSSURF）B-rep 闭合 B 样条曲面：张量积 de Boor、5 点平坦度自适应网格、无界闭曲面三角化（`chflow-3d-brep-import`，#13 子项）
+
+- **目的**：§5.742/§5.743 只支持 B 样条与有理 B 样条**曲线**，`B_SPLINE_SURFACE_WITH_KNOTS` 仍在文件级 `refused` 集合中整文件拒收。本轮支持**无界闭合张量积 B 样条曲面**：`ADVANCED_FACE` 的曲面为简单实体 `B_SPLINE_SURFACE_WITH_KNOTS`、`bounds` 为空、`u_closed` 与 `v_closed` 均为 `.T.`、且 u/v 两条接缝控制行/列重合（环面拓扑），解析控制网与双向节点向量后按 5 点平坦度自适应生成环向闭合四边形网格并三角化。缺省输出逐字节不变（无 B 样条曲面面的旧算例不受影响，仅新增 additive 报告行）。
+- **实体解析**（`readBSplineSurface`，匿名命名空间）：`B_SPLINE_SURFACE_WITH_KNOTS([name,] u_degree, v_degree, control_points_list, surface_form, u_closed, v_closed, self_intersect, u_multiplicities, v_multiplicities, u_knots, v_knots, knot_spec)`；校验 u/v 次数均为 `[1,25]` 整数、控制网至少 2 行 2 列且矩形等长（行不等长报「control_points_list rows do not have equal length」）、行数 ≥ u 次数+1、列数 ≥ v 次数+1、控制点均为 `CARTESIAN_POINT`、u/v 节点重数表与节点表等长且严格递增、重数正整数且端点 ≤ 次数+1/内部 ≤ 次数、展开节点向量长度 = 该向控制点数 + 次数 + 1（「u/v knot vector length does not match the control point count」）。
+- **求值**（`evalBSplineSurface`）：张量积 de Boor —— 先对局部 `(p+1)×(q+1)` 控制片的每一行沿 v 做 q 次 de Boor，再对 p+1 个中间点沿 u 做 p 次 de Boor；域 `[uKnots[u], uKnots[uCount]] × [vKnots[v], vKnots[vCount]]`，二分定位分解区间，端点钳位。
+- **无界闭曲面与拒收**：`bounds` 非空报「carries bounds; only bound-free closed b-spline surfaces are supported」；`u_closed`/`v_closed` 任一为 `.F.` 报「is not closed in both parameter directions」；u 接缝控制行或 v 接缝控制列不重合（容差 `max(tol, 1e-7·(1+max|c|))`）报「closed u/v seam control points do not coincide」；`B_SPLINE_SURFACE`、`RATIONAL_B_SPLINE_SURFACE` 仍在 `refused`，`B_SPLINE_SURFACE_WITH_KNOTS` 移出 `refused`。
+- **三角化**（`tessellateClosedBSplineSurface`）：对 u/v 节点区间（不同节点值断点）各取 `subU/subV` 等分（起始 1），网格环向闭合（末行/列回绕到 0，不含重复端点）；逐单元检查 5 点平坦度（单元中心与四条边中点对各角点/边端点的双线性平均值偏离）均 ≤ tol/2，否则 `subU`、`subV` 同步加倍；硬上限 **16384 网格点**，超过报「discretisation exceeds 16384 points at this tolerance」；单元拆两三角 `{a,b,c},{a,c,d}`，按整体有符号体积翻转为外向（正体积），零面积三角响亮拒收；顶点经 `addPoint` 焊接计数，面积按 0.5|cross| 累加。
+- **报告**：新增 additive 行 `brepImport: spline splineSurfaces N`（仅 `splineSurfaces > 0` 时打印）；`BrepImportResult` 新增 `splineSurfaces`；`BrepImport.h` Scope/Refused 头注释同步。
+- **验收**：`verify.brepImport` 214→238 条全绿（新增 S1/S2 两组正例 16 条 + E29–E36 八条拒收）。
+  - S1 闭合二次 9×9 控制网管面（环面拓扑，u/v 节点 [0,1,2,3,4]、重数 (3,2,2,2,3)，u 4 区间 × v 4 区间，tol=0.05 自适应至 subU=subV=8）：网格 32×32 点（1024 点/2048 三角），1 实体/1 面/0 边/0 顶点；体积 2.68830078125、面积 14.8701877705 对独立 Python 张量积镜像逐值一致（`<1e-9`）；`spline splineSurfaces 1`、无 `splineEdges` 行；stl-repair closed/watertight。
+  - S2 非方 7×9 控制网闭合曲面（u 3 区间、v 4 区间，R=1.5,r=0.4）：网格 24×32 点（768 点/1536 三角），1/1/0/0；体积 3.42093566142、面积 19.0570374879 对镜像一致；stl-repair closed/watertight。
+  - E29 面带 bounds、E30/E31 u_closed 或 v_closed 为 `.F.`、E32 接缝控制行偏移、E33 控制网行不等长、E34 u 节点重数被削减致节点向量长度不符、E35 u 次数 0、E36 极小容差（默认 1e-9）超过 16384 点上限。旧 checker 在新二进制上 214/214 全绿（唯一行为变化是此前整文件拒收的 `B_SPLINE_SURFACE_WITH_KNOTS` 现在按新分支校验）。
+  - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3；全量 ctest 655/659（4 个已知环境伪失败：gui.dom、gui.domKernel、verify.shutInPrimitives、verify.checkpoint 不变）。
+- **边界（如实）**：仅**无界（无 bounds）且双向闭合（环面拓扑，接缝控制行/列重合）**的非有理张量积 B 样条曲面；带边界/裁剪环的曲面面片、球极退化闭合（夹紧端塌成一点）与有理 B 样条曲面（`RATIONAL_B_SPLINE_SURFACE` complex entity）仍拒收；B 样条曲面仅作闭曲面整面三角化，未接体网格；`SURFACE_OF_REVOLUTION` 仍只收 LINE 母线、`TRIMMED_CURVE`/`SURFACE_CURVE`/`PCURVE` 仍拒收；离散为均匀网格自适应（非各向异性/局部加密），16384 点硬上限极小容差响亮拒收。
+
 ## §5.743（NURBS）B-rep 有理 B 样条曲线：complex entity 解析、齐次 de Boor 求值、平面环边与线性拉伸剖面（`chflow-3d-brep-import`，#13 子项）
 
 - **目的**：§5.742 只支持非有理简化实体 `B_SPLINE_CURVE_WITH_KNOTS`，任何 `RATIONAL_B_SPLINE_CURVE`（STEP 中必以 complex entity instance `#id = ( BOUNDED_CURVE() B_SPLINE_CURVE(...) B_SPLINE_CURVE_WITH_KNOTS(...) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((w...)) REPRESENTATION_ITEM('') )` 形式出现）都会被整文件拒收。本轮支持**有理 B 样条曲线**（NURBS 曲线）：解析该 complex entity 并合成带权重的 `RATIONAL_B_SPLINE_CURVE` 实体，齐次坐标 de Boor 求值，接入既有 `PLANE` 环边与 `SURFACE_OF_LINEAR_EXTRUSION` 剖面路径。缺省输出逐字节不变（无 NURBS 边的旧算例不受影响；非有理路径仍走原 `evalBSpline` 算术）。

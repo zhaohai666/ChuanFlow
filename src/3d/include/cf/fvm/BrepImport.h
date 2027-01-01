@@ -34,7 +34,13 @@ namespace cf
 ///   on a PLANE loop (de Boor evaluation, adaptive chord-height sampling)
 ///   and on SURFACE_OF_LINEAR_EXTRUSION as a planar profile perpendicular to
 ///   the extrusion vector (strip between two translated B-spline bounds
-///   joined by seam LINEs).
+///   joined by seam LINEs); and since 5.743 (NURBS) the rational
+///   RATIONAL_B_SPLINE_CURVE written as a STEP complex entity instance
+///   (B_SPLINE_CURVE + B_SPLINE_CURVE_WITH_KNOTS + RATIONAL_B_SPLINE_CURVE
+///   [+ BOUNDED_CURVE / CURVE / GEOMETRIC_REPRESENTATION_ITEM /
+///   REPRESENTATION_ITEM('name')]), evaluated by homogeneous de Boor with
+///   positive finite weights, sharing the same PLANE-loop edge and extrusion
+///   profile paths (boundary weights must match the swept profile).
 ///   Vertices VERTEX_POINT ->
 ///   CARTESIAN_POINT, directions DIRECTION / VECTOR. Circular loop boundaries
 ///   (cap faces) are discretised with chord sagitta <= tolerance; a
@@ -62,16 +68,19 @@ namespace cf
 ///   - B-spline profiles that leave the extrusion-perpendicular plane, profi-
 ///     les/bounds whose knots, degree or control points do not agree, non-
 ///     planar B-spline edges whose vertices miss the curve endpoints,
-///     malformed knot vectors or multiplicities,
+///     malformed knot vectors or multiplicities, rational weights whose
+///     count or sign/finiteness is invalid or whose top-bound weights differ
+///     from the swept profile,
 ///   - spherical faces with more than two circle bounds or partial arcs,
 ///     spherical zones whose two circles are not coaxial/aligned or whose
 ///     boundary segment counts differ, bound-carrying toroidal faces (only
 ///     whole closed ring tori are tessellated), torus minor radius >= major radius,
-///   - other non-linear edges (ELLIPSE, rational B-splines, ...),
+///   - other non-linear edges (ELLIPSE, ...),
 ///   - inner bounds on curved faces, holes outside the outer loop or overlapping,
 ///   - circular bounds with mismatched angular intervals, mismatched radii/stations,
 ///   - OPEN_SHELL / SHELL_BASED_SURFACE_MODEL / FACETED_BREP (other solids),
-///   - complex-entity instances `#id = ( A() B() )`, missing references,
+///   - complex-entity instances other than the rational B-spline curve above
+///     (`#id = ( A() B() )`), missing references,
 ///   - vertices outside the face plane (beyond tolerance),
 ///   - degenerate faces (zero area) and non-simple loops (no ear found),
 ///   - edges whose two vertices do not lie along their LINE,
@@ -87,7 +96,7 @@ struct BrepImportResult
     int extrudedFaces = 0;   // 5.740: SURFACE_OF_LINEAR_EXTRUSION (CIRCLE profile)
     int revolvedFaces = 0;   // 5.740: SURFACE_OF_REVOLUTION (LINE generator)
     int offsetFaces = 0;     // 5.741: OFFSET_SURFACE over an analytic basis
-    int splineEdges = 0;     // 5.742: B_SPLINE_CURVE_WITH_KNOTS edge curves
+    int splineEdges = 0;     // 5.742/5.743: B-spline (rational/complex) edge curves
     int circleEdges = 0;
     int edges = 0;
     int vertices = 0;

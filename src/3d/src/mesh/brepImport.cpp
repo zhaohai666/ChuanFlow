@@ -68,6 +68,8 @@ class ValParser
 public:
     ValParser(const std::string& s, std::size_t pos = 0) : s_(s), p_(pos) {}
 
+    std::size_t pos() const { return p_; }
+
     void skipWs()
     {
         while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\r' || s_[p_] == '\n'))
@@ -307,6 +309,100 @@ struct Files
     }
 };
 
+// 5.743 (NURBS): a STEP complex entity instance groups the supertype
+// components of a multiple-inheritance entity:
+//   #id = ( BOUNDED_CURVE() B_SPLINE_CURVE(...) B_SPLINE_CURVE_WITH_KNOTS(...)
+//           CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(...)
+//           REPRESENTATION_ITEM('') );
+// Only the non-rational/rational B-spline *curve* shape is recognised here
+// (synthesised into a RATIONAL_B_SPLINE_CURVE entity whose arguments are
+// [name, degree, control_points, form, closed, self_intersect, multiplicities,
+// knots, knot_spec, weights]); every other complex instance stays refused.
+Entity parseComplexEntity(const std::string& rhs, int id)
+{
+    auto bad = [&]() -> void
+    {
+        cfFatal("STEP: complex entity instance #" + std::to_string(id)
+                + " is not supported");
+    };
+    if (rhs.empty() || rhs[0] != '(') bad();
+    std::map<std::string, Val> comps;
+    std::size_t pos = 1;
+    auto skipWs = [&]()
+    {
+        while (pos < rhs.size() && std::isspace(static_cast<unsigned char>(rhs[pos]))) ++pos;
+    };
+    while (true)
+    {
+        skipWs();
+        if (pos >= rhs.size()) bad();
+        if (rhs[pos] == ')')
+        {
+            ++pos;
+            break;
+        }
+        const std::size_t s = pos;
+        while (pos < rhs.size()
+               && (std::isalnum(static_cast<unsigned char>(rhs[pos])) || rhs[pos] == '_'))
+            ++pos;
+        const std::string name = rhs.substr(s, pos - s);
+        if (name.empty()) bad();
+        skipWs();
+        if (pos >= rhs.size() || rhs[pos] != '(') bad();
+        ValParser vp(rhs, pos);
+        Val v = vp.parse();
+        pos = vp.pos();
+        if (v.kind != Val::List) bad();
+        if (comps.count(name)) bad();
+        comps[name] = std::move(v);
+    }
+    skipWs();
+    if (pos != rhs.size()) bad();
+    // every component must be one of the rational B-spline curve supertypes
+    static const std::set<std::string> splineComps = {
+        "B_SPLINE_CURVE", "B_SPLINE_CURVE_WITH_KNOTS", "RATIONAL_B_SPLINE_CURVE"};
+    static const std::set<std::string> markerComps = {
+        "BOUNDED_CURVE", "CURVE", "GEOMETRIC_REPRESENTATION_ITEM"};
+    for (const auto& kv : comps)
+    {
+        if (splineComps.count(kv.first)) continue;
+        if (kv.first == "REPRESENTATION_ITEM")
+        {
+            if (kv.second.list.size() != 1 || kv.second.list[0].kind != Val::Str) bad();
+            continue;
+        }
+        if (markerComps.count(kv.first))
+        {
+            if (!kv.second.list.empty()) bad();
+            continue;
+        }
+        bad();   // SURFACE_CURVE / PCURVE / anything else: not supported
+    }
+    if (!comps.count("B_SPLINE_CURVE") || !comps.count("B_SPLINE_CURVE_WITH_KNOTS")
+        || !comps.count("RATIONAL_B_SPLINE_CURVE"))
+        bad();
+    const Val& bs = comps["B_SPLINE_CURVE"];
+    const Val& bw = comps["B_SPLINE_CURVE_WITH_KNOTS"];
+    const Val& rat = comps["RATIONAL_B_SPLINE_CURVE"];
+    if (bs.list.size() != 5 || bw.list.size() != 3 || rat.list.size() != 1) bad();
+    Entity e;
+    e.type = "RATIONAL_B_SPLINE_CURVE";
+    e.present = true;
+    e.args.reserve(10);
+    // optional name from REPRESENTATION_ITEM ('' when omitted)
+    std::string name;
+    const auto it = comps.find("REPRESENTATION_ITEM");
+    if (it != comps.end()) name = it->second.list[0].word;
+    Val nameV;
+    nameV.kind = Val::Str;
+    nameV.word = name;
+    e.args.push_back(std::move(nameV));
+    for (const Val& v : bs.list) e.args.push_back(v);
+    for (const Val& v : bw.list) e.args.push_back(v);
+    e.args.push_back(rat.list[0]);
+    return e;
+}
+
 void parseStep(const std::string& path, Files& f)
 {
     std::ifstream in(path);
@@ -349,8 +445,13 @@ void parseStep(const std::string& path, Files& f)
         const std::string rhs = trim(st.substr(eq + 1));
         if (rhs.empty()) cfFatal("STEP: empty definition for #" + std::to_string(id));
         if (rhs[0] == '(')
-            cfFatal("STEP: complex entity instance #" + std::to_string(id)
-                    + " is not supported");
+        {
+            if (f.ents.count(id) && f.ents[id].present)
+                cfFatal("STEP: duplicate entity #" + std::to_string(id));
+            Entity ce = parseComplexEntity(rhs, id);
+            f.ents[id] = std::move(ce);
+            continue;
+        }
         std::size_t p = 0;
         while (p < rhs.size() && (std::isalnum(static_cast<unsigned char>(rhs[p])) || rhs[p] == '_'))
             ++p;
@@ -703,65 +804,71 @@ Vector circlePoint(const CircleGeometry& g, scalar angle, scalar s)
          + g.pl.y * (g.radius * std::sin(angle)) + g.pl.z * s;
 }
 
-// ---------------------------------------------------------------- 5.742 b-spline
+// ---------------------------------------------------------------- 5.742/5.743 b-spline
 struct BSplineCurveData
 {
     int degree = 0;
-    std::vector<Vector> ctrl;   // n + 1 control points
-    std::vector<scalar> knots;  // expanded knot vector, n + degree + 2 entries
+    std::vector<Vector> ctrl;     // n + 1 control points
+    std::vector<scalar> knots;    // expanded knot vector, n + degree + 2 entries
+    std::vector<scalar> weights;  // 5.743: rational weights (empty = non-rational)
+    bool rational() const { return !weights.empty(); }
 };
 
-// Read a non-rational B_SPLINE_CURVE_WITH_KNOTS simple entity:
+// Read a non-rational B_SPLINE_CURVE_WITH_KNOTS simple entity, or the
+// RATIONAL_B_SPLINE_CURVE entity synthesised from a STEP complex entity
+// instance by parseComplexEntity (5.743):
 //   [name,] degree, control_points_list, curve_form, closed_curve,
-//   self_intersect, knot_multiplicities, knots, knot_spec
+//   self_intersect, knot_multiplicities, knots, knot_spec [, weights]
 BSplineCurveData readBSplineCurve(const Files& f, int ref)
 {
-    const Entity& e = f.get(ref, "B_SPLINE_CURVE_WITH_KNOTS");
+    const Entity& e = f.entity(ref);
+    if (e.type != "B_SPLINE_CURVE_WITH_KNOTS" && e.type != "RATIONAL_B_SPLINE_CURVE")
+        cfFatal("STEP: #" + std::to_string(ref) + " is " + e.type
+                + ", expected B_SPLINE_CURVE_WITH_KNOTS or RATIONAL_B_SPLINE_CURVE");
+    const std::string et = e.type;
+    const bool rational = e.type == "RATIONAL_B_SPLINE_CURVE";
     std::size_t base = 0;
     if (!e.args.empty() && e.args[0].kind == Val::Str) base = 1;  // optional name
-    auto argAt = [&](std::size_t i) -> const Val&
-    {
-        if (e.args.size() <= base + i)
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
-                    + " has too few arguments");
-        return e.args[base + i];
-    };
+    if (e.args.size() != base + (rational ? 9u : 8u))
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
+                + " has an unexpected argument count");
+    auto argAt = [&](std::size_t i) -> const Val& { return e.args[base + i]; };
     BSplineCurveData c;
     const Val& degV = argAt(0);
     if (!degV.isNum())
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " degree is not a number");
     const scalar degR = degV.num;
     if (!(degR >= 1) || degR > 25 || std::floor(degR) != degR)
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " degree must be an integer in [1, 25]");
     c.degree = static_cast<int>(degR);
     const Val& cps = argAt(1);
     if (!cps.isList() || cps.list.size() < 2)
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " control_points_list is not a list of at least 2 points");
     for (const Val& pv : cps.list)
     {
         if (!pv.isRef())
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " control point is not a reference");
         c.ctrl.push_back(cartesianPoint(f, pv.ref));
     }
     if (static_cast<int>(c.ctrl.size()) < c.degree + 1)
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " has fewer control points than degree + 1");
     for (std::size_t i = 2; i <= 4; ++i)
     {
         const Val& v = argAt(i);
         if (v.kind != Val::Enum && v.kind != Val::None)
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " argument " + std::to_string(base + i + 1) + " is malformed");
     }
     const Val& multV = argAt(5);
     const Val& knotV = argAt(6);
     if (!multV.isList() || !knotV.isList() || multV.list.empty()
         || multV.list.size() != knotV.list.size())
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " knot multiplicities do not match the knot list");
     scalar prev = 0;
     bool havePrev = false;
@@ -770,18 +877,18 @@ BSplineCurveData readBSplineCurve(const Files& f, int ref)
         const Val& mv = multV.list[i];
         const Val& kv = knotV.list[i];
         if (!mv.isNum() || !kv.isNum())
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " knot/multiplicity is not a number");
         const scalar mR = mv.num;
         if (!(mR >= 1) || std::floor(mR) != mR)
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " knot multiplicity must be a positive integer");
         const scalar kvr = kv.num;
         if (!std::isfinite(kvr))
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " knot value is not finite");
         if (havePrev && !(kvr > prev))
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " knot values are not strictly increasing");
         prev = kvr;
         havePrev = true;
@@ -789,26 +896,43 @@ BSplineCurveData readBSplineCurve(const Files& f, int ref)
         const int maxMult = (i == 0 || i + 1 == multV.list.size()) ? c.degree + 1
                                                                    : c.degree;
         if (m > maxMult)
-            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+            cfFatal("STEP: " + et + " #" + std::to_string(ref)
                     + " knot multiplicity exceeds the degree limit");
         for (int k = 0; k < m; ++k) c.knots.push_back(kvr);
     }
     const std::size_t want = c.ctrl.size() + static_cast<std::size_t>(c.degree) + 1;
     if (c.knots.size() != want)
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " knot vector length does not match the control point count");
     const Val& specV = argAt(7);
     if (specV.kind != Val::Enum)
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
+        cfFatal("STEP: " + et + " #" + std::to_string(ref)
                 + " has no knot_spec flag");
-    if (e.args.size() != base + 8)
-        cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #" + std::to_string(ref)
-                + " has an unexpected argument count");
+    if (rational)
+    {
+        const Val& wv = argAt(8);
+        if (!wv.isList())
+            cfFatal("STEP: RATIONAL_B_SPLINE_CURVE #" + std::to_string(ref)
+                    + " weights are not a list");
+        if (wv.list.size() != c.ctrl.size())
+            cfFatal("STEP: RATIONAL_B_SPLINE_CURVE #" + std::to_string(ref)
+                    + " weight count does not match the control point count");
+        for (const Val& x : wv.list)
+        {
+            if (!x.isNum())
+                cfFatal("STEP: RATIONAL_B_SPLINE_CURVE #" + std::to_string(ref)
+                        + " weight is not a number");
+            if (!(x.num > 0) || !std::isfinite(x.num))
+                cfFatal("STEP: RATIONAL_B_SPLINE_CURVE #" + std::to_string(ref)
+                        + " weights must be positive and finite");
+            c.weights.push_back(x.num);
+        }
+    }
     return c;
 }
 
 // de Boor evaluation of the curve at u clamped to its knot domain
-// [knots[degree], knots[n + 1]].
+// [knots[degree], knots[n + 1]] (non-rational; kept bit-identical for 5.742).
 Vector evalBSpline(const BSplineCurveData& c, scalar u)
 {
     const int n = static_cast<int>(c.ctrl.size()) - 1;
@@ -832,6 +956,45 @@ Vector evalBSpline(const BSplineCurveData& c, scalar u)
     return d[p];
 }
 
+// 5.743 (NURBS): rational de Boor in homogeneous coordinates — control points
+// scaled by their weights, blended in 4D (xyz and w), divided by the blended
+// weight at the end.
+Vector evalRationalBSpline(const BSplineCurveData& c, scalar u)
+{
+    const int n = static_cast<int>(c.ctrl.size()) - 1;
+    const int p = c.degree;
+    if (u < c.knots[p]) u = c.knots[p];
+    if (u > c.knots[n + 1]) u = c.knots[n + 1];
+    int span = p;
+    while (span < n && u >= c.knots[span + 1]) ++span;
+    std::vector<Vector> d;
+    std::vector<scalar> w;
+    d.reserve(static_cast<std::size_t>(p) + 1);
+    w.reserve(static_cast<std::size_t>(p) + 1);
+    for (int j = 0; j <= p; ++j)
+    {
+        const int idx = span - p + j;
+        d.push_back(c.ctrl[idx] * c.weights[idx]);
+        w.push_back(c.weights[idx]);
+    }
+    for (int r = 1; r <= p; ++r)
+    {
+        for (int j = p; j >= r; --j)
+        {
+            const scalar den = c.knots[span + 1 + j - r] - c.knots[span - p + j];
+            const scalar a = den > 0 ? (u - c.knots[span - p + j]) / den : 0.0;
+            d[j] = d[j - 1] * (1.0 - a) + d[j] * a;
+            w[j] = w[j - 1] * (1.0 - a) + w[j] * a;
+        }
+    }
+    return d[p] / w[p];
+}
+
+Vector evalBSplineCurve(const BSplineCurveData& c, scalar u)
+{
+    return c.rational() ? evalRationalBSpline(c, u) : evalBSpline(c, u);
+}
+
 // Adaptive chord-height sampling: split [ua, ub] while the curve midpoint
 // deviates from the chord by more than half the tolerance (depth cap 24,
 // total point cap enforced by sampleBSpline).
@@ -841,7 +1004,7 @@ void bsplineRefine(const BSplineCurveData& c, scalar ua, scalar ub, const Vector
 {
     if (depth >= 24 || out.size() >= limit) return;
     const scalar um = 0.5 * (ua + ub);
-    const Vector pm = evalBSpline(c, um);
+    const Vector pm = evalBSplineCurve(c, um);
     const Vector chord = pb - pa;
     const scalar len = mag(chord);
     const scalar dev = len > 0 ? mag(cross(pm - pa, chord)) / len : mag(pm - pa);
@@ -862,12 +1025,12 @@ std::vector<Vector> sampleBSpline(const BSplineCurveData& c, scalar tol)
     for (int i = c.degree; i <= n + 1; ++i)
         if (breaks.empty() || c.knots[i] > breaks.back()) breaks.push_back(c.knots[i]);
     std::vector<Vector> pts;
-    pts.push_back(evalBSpline(c, breaks.front()));
+    pts.push_back(evalBSplineCurve(c, breaks.front()));
     for (std::size_t i = 0; i + 1 < breaks.size(); ++i)
     {
         const scalar ua = breaks[i], ub = breaks[i + 1];
-        const Vector pa = evalBSpline(c, ua);
-        const Vector pb = evalBSpline(c, ub);
+        const Vector pa = evalBSplineCurve(c, ua);
+        const Vector pb = evalBSplineCurve(c, ub);
         bsplineRefine(c, ua, ub, pa, pb, tol, 0, pts, limit);
         if (mag(pb - pts.back()) > 0) pts.push_back(pb);
     }
@@ -1058,7 +1221,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
     static const std::set<std::string> refused = {
         "B_SPLINE_SURFACE_WITH_KNOTS", "B_SPLINE_SURFACE", "RATIONAL_B_SPLINE_SURFACE",
         "ELLIPSE", "B_SPLINE_CURVE",
-        "RATIONAL_B_SPLINE_CURVE", "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
+        "POLYLINE", "TRIMMED_CURVE", "COMPOSITE_CURVE",
         "OPEN_SHELL", "SHELL_BASED_SURFACE_MODEL", "FACETED_BREP",
         "FACETED_BREP_SHAPE_REPRESENTATION", "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
     };
@@ -1363,16 +1526,18 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                         last = pEnd;
                         haveLast = true;
                     }
-                    else if (curve.type == "B_SPLINE_CURVE_WITH_KNOTS")
+                    else if (curve.type == "B_SPLINE_CURVE_WITH_KNOTS"
+                             || curve.type == "RATIONAL_B_SPLINE_CURVE")
                     {
-                        // 5.742 (BSPLINE): non-rational planar B-spline edge,
-                        // sampled in the edge's traversal direction with the
-                        // same chord-height tolerance as circular arcs.
+                        // 5.742/5.743 (BSPLINE/NURBS): planar B-spline edge
+                        // (rational or non-rational), sampled in the edge's
+                        // traversal direction with the same chord-height
+                        // tolerance as circular arcs.
                         const BSplineCurveData bc = readBSplineCurve(f, curveId);
                         ++res.splineEdges;
                         const int bLast = static_cast<int>(bc.ctrl.size()) - 1;
-                        const Vector cStart = evalBSpline(bc, bc.knots[bc.degree]);
-                        const Vector cEnd = evalBSpline(bc, bc.knots[bLast + 1]);
+                        const Vector cStart = evalBSplineCurve(bc, bc.knots[bc.degree]);
+                        const Vector cEnd = evalBSplineCurve(bc, bc.knots[bLast + 1]);
                         const Vector va = vertexPoint(f, v1);
                         const Vector vb = vertexPoint(f, v2);
                         const scalar scale = 1.0 + mag(cStart) + mag(cEnd);
@@ -1380,7 +1545,7 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                         const Vector eStart = same ? va : vb;
                         const Vector eEnd = same ? vb : va;
                         if (mag(eStart - cStart) > vtol || mag(eEnd - cEnd) > vtol)
-                            cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #"
+                            cfFatal("STEP: " + curve.type + " #"
                                     + std::to_string(curveId)
                                     + " vertex is not on its curve endpoint");
                         const Vector pStart = forward ? va : vb;
@@ -1404,8 +1569,8 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                     else
                     {
                         cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId) + " on " + curve.type
-                                + " is outside the supported LINE/CIRCLE/"
-                                  "B_SPLINE_CURVE_WITH_KNOTS edge subset");
+                                + " is outside the supported LINE/CIRCLE/B-spline"
+                                  " edge subset");
                     }
                 }
                 // remove closing duplicate and consecutive duplicates
@@ -1809,13 +1974,15 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                 // axis aligns with the extrusion vector; the face is the
                 // strip between two translated CIRCLE bounds joined by
                 // seam LINEs along the extrusion direction.
-                // 5.742 (BSPLINE): swept_curve may also be a non-rational
-                // B_SPLINE_CURVE_WITH_KNOTS lying in a plane perpendicular to
+                // 5.742/5.743 (BSPLINE/NURBS): swept_curve may also be a
+                // non-rational B_SPLINE_CURVE_WITH_KNOTS or a rational
+                // RATIONAL_B_SPLINE_CURVE lying in a plane perpendicular to
                 // the extrusion vector; the face is the strip between two
                 // translated B-spline bounds joined by seam LINEs.
                 const int sweptId = f.refArg(surf, 1);
                 const Entity& swept = f.entity(sweptId);
-                if (swept.type == "B_SPLINE_CURVE_WITH_KNOTS")
+                if (swept.type == "B_SPLINE_CURVE_WITH_KNOTS"
+                    || swept.type == "RATIONAL_B_SPLINE_CURVE")
                 {
                     const BSplineCurveData prof = readBSplineCurve(f, sweptId);
                     const int vecId = f.refArg(surf, 2);
@@ -1841,8 +2008,8 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                                     + " profile is not perpendicular to the extrusion"
                                       " vector");
                     const int profLast = static_cast<int>(prof.ctrl.size()) - 1;
-                    const Vector cStart = evalBSpline(prof, prof.knots[prof.degree]);
-                    const Vector cEnd = evalBSpline(prof, prof.knots[profLast + 1]);
+                    const Vector cStart = evalBSplineCurve(prof, prof.knots[prof.degree]);
+                    const Vector cEnd = evalBSplineCurve(prof, prof.knots[profLast + 1]);
                     scalar tMin = 0, tMax = 0;
                     bool haveT = false;
                     int splineBounds = 0;
@@ -1869,41 +2036,49 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                         seenEdges.insert(ecId);
                         seenVertices.insert(v1);
                         seenVertices.insert(v2);
-                        if (curve.type == "B_SPLINE_CURVE_WITH_KNOTS")
+                        if (curve.type == "B_SPLINE_CURVE_WITH_KNOTS"
+                            || curve.type == "RATIONAL_B_SPLINE_CURVE")
                         {
                             const BSplineCurveData bc = readBSplineCurve(f, curveId);
                             if (bc.degree != prof.degree
                                 || bc.ctrl.size() != prof.ctrl.size()
-                                || bc.knots.size() != prof.knots.size())
-                                cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #"
+                                || bc.knots.size() != prof.knots.size()
+                                || bc.weights.size() != prof.weights.size())
+                                cfFatal("STEP: " + curve.type + " #"
                                         + std::to_string(curveId)
                                         + " does not match the swept profile");
                             for (std::size_t i = 0; i < bc.knots.size(); ++i)
                                 if (std::abs(bc.knots[i] - prof.knots[i])
                                     > 1e-12 * (1.0 + std::abs(prof.knots[i])))
-                                    cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #"
+                                    cfFatal("STEP: " + curve.type + " #"
                                             + std::to_string(curveId)
                                             + " knots do not match the swept profile");
+                            for (std::size_t i = 0; i < bc.weights.size(); ++i)
+                                if (std::abs(bc.weights[i] - prof.weights[i])
+                                    > 1e-12 * (1.0 + std::abs(prof.weights[i])))
+                                    cfFatal("STEP: " + curve.type + " #"
+                                            + std::to_string(curveId)
+                                            + " weights do not match the swept profile");
                             const Vector delta0 = bc.ctrl[0] - prof.ctrl[0];
                             const scalar t = dot(delta0, ez);
                             if (mag(delta0 - ez * t) > ptol)
-                                cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #"
+                                cfFatal("STEP: " + curve.type + " #"
                                         + std::to_string(curveId)
                                         + " is not a translate of the swept profile");
                             for (std::size_t i = 1; i < bc.ctrl.size(); ++i)
                                 if (mag((bc.ctrl[i] - prof.ctrl[i]) - delta0) > ptol)
-                                    cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #"
+                                    cfFatal("STEP: " + curve.type + " #"
                                             + std::to_string(curveId)
                                             + " is not a translate of the swept profile");
                             const int bcLast = static_cast<int>(bc.ctrl.size()) - 1;
-                            const Vector bStart = evalBSpline(bc, bc.knots[bc.degree]);
-                            const Vector bEnd = evalBSpline(bc, bc.knots[bcLast + 1]);
+                            const Vector bStart = evalBSplineCurve(bc, bc.knots[bc.degree]);
+                            const Vector bEnd = evalBSplineCurve(bc, bc.knots[bcLast + 1]);
                             const Vector va = vertexPoint(f, v1);
                             const Vector vb = vertexPoint(f, v2);
                             const Vector eStart = same ? va : vb;
                             const Vector eEnd = same ? vb : va;
                             if (mag(eStart - bStart) > ptol || mag(eEnd - bEnd) > ptol)
-                                cfFatal("STEP: B_SPLINE_CURVE_WITH_KNOTS #"
+                                cfFatal("STEP: " + curve.type + " #"
                                         + std::to_string(curveId)
                                         + " vertex is not on its curve endpoint");
                             ++res.splineEdges;
@@ -1953,8 +2128,8 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                         {
                             cfFatal("STEP: EDGE_CURVE #" + std::to_string(ecId) + " on "
                                     + curve.type
-                                    + " is outside the supported"
-                                      " B_SPLINE_CURVE_WITH_KNOTS/LINE edge subset");
+                                    + " is outside the supported B-spline/LINE"
+                                      " edge subset");
                         }
                     }
                     if (splineBounds < 2 || !haveT || !(tMax - tMin > tolerance))
@@ -1997,8 +2172,8 @@ BrepImportResult importStepBrep(const std::string& path, scalar tolerance)
                     cfFatal("STEP: SURFACE_OF_LINEAR_EXTRUSION #"
                             + std::to_string(surfV.ref) + " swept_curve is "
                             + swept.type
-                            + " (only CIRCLE and B_SPLINE_CURVE_WITH_KNOTS profiles"
-                              " are supported)");
+                            + " (only CIRCLE, B_SPLINE_CURVE_WITH_KNOTS and"
+                              " RATIONAL_B_SPLINE_CURVE profiles are supported)");
                 else
                 {
                 const CircleGeometry g = readCircle(f, sweptId);

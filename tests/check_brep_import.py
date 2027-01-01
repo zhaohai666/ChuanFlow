@@ -21,7 +21,8 @@ Fixtures (all generated here, independent of the solver):
      distance collapsing the basis radius, non-numeric distance), b-spline
      misuse (profile leaving the extrusion-perpendicular plane, bound not a
      translate of the profile, knot vector length mismatch, degree out of
-     range),
+     range, rational weight count / non-positive weight / top-bound weight
+     mismatch, incomplete rational complex entity instance),
      inner bound outside outer, sphere bound, bad torus radii,
      vertex off plane, complex entity instance, dangling reference, loop not
      connected, degenerate face, endpoints off LINE, OPEN_SHELL, non-STEP file,
@@ -59,7 +60,12 @@ Fixtures (all generated here, independent of the solver):
   X  cubic clamped B-spline profile with an interior knot (multiplicity 1)
   Y  closed quadratic B-spline lens profile: caps bounded by one closed
      B-spline edge and two seam LINEs on the swept lateral face
-     -- W/X/Y each report `brepImport: spline splineEdges 4` and `swept
+  Z1 exact unit-circle rational B-spline (NURBS) profile written as a STEP
+     complex entity instance (B_SPLINE_CURVE + B_SPLINE_CURVE_WITH_KNOTS +
+     RATIONAL_B_SPLINE_CURVE), weights 1/sqrt(2)/2 alternating, closed cap
+     loop bounded by the closed rational curve
+  Z2 rational quadratic arch profile (weights 1, 1.5, 1) raising the apex
+     -- W/X/Y/Z each report `brepImport: spline splineEdges 4` and `swept
      extrudedFaces 1`
 
 usage: check_brep_import.py <chflow-3d-brep-import> <chflow-3d-stl-repair>
@@ -864,7 +870,7 @@ def write(tmp, name, text):
     return p
 
 
-# --------------------------------------------------- 5.742 B-spline reference
+# --------------------------------------------------- 5.742/5.743 B-spline reference
 def bspline_knots(knots, mults):
     ek = []
     for k, m in zip(knots, mults):
@@ -872,8 +878,9 @@ def bspline_knots(knots, mults):
     return ek
 
 
-def bspline_eval(ctrl, knots, degree, u):
-    """de Boor evaluation, mirroring the importer's C++ (same arithmetic)."""
+def bspline_eval(ctrl, knots, degree, u, weights=None):
+    """de Boor evaluation, mirroring the importer's C++ (same arithmetic).
+    weights None = non-rational; otherwise the homogeneous (NURBS) variant."""
     n = len(ctrl) - 1
     p = degree
     if u < knots[p]: u = knots[p]
@@ -881,24 +888,39 @@ def bspline_eval(ctrl, knots, degree, u):
     span = p
     while span < n and u >= knots[span + 1]:
         span += 1
-    d = [list(ctrl[span - p + j]) for j in range(p + 1)]
+    if weights is None:
+        d = [list(ctrl[span - p + j]) for j in range(p + 1)]
+        for r in range(1, p + 1):
+            for j in range(p, r - 1, -1):
+                den = knots[span + 1 + j - r] - knots[span - p + j]
+                a = (u - knots[span - p + j]) / den if den > 0 else 0.0
+                d[j] = [d[j - 1][i] * (1.0 - a) + d[j][i] * a for i in range(3)]
+        return d[p]
+    d = []
+    w = []
+    for j in range(p + 1):
+        idx = span - p + j
+        d.append([ctrl[idx][i] * weights[idx] for i in range(3)])
+        w.append(weights[idx])
     for r in range(1, p + 1):
         for j in range(p, r - 1, -1):
             den = knots[span + 1 + j - r] - knots[span - p + j]
             a = (u - knots[span - p + j]) / den if den > 0 else 0.0
             d[j] = [d[j - 1][i] * (1.0 - a) + d[j][i] * a for i in range(3)]
-    return d[p]
+            w[j] = w[j - 1] * (1.0 - a) + w[j] * a
+    return [d[p][i] / w[p] for i in range(3)]
 
 
 def _mag3(v):
     return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 
 
-def _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, depth, out, limit):
+def _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, depth, out, limit,
+                    weights=None):
     if depth >= 24 or len(out) >= limit:
         return
     um = 0.5 * (ua + ub)
-    pm = bspline_eval(ctrl, knots, degree, um)
+    pm = bspline_eval(ctrl, knots, degree, um, weights)
     chord = [pb[i] - pa[i] for i in range(3)]
     ln = _mag3(chord)
     if ln > 0:
@@ -907,12 +929,14 @@ def _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, depth, out, limit)
         dev = _mag3([pm[i] - pa[i] for i in range(3)])
     if dev <= 0.5 * tol:
         return
-    _bspline_refine(ctrl, knots, degree, ua, um, pa, pm, tol, depth + 1, out, limit)
+    _bspline_refine(ctrl, knots, degree, ua, um, pa, pm, tol, depth + 1, out,
+                    limit, weights)
     out.append(pm)
-    _bspline_refine(ctrl, knots, degree, um, ub, pm, pb, tol, depth + 1, out, limit)
+    _bspline_refine(ctrl, knots, degree, um, ub, pm, pb, tol, depth + 1, out,
+                    limit, weights)
 
 
-def bspline_sample(ctrl, knots, degree, tol):
+def bspline_sample(ctrl, knots, degree, tol, weights=None):
     """Adaptive chord-height sampling, mirroring the importer's C++."""
     limit = 4096
     n = len(ctrl) - 1
@@ -920,12 +944,13 @@ def bspline_sample(ctrl, knots, degree, tol):
     for i in range(degree, n + 2):
         if not breaks or knots[i] > breaks[-1]:
             breaks.append(knots[i])
-    pts = [bspline_eval(ctrl, knots, degree, breaks[0])]
+    pts = [bspline_eval(ctrl, knots, degree, breaks[0], weights)]
     for i in range(len(breaks) - 1):
         ua, ub = breaks[i], breaks[i + 1]
-        pa = bspline_eval(ctrl, knots, degree, ua)
-        pb = bspline_eval(ctrl, knots, degree, ub)
-        _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, 0, pts, limit)
+        pa = bspline_eval(ctrl, knots, degree, ua, weights)
+        pb = bspline_eval(ctrl, knots, degree, ub, weights)
+        _bspline_refine(ctrl, knots, degree, ua, ub, pa, pb, tol, 0, pts, limit,
+                        weights)
         if _mag3([pb[j] - pts[-1][j] for j in range(3)]) > 0:
             pts.append(pb)
     if len(pts) >= limit:
@@ -938,11 +963,11 @@ def bspline_sample(ctrl, knots, degree, tol):
 
 
 def bspline_expect(kind, z0, z1, tol):
-    """Discrete polygon prism answer for the B-spline profile solids."""
-    p, ctrl_xy, knots, mults, closed, _ = BSPLINE_SPECS[kind]
+    """Discrete polygon prism answer for the B-spline/NURBS profile solids."""
+    p, ctrl_xy, knots, mults, closed, weights = BSPLINE_SPECS[kind]
     ctrl = [[x, y, z0] for (x, y) in ctrl_xy]
     ek = bspline_knots(knots, mults)
-    pts = bspline_sample(ctrl, ek, p, tol)
+    pts = bspline_sample(ctrl, ek, p, tol, weights)
     ring = pts[:-1] if closed else pts
     m = len(ring)
     area2 = 0.0
@@ -956,16 +981,18 @@ def bspline_expect(kind, z0, z1, tol):
     h = z1 - z0
     if closed:
         tris = 2 * (m - 2) + 2 * m
-        points = 2 * m
     else:
         tris = 2 * (m - 2) + 2 * (m - 1) + 2   # + flat chord face
-        points = 2 * m
     return {"cap_area": cap_area, "volume": cap_area * h,
             "area": 2.0 * cap_area + per * h, "tris": tris,
-            "points": points, "ring": m}
+            "points": 2 * m, "ring": m}
 
 
-# kind: (degree, ctrl xy at z0, distinct knots, multiplicities, closed)
+# kind: (degree, ctrl xy at z0, distinct knots, multiplicities, closed, weights)
+# weights None = non-rational simple B_SPLINE_CURVE_WITH_KNOTS; a list = rational
+# NURBS written as a STEP complex entity instance (complex weights use the same
+# %.12g decimal the fixture text carries, so the mirror parses identical doubles).
+_RAT_W = float(fnum(math.sqrt(0.5)))
 BSPLINE_SPECS = {
     "arch": (2, [(1.0, 0.0), (0.0, 2.0), (-1.0, 0.0)],
              [0.0, 1.0], [3, 3], False, None),
@@ -973,19 +1000,34 @@ BSPLINE_SPECS = {
               [0.0, 0.5, 1.0], [4, 1, 4], False, None),
     "lens": (2, [(1.0, 0.0), (0.0, 1.5), (-1.0, 0.0), (0.0, -1.5), (1.0, 0.0)],
              [0.0, 0.5, 1.0], [3, 2, 3], True, None),
+    # exact unit-circle NURBS: four rational quadratic quarter arcs, weights
+    # 1 and sqrt(2)/2 alternating, C1 at the knots (multiplicity 2)
+    "ratcircle": (2, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0),
+                      (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0),
+                      (1.0, 0.0)],
+                  [0.0, 1.0, 2.0, 3.0, 4.0], [3, 2, 2, 2, 3], True,
+                  [1.0, _RAT_W, 1.0, _RAT_W, 1.0, _RAT_W, 1.0, _RAT_W, 1.0]),
+    # rational arch: weights (1, 1.5, 1) pull the apex higher than the
+    # non-rational quadratic arch (control polygon (1,0),(0,2),(-1,0))
+    "ratarch": (2, [(1.0, 0.0), (0.0, 2.0), (-1.0, 0.0)],
+                [0.0, 1.0], [3, 3], False, [1.0, 1.5, 1.0]),
 }
 
 
 def add_bspline_extruded(sb, z0=0.0, z1=1.0, kind="arch", bad=None):
     """Prism whose lateral face is SURFACE_OF_LINEAR_EXTRUSION over a
-    non-rational B_SPLINE_CURVE_WITH_KNOTS profile, capped by two PLANEs whose
+    B_SPLINE_CURVE_WITH_KNOTS profile (rational kinds are written as STEP
+    complex entity instances combining B_SPLINE_CURVE + B_SPLINE_CURVE_WITH_KNOTS
+    + RATIONAL_B_SPLINE_CURVE + REPRESENTATION_ITEM), capped by two PLANEs whose
     loops mix the B-spline edge with a chord LINE (open profiles) or a single
-    closed B-spline edge (closed 'lens'). `bad` injects a rejection:
+    closed B-spline edge (closed 'lens'/'ratcircle'). `bad` injects a rejection:
     'nonplanar' lifts the swept profile's interior control point off the
     profile plane, 'bound_mismatch' shifts a control point of the translated
     top bound, 'knots' writes a knot vector one entry short, 'degree' writes
-    degree 0."""
-    p, ctrl_xy, knots, mults, closed, _ = BSPLINE_SPECS[kind]
+    degree 0, 'weights_count' drops a rational weight, 'weight_zero' sets a
+    rational weight to 0, 'bound_weights' rescales a top-bound weight,
+    'complex_partial' omits the B_SPLINE_CURVE_WITH_KNOTS component."""
+    p, ctrl_xy, knots, mults, closed, weights = BSPLINE_SPECS[kind]
     if bad == "degree":
         p = 0
     if bad == "knots":
@@ -1001,7 +1043,7 @@ def add_bspline_extruded(sb, z0=0.0, z1=1.0, kind="arch", bad=None):
     plane0 = s.add("PLANE('',#%d)" % ax0)
     plane1 = s.add("PLANE('',#%d)" % ax1)
 
-    def bspline_entity(z, overrides=None):
+    def bspline_entity(z, overrides=None, is_top=False):
         refs = []
         for i, (x, y) in enumerate(ctrl_xy):
             c = [x, y, z]
@@ -1010,11 +1052,34 @@ def add_bspline_extruded(sb, z0=0.0, z1=1.0, kind="arch", bad=None):
             refs.append(s.add("CARTESIAN_POINT('',%s)" % fvec(c)))
         mult_txt = ",".join("%d" % m for m in mults)
         knot_txt = ",".join(fnum(k) for k in knots)
+        if weights is None:
+            return s.add(
+                "B_SPLINE_CURVE_WITH_KNOTS('',%d,(%s),.UNSPECIFIED.,%s,.F.,"
+                "(%s),(%s),.UNSPECIFIED.)"
+                % (p, ",".join("#%d" % r for r in refs),
+                   ".T." if closed else ".F.", mult_txt, knot_txt))
+        w_list = list(weights)
+        if bad == "weights_count":
+            w_list = w_list[:-1]
+        if bad == "weight_zero":
+            w_list[1] = 0.0
+        if bad == "bound_weights" and is_top:
+            w_list[1] = w_list[1] * 1.25
+        wtxt = ",".join(fnum(w) for w in w_list)
+        if bad == "complex_partial":
+            return s.add(
+                "( BOUNDED_CURVE() B_SPLINE_CURVE(%d,(%s),.UNSPECIFIED.,%s,.F.)"
+                " CURVE() GEOMETRIC_REPRESENTATION_ITEM()"
+                " RATIONAL_B_SPLINE_CURVE((%s)) REPRESENTATION_ITEM('') )"
+                % (p, ",".join("#%d" % r for r in refs),
+                   ".T." if closed else ".F.", wtxt))
         return s.add(
-            "B_SPLINE_CURVE_WITH_KNOTS('',%d,(%s),.UNSPECIFIED.,%s,.F.,"
-            "(%s),(%s),.UNSPECIFIED.)"
+            "( BOUNDED_CURVE() B_SPLINE_CURVE(%d,(%s),.UNSPECIFIED.,%s,.F.)"
+            " B_SPLINE_CURVE_WITH_KNOTS((%s),(%s),.UNSPECIFIED.)"
+            " CURVE() GEOMETRIC_REPRESENTATION_ITEM()"
+            " RATIONAL_B_SPLINE_CURVE((%s)) REPRESENTATION_ITEM('') )"
             % (p, ",".join("#%d" % r for r in refs),
-               ".T." if closed else ".F.", mult_txt, knot_txt))
+               ".T." if closed else ".F.", mult_txt, knot_txt, wtxt))
 
     ax_, ay_ = ctrl_xy[0]
     bx_, by_ = ctrl_xy[-1]
@@ -1026,7 +1091,7 @@ def add_bspline_extruded(sb, z0=0.0, z1=1.0, kind="arch", bad=None):
         vB0 = sb.vertex((bx_, by_, z0))[1]
         vB1 = sb.vertex((bx_, by_, z1))[1]
     bs0 = bspline_entity(z0)
-    bs1 = bspline_entity(z1, overrides=(
+    bs1 = bspline_entity(z1, is_top=True, overrides=(
         {1: [ctrl_xy[1][0] + 0.1, ctrl_xy[1][1], z1]}
         if bad == "bound_mismatch" else None))
     ecBs0 = s.add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vA0, vB0, bs0))
@@ -1941,6 +2006,48 @@ def main():
         check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
                      ex["tris"], rel=1e-5)
 
+    # ---------------------------------------------------------- Z NURBS profiles (5.743)
+    # Rational B-spline profiles written as STEP complex entity instances
+    # (B_SPLINE_CURVE + B_SPLINE_CURVE_WITH_KNOTS + RATIONAL_B_SPLINE_CURVE):
+    # Z1 exact unit-circle NURBS (weights 1/sqrt(2)/2 alternating, closed),
+    # Z2 rational quadratic arch (weights 1, 1.5, 1 raising the apex).
+    for tag, kind in (("Z1", "ratcircle"), ("Z2", "ratarch")):
+        ex = bspline_expect(kind, 0.0, 1.0, 0.05)
+        st = Step()
+        sb = SolidBuilder(st)
+        add_bspline_extruded(sb, 0.0, 1.0, kind=kind)
+        ph = write(work, "nurbs_%s.step" % kind, st.text())
+        r, d = run_brep(ph, tag, tol="0.05")
+        check("%s: RATIONAL_B_SPLINE_CURVE %s prism exits 0" % (tag, kind),
+              r.returncode == 0, r.stderr[-400:])
+        o = parse_out(r.stdout)
+        check("%s: rational %s report parsed" % (tag, kind), o is not None)
+        if o:
+            closed = kind == "ratcircle"
+            edges = 3 if closed else 6
+            verts = 2 if closed else 4
+            faces = 3 if closed else 4
+            check("%s: rational %s counts 1/%d/%d/%d/%d/%d"
+                  % (tag, kind, faces, edges, verts, ex["tris"], ex["points"]),
+                  (o["solids"], o["faces"], o["edges"], o["vertices"],
+                   o["triangles"], o["points"]) ==
+                  (1, faces, edges, verts, ex["tris"], ex["points"]),
+                  "ring=%d %s" % (ex["ring"], str(o)))
+            check("%s: rational %s volume polygon-prism" % (tag, kind),
+                  abs(o["volume"] - ex["volume"]) < 1e-9,
+                  "%r vs %r" % (o["volume"], ex["volume"]))
+            check("%s: rational %s area polygon-prism" % (tag, kind),
+                  abs(o["area"] - ex["area"]) < 1e-9,
+                  "%r vs %r" % (o["area"], ex["area"]))
+            check("%s: spline splineEdges 4 reported" % tag,
+                  "brepImport: spline splineEdges 4" in r.stdout,
+                  r.stdout[-300:])
+            check("%s: swept extrudedFaces 1 reported" % tag,
+                  "brepImport: swept extrudedFaces 1 revolvedFaces 0" in r.stdout,
+                  r.stdout[-300:])
+        check_repair(os.path.join(d, "out.stl"), tag, ex["volume"], ex["area"],
+                     ex["tris"], rel=1e-5)
+
     # ---------------------------------------------------------- E rejections
     def case_text():
         st = Step()
@@ -1970,7 +2077,8 @@ def main():
     sb = SolidBuilder(st)
     add_extruded(sb, 1.0, 0.0, 1.0, bad="profile_line")
     expect_fail("E1a_extrusion_profile", st.text(),
-                "only CIRCLE and B_SPLINE_CURVE_WITH_KNOTS profiles are supported")
+                "only CIRCLE, B_SPLINE_CURVE_WITH_KNOTS and RATIONAL_B_SPLINE_CURVE "
+                "profiles are supported")
 
     st = Step()
     sb = SolidBuilder(st)
@@ -2053,6 +2161,31 @@ def main():
     add_bspline_extruded(sb, 0.0, 1.0, kind="arch")
     expect_fail("E24_bspline_dense", st.text(),
                 "discretisation exceeds 4096 points at this tolerance")
+
+    # 5.743 rational B-spline (NURBS) rejections
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="ratarch", bad="weights_count")
+    expect_fail("E25_nurbs_weight_count", st.text(),
+                "weight count does not match the control point count", tol="0.05")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="ratarch", bad="weight_zero")
+    expect_fail("E26_nurbs_weight_zero", st.text(),
+                "weights must be positive and finite", tol="0.05")
+
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="ratarch", bad="bound_weights")
+    expect_fail("E27_nurbs_bound_weights", st.text(),
+                "weights do not match the swept profile", tol="0.05")
+
+    # complex entity instance missing the B_SPLINE_CURVE_WITH_KNOTS component
+    st = Step()
+    sb = SolidBuilder(st)
+    add_bspline_extruded(sb, 0.0, 1.0, kind="ratarch", bad="complex_partial")
+    expect_fail("E28_nurbs_complex_partial", st.text(), "complex entity")
 
     # E2 ellipse edge (outside LINE/CIRCLE)
     st, sb = case_text()

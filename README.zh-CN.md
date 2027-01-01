@@ -135,6 +135,13 @@ Euler-Euler + kE/SST/LES/DES/RSM 完整湍流族，能力形态对标 Fluent）*
   `amg: refreshes N tol T setupWall S solveWall C cgSolves K` 仅在声明 `tol` 时打印，缺省 0 保持
   §5.418 bit-exact 复用逐字节不变。自停放的 `wip-amg` 分支合并，`csrDiagSlot`/`csrFold` 快路径原语
   并入共享头 `AmgKernel.h`（散射累加顺序与新鲜 Galerkin 构建完全一致）。
+- **B-rep STEP 装配变换（§5.749）**：`chflow-3d-brep-import` 按 AP214/AP210 解析产品结构链
+  `NEXT_ASSEMBLY_USAGE_OCCURRENCE` → `PRODUCT_DEFINITION_SHAPE` → `SHAPE_DEFINITION_REPRESENTATION` →
+  `ADVANCED_BREP_SHAPE_REPRESENTATION`，由 `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` 指向的
+  `ITEM_DEFINED_TRANSFORMATION` 取出父/子 `AXIS2_PLACEMENT_3D` 参考架，沿层级合成逐实体刚体变换并作用于
+  `CARTESIAN_POINT`/`DIRECTION`（支持多实例与嵌套子装配；无 NAUO 文件逐字节不变）；新增 additive 行
+  `brepImport: assembly placedSolids N`（`verify.brepImport` 350 条：三实例与两级嵌套装配对独立 Python 镜像
+  逐值一致 + `stl-repair` 闭合水密，新增 10 条拒收）。
 - **B-rep 带裁剪环的 B 样条曲面面片（§5.748）**：`chflow-3d-brep-import` 支持带 `SURFACE_CURVE` + `PCURVE`
   参数环的 B 样条/有理 B 样条面片：轴对齐矩形外环与可选内矩形孔（边界对齐曲面节点断点），同曲面各面片共享
   全局自适应网格细分以保证拼接缝焊合；新增 additive 行 `brepImport: spline trimmedFaces N`（与 `splineSurfaces N`

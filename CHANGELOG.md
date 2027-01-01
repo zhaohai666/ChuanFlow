@@ -3654,6 +3654,17 @@ N=16 在 CFL 0.5/1/5/50 的块-Thomas 残差全部 `<1e-11`：**线性增广块�
 - **§5.714（K3-3）**：`chflow-simple-foam` 打通 `simple { dt; }` app 层一步瞬态动量（与统一 CN 共享 theta 分裂），无 `dt` 稳态逐字节不变，与湍流/能量耦合响亮拒收；`eulerEuler.cpp` 统一湍流输运拒收文案。新增 `verify.simpleTransientCn`（10 条）。
 - **验收**：28 项 SIMPLE/PISO/VOF/EE/湍流/AMG/MPI/CN/sparse 窄回归全绿；ctest 在册 631→636。边界：PISO 动量保持 §5.678 独立 CN；SIMPLE app 单步瞬态不含多步时间推进与耦合湍流/能量；能量 CN 独立于 `beginCnSplit` 且不含相变焓投影。
 
+## §5.749（BREPASM）B-rep STEP 装配变换：`NEXT_ASSEMBLY_USAGE_OCCURRENCE` + `ITEM_DEFINED_TRANSFORMATION` 多实例刚体放置（`chflow-3d-brep-import`，#13 子项）
+
+- **目的**：此前多个 `MANIFOLD_SOLID_BREP` 只能按文件原始坐标同系输出（`BrepImport.h` 明确声明「without product-structure assembly moves」），无法读取 STEP 装配中同一零件的多次平移/旋转实例与嵌套子装配。本轮按 AP214/AP210 属性次序解析产品结构链 `NEXT_ASSEMBLY_USAGE_OCCURRENCE` → `PRODUCT_DEFINITION_SHAPE` → `SHAPE_DEFINITION_REPRESENTATION` → `ADVANCED_BREP_SHAPE_REPRESENTATION`，并由 `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` 指向的 `ITEM_DEFINED_TRANSFORMATION` 取出父/子 `AXIS2_PLACEMENT_3D` 参考架，逐实体合成刚体变换后作用于 `CARTESIAN_POINT` / `DIRECTION`。无 NAUO 的普通文件走 identity 快速路径，输出逐字节不变。
+- **实现**（`brepImport.cpp` / `BrepImport.h` / `brepImportApp.cpp`）：`RigidTransform` 保存原点 `o` 与正交基 `ex/ey/ez`（det=+1，保持面朝向与正有符号体积），`Files::active` 在遍历每个 `MANIFOLD_SOLID_BREP` 时指向其合成变换；`cartesianPoint` 末尾与 `direction` 归一化前按 `active` 施加变换。`frameTransform` 按 `M(v) = F_p^T (F_c v + o_c - o_p)` 求子架到父架的相对变换，支持非恒等父参考架；DFS 从根 `PRODUCT_DEFINITION` 沿 `composeRigid` 累积得到各 representation 的放置，并检测装配环、同一 representation 冲突放置、缺失 IDT/RRWT、非 `AXIS2_PLACEMENT_3D` 参考架、畸形 NAUO/PDS/SDR 引用、representation 非恒等放置、以及不在装配层级内的孤立 solid，均 `cfFatal` 响亮拒收。新增 `BrepImportResult::placedSolids` 与 additive 行 `brepImport: assembly placedSolids N`（仅 `>0` 打印，identity 实例不计入）；`BrepImport.h` Scope/Refused 头注释同步。
+- **验收**：`verify.brepImport` 328→350 条全绿（新增 A1/A2 两组正例 12 条 + E63–E72 十条拒收）。
+  - A1 三个共用同一 `CLOSED_SHELL` 拓扑的 `[0,2]×[0,1]×[0,1]` 盒实例（恒等、纯平移 `(3,-2,0.5)`、绕 z 90° 旋转并平移 `(0,5,0)`）：3 实体/18 面/12 边/8 顶点/36 三角/24 焊接点；体积 6、面积 30、bbox `(-1,-2,0)-(5,7,1.5)`；`assembly placedSolids 2`；独立 Python 镜像逐值一致，stl-repair closed/watertight。
+  - A2 两级嵌套（根→旋转+平移子装配→2 个叶实例）：3 实体/18 面/12 边/8 顶点/36 三角/24 点；体积 6、面积 30、合成 bbox 与逐点镜像一致；`assembly placedSolids 2`；stl-repair closed/watertight。
+  - E63 缺 RRWT/IDT、E64 RRWT 算子非 IDT、E65 IDT 参考架非 `AXIS2_PLACEMENT_3D`、E66 装配外孤立 solid、E67 同 representation 冲突变换、E68 非恒等 representation placement、E69 SDR 参数倒置、E70 产品定义缺 `PRODUCT_DEFINITION_SHAPE`、E71 NAUO 非引用链接、E72 装配环，全部按预期文案拒收。旧 checker 328/328 全绿。
+  - 窄回归 `verify.brepImport`/`verify.stlRepair`/`verify.polyMesh` 3/3 全绿。
+- **边界（如实）**：仅刚体 `AXIS2_PLACEMENT_3D` 装配变换（不含缩放/镜像/非刚性变形）；仅 AP214 形式 `ITEM_DEFINED_TRANSFORMATION('','',#parent_frame,#child_frame)` 经 `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` 关联，`MAPPED_ITEM`/`REPRESENTATION_MAP` 与 AP242 `SET_ITEM_DEFINED_TRANSFORMATION` 尚未解析；representation 自带非恒等 placement 拒收；所有实例共用几何拓扑时 `edges`/`vertices` 按实体 id 去重统计；装配后的三角化结果仍输出 ASCII STL，未接体网格。
+
 ## §5.748（BSTRIM）B-rep 带裁剪环的 B 样条曲面面片：`SURFACE_CURVE`/`PCURVE` 参数环解析与矩形裁剪三角化（`chflow-3d-brep-import`，#13 子项）
 
 - **目的**：§5.744/§5.745/§5.747 只支持无界（无 bounds）闭合或球极闭合 B 样条/有理 B 样条曲面，任何带 `FACE_OUTER_BOUND`/`FACE_BOUND` 的裁剪曲面面片都会整文件拒收。本轮支持 STEP 规范表达的**带参数裁剪环的 B 样条/有理 B 样条面片**：`FACE_OUTER_BOUND`/`FACE_BOUND` → `EDGE_LOOP` → `ORIENTED_EDGE` → `EDGE_CURVE` → `SURFACE_CURVE(curve_3d, associated_geometry=PCURVE(basis_surface, curve_2d), master_representation)`，2D 参数环为轴对齐矩形（含内环孔），边界对齐曲面节点断点；同一 `surfId` 的所有面片共享全局自适应网格细分，使拼接缝顶点一致。缺省输出逐字节不变（无界曲面路径不进入本分支）。

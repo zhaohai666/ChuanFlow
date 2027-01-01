@@ -188,6 +188,15 @@ Unstructured polyhedral finite-volume core in C++20 with no runtime dependencies
   byte-for-byte. Merged from the parked `wip-amg` branch with the `csrDiagSlot`/`csrFold` fast
   primitives folded into the shared `AmgKernel.h` (scatter accumulation order identical to a fresh
   Galerkin build).
+- **B-rep STEP assembly placement (§5.749)** — `chflow-3d-brep-import` now resolves the AP214/AP210
+  product-structure chain `NEXT_ASSEMBLY_USAGE_OCCURRENCE` → `PRODUCT_DEFINITION_SHAPE` →
+  `SHAPE_DEFINITION_REPRESENTATION` → `ADVANCED_BREP_SHAPE_REPRESENTATION`, with
+  `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION` / `ITEM_DEFINED_TRANSFORMATION` carrying the
+  parent/child `AXIS2_PLACEMENT_3D` frames. Per-solid rigid placements (including nested
+  subassemblies) compose along the hierarchy and apply to `CARTESIAN_POINT`/`DIRECTION`; files
+  without a NAUO stay bit-exact. Additive line `brepImport: assembly placedSolids N`
+  (`verify.brepImport`, 350 checks: three shared-topology box instances and a two-level nested
+  assembly matching an independent Python mirror and `stl-repair` watertightness, 10 new rejections).
 - **B-rep trimmed B-spline surface patches (§5.748)** — `chflow-3d-brep-import` now reads
   bound-carrying B-spline / rational B-spline faces via `SURFACE_CURVE` + `PCURVE` parameter
   loops: axis-aligned rectangular outer bounds with optional inner rectangular holes aligned to
